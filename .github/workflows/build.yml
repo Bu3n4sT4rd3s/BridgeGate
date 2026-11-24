@@ -41,8 +41,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist\puente | Out-Null
           Copy-Item target\release\puente.exe dist\puente\
-          Copy-Item "$env:FFMPEG_DIR\bin\*.dll" dist\puente\
+          # Solo las DLLs que usa Puente (avformat/avfilter/avdevice no hacen falta: -63 MB)
+          foreach ($d in "avcodec-*.dll", "avutil-*.dll", "swresample-*.dll", "swscale-*.dll") {
+            Copy-Item "$env:FFMPEG_DIR\bin\$d" dist\puente\
+          }
           Get-ChildItem dist\puente | Format-Table Name, Length
+          Copy-Item LEEME-PRUEBA.txt dist\puente\
       - uses: actions/upload-artifact@v4
         with:
           name: puente-windows-${{ github.sha }}
