@@ -4,7 +4,14 @@
 //!   PC2:  puente --host [--monitor N] [--puerto P]
 //!   PC1:  puente --cliente <IP_DEL_HOST[:PUERTO]> <CÓDIGO> [--res 1920x1080] [--fps 60] [--mbps 15] [--codec h264|hevc]
 
+mod auth;
+mod connect;
+mod ice;
 mod net;
+mod signal_client;
+mod store;
+mod stun;
+mod turn;
 #[cfg(windows)]
 mod client;
 #[cfg(windows)]

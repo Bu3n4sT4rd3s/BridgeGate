@@ -1,0 +1,199 @@
+//! Datos locales de Puente, solo en este PC (no hay servidor de cuentas):
+//! - identidad del dispositivo (clave Ed25519 para registrarse en la señalización + clave X25519 de Noise)
+//! - en PC2: los PC1 emparejados con el hash Argon2id de su contraseña
+//! - en PC1: los PC2 emparejados (ID + clave pública Noise fijada al emparejar)
+//!
+//! En Windows todo se cifra con DPAPI (ligado al usuario de Windows). Carpeta: %APPDATA%\Puente.
+
+use anyhow::{Context, Result};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const NOISE_PARAMS_IK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Identity {
+    /// Semilla Ed25519 (b64): identifica al host ante el servidor de señalización.
+    pub ed25519: String,
+    /// Clave privada/pública X25519 de Noise (b64).
+    pub noise_private: String,
+    pub noise_public: String,
+    /// Nombre visible del equipo.
+    pub name: String,
+}
+
+impl Identity {
+    pub fn generate() -> Result<Self> {
+        let seed: [u8; 32] = rand::random();
+        let kp = snow::Builder::new(NOISE_PARAMS_IK.parse()?).generate_keypair()?;
+        Ok(Self {
+            ed25519: B64.encode(seed),
+            noise_private: B64.encode(&kp.private),
+            noise_public: B64.encode(&kp.public),
+            name: computer_name(),
+        })
+    }
+
+    pub fn signing_key(&self) -> Result<ed25519_dalek::SigningKey> {
+        let seed: [u8; 32] = B64.decode(&self.ed25519)?.try_into().map_err(|_| anyhow::anyhow!("clave Ed25519 dañada"))?;
+        Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
+    }
+
+    pub fn host_id(&self) -> Result<String> {
+        Ok(puente_proto::host_id_from_pubkey(&self.signing_key()?.verifying_key().to_bytes()))
+    }
+
+    pub fn noise_private(&self) -> Result<Vec<u8>> {
+        Ok(B64.decode(&self.noise_private)?)
+    }
+
+    pub fn noise_public(&self) -> Result<Vec<u8>> {
+        Ok(B64.decode(&self.noise_public)?)
+    }
+}
+
+/// Un PC1 autorizado en este PC2.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PairedClient {
+    pub name: String,
+    pub noise_public: String,
+    /// Hash Argon2id (formato PHC) de la contraseña elegida por ese PC1.
+    pub password_hash: String,
+    pub paired_at: u64,
+}
+
+/// Un PC2 al que este PC1 puede conectarse.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct PairedHost {
+    pub name: String,
+    pub host_id: String,
+    pub noise_public: String,
+    pub paired_at: u64,
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "PC".into())
+}
+
+pub fn huella(noise_public_b64: &str) -> String {
+    // Huella corta para comparar a ojo en la aprobación (8 caracteres del SHA-256).
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(noise_public_b64.as_bytes());
+    let s = data_encoding::BASE32_NOPAD.encode(&d[..5]);
+    format!("{}-{}", &s[..4], &s[4..8])
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn open() -> Result<Self> {
+        let dir = match std::env::var_os("PUENTE_DIR") {
+            Some(d) => PathBuf::from(d),
+            None => {
+                #[cfg(windows)]
+                let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
+                #[cfg(not(windows))]
+                let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| ".".into());
+                base.join(if cfg!(windows) { "Puente" } else { ".puente" })
+            }
+        };
+        Self::open_at(dir)
+    }
+
+    pub fn open_at(dir: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&dir).with_context(|| format!("no se puede crear {}", dir.display()))?;
+        Ok(Self { dir })
+    }
+
+    fn read<T: for<'de> Deserialize<'de>>(&self, file: &str) -> Result<Option<T>> {
+        let path = self.dir.join(file);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read(&path)?;
+        let plain = unprotect(&raw).with_context(|| format!("{} está dañado o es de otro usuario de Windows", path.display()))?;
+        Ok(Some(serde_json::from_slice(&plain)?))
+    }
+
+    fn write<T: Serialize>(&self, file: &str, value: &T) -> Result<()> {
+        let plain = serde_json::to_vec_pretty(value)?;
+        let data = protect(&plain)?;
+        let tmp = self.dir.join(format!("{file}.tmp"));
+        std::fs::write(&tmp, data)?;
+        std::fs::rename(&tmp, self.dir.join(file))?; // escritura atómica
+        Ok(())
+    }
+
+    pub fn identity(&self) -> Result<Identity> {
+        if let Some(id) = self.read::<Identity>("identidad.bin")? {
+            return Ok(id);
+        }
+        let id = Identity::generate()?;
+        self.write("identidad.bin", &id)?;
+        Ok(id)
+    }
+
+    pub fn clients(&self) -> Result<Vec<PairedClient>> {
+        Ok(self.read("pc1_autorizados.bin")?.unwrap_or_default())
+    }
+
+    pub fn save_clients(&self, c: &[PairedClient]) -> Result<()> {
+        self.write("pc1_autorizados.bin", &c)
+    }
+
+    pub fn hosts(&self) -> Result<Vec<PairedHost>> {
+        Ok(self.read("pc2_emparejados.bin")?.unwrap_or_default())
+    }
+
+    pub fn save_hosts(&self, h: &[PairedHost]) -> Result<()> {
+        self.write("pc2_emparejados.bin", &h)
+    }
+}
+
+#[cfg(windows)]
+fn protect(data: &[u8]) -> Result<Vec<u8>> {
+    dpapi(data, true)
+}
+
+#[cfg(windows)]
+fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
+    dpapi(data, false)
+}
+
+#[cfg(windows)]
+fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+    use windows::Win32::{
+        Foundation::{HLOCAL, LocalFree},
+        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
+    };
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        if encrypt {
+            CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)?;
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)?;
+        }
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData as *mut _)));
+        Ok(v)
+    }
+}
+
+// Fuera de Windows (solo tests): sin cifrado.
+#[cfg(not(windows))]
+fn protect(data: &[u8]) -> Result<Vec<u8>> {
+    Ok(data.to_vec())
+}
+
+#[cfg(not(windows))]
+fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
+    Ok(data.to_vec())
+}
