@@ -1,0 +1,29 @@
+# Servidor de Puente: señalización (puente-signal) + STUN/TURN (coturn).
+# Ninguno de los dos guarda cuentas ni puede leer el contenido (cifrado E2E entre PCs).
+services:
+  signal:
+    image: puente-signal:0.1.0
+    container_name: puente-signal
+    network_mode: host          # IP real del cliente para los límites anti-abuso
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: 0.5
+    env_file: .env              # TURN_SECRET
+    environment:
+      PUENTE_PUBLIC_IP: 195.201.27.175
+      PUENTE_BIND: 0.0.0.0:8443
+      PUENTE_CERT: /certs/cert.pem
+      PUENTE_KEY: /certs/key.pem
+    volumes:
+      - ./certs:/certs:ro
+
+  coturn:
+    image: coturn/coturn:4.7
+    container_name: puente-coturn
+    network_mode: host          # rango UDP de relay sin NAT de Docker (menos latencia)
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 1.0
+    volumes:
+      - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
+    command: ["-c", "/etc/coturn/turnserver.conf"]

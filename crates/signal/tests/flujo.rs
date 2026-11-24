@@ -1,0 +1,190 @@
+//! Pruebas de extremo a extremo: lanza el binario real y habla con él como host y cliente.
+
+use std::{process::Stdio, time::Duration};
+
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use ed25519_dalek::{Signer, SigningKey};
+use futures_util::{SinkExt, StreamExt};
+use puente_proto::*;
+use tokio::{net::TcpStream, process::Child};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Server {
+    _child: Child,
+    url: String,
+}
+
+async fn server() -> Server {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_puente-signal"))
+        .env("PUENTE_BIND", format!("127.0.0.1:{port}"))
+        .env("PUENTE_PUBLIC_IP", "203.0.113.1")
+        .env("TURN_SECRET", "secreto-de-prueba")
+        .env_remove("PUENTE_CERT")
+        .env_remove("PUENTE_KEY")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let url = format!("ws://127.0.0.1:{port}/v1/ws");
+    for _ in 0..50 {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return Server { _child: child, url };
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("el servidor no arrancó");
+}
+
+async fn recv(ws: &mut Ws) -> ServerMsg {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("timeout esperando mensaje")
+            .expect("conexión cerrada")
+            .unwrap();
+        if let Message::Text(t) = m {
+            return serde_json::from_str(&t).unwrap();
+        }
+    }
+}
+
+async fn send(ws: &mut Ws, m: &PeerMsg) {
+    ws.send(Message::Text(serde_json::to_string(m).unwrap().into())).await.unwrap();
+}
+
+/// Conecta y devuelve el socket + el nonce del challenge.
+async fn connect(url: &str) -> (Ws, Vec<u8>) {
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    match recv(&mut ws).await {
+        ServerMsg::Challenge { nonce, version } => {
+            assert_eq!(version, SIGNAL_VERSION);
+            (ws, B64.decode(nonce).unwrap())
+        }
+        m => panic!("esperaba challenge, llegó {m:?}"),
+    }
+}
+
+async fn host(url: &str, key: &SigningKey) -> (Ws, String) {
+    let (mut ws, nonce) = connect(url).await;
+    let mut msg = HOST_AUTH_CONTEXT.to_vec();
+    msg.extend_from_slice(&nonce);
+    let sig = key.sign(&msg);
+    send(
+        &mut ws,
+        &PeerMsg::HostAuth {
+            pubkey: B64.encode(key.verifying_key().to_bytes()),
+            sig: B64.encode(sig.to_bytes()),
+        },
+    )
+    .await;
+    match recv(&mut ws).await {
+        ServerMsg::Registered { host_id } => {
+            assert_eq!(host_id, host_id_from_pubkey(&key.verifying_key().to_bytes()));
+            (ws, host_id)
+        }
+        m => panic!("esperaba registered, llegó {m:?}"),
+    }
+}
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&rand::random())
+}
+
+#[tokio::test]
+async fn flujo_completo() {
+    let srv = server().await;
+    let (mut h, host_id) = host(&srv.url, &key()).await;
+    let (mut c, _) = connect(&srv.url).await;
+
+    // El cliente escribe el ID a su manera (minúsculas, sin guiones).
+    send(&mut c, &PeerMsg::Connect { host_id: host_id.to_lowercase().replace('-', "") }).await;
+    let ServerMsg::Waiting { session } = recv(&mut c).await else { panic!() };
+    assert_eq!(recv(&mut h).await, ServerMsg::Incoming { session });
+
+    // Mensajes opacos en ambos sentidos.
+    send(&mut c, &PeerMsg::Signal { session, data: "hola-host".into() }).await;
+    assert_eq!(recv(&mut h).await, ServerMsg::Signal { session, data: "hola-host".into() });
+    send(&mut h, &PeerMsg::Signal { session, data: "hola-cliente".into() }).await;
+    assert_eq!(recv(&mut c).await, ServerMsg::Signal { session, data: "hola-cliente".into() });
+
+    // El cliente no puede aceptar su propia sesión.
+    send(&mut c, &PeerMsg::Accept { session }).await;
+    assert_eq!(recv(&mut c).await, ServerMsg::Error { code: ErrorCode::UnknownSession });
+
+    // El host acepta → ambos reciben las mismas credenciales TURN.
+    send(&mut h, &PeerMsg::Accept { session }).await;
+    let ServerMsg::Accepted { turn: t1, .. } = recv(&mut h).await else { panic!() };
+    let ServerMsg::Accepted { turn: t2, .. } = recv(&mut c).await else { panic!() };
+    assert_eq!(t1, t2);
+    assert!(t1.username.ends_with(&format!(":s{session:x}")));
+    assert!(t1.urls.iter().any(|u| u == "turn:203.0.113.1:3478?transport=udp"));
+
+    // Cierre por el cliente → el host recibe Closed.
+    send(&mut c, &PeerMsg::Close { session }).await;
+    assert_eq!(recv(&mut h).await, ServerMsg::Closed { session, reason: CloseReason::Closed });
+
+    send(&mut c, &PeerMsg::Ping).await;
+    assert_eq!(recv(&mut c).await, ServerMsg::Pong);
+}
+
+#[tokio::test]
+async fn firma_mala_se_rechaza() {
+    let srv = server().await;
+    let (mut ws, _nonce) = connect(&srv.url).await;
+    let k = key();
+    // Firma sobre otro nonce → inválida.
+    let sig = k.sign(b"puente-signal-host-auth-v1otra-cosa");
+    send(
+        &mut ws,
+        &PeerMsg::HostAuth {
+            pubkey: B64.encode(k.verifying_key().to_bytes()),
+            sig: B64.encode(sig.to_bytes()),
+        },
+    )
+    .await;
+    assert_eq!(recv(&mut ws).await, ServerMsg::Error { code: ErrorCode::BadAuth });
+    // La conexión se cierra tras el fallo.
+    let next = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap();
+    assert!(matches!(next, None | Some(Ok(Message::Close(_))) | Some(Err(_))));
+}
+
+#[tokio::test]
+async fn host_desconectado_y_ajenos() {
+    let srv = server().await;
+    let (mut c, _) = connect(&srv.url).await;
+    send(&mut c, &PeerMsg::Connect { host_id: "AAAA-AAAA-AAAA-AAAA".into() }).await;
+    assert_eq!(recv(&mut c).await, ServerMsg::Error { code: ErrorCode::HostOffline });
+
+    let (mut h, host_id) = host(&srv.url, &key()).await;
+    send(&mut c, &PeerMsg::Connect { host_id }).await;
+    let ServerMsg::Waiting { session } = recv(&mut c).await else { panic!() };
+    recv(&mut h).await; // Incoming
+
+    // Un tercero no puede inyectar mensajes en una sesión ajena.
+    let (mut intruso, _) = connect(&srv.url).await;
+    send(&mut intruso, &PeerMsg::Signal { session, data: "x".into() }).await;
+    assert_eq!(recv(&mut intruso).await, ServerMsg::Error { code: ErrorCode::UnknownSession });
+
+    // Si el host se cae, el cliente se entera.
+    drop(h);
+    assert_eq!(recv(&mut c).await, ServerMsg::Closed { session, reason: CloseReason::PeerGone });
+}
+
+#[tokio::test]
+async fn rechazo() {
+    let srv = server().await;
+    let (mut h, host_id) = host(&srv.url, &key()).await;
+    let (mut c, _) = connect(&srv.url).await;
+    send(&mut c, &PeerMsg::Connect { host_id }).await;
+    let ServerMsg::Waiting { session } = recv(&mut c).await else { panic!() };
+    recv(&mut h).await;
+    send(&mut h, &PeerMsg::Reject { session }).await;
+    assert_eq!(recv(&mut c).await, ServerMsg::Closed { session, reason: CloseReason::Rejected });
+}

@@ -1,0 +1,5 @@
+/target
+# Secretos del servidor: NUNCA al repo
+/servidor/.env
+/servidor/turnserver.conf
+/servidor/certs/key.pem
