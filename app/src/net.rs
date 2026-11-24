@@ -9,8 +9,8 @@
 //! ```
 //! Los 10 bytes de cabecera van como datos asociados (AAD): no se pueden manipular.
 //!
-//! F1 (LAN): la clave sale de un código que muestra el host. En F2 se sustituye por un
-//! handshake Noise IK con claves de dispositivo fijadas en el emparejamiento.
+//! La clave base es un secreto aleatorio que el host envía por el canal Noise ya autenticado
+//! (ver auth.rs / connect.rs); de ahí salen claves nuevas por cada sesión de vídeo.
 
 use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit};
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,6 @@ pub const TAG: usize = 16;
 /// Tamaño máximo de datagrama: cabe en cualquier MTU razonable (Wi-Fi, PPPoE, VPN) sin fragmentar en IP.
 pub const MAX_DATAGRAM: usize = 1200;
 pub const MAX_PAYLOAD: usize = MAX_DATAGRAM - HEADER - TAG;
-pub const DEFAULT_PORT: u16 = 47800;
 
 /// Tipos de paquete.
 pub mod kind {
@@ -46,38 +45,16 @@ pub enum Dir {
     ClientToHost = 1,
 }
 
-// ---------------------------------------------------------------- código y clave (F1)
+// ---------------------------------------------------------------- claves de sesión
 
-/// Genera un código de sesión de 10 caracteres base32 (50 bits), como `K7Q2-9XMA-3B`.
-pub fn new_session_code() -> String {
-    let bytes: [u8; 7] = rand::random();
-    let s = data_encoding::BASE32_NOPAD.encode(&bytes);
-    let s = &s[..10];
-    format!("{}-{}-{}", &s[..4], &s[4..8], &s[8..])
-}
-
-pub fn normalize_code(code: &str) -> String {
-    code.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
-}
-
-pub fn key_from_code(code: &str) -> [u8; 32] {
-    let mut h = Sha256::new();
-    h.update(b"puente-f1-lan-v1");
-    h.update(normalize_code(code).as_bytes());
-    h.finalize().into()
-}
-
-/// Claves de sesión (una por sentido) derivadas de la clave del código y del valor aleatorio que
-/// el cliente genera en cada arranque. Así cada sesión usa claves nuevas y las secuencias pueden
+/// Claves de sesión (una por sentido) derivadas del secreto de la conexión autenticada (lo envía el
+/// host por el canal Noise) y del valor aleatorio que el cliente genera en cada arranque del vídeo. Así cada sesión usa claves nuevas y las secuencias pueden
 /// empezar en 1 sin reutilizar jamás un nonce con la misma clave.
-pub fn session_keys(code_key: &[u8; 32], client_random: &[u8; 32]) -> SessionKeys {
+pub fn session_keys(base_key: &[u8; 32], client_random: &[u8; 32]) -> SessionKeys {
     let derive = |label: &[u8]| -> [u8; 32] {
         let mut h = Sha256::new();
         h.update(b"puente-f1-session-v1");
-        h.update(code_key);
+        h.update(base_key);
         h.update(client_random);
         h.update(label);
         h.finalize().into()
@@ -594,7 +571,7 @@ mod tests {
 
     #[test]
     fn cifrado_ida_y_vuelta_y_repeticion() {
-        let k = key_from_code("abcd-efgh-ij");
+        let k = [7u8; 32];
         let mut host = Crypto::new(&k, Dir::HostToClient);
         let mut cli = Crypto::new(&k, Dir::ClientToHost);
         let mut buf = Vec::new();
@@ -614,7 +591,7 @@ mod tests {
         buf[1] = kind::CONFIG;
         assert!(cli.open(&mut buf).is_none());
         // clave distinta → rechazado
-        let mut otro = Crypto::new(&key_from_code("zzzz-zzzz-zz"), Dir::ClientToHost);
+        let mut otro = Crypto::new(&[8u8; 32], Dir::ClientToHost);
         host.seal(kind::VIDEO, b"x", &mut buf);
         assert!(otro.open(&mut buf).is_none());
         // un paquete propio reflejado (mismo sentido) → rechazado
@@ -624,7 +601,7 @@ mod tests {
 
     #[test]
     fn hello_con_claves_de_sesion() {
-        let ck = key_from_code("abcd-efgh-ij");
+        let ck = [7u8; 32];
         let cr = [9u8; 32];
         let k = session_keys(&ck, &cr);
         assert_ne!(k.c2h, k.h2c);
@@ -656,13 +633,6 @@ mod tests {
         assert!(!w.check(3));
         assert!(!w.check(40)); // fuera de la ventana (300-40 >= 256)
         assert!(w.check(299));
-    }
-
-    #[test]
-    fn codigo() {
-        let c = new_session_code();
-        assert_eq!(c.len(), 12);
-        assert_eq!(key_from_code(&c.to_lowercase().replace('-', " ")), key_from_code(&c));
     }
 
     fn reasm_frames(r: &mut Reassembler, frags: Vec<Vec<u8>>) -> Vec<Reassembled> {

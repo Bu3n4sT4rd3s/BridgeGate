@@ -1,7 +1,11 @@
 //! Modo host (PC2): espera a un cliente, captura, codifica y envía; recibe e inyecta entradas.
 //! F1: solo red local, con código de sesión. En F2 llega la conexión por internet y el emparejamiento.
 
+use crate::auth::Guard;
+use crate::connect::{self, Connected, HostCtx, ServerInfo};
+use crate::ice::Transport;
 use crate::net::{self, Config, Crypto, Dir, Hello, InputReceiver, kind};
+use crate::store::{self, Store};
 use crate::win::{
     self, HwDevice,
     capture::{self, Capture},
@@ -13,10 +17,10 @@ use crate::win::{
 use anyhow::{Context, Result};
 use std::{
     collections::HashMap,
-    net::{SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -29,7 +33,6 @@ use windows::Win32::{
 };
 
 pub struct HostArgs {
-    pub port: u16,
     pub monitor: usize,
 }
 
@@ -44,27 +47,15 @@ struct Shared {
     config: Mutex<Option<Config>>,
 }
 
-struct Session {
-    random: [u8; 32],
-    peer: SocketAddr,
-    rx: Crypto,
-    tx: Arc<Mutex<Crypto>>,
-    shared: Arc<Shared>,
-    inputs: InputReceiver,
-    last_rx: Instant,
-    worker: Option<JoinHandle<Result<()>>>,
-    /// Error que paró el streaming: se le repite al cliente en cada HELLO (sin reintentar en bucle).
-    failed: Option<String>,
+/// La sesión activa (solo una a la vez).
+struct Active {
+    peer_key: String,
+    peer_name: String,
+    stop: Arc<AtomicBool>,
 }
 
-impl Session {
-    fn stop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
-        }
-    }
-}
+/// Petición de aprobación pendiente de respuesta en la consola.
+type Approval = (String, String, mpsc::Sender<bool>);
 
 pub fn run(args: HostArgs) -> Result<()> {
     win::high_res_timer();
@@ -76,28 +67,166 @@ pub fn run(args: HostArgs) -> Result<()> {
     anyhow::ensure!(args.monitor < monitors.len(), "el monitor {} no existe", args.monitor);
     drop(monitors);
 
-    let code = net::new_session_code();
-    let code_key = net::key_from_code(&code);
-    let sock = make_socket(args.port)?;
-    let ip = local_ip().map(|i| i.to_string()).unwrap_or_else(|| "<IP de este PC>".into());
-    println!();
-    println!("  ┌───────────────────────────────────────────────┐");
-    println!("  │  PUENTE · modo host (red local, fase F1)       │");
-    println!("  │  En el otro PC ejecuta:                        │");
-    println!("  │    puente --cliente {:<27}│", format!("{ip}:{}", args.port));
-    println!("  │  Código: {:<38}│", code);
-    println!("  └───────────────────────────────────────────────┘");
-    println!();
+    let store = Store::open()?;
+    let identity = store.identity()?;
+    let host_id = identity.host_id()?;
+    let active: Arc<Mutex<Option<Active>>> = Arc::new(Mutex::new(None));
+    let approval: Arc<Mutex<Option<Approval>>> = Arc::new(Mutex::new(None));
 
+    let ctx = Arc::new(HostCtx {
+        store: Store::open()?,
+        identity: identity.clone(),
+        server: ServerInfo::default(),
+        guard: Mutex::new(Guard::default()),
+        pairing: Mutex::new(None),
+        approver: {
+            let approval = approval.clone();
+            Box::new(move |name: &str, huella: &str| {
+                let (tx, rx) = mpsc::channel();
+                *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
+                println!();
+                println!("  >>> El PC «{name}» quiere emparejarse (huella {huella}).");
+                println!("  >>> Comprueba que la huella coincide con la que muestra ese PC.");
+                println!("  >>> ¿Aceptar? escribe s (sí) o n (no) y pulsa Enter:");
+                let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
+                *approval.lock().unwrap() = None;
+                println!("  {}", if ok { "Emparejamiento aceptado." } else { "Emparejamiento rechazado." });
+                ok
+            })
+        },
+        on_connected: {
+            let (active, monitor) = (active.clone(), args.monitor);
+            Box::new(move |c: Connected| {
+                let stop = Arc::new(AtomicBool::new(false));
+                {
+                    let mut a = active.lock().unwrap();
+                    if let Some(old) = a.take() {
+                        old.stop.store(true, Ordering::SeqCst); // reconexión del mismo PC1
+                    }
+                    *a = Some(Active { peer_key: c.peer_key.clone(), peer_name: c.peer_name.clone(), stop: stop.clone() });
+                }
+                println!("  Conectado: «{}».", c.peer_name);
+                let active = active.clone();
+                let key = c.peer_key.clone();
+                let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
+                    if let Err(e) = serve(c, monitor, stop) {
+                        error!("sesión: {e:#}");
+                    }
+                    let mut a = active.lock().unwrap();
+                    if a.as_ref().is_some_and(|x| x.peer_key == key) {
+                        println!("  Sesión terminada: «{}».", a.as_ref().unwrap().peer_name);
+                        *a = None;
+                    }
+                });
+            })
+        },
+        can_connect: {
+            let active = active.clone();
+            Box::new(move |key: &str| match &*active.lock().unwrap() {
+                Some(a) if a.peer_key != key => Some(format!("el PC2 ya está en uso por «{}»", a.peer_name)),
+                _ => None,
+            })
+        },
+        force_relay: false,
+    });
+    {
+        let ctx = ctx.clone();
+        std::thread::Builder::new().name("señalización".into()).spawn(move || connect::run_host(ctx))?;
+    }
+
+    println!();
+    println!("  ┌──────────────────────────────────────────────────┐");
+    println!("  │  PUENTE · modo host (PC2)                         │");
+    println!("  │  Nombre: {:<40}│", identity.name);
+    println!("  │  ID de este PC: {:<33}│", host_id);
+    println!("  └──────────────────────────────────────────────────┘");
+    print_help();
+
+    // Consola de órdenes (la UI gráfica llega en F6).
+    let stdin = std::io::stdin();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if stdin.read_line(&mut line)? == 0 {
+            // Sin consola (p. ej. lanzado en segundo plano): seguir sirviendo.
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        }
+        let cmd = line.trim().to_lowercase();
+        if let Some((_, _, tx)) = &*approval.lock().unwrap() {
+            let _ = tx.send(matches!(cmd.as_str(), "s" | "si" | "sí" | "y"));
+            continue;
+        }
+        match cmd.as_str() {
+            "" => {}
+            "e" => {
+                let code = ctx.new_pairing_code();
+                println!("  Código de emparejamiento: {code}  (un solo uso, caduca en 5 minutos)");
+                println!("  En el otro PC: Puente → 3) Emparejar, con el ID {host_id} y este código.");
+            }
+            "l" => {
+                let clients = ctx.store.clients()?;
+                if clients.is_empty() {
+                    println!("  No hay ningún PC emparejado.");
+                }
+                for (i, c) in clients.iter().enumerate() {
+                    println!("  {}) {}  (huella {})", i + 1, c.name, store::huella(&c.noise_public));
+                }
+            }
+            c if c.starts_with('r') => {
+                let n: usize = c[1..].trim().parse().unwrap_or(0);
+                let mut clients = ctx.store.clients()?;
+                if n == 0 || n > clients.len() {
+                    println!("  Uso: r <número> (mira la lista con l)");
+                    continue;
+                }
+                let removed = clients.remove(n - 1);
+                ctx.store.save_clients(&clients)?;
+                if let Some(a) = &*active.lock().unwrap() {
+                    if a.peer_key == removed.noise_public {
+                        a.stop.store(true, Ordering::SeqCst);
+                    }
+                }
+                println!("  Permiso retirado a «{}». Tendrá que volver a emparejarse.", removed.name);
+            }
+            "x" => {
+                if let Some(a) = &*active.lock().unwrap() {
+                    a.stop.store(true, Ordering::SeqCst);
+                    println!("  Desconectando a «{}»…", a.peer_name);
+                }
+            }
+            _ => print_help(),
+        }
+    }
+}
+
+fn print_help() {
+    println!("  Órdenes: e = emparejar un PC nuevo · l = PCs emparejados · r N = retirar permiso al N");
+    println!("           x = desconectar la sesión actual · cualquier otra cosa = esta ayuda");
+}
+
+/// Sirve el streaming a un PC1 ya autenticado, por la ruta encontrada.
+fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> {
+    let transport = c.transport.clone();
+    let base_key = c.stream_secret;
     let mut session: Option<Session> = None;
     let mut buf = vec![0u8; 2048];
-    sock.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let mut pending = c.first_packet.clone();
+    let mut last_any = Instant::now();
     loop {
+        if stop_all.load(Ordering::SeqCst) {
+            if let Some(mut s) = session.take() {
+                send(&transport, &s.tx, kind::BYE, &[]);
+                s.stop();
+            }
+            return Ok(());
+        }
         if let Some(s) = &mut session {
             if s.last_rx.elapsed() > SESSION_TIMEOUT {
-                warn!("cliente {} sin responder: fin de la sesión", s.peer);
+                warn!("el PC1 no responde: fin de la sesión");
                 s.stop();
-                session = None;
+                return Ok(());
             } else if s.worker.as_ref().is_some_and(|w| w.is_finished()) {
                 let msg = match s.worker.take().unwrap().join() {
                     Ok(Err(e)) => format!("{e:#}"),
@@ -105,36 +234,40 @@ pub fn run(args: HostArgs) -> Result<()> {
                     Err(_) => "fallo interno del hilo de captura".into(),
                 };
                 error!("streaming: {msg}");
-                send(&sock, s.peer, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
+                send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
             }
+        } else if last_any.elapsed() > Duration::from_secs(15) {
+            anyhow::bail!("el PC1 no inició el streaming");
         }
-        let (n, from) = match sock.recv_from(&mut buf) {
-            Ok(x) => x,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue, // ICMP de Windows
-            Err(e) => return Err(e.into()),
+        let (n, path) = match pending.take() {
+            Some((p, path)) => {
+                buf[..p.len()].copy_from_slice(&p);
+                (p.len(), path)
+            }
+            None => match transport.recv(&mut buf, Duration::from_millis(100))? {
+                Some(x) => x,
+                None => continue,
+            },
         };
         let pkt = &mut buf[..n];
 
-        // ¿Un HELLO de una sesión nueva? (otro valor aleatorio = el cliente se ha reiniciado)
+        // ¿Un HELLO de una sesión de streaming nueva (el cliente reinició el vídeo)?
         if let Some(random) = net::peek_hello_random(pkt) {
             if session.as_ref().is_none_or(|s| s.random != random) {
-                let keys = net::session_keys(&code_key, &random);
+                let keys = net::session_keys(&base_key, &random);
                 let mut rx = Crypto::new(&keys.c2h, Dir::HostToClient);
                 let hello: Option<Hello> = match rx.open(pkt) {
                     Some((kind::HELLO, p)) => serde_json::from_slice(p).ok(),
                     _ => None,
                 };
-                let Some(hello) = hello else {
-                    warn!("HELLO inválido desde {from} (¿código incorrecto?)");
-                    continue;
-                };
+                let Some(hello) = hello else { continue };
+                transport.set_path(path);
+                last_any = Instant::now();
                 if let Some(mut old) = session.take() {
-                    info!("nueva sesión desde {from}: cierro la anterior");
                     old.stop();
                 }
-                info!("cliente {from}: {}x{} {} fps {} kbps {:?}", hello.width, hello.height, hello.fps, hello.bitrate_kbps, hello.codecs);
+                info!("PC1 pide {}x{} {} fps {} kbps {:?}", hello.width, hello.height, hello.fps, hello.bitrate_kbps, hello.codecs);
                 let tx = Arc::new(Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient)));
                 let shared = Arc::new(Shared {
                     stop: AtomicBool::new(false),
@@ -143,31 +276,18 @@ pub fn run(args: HostArgs) -> Result<()> {
                     config: Mutex::new(None),
                 });
                 let worker = {
-                    let (sock, tx, shared, monitor) = (sock.try_clone()?, tx.clone(), shared.clone(), args.monitor);
-                    std::thread::Builder::new()
-                        .name("captura".into())
-                        .spawn(move || stream(sock, from, tx, shared, monitor, hello))?
+                    let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
+                    std::thread::Builder::new().name("captura".into()).spawn(move || stream(t, tx, shared, monitor, hello))?
                 };
-                session = Some(Session {
-                    random,
-                    peer: from,
-                    rx,
-                    tx,
-                    shared,
-                    inputs: InputReceiver::default(),
-                    last_rx: Instant::now(),
-                    worker: Some(worker),
-                    failed: None,
-                });
+                session = Some(Session { random, rx, tx, shared, inputs: InputReceiver::default(), last_rx: Instant::now(), worker: Some(worker), failed: None });
                 continue;
             }
         }
 
         let Some(s) = &mut session else { continue };
-        if from != s.peer {
-            continue;
-        }
         let Some((k, payload)) = s.rx.open(pkt) else { continue };
+        // Paquete auténtico: si el PC1 cambió de ruta (p. ej. de relay a directa), le seguimos.
+        transport.set_path(path);
         s.last_rx = Instant::now();
         match k {
             kind::INPUT => s.inputs.receive(payload, inject::apply),
@@ -181,30 +301,50 @@ pub fn run(args: HostArgs) -> Result<()> {
             kind::PING if payload.len() >= 8 => {
                 let mut p = payload[..8].to_vec();
                 p.extend_from_slice(&win::now_us().to_le_bytes());
-                send(&sock, s.peer, &s.tx, kind::PONG, &p);
+                send(&transport, &s.tx, kind::PONG, &p);
             }
             kind::HELLO => {
-                // Reenvío del cliente: aún no le llegó la configuración (o hubo un error).
                 if let Some(msg) = &s.failed {
-                    send(&sock, s.peer, &s.tx, kind::ERROR, truncate(msg).as_bytes());
+                    send(&transport, &s.tx, kind::ERROR, truncate(msg).as_bytes());
                 } else if let Some(cfg) = s.shared.config.lock().unwrap().clone() {
-                    send(&sock, s.peer, &s.tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
+                    send(&transport, &s.tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
                 }
             }
             kind::BYE => {
-                info!("el cliente cerró la sesión");
+                info!("el PC1 cerró la sesión");
                 s.stop();
-                session = None;
+                return Ok(());
             }
             _ => {}
         }
     }
 }
 
-fn send(sock: &UdpSocket, to: SocketAddr, tx: &Mutex<Crypto>, k: u8, payload: &[u8]) {
+struct Session {
+    random: [u8; 32],
+    rx: Crypto,
+    tx: Arc<Mutex<Crypto>>,
+    shared: Arc<Shared>,
+    inputs: InputReceiver,
+    last_rx: Instant,
+    worker: Option<JoinHandle<Result<()>>>,
+    /// Error que paró el streaming: se le repite al cliente en cada HELLO.
+    failed: Option<String>,
+}
+
+impl Session {
+    fn stop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+fn send(t: &Transport, tx: &Mutex<Crypto>, k: u8, payload: &[u8]) {
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     tx.lock().unwrap().seal(k, payload, &mut out);
-    let _ = sock.send_to(&out, to);
+    t.send(&out);
 }
 
 /// Cabe en un datagrama.
@@ -216,27 +356,9 @@ fn truncate(msg: &str) -> String {
     m
 }
 
-fn make_socket(port: u16) -> Result<UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    let _ = s.set_send_buffer_size(4 << 20);
-    let _ = s.set_recv_buffer_size(1 << 20);
-    s.bind(&SocketAddr::from(([0, 0, 0, 0], port)).into())
-        .with_context(|| format!("no se pudo abrir el puerto UDP {port} (¿otro Puente abierto?)"))?;
-    Ok(s.into())
-}
-
-/// IP local con la que se sale a la red (no envía nada; solo consulta la tabla de rutas).
-pub fn local_ip() -> Option<std::net::IpAddr> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    s.local_addr().ok().map(|a| a.ip())
-}
-
 /// Hilo de captura → conversión → codificación → envío.
 fn stream(
-    sock: UdpSocket,
-    peer: SocketAddr,
+    transport: Arc<Transport>,
     tx: Arc<Mutex<Crypto>>,
     shared: Arc<Shared>,
     monitor: usize,
@@ -281,7 +403,7 @@ fn stream(
         bitrate_kbps: kbps,
     };
     *shared.config.lock().unwrap() = Some(cfg.clone());
-    send(&sock, peer, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
+    send(&transport, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
 
     let mut vp: Option<VideoProc> = None;
     let mut in_views = HashMap::new();
@@ -366,7 +488,7 @@ fn stream(
             frame_id = frame_id.wrapping_add(1);
             for frag in net::fragment(frame_id, p.key, capture_us, enc_us, &p.data) {
                 txg.seal(kind::VIDEO, &frag, &mut pkt);
-                let _ = sock.send_to(&pkt, peer);
+                transport.send(&pkt);
             }
             n_bytes += p.data.len() as u64;
         }

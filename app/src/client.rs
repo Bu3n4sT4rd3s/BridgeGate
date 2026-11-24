@@ -10,12 +10,13 @@
 //! absoluto con el cursor local, sin retraso) · Ctrl+Alt+Mayús+F pantalla completa ·
 //! Ctrl+Alt+Mayús+Q salir. Sin control: clic en la ventana para activarlo.
 
+use crate::connect::Connected;
+use crate::ice::Transport;
 use crate::net::{self, Config, Crypto, Dir, Frame, Hello, InputEvent, InputSender, Reassembled, Reassembler, kind};
 use crate::win::{self, HwDevice, decode::Decoder, render::Renderer};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::{
     collections::HashSet,
-    net::{SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
@@ -41,8 +42,6 @@ use windows::{
 };
 
 pub struct ClientArgs {
-    pub host: SocketAddr,
-    pub code: String,
     pub res: Option<(u32, u32)>,
     pub fps: u32,
     pub mbps: u32,
@@ -74,7 +73,7 @@ enum RenderMsg {
 
 /// Estado de entradas (lo usa el procedimiento de ventana).
 struct InputState {
-    sock: UdpSocket,
+    sock: Arc<Transport>,
     tx: Arc<Mutex<Crypto>>,
     sender: InputSender,
     captured: bool,
@@ -167,33 +166,24 @@ impl InputState {
     }
 }
 
-pub fn run(args: ClientArgs) -> Result<()> {
+pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
     win::high_res_timer();
     let res = args.res.unwrap_or_else(|| unsafe {
         (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
     });
 
     let random: [u8; 32] = rand::random();
-    let keys = net::session_keys(&net::key_from_code(&args.code), &random);
+    let keys = net::session_keys(&conn.stream_secret, &random);
     let tx = Arc::new(Mutex::new(Crypto::new(&keys.c2h, Dir::ClientToHost)));
     let rx = Crypto::new(&keys.h2c, Dir::ClientToHost);
-
-    let sock = {
-        use socket2::{Domain, Protocol, Socket, Type};
-        let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-        let _ = s.set_recv_buffer_size(4 << 20);
-        s.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())?;
-        let s: UdpSocket = s.into();
-        s.connect(args.host).with_context(|| format!("dirección del host inválida: {}", args.host))?;
-        s
-    };
+    let sock = conn.transport.clone();
     let stats = Arc::new(Stats::default());
     let _ = STATS.set(stats.clone());
     let running = Arc::new(AtomicBool::new(true));
 
     let hwnd = create_window(res)?;
     let _ = INPUT.set(Mutex::new(InputState {
-        sock: sock.try_clone()?,
+        sock: sock.clone(),
         tx: tx.clone(),
         sender: InputSender::default(),
         captured: false,
@@ -214,10 +204,10 @@ pub fn run(args: ClientArgs) -> Result<()> {
         bitrate_kbps: args.mbps * 1000,
         codecs: vec![args.codec.clone()],
     };
-    info!("conectando con {} pidiendo {}x{} {} fps {} Mbps {}", args.host, res.0, res.1, args.fps, args.mbps, args.codec);
+    info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, args.codec);
 
     let net_thread = {
-        let (sock, tx, stats, running) = (sock.try_clone()?, tx.clone(), stats.clone(), running.clone());
+        let (sock, tx, stats, running) = (sock.clone(), tx.clone(), stats.clone(), running.clone());
         std::thread::Builder::new().name("red".into()).spawn(move || {
             if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running) {
                 error!("red: {e:#}");
@@ -256,7 +246,7 @@ pub fn run(args: ClientArgs) -> Result<()> {
 
 #[allow(clippy::too_many_arguments)]
 fn net_loop(
-    sock: UdpSocket,
+    sock: Arc<Transport>,
     tx: Arc<Mutex<Crypto>>,
     mut rx: Crypto,
     random: [u8; 32],
@@ -265,7 +255,6 @@ fn net_loop(
     stats: Arc<Stats>,
     running: Arc<AtomicBool>,
 ) -> Result<()> {
-    sock.set_read_timeout(Some(Duration::from_millis(2)))?;
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     let mut buf = vec![0u8; 2048];
@@ -307,10 +296,9 @@ fn net_loop(
             last_mode = Instant::now();
         }
 
-        let n = match sock.recv(&mut buf) {
-            Ok(n) => n,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionReset) => continue,
-            Err(e) => return Err(e.into()),
+        let n = match sock.recv(&mut buf, Duration::from_millis(2))? {
+            Some((n, _)) => n,
+            None => continue,
         };
         let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
         stats.bytes.fetch_add(n as u64, Ordering::Relaxed);
@@ -766,7 +754,7 @@ fn update_title(hwnd: HWND) {
     let host_error = s.host_error.lock().unwrap().clone();
     let text = match cfg {
         None if host_error.is_some() => format!("Puente — ERROR EN EL HOST: {} (detalles en puente.log del host)", host_error.unwrap()),
-        None => "Puente — conectando… (¿código e IP correctos?)".to_string(),
+        None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
             "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · perdidos {} · {}",

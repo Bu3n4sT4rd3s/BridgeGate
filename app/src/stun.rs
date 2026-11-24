@@ -1,5 +1,6 @@
 //! Mensajes STUN/TURN mínimos (RFC 5389 / 5766) para hablar con coturn: Binding, Allocate,
 //! Refresh, CreatePermission, ChannelBind, Send/Data y ChannelData. Sin dependencias externas.
+#![allow(dead_code)] // constantes del estándar: no todas se usan
 
 use hmac::{KeyInit, Mac};
 use md5::{Digest, Md5};

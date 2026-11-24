@@ -47,10 +47,6 @@ impl Identity {
     pub fn noise_private(&self) -> Result<Vec<u8>> {
         Ok(B64.decode(&self.noise_private)?)
     }
-
-    pub fn noise_public(&self) -> Result<Vec<u8>> {
-        Ok(B64.decode(&self.noise_public)?)
-    }
 }
 
 /// Un PC1 autorizado en este PC2.

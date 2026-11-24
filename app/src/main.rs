@@ -1,8 +1,9 @@
 //! Puente — juego remoto PC1 → PC2. Un único ejecutable con modo host y modo cliente.
 //!
-//! F1 (red local):
-//!   PC2:  puente --host [--monitor N] [--puerto P]
-//!   PC1:  puente --cliente <IP_DEL_HOST[:PUERTO]> <CÓDIGO> [--res 1920x1080] [--fps 60] [--mbps 15] [--codec h264|hevc]
+//! Uso (F2, por internet a través del servidor propio):
+//!   PC2:  puente --host [--monitor N]          (muestra su ID; orden «e» = código de emparejamiento)
+//!   PC1:  puente --emparejar <ID_PC2> <CÓDIGO>  (solo la primera vez)
+//!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec h264|hevc] [--relay]
 
 mod auth;
 mod connect;
@@ -23,8 +24,10 @@ use anyhow::{Context, Result, bail};
 
 const USO: &str = "\
 uso:
-  puente --host [--monitor N] [--puerto P]
-  puente --cliente <IP_DEL_HOST[:PUERTO]> <CÓDIGO> [--res ANCHOxALTO] [--fps N] [--mbps N] [--codec h264|hevc]";
+  puente --host [--monitor N]
+  puente --emparejar <ID_PC2> <CÓDIGO>
+  puente --cliente [ID_PC2] [--res ANCHOxALTO] [--fps N] [--mbps N] [--codec h264|hevc] [--relay]
+  (o sin opciones, para ver el menú)";
 
 fn init_logging() {
     use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
@@ -96,41 +99,84 @@ fn menu() -> Option<Vec<String>> {
     println!();
     println!("  PUENTE — ¿qué quieres hacer en este PC?");
     println!("    1) Compartir mis juegos (este es PC2, el host)");
-    println!("    2) Jugar a los juegos de otro PC (este es PC1, el cliente)");
+    println!("    2) Jugar en un PC2 ya emparejado (este es PC1)");
+    println!("    3) Emparejar este PC con un PC2 nuevo (solo la primera vez)");
     loop {
-        match ask("  Elige 1 o 2: ").as_str() {
+        match ask("  Elige 1, 2 o 3: ").as_str() {
             "1" => return Some(vec!["--host".into()]),
             "2" => {
-                let ip = ask("  IP del PC2 (la que muestra su ventana): ");
-                let code = ask("  Código que muestra el PC2: ");
-                let mut a = vec!["--cliente".into(), ip, code];
+                let mut a = vec!["--cliente".into()];
                 let mbps = ask("  Mbps máximos (Enter = 15; con Wi-Fi floja prueba 8): ");
                 if !mbps.is_empty() {
                     a.extend(["--mbps".into(), mbps]);
                 }
                 return Some(a);
             }
+            "3" => {
+                println!("  En el PC2 escribe «e» en su ventana de Puente para ver el código.");
+                let id = ask("  ID del PC2 (p. ej. ABCD-EFGH-IJKL-MNOP): ");
+                let code = ask("  Código de emparejamiento: ");
+                return Some(vec!["--emparejar".into(), id, code]);
+            }
             "" => return None,
-            _ => println!("  Escribe 1 o 2 (o Enter para salir)."),
+            _ => println!("  Escribe 1, 2 o 3 (o Enter para salir)."),
         }
     }
 }
 
+/// Pide una contraseña sin mostrarla en pantalla.
+fn ask_password(prompt: &str) -> Result<String> {
+    rpassword::prompt_password(prompt).context("no se pudo leer la contraseña")
+}
+
 #[cfg(windows)]
 fn real_main(args: Vec<String>) -> Result<()> {
+    let server = connect::ServerInfo::default();
     match args.first().map(String::as_str) {
-        Some("--host") => host::run(host::HostArgs {
-            port: opt(&args, "--puerto")?.unwrap_or(net::DEFAULT_PORT),
-            monitor: opt(&args, "--monitor")?.unwrap_or(0),
-        }),
+        Some("--host") => host::run(host::HostArgs { monitor: opt(&args, "--monitor")?.unwrap_or(0) }),
+        Some("--emparejar") => {
+            let id = args.get(1).context("falta el ID del PC2")?;
+            let code = args.get(2).context("falta el código de emparejamiento")?;
+            let st = store::Store::open()?;
+            let me = st.identity()?;
+            println!("  Este PC se presentará como «{}» (huella {}).", me.name, store::huella(&me.noise_public));
+            println!("  Elige la contraseña con la que este PC entrará en el PC2 (mínimo {} caracteres).", auth::MIN_PASSWORD);
+            let pw = loop {
+                let p1 = ask_password("  Contraseña: ")?;
+                if p1.chars().count() < auth::MIN_PASSWORD {
+                    println!("  Demasiado corta.");
+                    continue;
+                }
+                if ask_password("  Repítela: ")? != p1 {
+                    println!("  No coinciden.");
+                    continue;
+                }
+                break p1;
+            };
+            println!("  Conectando… acepta la petición en el PC2 cuando aparezca.");
+            let h = connect::pair(&st, &server, id, code, &pw)?;
+            println!("  ¡Emparejado con «{}»! Ya puedes jugar (opción 2 del menú).", h.name);
+            Ok(())
+        }
         Some("--cliente" | "--client") => {
-            let target = args.get(1).context("falta la IP del host")?;
-            let code = args.get(2).context("falta el código que muestra el host")?.clone();
-            let host = if target.contains(':') { target.clone() } else { format!("{target}:{}", net::DEFAULT_PORT) };
-            let host = std::net::ToSocketAddrs::to_socket_addrs(&host)
-                .ok()
-                .and_then(|mut a| a.next())
-                .with_context(|| format!("dirección inválida: {host}"))?;
+            let st = store::Store::open()?;
+            let hosts = st.hosts()?;
+            anyhow::ensure!(!hosts.is_empty(), "este PC no está emparejado con ningún PC2 (usa la opción 3 del menú o --emparejar)");
+            let wanted = args.get(1).filter(|a| !a.starts_with("--")).cloned();
+            let host = match wanted {
+                Some(w) => {
+                    let norm = puente_proto::normalize_host_id(&w);
+                    hosts.iter().find(|h| Some(&h.host_id) == norm.as_ref() || h.name.eq_ignore_ascii_case(&w)).cloned().with_context(|| format!("no hay ningún PC2 emparejado «{w}»"))?
+                }
+                None if hosts.len() == 1 => hosts[0].clone(),
+                None => {
+                    for (i, h) in hosts.iter().enumerate() {
+                        println!("    {}) {} ({})", i + 1, h.name, h.host_id);
+                    }
+                    let n: usize = ask("  ¿A cuál? ").parse().unwrap_or(0);
+                    hosts.get(n.wrapping_sub(1)).cloned().context("opción no válida")?
+                }
+            };
             let res = match opt::<String>(&args, "--res")? {
                 None => None,
                 Some(r) => {
@@ -142,16 +188,16 @@ fn real_main(args: Vec<String>) -> Result<()> {
             if !matches!(codec.as_str(), "h264" | "hevc" | "av1") {
                 bail!("códec no soportado: {codec}");
             }
-            client::run(client::ClientArgs {
-                host,
-                code,
-                res,
-                fps: opt(&args, "--fps")?.unwrap_or(60),
-                mbps: opt(&args, "--mbps")?.unwrap_or(15),
-                codec,
-            })
+            let pw = ask_password(&format!("  Contraseña para «{}»: ", host.name))?;
+            println!("  Conectando con «{}»…", host.name);
+            let conn = connect::connect(&st, &server, &host, &pw, args.iter().any(|a| a == "--relay"))?;
+            println!("  Conectado. Abriendo la ventana del juego…");
+            client::run(
+                client::ClientArgs { res, fps: opt(&args, "--fps")?.unwrap_or(60), mbps: opt(&args, "--mbps")?.unwrap_or(15), codec },
+                conn,
+            )
         }
-        _ => bail!("modo no indicado (usa --host o --cliente, o ábrelo sin opciones para ver el menú)"),
+        _ => bail!("modo no indicado (usa --host, --emparejar o --cliente, o ábrelo sin opciones para ver el menú)"),
     }
 }
 
