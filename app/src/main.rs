@@ -42,6 +42,13 @@ fn opt<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>> {
 }
 
 fn main() {
+    // Antes de crear nada: coordenadas en píxeles reales (lo exige la captura moderna de DXGI y
+    // evita que Windows escale/emborrone la ventana del cliente).
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     init_logging();
     tracing::info!("Puente v{}", env!("CARGO_PKG_VERSION"));
     let mut args: Vec<String> = std::env::args().skip(1).collect();

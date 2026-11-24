@@ -16,6 +16,7 @@ pub struct Monitor {
     pub adapter: IDXGIAdapter1,
     pub output: IDXGIOutput1,
     pub name: String,
+    pub gpu: String,
     pub width: u32,
     pub height: u32,
 }
@@ -28,6 +29,11 @@ pub fn monitors() -> Result<Vec<Monitor>> {
         let mut ai = 0;
         while let Ok(adapter) = factory.EnumAdapters1(ai) {
             ai += 1;
+            let gpu = adapter
+                .GetDesc1()
+                .map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
+                .unwrap_or_default();
+            info!("GPU {}: {gpu}", ai - 1);
             let mut oi = 0;
             while let Ok(output) = adapter.EnumOutputs(oi) {
                 oi += 1;
@@ -43,6 +49,7 @@ pub fn monitors() -> Result<Vec<Monitor>> {
                     adapter: adapter.clone(),
                     output: output.cast()?,
                     name,
+                    gpu: gpu.clone(),
                     width: (r.right - r.left) as u32,
                     height: (r.bottom - r.top) as u32,
                 });
@@ -78,14 +85,24 @@ impl Capture {
 
     fn reopen(&mut self) -> Result<()> {
         self.dup = None;
-        let dup = unsafe {
-            // DuplicateOutput1 pide BGRA explícitamente (evita sorpresas con HDR / 10 bits).
-            match self.output.cast::<IDXGIOutput5>() {
-                Ok(o5) => o5.DuplicateOutput1(&self.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]),
-                Err(_) => self.output.DuplicateOutput(&self.device),
+        // DuplicateOutput1 pide BGRA explícitamente (evita sorpresas con HDR / 10 bits), pero exige
+        // que el proceso sea "per-monitor DPI aware v2" y no existe en todos los sistemas: si falla,
+        // se usa el DuplicateOutput clásico.
+        let modern = unsafe {
+            self.output
+                .cast::<IDXGIOutput5>()
+                .and_then(|o5| o5.DuplicateOutput1(&self.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]))
+        };
+        let dup = match modern {
+            Ok(d) => d,
+            Err(e) => {
+                warn!("DuplicateOutput1 no disponible ({e}); uso DuplicateOutput");
+                unsafe { self.output.DuplicateOutput(&self.device) }.context(
+                    "no se puede capturar la pantalla (DuplicateOutput). Causas típicas: portátil con dos GPU \
+                     (el monitor va por la integrada), otra app capturando en exclusiva o pantalla segura (UAC/bloqueo)",
+                )?
             }
-        }
-        .context("DuplicateOutput (¿otra app capturando o pantalla segura activa?)")?;
+        };
         let desc = unsafe { dup.GetDesc() };
         let size = (desc.ModeDesc.Width, desc.ModeDesc.Height);
         if size != self.size || self.texture.is_none() {

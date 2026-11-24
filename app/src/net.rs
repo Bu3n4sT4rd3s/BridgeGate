@@ -35,6 +35,7 @@ pub mod kind {
     pub const PING: u8 = 6; // cliente → host: t_cliente_us
     pub const PONG: u8 = 7; // host → cliente: t_cliente_us + t_host_us
     pub const BYE: u8 = 8; // cualquiera
+    pub const ERROR: u8 = 9; // host → cliente: texto del error que impide el streaming
 }
 
 /// Sentido del tráfico: forma parte del nonce para que host y cliente nunca lo repitan.
