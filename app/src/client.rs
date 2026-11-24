@@ -80,11 +80,14 @@ struct InputState {
     pending_dx: i32,
     pending_dy: i32,
     last_send: Instant,
-    fullscreen: bool,
-    saved_placement: WINDOWPLACEMENT,
 }
 
 static INPUT: OnceLock<Mutex<InputState>> = OnceLock::new();
+/// Fuera del Mutex de entradas: lo consultan manejadores (WM_SIZE…) que Windows invoca de forma
+/// síncrona mientras otro manejador ya tiene el Mutex → con un Mutex sería un interbloqueo.
+static CAPTURED: AtomicBool = AtomicBool::new(false);
+/// Solo lo toca `toggle_fullscreen` (nunca con el Mutex de entradas tomado).
+static FULLSCREEN: Mutex<Option<WINDOWPLACEMENT>> = Mutex::new(None);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -184,8 +187,6 @@ pub fn run(args: ClientArgs) -> Result<()> {
         pending_dx: 0,
         pending_dy: 0,
         last_send: Instant::now(),
-        fullscreen: false,
-        saved_placement: WINDOWPLACEMENT::default(),
     }));
     register_raw_input(hwnd, false);
 
@@ -458,6 +459,7 @@ fn set_captured(hwnd: HWND, st: &mut InputState, on: bool) {
         return;
     }
     st.captured = on;
+    CAPTURED.store(on, Ordering::SeqCst);
     unsafe {
         if on {
             clip_to_window(hwnd);
@@ -483,29 +485,35 @@ fn clip_to_window(hwnd: HWND) {
     }
 }
 
-fn toggle_fullscreen(hwnd: HWND, st: &mut InputState) {
+/// Pantalla completa sin bordes (sin cambio de modo de vídeo). No debe llamarse con el Mutex de
+/// entradas tomado: SetWindowPos dispara WM_SIZE/WM_MOVE de forma síncrona.
+fn toggle_fullscreen(hwnd: HWND) {
+    let mut fs = FULLSCREEN.lock().unwrap();
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        if !st.fullscreen {
-            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            st.saved_placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-            if GetWindowPlacement(hwnd, &mut st.saved_placement).is_ok()
-                && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
-            {
-                SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW.0) as i32);
-                let m = mi.rcMonitor;
-                let _ = SetWindowPos(hwnd, Some(HWND_TOP), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-                st.fullscreen = true;
+        match fs.take() {
+            None => {
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mut placement = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                if GetWindowPlacement(hwnd, &mut placement).is_ok()
+                    && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+                {
+                    SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW.0) as i32);
+                    let m = mi.rcMonitor;
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOP), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                    *fs = Some(placement);
+                }
             }
-        } else {
-            SetWindowLongW(hwnd, GWL_STYLE, (style | WS_OVERLAPPEDWINDOW.0) as i32);
-            let _ = SetWindowPlacement(hwnd, &st.saved_placement);
-            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            st.fullscreen = false;
+            Some(placement) => {
+                SetWindowLongW(hwnd, GWL_STYLE, (style | WS_OVERLAPPEDWINDOW.0) as i32);
+                let _ = SetWindowPlacement(hwnd, &placement);
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            }
         }
-        if st.captured {
-            clip_to_window(hwnd);
-        }
+    }
+    drop(fs);
+    if CAPTURED.load(Ordering::SeqCst) {
+        clip_to_window(hwnd);
     }
 }
 
@@ -543,17 +551,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_SIZE | WM_MOVE => {
-                if input.lock().unwrap().captured {
+                if CAPTURED.load(Ordering::SeqCst) {
                     clip_to_window(hwnd);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_SYSKEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
-                toggle_fullscreen(hwnd, &mut input.lock().unwrap());
+                toggle_fullscreen(hwnd);
                 LRESULT(0)
             }
             WM_KEYDOWN if wparam.0 == VK_F11.0 as usize => {
-                toggle_fullscreen(hwnd, &mut input.lock().unwrap());
+                toggle_fullscreen(hwnd);
                 LRESULT(0)
             }
             // Sin capturar, Alt solo no debe abrir el menú de sistema ni pitar.
@@ -638,7 +646,10 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                 if combo_held(&st) && matches!(sc, SC_Z | SC_F | SC_Q) {
                     match sc {
                         SC_Z => set_captured(hwnd, &mut st, false),
-                        SC_F => toggle_fullscreen(hwnd, &mut st),
+                        SC_F => {
+                            drop(st);
+                            toggle_fullscreen(hwnd);
+                        }
                         _ => {
                             set_captured(hwnd, &mut st, false);
                             drop(st);
@@ -676,7 +687,7 @@ fn update_title(hwnd: HWND) {
     drop(p);
 
     let silent = win::now_us().saturating_sub(s.last_rx_us.load(Ordering::Relaxed)) > 3_000_000;
-    let captured = INPUT.get().is_some_and(|i| i.lock().unwrap().captured);
+    let captured = CAPTURED.load(Ordering::SeqCst);
     let cfg = s.config.lock().unwrap().clone();
     let text = match cfg {
         None => "Puente — conectando… (¿código e IP correctos?)".to_string(),
