@@ -1,0 +1,150 @@
+//! Procesador de vídeo D3D11 (hardware de la GPU, cualquier fabricante): conversión de color
+//! y escalado en una sola pasada, sin pasar por la CPU.
+//! - Host: BGRA (captura) → NV12 (entrada del codificador), con reescalado a la resolución pedida.
+//! - Cliente: NV12 (salida del decodificador) → BGRA (back buffer), con escalado a la ventana.
+
+use anyhow::{Context, Result};
+use std::mem::ManuallyDrop;
+use windows::{
+    Win32::{
+        Foundation::RECT,
+        Graphics::{
+            Direct3D11::*,
+            Dxgi::Common::{DXGI_COLOR_SPACE_TYPE, DXGI_RATIONAL},
+        },
+    },
+    core::Interface,
+};
+
+pub struct VideoProc {
+    vdev: ID3D11VideoDevice,
+    vctx: ID3D11VideoContext,
+    en: ID3D11VideoProcessorEnumerator,
+    proc_: ID3D11VideoProcessor,
+    pub in_size: (u32, u32),
+    pub out_size: (u32, u32),
+}
+
+impl VideoProc {
+    pub fn new(
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        in_size: (u32, u32),
+        out_size: (u32, u32),
+        in_cs: DXGI_COLOR_SPACE_TYPE,
+        out_cs: DXGI_COLOR_SPACE_TYPE,
+    ) -> Result<Self> {
+        let vdev: ID3D11VideoDevice = device.cast().context("ID3D11VideoDevice")?;
+        let vctx: ID3D11VideoContext = ctx.cast().context("ID3D11VideoContext")?;
+        let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+            InputWidth: in_size.0,
+            InputHeight: in_size.1,
+            OutputFrameRate: DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
+            OutputWidth: out_size.0,
+            OutputHeight: out_size.1,
+            Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+        };
+        unsafe {
+            let en = vdev.CreateVideoProcessorEnumerator(&desc).context("CreateVideoProcessorEnumerator")?;
+            let proc_ = vdev.CreateVideoProcessor(&en, 0).context("CreateVideoProcessor")?;
+            // Sin "mejoras" automáticas del driver: añaden latencia y cambian colores.
+            vctx.VideoProcessorSetStreamAutoProcessingMode(&proc_, 0, false);
+            vctx.VideoProcessorSetStreamFrameFormat(&proc_, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+            if let Ok(v1) = vctx.cast::<ID3D11VideoContext1>() {
+                v1.VideoProcessorSetStreamColorSpace1(&proc_, 0, in_cs);
+                v1.VideoProcessorSetOutputColorSpace1(&proc_, out_cs);
+            }
+            Ok(Self { vdev, vctx, en, proc_, in_size, out_size })
+        }
+    }
+
+    pub fn input_view(&self, tex: &ID3D11Texture2D, slice: u32) -> Result<ID3D11VideoProcessorInputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice },
+            },
+        };
+        let mut view = None;
+        unsafe {
+            self.vdev
+                .CreateVideoProcessorInputView(tex, &self.en, &desc, Some(&mut view))
+                .context("CreateVideoProcessorInputView")?;
+        }
+        view.context("vista de entrada nula")
+    }
+
+    pub fn output_view(&self, tex: &ID3D11Texture2D, slice: u32) -> Result<ID3D11VideoProcessorOutputView> {
+        let mut tdesc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut tdesc) };
+        let desc = if tdesc.ArraySize > 1 {
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2DARRAY,
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2DArray: D3D11_TEX2D_ARRAY_VPOV { MipSlice: 0, FirstArraySlice: slice, ArraySize: 1 },
+                },
+            }
+        } else {
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                },
+            }
+        };
+        let mut view = None;
+        unsafe {
+            self.vdev
+                .CreateVideoProcessorOutputView(tex, &self.en, &desc, Some(&mut view))
+                .context("CreateVideoProcessorOutputView")?;
+        }
+        view.context("vista de salida nula")
+    }
+
+    /// Copia `src` (rectángulo de la entrada) a `dst` (rectángulo de la salida), convirtiendo y
+    /// escalando. Lo que queda fuera de `dst` se pinta de negro.
+    pub fn blt(
+        &self,
+        input: &ID3D11VideoProcessorInputView,
+        output: &ID3D11VideoProcessorOutputView,
+        src: RECT,
+        dst: RECT,
+    ) -> Result<()> {
+        unsafe {
+            self.vctx.VideoProcessorSetStreamSourceRect(&self.proc_, 0, true, Some(&src));
+            self.vctx.VideoProcessorSetStreamDestRect(&self.proc_, 0, true, Some(&dst));
+            let full = RECT { left: 0, top: 0, right: self.out_size.0 as i32, bottom: self.out_size.1 as i32 };
+            self.vctx.VideoProcessorSetOutputTargetRect(&self.proc_, true, Some(&full));
+            let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                OutputIndex: 0,
+                InputFrameOrField: 0,
+                PastFrames: 0,
+                FutureFrames: 0,
+                ppPastSurfaces: std::ptr::null_mut(),
+                pInputSurface: ManuallyDrop::new(Some(input.clone())),
+                ppFutureSurfaces: std::ptr::null_mut(),
+                ppPastSurfacesRight: std::ptr::null_mut(),
+                pInputSurfaceRight: ManuallyDrop::new(None),
+                ppFutureSurfacesRight: std::ptr::null_mut(),
+            };
+            let r = self.vctx.VideoProcessorBlt(&self.proc_, output, 0, std::slice::from_ref(&stream));
+            ManuallyDrop::drop(&mut stream.pInputSurface);
+            r.context("VideoProcessorBlt")
+        }
+    }
+}
+
+/// Rectángulo destino que encaja `src` dentro de `dst` sin deformar (bandas negras si hace falta).
+pub fn letterbox(src: (u32, u32), dst: (u32, u32)) -> RECT {
+    let (sw, sh) = (src.0 as f64, src.1 as f64);
+    let (dw, dh) = (dst.0 as f64, dst.1 as f64);
+    let scale = (dw / sw).min(dh / sh);
+    let (w, h) = ((sw * scale).round() as i32, (sh * scale).round() as i32);
+    let x = (dst.0 as i32 - w) / 2;
+    let y = (dst.1 as i32 - h) / 2;
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}

@@ -7,16 +7,18 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Build compartida de FFmpeg 9.0 (BtbN). Debe coincidir con la versión mayor de ffmpeg-sys-next.
+  FFMPEG_BUILD: ffmpeg-n9.0-latest-win64-gpl-shared-9.0
 
 jobs:
-  servidor-linux:
-    name: Señalización (tests)
+  tests-linux:
+    name: Tests (señalización + protocolo)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p puente-proto -p puente-signal
+      - run: cargo test -p puente-proto -p puente-signal -p puente
 
   windows:
     name: puente.exe (Windows)
@@ -25,9 +27,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Descargar FFmpeg
+        shell: pwsh
+        run: |
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG_BUILD.zip"
+          Invoke-WebRequest $url -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
+          "FFMPEG_DIR=C:\ffmpeg\$env:FFMPEG_BUILD" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: cargo build --release -p puente
+      - name: Empaquetar (exe + DLLs de FFmpeg)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist\puente | Out-Null
+          Copy-Item target\release\puente.exe dist\puente\
+          Copy-Item "$env:FFMPEG_DIR\bin\*.dll" dist\puente\
+          Get-ChildItem dist\puente | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: puente-windows-${{ github.sha }}
-          path: target/release/puente.exe
+          path: dist/puente
           retention-days: 14

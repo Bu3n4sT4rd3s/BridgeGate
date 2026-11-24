@@ -1,0 +1,703 @@
+//! Modo cliente (PC1): ventana, entradas (Raw Input), red, decodificación y presentación.
+//!
+//! Hilos:
+//! - principal: ventana + entradas (se envían en el acto, sin esperar a nadie)
+//! - red: HELLO/PING, recepción y reensamblado de vídeo, petición de keyframes
+//! - render: decodificación por hardware + presentación
+//!
+//! Atajos (con el ratón capturado): Ctrl+Alt+Mayús+Z suelta el ratón · Ctrl+Alt+Mayús+F pantalla
+//! completa · Ctrl+Alt+Mayús+Q salir. Sin capturar: clic en la ventana para capturar.
+
+use crate::net::{self, Config, Crypto, Dir, Frame, Hello, InputEvent, InputSender, Reassembled, Reassembler, kind};
+use crate::win::{self, HwDevice, decode::Decoder, render::Renderer};
+use anyhow::{Context, Result};
+use std::{
+    collections::HashSet,
+    net::{SocketAddr, UdpSocket},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use tracing::{error, info, warn};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Graphics::Gdi::{
+            BLACK_BRUSH, ClientToScreen, GetMonitorInfoW, GetStockObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromWindow, ValidateRect,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
+            Input::{KeyboardAndMouse::{VK_F11, VK_RETURN}, *},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{PCWSTR, w},
+};
+
+pub struct ClientArgs {
+    pub host: SocketAddr,
+    pub code: String,
+    pub res: Option<(u32, u32)>,
+    pub fps: u32,
+    pub mbps: u32,
+    pub codec: String,
+}
+
+/// Estadísticas compartidas (se muestran en el título de la ventana cada segundo).
+#[derive(Default)]
+struct Stats {
+    presented: AtomicU64,
+    bytes: AtomicU64,
+    rtt_us: AtomicU64,
+    offset_us: AtomicI64, // reloj_host - reloj_cliente
+    e2e_sum: AtomicU64,
+    e2e_n: AtomicU64,
+    enc_sum: AtomicU64,
+    dec_sum: AtomicU64,
+    lost: AtomicU64,
+    last_rx_us: AtomicU64,
+    config: Mutex<Option<Config>>,
+    hw_decode: AtomicBool,
+}
+
+enum RenderMsg {
+    Config(Config),
+    Frame(Frame),
+}
+
+/// Estado de entradas (lo usa el procedimiento de ventana).
+struct InputState {
+    sock: UdpSocket,
+    tx: Arc<Mutex<Crypto>>,
+    sender: InputSender,
+    captured: bool,
+    pressed: HashSet<u16>,
+    pending_dx: i32,
+    pending_dy: i32,
+    last_send: Instant,
+    fullscreen: bool,
+    saved_placement: WINDOWPLACEMENT,
+}
+
+static INPUT: OnceLock<Mutex<InputState>> = OnceLock::new();
+static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
+
+/// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
+/// de paquetes; 4 ms es imperceptible y agrupa el movimiento).
+const MOUSE_FLUSH: Duration = Duration::from_millis(4);
+
+impl InputState {
+    fn push(&mut self, ev: InputEvent) {
+        self.flush_mouse_into_queue();
+        self.sender.push(ev);
+        self.send();
+    }
+
+    fn flush_mouse_into_queue(&mut self) {
+        while self.pending_dx != 0 || self.pending_dy != 0 {
+            let dx = self.pending_dx.clamp(i16::MIN as i32, i16::MAX as i32);
+            let dy = self.pending_dy.clamp(i16::MIN as i32, i16::MAX as i32);
+            self.pending_dx -= dx;
+            self.pending_dy -= dy;
+            self.sender.push(InputEvent::MouseMove { dx: dx as i16, dy: dy as i16 });
+        }
+    }
+
+    fn mouse_move(&mut self, dx: i32, dy: i32) {
+        self.pending_dx += dx;
+        self.pending_dy += dy;
+        if self.last_send.elapsed() >= MOUSE_FLUSH {
+            self.flush_mouse_into_queue();
+            self.send();
+        }
+    }
+
+    /// Lo llama el hilo de red periódicamente para no dejar movimiento pendiente.
+    fn flush_if_due(&mut self) {
+        if (self.pending_dx != 0 || self.pending_dy != 0) && self.last_send.elapsed() >= MOUSE_FLUSH {
+            self.flush_mouse_into_queue();
+            self.send();
+        }
+    }
+
+    fn send(&mut self) {
+        if let Some(p) = self.sender.payload() {
+            let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+            self.tx.lock().unwrap().seal(kind::INPUT, &p, &mut out);
+            let _ = self.sock.send(&out);
+            self.last_send = Instant::now();
+        }
+    }
+
+    /// Suelta en el host todo lo que esté pulsado (al perder el foco o soltar el ratón).
+    fn release_all(&mut self) {
+        let keys: Vec<u16> = self.pressed.drain().collect();
+        for sc in keys {
+            self.sender.push(InputEvent::Key { scancode: sc, down: false });
+        }
+        for b in 0..5 {
+            self.sender.push(InputEvent::MouseButton { button: b, down: false });
+        }
+        self.send();
+    }
+}
+
+pub fn run(args: ClientArgs) -> Result<()> {
+    win::high_res_timer();
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let res = args.res.unwrap_or_else(|| unsafe {
+        (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
+    });
+
+    let random: [u8; 32] = rand::random();
+    let keys = net::session_keys(&net::key_from_code(&args.code), &random);
+    let tx = Arc::new(Mutex::new(Crypto::new(&keys.c2h, Dir::ClientToHost)));
+    let rx = Crypto::new(&keys.h2c, Dir::ClientToHost);
+
+    let sock = {
+        use socket2::{Domain, Protocol, Socket, Type};
+        let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        let _ = s.set_recv_buffer_size(4 << 20);
+        s.bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())?;
+        let s: UdpSocket = s.into();
+        s.connect(args.host).with_context(|| format!("dirección del host inválida: {}", args.host))?;
+        s
+    };
+    let stats = Arc::new(Stats::default());
+    let _ = STATS.set(stats.clone());
+    let running = Arc::new(AtomicBool::new(true));
+
+    let hwnd = create_window(res)?;
+    let _ = INPUT.set(Mutex::new(InputState {
+        sock: sock.try_clone()?,
+        tx: tx.clone(),
+        sender: InputSender::default(),
+        captured: false,
+        pressed: HashSet::new(),
+        pending_dx: 0,
+        pending_dy: 0,
+        last_send: Instant::now(),
+        fullscreen: false,
+        saved_placement: WINDOWPLACEMENT::default(),
+    }));
+    register_raw_input(hwnd, false);
+
+    let (rtx, rrx) = mpsc::channel::<RenderMsg>();
+    let hello = Hello {
+        version: net::PROTO_VERSION,
+        width: res.0,
+        height: res.1,
+        fps: args.fps,
+        bitrate_kbps: args.mbps * 1000,
+        codecs: vec![args.codec.clone()],
+    };
+    info!("conectando con {} pidiendo {}x{} {} fps {} Mbps {}", args.host, res.0, res.1, args.fps, args.mbps, args.codec);
+
+    let net_thread = {
+        let (sock, tx, stats, running) = (sock.try_clone()?, tx.clone(), stats.clone(), running.clone());
+        std::thread::Builder::new().name("red".into()).spawn(move || {
+            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running) {
+                error!("red: {e:#}");
+            }
+        })?
+    };
+    let hwnd_raw = hwnd.0 as usize;
+    let render_thread = {
+        let (stats, running) = (stats.clone(), running.clone());
+        std::thread::Builder::new().name("render".into()).spawn(move || {
+            if let Err(e) = render_loop(HWND(hwnd_raw as *mut _), rrx, stats, running) {
+                error!("render: {e:#}");
+            }
+        })?
+    };
+
+    unsafe {
+        SetTimer(Some(hwnd), 1, 1000, None);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    running.store(false, Ordering::SeqCst);
+    {
+        let mut out = Vec::new();
+        tx.lock().unwrap().seal(kind::BYE, &[], &mut out);
+        let _ = sock.send(&out);
+    }
+    let _ = net_thread.join();
+    let _ = render_thread.join();
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn net_loop(
+    sock: UdpSocket,
+    tx: Arc<Mutex<Crypto>>,
+    mut rx: Crypto,
+    random: [u8; 32],
+    hello: Hello,
+    render: mpsc::Sender<RenderMsg>,
+    stats: Arc<Stats>,
+    running: Arc<AtomicBool>,
+) -> Result<()> {
+    sock.set_read_timeout(Some(Duration::from_millis(2)))?;
+    let hello_json = serde_json::to_vec(&hello)?;
+    let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+    let mut buf = vec![0u8; 2048];
+    let mut configured: Option<Config> = None;
+    let mut reasm = Reassembler::default();
+    let mut last_hello = Instant::now() - Duration::from_secs(1);
+    let mut last_ping = Instant::now() - Duration::from_secs(1);
+    let mut last_idr = Instant::now() - Duration::from_secs(1);
+    let mut best_rtt = u64::MAX;
+    let mut best_rtt_at = Instant::now();
+
+    while running.load(Ordering::Relaxed) {
+        if configured.is_none() && last_hello.elapsed() > Duration::from_millis(300) {
+            tx.lock().unwrap().seal_prefixed(kind::HELLO, &random, &hello_json, &mut out);
+            let _ = sock.send(&out);
+            last_hello = Instant::now();
+        }
+        if last_ping.elapsed() > Duration::from_millis(500) {
+            tx.lock().unwrap().seal(kind::PING, &win::now_us().to_le_bytes(), &mut out);
+            let _ = sock.send(&out);
+            last_ping = Instant::now();
+        }
+        // Sin keyframe todavía (o perdido): insistir, sin saturar.
+        if configured.is_some() && reasm.waiting_key() && last_idr.elapsed() > Duration::from_millis(250) {
+            tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
+            let _ = sock.send(&out);
+            last_idr = Instant::now();
+        }
+        if let Some(inp) = INPUT.get() {
+            inp.lock().unwrap().flush_if_due();
+        }
+
+        let n = match sock.recv(&mut buf) {
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::ConnectionReset) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
+        stats.bytes.fetch_add(n as u64, Ordering::Relaxed);
+        stats.last_rx_us.store(win::now_us(), Ordering::Relaxed);
+        match k {
+            kind::CONFIG => {
+                let cfg: Config = serde_json::from_slice(payload)?;
+                if configured.as_ref() != Some(&cfg) {
+                    info!("configuración: {} ({}) {}x{} {} fps {} kbps", cfg.codec, cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps);
+                    *stats.config.lock().unwrap() = Some(cfg.clone());
+                    reasm = Reassembler::default();
+                    let _ = render.send(RenderMsg::Config(cfg.clone()));
+                    configured = Some(cfg);
+                }
+            }
+            kind::VIDEO if configured.is_some() => match reasm.push(payload) {
+                Reassembled::Frame => {
+                    while let Some(f) = reasm.ready.pop_front() {
+                        stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
+                        let _ = render.send(RenderMsg::Frame(f));
+                    }
+                }
+                Reassembled::Loss => {
+                    stats.lost.store(reasm.frames_lost, Ordering::Relaxed);
+                    if last_idr.elapsed() > Duration::from_millis(100) {
+                        tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
+                        let _ = sock.send(&out);
+                        last_idr = Instant::now();
+                    }
+                }
+                Reassembled::Nothing => {}
+            },
+            kind::PONG if payload.len() >= 16 => {
+                let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+                let t_host = u64::from_le_bytes(payload[8..16].try_into().unwrap());
+                let now = win::now_us();
+                let rtt = now.saturating_sub(t_cli);
+                stats.rtt_us.store(rtt, Ordering::Relaxed);
+                // El desfase de relojes se estima con la muestra de menor RTT (la más fiable).
+                if rtt <= best_rtt || best_rtt_at.elapsed() > Duration::from_secs(10) {
+                    best_rtt = rtt;
+                    best_rtt_at = Instant::now();
+                    let offset = t_host as i64 - (t_cli + rtt / 2) as i64;
+                    stats.offset_us.store(offset, Ordering::Relaxed);
+                }
+            }
+            kind::BYE => {
+                warn!("el host cerró la sesión");
+                configured = None;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, running: Arc<AtomicBool>) -> Result<()> {
+    let (device, ctx) = win::create_device(None)?;
+    let hw = HwDevice::new(&device)?;
+    let mut renderer = Renderer::new(&device, &ctx, hwnd)?;
+    let mut decoder: Option<Decoder> = None;
+
+    while running.load(Ordering::Relaxed) {
+        let msg = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(m) => m,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => break,
+        };
+        let mut msgs = vec![msg];
+        msgs.extend(rx.try_iter());
+        let last_frame = msgs.iter().rposition(|m| matches!(m, RenderMsg::Frame(_)));
+        for (i, m) in msgs.into_iter().enumerate() {
+            match m {
+                RenderMsg::Config(cfg) => {
+                    renderer.reset_decoder_views();
+                    drop(decoder.take()); // liberar la GPU antes de crear el nuevo
+                    decoder = Some(Decoder::new(&hw, &cfg.codec)?);
+                }
+                RenderMsg::Frame(f) => {
+                    let Some(dec) = decoder.as_mut() else { continue };
+                    let t0 = win::now_us();
+                    let out = match dec.decode(&f.data) {
+                        Ok(o) => o,
+                        Err(e) => {
+                            warn!("{e:#}");
+                            continue;
+                        }
+                    };
+                    let Some(frame) = out else { continue };
+                    stats.dec_sum.fetch_add(win::now_us() - t0, Ordering::Relaxed);
+                    // Hay que decodificar todos (los P-frames dependen de los anteriores), pero
+                    // solo se presenta el último: si nos retrasamos, se salta imagen, no se acumula retraso.
+                    if Some(i) == last_frame {
+                        stats.hw_decode.store(Decoder::is_hardware(frame), Ordering::Relaxed);
+                        if let Err(e) = renderer.render(frame) {
+                            warn!("render: {e:#}");
+                            continue;
+                        }
+                        let offset = stats.offset_us.load(Ordering::Relaxed);
+                        let e2e = win::now_us() as i64 + offset - f.capture_us as i64;
+                        if (0..2_000_000).contains(&e2e) {
+                            stats.e2e_sum.fetch_add(e2e as u64, Ordering::Relaxed);
+                            stats.e2e_n.fetch_add(1, Ordering::Relaxed);
+                        }
+                        stats.presented.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- ventana
+
+fn create_window(res: (u32, u32)) -> Result<HWND> {
+    unsafe {
+        let hinst = GetModuleHandleW(None)?;
+        let class = w!("PuenteCliente");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        // Ventana al 75 % de la pantalla con la proporción del stream.
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let scale = (sw as f64 * 0.75 / res.0 as f64).min(sh as f64 * 0.75 / res.1 as f64);
+        let mut r = RECT { left: 0, top: 0, right: (res.0 as f64 * scale) as i32, bottom: (res.1 as f64 * scale) as i32 };
+        let _ = AdjustWindowRect(&mut r, WS_OVERLAPPEDWINDOW, false);
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("Puente — conectando…"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            r.right - r.left,
+            r.bottom - r.top,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )?;
+        Ok(hwnd)
+    }
+}
+
+fn register_raw_input(hwnd: HWND, captured: bool) {
+    // Capturado: NOLEGACY → Windows no procesa esas teclas/clics (Alt+F4, Win…) y van al juego.
+    let flags = if captured { RIDEV_NOLEGACY } else { RAWINPUTDEVICE_FLAGS(0) };
+    let devs = [
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: flags, hwndTarget: hwnd },
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: flags, hwndTarget: hwnd },
+    ];
+    unsafe {
+        if let Err(e) = RegisterRawInputDevices(&devs, std::mem::size_of::<RAWINPUTDEVICE>() as u32) {
+            warn!("RegisterRawInputDevices: {e}");
+        }
+    }
+}
+
+fn set_captured(hwnd: HWND, st: &mut InputState, on: bool) {
+    if st.captured == on {
+        return;
+    }
+    st.captured = on;
+    unsafe {
+        if on {
+            clip_to_window(hwnd);
+            while ShowCursor(false) >= 0 {}
+        } else {
+            st.release_all();
+            let _ = ClipCursor(None);
+            while ShowCursor(true) < 0 {}
+        }
+    }
+    register_raw_input(hwnd, on);
+}
+
+fn clip_to_window(hwnd: HWND) {
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetClientRect(hwnd, &mut r);
+        let mut tl = POINT { x: r.left, y: r.top };
+        let mut br = POINT { x: r.right, y: r.bottom };
+        let _ = ClientToScreen(hwnd, &mut tl);
+        let _ = ClientToScreen(hwnd, &mut br);
+        let _ = ClipCursor(Some(&RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y }));
+    }
+}
+
+fn toggle_fullscreen(hwnd: HWND, st: &mut InputState) {
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if !st.fullscreen {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            st.saved_placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(hwnd, &mut st.saved_placement).is_ok()
+                && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+            {
+                SetWindowLongW(hwnd, GWL_STYLE, (style & !WS_OVERLAPPEDWINDOW.0) as i32);
+                let m = mi.rcMonitor;
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), m.left, m.top, m.right - m.left, m.bottom - m.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+                st.fullscreen = true;
+            }
+        } else {
+            SetWindowLongW(hwnd, GWL_STYLE, (style | WS_OVERLAPPEDWINDOW.0) as i32);
+            let _ = SetWindowPlacement(hwnd, &st.saved_placement);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            st.fullscreen = false;
+        }
+        if st.captured {
+            clip_to_window(hwnd);
+        }
+    }
+}
+
+const SC_CTRL: [u16; 2] = [0x1d, 0x11d];
+const SC_ALT: [u16; 2] = [0x38, 0x138];
+const SC_SHIFT: [u16; 2] = [0x2a, 0x36];
+const SC_Z: u16 = 0x2c;
+const SC_F: u16 = 0x21;
+const SC_Q: u16 = 0x10;
+
+fn combo_held(st: &InputState) -> bool {
+    let any = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
+    any(SC_CTRL) && any(SC_ALT) && any(SC_SHIFT)
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let Some(input) = INPUT.get() else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
+        match msg {
+            WM_INPUT => {
+                handle_raw_input(hwnd, input, lparam);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_LBUTTONDOWN => {
+                let mut st = input.lock().unwrap();
+                set_captured(hwnd, &mut st, true);
+                LRESULT(0)
+            }
+            WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
+                set_captured(hwnd, &mut input.lock().unwrap(), false);
+                LRESULT(0)
+            }
+            WM_KILLFOCUS => {
+                set_captured(hwnd, &mut input.lock().unwrap(), false);
+                LRESULT(0)
+            }
+            WM_SIZE | WM_MOVE => {
+                if input.lock().unwrap().captured {
+                    clip_to_window(hwnd);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_SYSKEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
+                toggle_fullscreen(hwnd, &mut input.lock().unwrap());
+                LRESULT(0)
+            }
+            WM_KEYDOWN if wparam.0 == VK_F11.0 as usize => {
+                toggle_fullscreen(hwnd, &mut input.lock().unwrap());
+                LRESULT(0)
+            }
+            // Sin capturar, Alt solo no debe abrir el menú de sistema ni pitar.
+            WM_SYSCHAR => LRESULT(0),
+            WM_TIMER => {
+                update_title(hwnd);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let _ = ValidateRect(Some(hwnd), None);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
+    unsafe {
+        let mut raw = RAWINPUT::default();
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let got = GetRawInputData(
+            HRAWINPUT(lparam.0 as *mut _),
+            RID_INPUT,
+            Some(&mut raw as *mut _ as *mut _),
+            &mut size,
+            std::mem::size_of::<RAWINPUTHEADER>() as u32,
+        );
+        if got == u32::MAX || got == 0 {
+            return;
+        }
+        let mut st = input.lock().unwrap();
+        if !st.captured {
+            return;
+        }
+        if raw.header.dwType == RIM_TYPEMOUSE.0 {
+            let m = raw.data.mouse;
+            // Movimiento absoluto (escritorio remoto, tabletas): no aplica a juegos; se ignora.
+            if m.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 && (m.lLastX != 0 || m.lLastY != 0) {
+                st.mouse_move(m.lLastX, m.lLastY);
+            }
+            let f = m.Anonymous.Anonymous.usButtonFlags as u32;
+            let data = m.Anonymous.Anonymous.usButtonData as i16;
+            let buttons = [
+                (RI_MOUSE_LEFT_BUTTON_DOWN, 0, true),
+                (RI_MOUSE_LEFT_BUTTON_UP, 0, false),
+                (RI_MOUSE_RIGHT_BUTTON_DOWN, 1, true),
+                (RI_MOUSE_RIGHT_BUTTON_UP, 1, false),
+                (RI_MOUSE_MIDDLE_BUTTON_DOWN, 2, true),
+                (RI_MOUSE_MIDDLE_BUTTON_UP, 2, false),
+                (RI_MOUSE_BUTTON_4_DOWN, 3, true),
+                (RI_MOUSE_BUTTON_4_UP, 3, false),
+                (RI_MOUSE_BUTTON_5_DOWN, 4, true),
+                (RI_MOUSE_BUTTON_5_UP, 4, false),
+            ];
+            for (flag, button, down) in buttons {
+                if f & flag != 0 {
+                    st.push(InputEvent::MouseButton { button, down });
+                }
+            }
+            if f & RI_MOUSE_WHEEL != 0 {
+                st.push(InputEvent::Wheel { delta: data });
+            }
+            if f & RI_MOUSE_HWHEEL != 0 {
+                st.push(InputEvent::HWheel { delta: data });
+            }
+        } else if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let k = raw.data.keyboard;
+            let flags = k.Flags as u32;
+            if k.MakeCode == 0 || k.VKey == 0xff || flags & RI_KEY_E1 != 0 {
+                return; // teclas falsas / Pausa
+            }
+            let sc = k.MakeCode | if flags & RI_KEY_E0 != 0 { 0x100 } else { 0 };
+            let down = flags & RI_KEY_BREAK == 0;
+            if down {
+                // Atajos locales (no llegan al host).
+                if combo_held(&st) && matches!(sc, SC_Z | SC_F | SC_Q) {
+                    match sc {
+                        SC_Z => set_captured(hwnd, &mut st, false),
+                        SC_F => toggle_fullscreen(hwnd, &mut st),
+                        _ => {
+                            set_captured(hwnd, &mut st, false);
+                            drop(st);
+                            let _ = DestroyWindow(hwnd);
+                        }
+                    }
+                    return;
+                }
+                if !st.pressed.insert(sc) {
+                    // repetición automática del teclado: el juego ya la genera en el host
+                    return;
+                }
+            } else if !st.pressed.remove(&sc) {
+                return;
+            }
+            st.push(InputEvent::Key { scancode: sc, down });
+        }
+    }
+}
+
+fn update_title(hwnd: HWND) {
+    static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));
+    let Some(s) = STATS.get() else { return };
+    let presented = s.presented.load(Ordering::Relaxed);
+    let bytes = s.bytes.load(Ordering::Relaxed);
+    let e2e_sum = s.e2e_sum.load(Ordering::Relaxed);
+    let e2e_n = s.e2e_n.load(Ordering::Relaxed);
+    let dec_sum = s.dec_sum.load(Ordering::Relaxed);
+    let mut p = PREV.lock().unwrap();
+    let fps = presented - p.0;
+    let mbps = (bytes - p.1) as f64 * 8.0 / 1e6;
+    let e2e = if e2e_n > p.3 { (e2e_sum - p.2) as f64 / (e2e_n - p.3) as f64 / 1000.0 } else { 0.0 };
+    let dec = if fps > 0 { (dec_sum - p.4) as f64 / fps as f64 / 1000.0 } else { 0.0 };
+    *p = (presented, bytes, e2e_sum, e2e_n, dec_sum);
+    drop(p);
+
+    let silent = win::now_us().saturating_sub(s.last_rx_us.load(Ordering::Relaxed)) > 3_000_000;
+    let captured = INPUT.get().is_some_and(|i| i.lock().unwrap().captured);
+    let cfg = s.config.lock().unwrap().clone();
+    let text = match cfg {
+        None => "Puente — conectando… (¿código e IP correctos?)".to_string(),
+        Some(_) if silent => "Puente — sin señal del host…".to_string(),
+        Some(c) => format!(
+            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · perdidos {} · {}",
+            c.width,
+            c.height,
+            c.encoder,
+            fps,
+            mbps,
+            e2e,
+            s.rtt_us.load(Ordering::Relaxed) as f64 / 2000.0,
+            dec,
+            if s.hw_decode.load(Ordering::Relaxed) { "GPU" } else { "CPU" },
+            s.lost.load(Ordering::Relaxed),
+            if captured { "Ctrl+Alt+Mayús+Z suelta el ratón" } else { "clic para controlar" }
+        ),
+    };
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
+}
