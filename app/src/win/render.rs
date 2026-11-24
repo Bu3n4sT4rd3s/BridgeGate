@@ -1,0 +1,238 @@
+//! Presentación en la ventana del cliente: NV12 (GPU) → back buffer BGRA con el procesador de
+//! vídeo, swap chain "flip" con tearing permitido y latencia de cola 1 (lo mínimo posible).
+
+use super::{decode::Decoder, vproc::{VideoProc, letterbox}};
+use anyhow::{Context, Result};
+use ffmpeg_sys_next as ff;
+use std::collections::HashMap;
+use windows::{
+    Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::{
+            Direct3D11::*,
+            Dxgi::{Common::*, *},
+        },
+        UI::WindowsAndMessaging::GetClientRect,
+    },
+    core::Interface,
+};
+
+pub struct Renderer {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    hwnd: HWND,
+    swap: IDXGISwapChain1,
+    tearing: bool,
+    size: (u32, u32),
+    vproc: Option<VideoProc>,
+    in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
+    out_views: HashMap<usize, ID3D11VideoProcessorOutputView>,
+    // Ruta software (decodificación sin GPU): textura NV12 que se rellena desde la CPU.
+    sw_tex: Option<(ID3D11Texture2D, (u32, u32))>,
+    sws: *mut ff::SwsContext,
+    sw_buf: Vec<u8>,
+}
+
+unsafe impl Send for Renderer {}
+
+fn client_size(hwnd: HWND) -> (u32, u32) {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+    }
+    (((r.right - r.left).max(1)) as u32, ((r.bottom - r.top).max(1)) as u32)
+}
+
+impl Renderer {
+    pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext, hwnd: HWND) -> Result<Self> {
+        unsafe {
+            let dxgi_dev: IDXGIDevice1 = device.cast()?;
+            let _ = dxgi_dev.SetMaximumFrameLatency(1);
+            let factory: IDXGIFactory2 = dxgi_dev.GetAdapter()?.GetParent()?;
+            let mut tearing = false;
+            if let Ok(f5) = factory.cast::<IDXGIFactory5>() {
+                let mut allow = windows::core::BOOL(0);
+                if f5
+                    .CheckFeatureSupport(
+                        DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                        &mut allow as *mut _ as *mut _,
+                        std::mem::size_of_val(&allow) as u32,
+                    )
+                    .is_ok()
+                {
+                    tearing = allow.as_bool();
+                }
+            }
+            let size = client_size(hwnd);
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.0,
+                Height: size.1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                Flags: if tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32 } else { 0 },
+            };
+            let swap = factory
+                .CreateSwapChainForHwnd(device, hwnd, &desc, None, None)
+                .context("CreateSwapChainForHwnd")?;
+            // Alt+Enter lo gestionamos nosotros (pantalla completa sin bordes, sin cambio de modo).
+            let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+            Ok(Self {
+                device: device.clone(),
+                ctx: ctx.clone(),
+                hwnd,
+                swap,
+                tearing,
+                size,
+                vproc: None,
+                in_views: HashMap::new(),
+                out_views: HashMap::new(),
+                sw_tex: None,
+                sws: std::ptr::null_mut(),
+                sw_buf: Vec::new(),
+            })
+        }
+    }
+
+    /// Olvida las vistas de texturas del decodificador (al recrearlo, sus texturas cambian).
+    pub fn reset_decoder_views(&mut self) {
+        self.in_views.clear();
+    }
+
+    fn ensure_size(&mut self) -> Result<()> {
+        let size = client_size(self.hwnd);
+        if size != self.size {
+            self.out_views.clear();
+            let flags = if self.tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32 } else { 0 };
+            unsafe {
+                self.swap
+                    .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(flags as i32))
+                    .context("ResizeBuffers")?;
+            }
+            self.size = size;
+        }
+        Ok(())
+    }
+
+    pub fn render(&mut self, frame: &ff::AVFrame) -> Result<()> {
+        self.ensure_size()?;
+        let fsize = (frame.width as u32, frame.height as u32);
+        let need_new = self.vproc.as_ref().is_none_or(|v| v.in_size != fsize || v.out_size != self.size);
+        if need_new {
+            self.in_views.clear();
+            self.out_views.clear();
+            self.vproc = Some(VideoProc::new(
+                &self.device,
+                &self.ctx,
+                fsize,
+                self.size,
+                DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            )?);
+        }
+        let sw_tex = if Decoder::is_hardware(frame) { None } else { Some(self.upload_software(frame)?) };
+        let vproc = self.vproc.as_ref().unwrap();
+
+        let input = if let Some(tex) = sw_tex {
+            vproc.input_view(&tex, 0)?
+        } else {
+            let ptr = frame.data[0] as usize;
+            let slice = frame.data[1] as usize as u32;
+            if self.in_views.len() > 64 {
+                self.in_views.clear();
+            }
+            match self.in_views.get(&(ptr, slice)) {
+                Some(v) => v.clone(),
+                None => {
+                    let raw = ptr as *mut std::ffi::c_void;
+                    let tex = unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }.context("textura nula")?;
+                    let v = vproc.input_view(tex, slice)?;
+                    self.in_views.insert((ptr, slice), v.clone());
+                    v
+                }
+            }
+        };
+
+        let back: ID3D11Texture2D = unsafe { self.swap.GetBuffer(0)? };
+        let key = back.as_raw() as usize;
+        let output = match self.out_views.get(&key) {
+            Some(v) => v.clone(),
+            None => {
+                let v = vproc.output_view(&back, 0)?;
+                self.out_views.insert(key, v.clone());
+                v
+            }
+        };
+        let src = RECT { left: 0, top: 0, right: fsize.0 as i32, bottom: fsize.1 as i32 };
+        vproc.blt(&input, &output, src, letterbox(fsize, self.size))?;
+        let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
+        unsafe { self.swap.Present(0, flags).ok().context("Present")? };
+        Ok(())
+    }
+
+    /// Ruta sin GPU: convierte a NV12 con swscale y sube a una textura.
+    fn upload_software(&mut self, frame: &ff::AVFrame) -> Result<ID3D11Texture2D> {
+        let (w, h) = (frame.width as u32 & !1, frame.height as u32 & !1);
+        if self.sw_tex.as_ref().is_none_or(|(_, s)| *s != (w, h)) {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_NV12,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex))? };
+            self.sw_tex = Some((tex.context("textura NV12")?, (w, h)));
+        }
+        unsafe {
+            self.sws = ff::sws_getCachedContext(
+                self.sws,
+                frame.width,
+                frame.height,
+                std::mem::transmute::<i32, ff::AVPixelFormat>(frame.format),
+                w as i32,
+                h as i32,
+                ff::AVPixelFormat::AV_PIX_FMT_NV12,
+                ff::SwsFlags::SWS_FAST_BILINEAR as i32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            anyhow::ensure!(!self.sws.is_null(), "sws_getCachedContext");
+            let pitch = w as usize;
+            self.sw_buf.resize(pitch * h as usize * 3 / 2, 0);
+            let base = self.sw_buf.as_mut_ptr();
+            let dst = [base, base.add(pitch * h as usize), std::ptr::null_mut(), std::ptr::null_mut()];
+            let dst_stride = [pitch as i32, pitch as i32, 0, 0];
+            ff::sws_scale(
+                self.sws,
+                frame.data.as_ptr() as *const *const u8,
+                frame.linesize.as_ptr(),
+                0,
+                frame.height,
+                dst.as_ptr(),
+                dst_stride.as_ptr(),
+            );
+            let tex = &self.sw_tex.as_ref().unwrap().0;
+            self.ctx.UpdateSubresource(tex, 0, None, self.sw_buf.as_ptr() as *const _, pitch as u32, 0);
+            Ok(tex.clone())
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        unsafe { ff::sws_freeContext(self.sws) }
+    }
+}

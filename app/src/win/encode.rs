@@ -1,0 +1,253 @@
+//! Codificación por hardware con FFmpeg (NVENC / AMF / QuickSync / Media Foundation) a partir de
+//! texturas D3D11, sin pasar por la CPU. Si ninguna GPU sirve, codificación por software.
+
+use super::{AVERROR_EAGAIN, HwDevice, av_err};
+use anyhow::{Result, bail};
+use ffmpeg_sys_next as ff;
+use std::ffi::CString;
+use tracing::{info, warn};
+use windows::{Win32::Graphics::Direct3D11::*, core::Interface};
+
+pub struct EncodedPacket {
+    pub data: Vec<u8>,
+    pub key: bool,
+}
+
+pub struct Encoder {
+    ctx: *mut ff::AVCodecContext,
+    frames: *mut ff::AVBufferRef,
+    pkt: *mut ff::AVPacket,
+    pts: i64,
+    /// El codificador no acepta texturas D3D11: hay que bajar el frame a memoria (software).
+    download: bool,
+    pub name: String,
+    pub codec: String,
+}
+
+unsafe impl Send for Encoder {}
+
+/// Superficie NV12 de la GPU donde se escribe el siguiente frame a codificar.
+pub struct Surface {
+    pub frame: *mut ff::AVFrame,
+    pub texture: ID3D11Texture2D,
+    pub slice: u32,
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe { ff::av_frame_free(&mut self.frame) }
+    }
+}
+
+fn candidates(codec: &str) -> &'static [&'static str] {
+    match codec {
+        "hevc" => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf", "libx265"],
+        "av1" => &["av1_nvenc", "av1_amf", "av1_qsv", "av1_mf"],
+        _ => &["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264"],
+    }
+}
+
+fn is_software(name: &str) -> bool {
+    name.starts_with("lib")
+}
+
+/// Ajustes de mínima latencia por familia de codificador (se ignoran los que no existan).
+fn low_latency_opts(name: &str) -> &'static [(&'static str, &'static str)] {
+    if name.ends_with("_nvenc") {
+        &[("preset", "p1"), ("tune", "ull"), ("zerolatency", "1"), ("rc", "cbr"), ("delay", "0"), ("forced-idr", "1"), ("b_ref_mode", "disabled")]
+    } else if name.ends_with("_amf") {
+        &[("usage", "ultralowlatency"), ("quality", "speed"), ("rc", "cbr"), ("latency", "1"), ("enforce_hrd", "1"), ("header_insertion_mode", "idr"), ("forced_idr", "1")]
+    } else if name.ends_with("_qsv") {
+        &[("preset", "veryfast"), ("async_depth", "1"), ("low_delay_brc", "1"), ("look_ahead", "0"), ("forced_idr", "1")]
+    } else if name.ends_with("_mf") {
+        &[("rate_control", "cbr"), ("scenario", "display_remoting"), ("hw_encoding", "1")]
+    } else {
+        &[("preset", "ultrafast"), ("tune", "zerolatency")]
+    }
+}
+
+impl Encoder {
+    /// Prueba los codificadores en orden y se queda con el primero que abra.
+    pub fn open(hw: &HwDevice, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        let mut errors = Vec::new();
+        for name in candidates(codec) {
+            // Primero con texturas de GPU; si el codificador no las acepta, con memoria de sistema.
+            let modes: &[bool] = if is_software(name) { &[true] } else { &[false, true] };
+            for &download in modes {
+                match unsafe { Self::try_open(hw, name, codec, size, fps, kbps, download) } {
+                    Ok(e) => {
+                        info!("codificador: {name} ({}) {}x{} {fps} fps {kbps} kbps", if download { "memoria" } else { "GPU" }, size.0, size.1);
+                        return Ok(e);
+                    }
+                    Err(e) => errors.push(format!("{name}{}: {e:#}", if download { " (memoria)" } else { "" })),
+                }
+            }
+        }
+        bail!("ningún codificador {codec} disponible:\n  {}", errors.join("\n  "))
+    }
+
+    unsafe fn try_open(
+        hw: &HwDevice,
+        name: &str,
+        codec: &str,
+        size: (u32, u32),
+        fps: u32,
+        kbps: u32,
+        download: bool,
+    ) -> Result<Self> {
+        unsafe {
+            let cname = CString::new(name)?;
+            let enc = ff::avcodec_find_encoder_by_name(cname.as_ptr());
+            if enc.is_null() {
+                bail!("no incluido en esta build de FFmpeg");
+            }
+            // Pool de superficies NV12 en la GPU (destino del conversor de color).
+            let frames = ff::av_hwframe_ctx_alloc(hw.buf);
+            if frames.is_null() {
+                bail!("av_hwframe_ctx_alloc");
+            }
+            let fc = (*frames).data as *mut ff::AVHWFramesContext;
+            (*fc).format = ff::AVPixelFormat::AV_PIX_FMT_D3D11;
+            (*fc).sw_format = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+            (*fc).width = size.0 as i32;
+            (*fc).height = size.1 as i32;
+            (*fc).initial_pool_size = 8;
+            let d3d = (*fc).hwctx as *mut ff::AVD3D11VAFramesContext;
+            (*d3d).BindFlags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
+            let r = ff::av_hwframe_ctx_init(frames);
+            if r < 0 {
+                let mut f = frames;
+                ff::av_buffer_unref(&mut f);
+                bail!("av_hwframe_ctx_init: {}", av_err(r));
+            }
+
+            let ctx = ff::avcodec_alloc_context3(enc);
+            let c = &mut *ctx;
+            c.width = size.0 as i32;
+            c.height = size.1 as i32;
+            c.time_base = ff::AVRational { num: 1, den: fps as i32 };
+            c.framerate = ff::AVRational { num: fps as i32, den: 1 };
+            c.bit_rate = kbps as i64 * 1000;
+            c.rc_max_rate = c.bit_rate;
+            // VBV de ~1 frame: ningún frame puede "atascar" la red con un pico de tamaño.
+            c.rc_buffer_size = (c.bit_rate / fps as i64) as i32;
+            c.gop_size = (fps * 10) as i32;
+            c.max_b_frames = 0;
+            c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
+            c.color_range = ff::AVColorRange::AVCOL_RANGE_MPEG;
+            c.colorspace = ff::AVColorSpace::AVCOL_SPC_BT709;
+            c.color_primaries = ff::AVColorPrimaries::AVCOL_PRI_BT709;
+            c.color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            if download {
+                c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+                if is_software(name) {
+                    c.thread_count = 4;
+                }
+            } else {
+                c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_D3D11;
+                c.sw_pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+                c.hw_frames_ctx = ff::av_buffer_ref(frames);
+                c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
+            }
+            for (k, v) in low_latency_opts(name) {
+                let (k, v) = (CString::new(*k)?, CString::new(*v)?);
+                ff::av_opt_set(c.priv_data, k.as_ptr(), v.as_ptr(), 0);
+            }
+            let r = ff::avcodec_open2(ctx, enc, std::ptr::null_mut());
+            if r < 0 {
+                let mut cx = ctx;
+                ff::avcodec_free_context(&mut cx);
+                let mut f = frames;
+                ff::av_buffer_unref(&mut f);
+                bail!("avcodec_open2: {}", av_err(r));
+            }
+            Ok(Self {
+                ctx,
+                frames,
+                pkt: ff::av_packet_alloc(),
+                pts: 0,
+                download,
+                name: name.to_string(),
+                codec: codec.to_string(),
+            })
+        }
+    }
+
+    /// Pide una superficie libre del pool para escribir el siguiente frame.
+    pub fn surface(&mut self) -> Result<Surface> {
+        unsafe {
+            let mut frame = ff::av_frame_alloc();
+            let r = ff::av_hwframe_get_buffer(self.frames, frame, 0);
+            if r < 0 {
+                ff::av_frame_free(&mut frame);
+                bail!("av_hwframe_get_buffer: {}", av_err(r));
+            }
+            let raw = (*frame).data[0] as *mut std::ffi::c_void;
+            let texture = ID3D11Texture2D::from_raw_borrowed(&raw).unwrap().clone();
+            let slice = (*frame).data[1] as usize as u32;
+            Ok(Surface { frame, texture, slice })
+        }
+    }
+
+    /// Codifica la superficie (ya rellenada) y devuelve los paquetes listos.
+    pub fn encode(&mut self, surface: Surface, force_key: bool) -> Result<Vec<EncodedPacket>> {
+        unsafe {
+            let mut sw: *mut ff::AVFrame = std::ptr::null_mut();
+            let input = if self.download {
+                sw = ff::av_frame_alloc();
+                let r = ff::av_hwframe_transfer_data(sw, surface.frame, 0);
+                if r < 0 {
+                    ff::av_frame_free(&mut sw);
+                    bail!("av_hwframe_transfer_data: {}", av_err(r));
+                }
+                sw
+            } else {
+                surface.frame
+            };
+            (*input).pts = self.pts;
+            self.pts += 1;
+            if force_key {
+                (*input).pict_type = ff::AVPictureType::AV_PICTURE_TYPE_I;
+                (*input).flags |= ff::AV_FRAME_FLAG_KEY as i32;
+            } else {
+                (*input).pict_type = ff::AVPictureType::AV_PICTURE_TYPE_NONE;
+            }
+            let r = ff::avcodec_send_frame(self.ctx, input);
+            if !sw.is_null() {
+                ff::av_frame_free(&mut sw);
+            }
+            drop(surface);
+            if r < 0 && r != AVERROR_EAGAIN {
+                bail!("avcodec_send_frame: {}", av_err(r));
+            }
+            let mut out = Vec::new();
+            loop {
+                let r = ff::avcodec_receive_packet(self.ctx, self.pkt);
+                if r == AVERROR_EAGAIN || r == ff::AVERROR_EOF {
+                    break;
+                }
+                if r < 0 {
+                    warn!("avcodec_receive_packet: {}", av_err(r));
+                    break;
+                }
+                let p = &*self.pkt;
+                out.push(EncodedPacket {
+                    data: std::slice::from_raw_parts(p.data, p.size as usize).to_vec(),
+                    key: p.flags & ff::AV_PKT_FLAG_KEY as i32 != 0,
+                });
+                ff::av_packet_unref(self.pkt);
+            }
+            Ok(out)
+        }
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        unsafe {
+            ff::avcodec_free_context(&mut self.ctx);
+            ff::av_buffer_unref(&mut self.frames);
+            ff::av_packet_free(&mut self.pkt);
+        }
+    }
+}
