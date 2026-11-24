@@ -8,6 +8,7 @@ pub mod encode;
 pub mod inject;
 pub mod render;
 pub mod vproc;
+pub mod wlan;
 
 use anyhow::{Context, Result, bail};
 use ffmpeg_sys_next as ff;

@@ -6,9 +6,11 @@
 //!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec h264|hevc] [--relay]
 
 mod auth;
+mod cc;
 mod connect;
 mod ice;
 mod net;
+mod pacer;
 mod signal_client;
 mod store;
 mod stun;

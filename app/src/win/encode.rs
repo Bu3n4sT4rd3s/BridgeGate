@@ -18,6 +18,9 @@ pub struct Encoder {
     frames: *mut ff::AVBufferRef,
     pkt: *mut ff::AVPacket,
     pts: i64,
+    /// Cuánto avanza el reloj del codificador por frame (2 si se envían la mitad de FPS: así el
+    /// control de tasa reparte el mismo bitrate entre menos frames).
+    pub pts_step: i64,
     /// El codificador no acepta texturas D3D11: hay que bajar el frame a memoria (software).
     download: bool,
     pub name: String,
@@ -157,11 +160,28 @@ impl Encoder {
                 frames,
                 pkt: ff::av_packet_alloc(),
                 pts: 0,
+                pts_step: 1,
                 download,
                 name: name.to_string(),
                 codec: codec.to_string(),
             })
         }
+    }
+
+    /// Cambia el bitrate en caliente. Devuelve `false` si este codificador no lo admite (hay que
+    /// reabrirlo). NVENC, libx264 y QSV lo aplican en el siguiente frame sin keyframe.
+    pub fn set_bitrate(&mut self, kbps: u32, fps: u32) -> bool {
+        let dynamic = self.name.ends_with("_nvenc") || self.name.ends_with("_qsv") || self.name.starts_with("libx26");
+        if !dynamic {
+            return false;
+        }
+        unsafe {
+            let c = &mut *self.ctx;
+            c.bit_rate = kbps as i64 * 1000;
+            c.rc_max_rate = c.bit_rate;
+            c.rc_buffer_size = (c.bit_rate / fps.max(1) as i64) as i32;
+        }
+        true
     }
 
     /// Pide una superficie libre del pool para escribir el siguiente frame.
@@ -196,7 +216,7 @@ impl Encoder {
                 surface.frame
             };
             (*input).pts = self.pts;
-            self.pts += 1;
+            self.pts += self.pts_step;
             if force_key {
                 (*input).pict_type = ff::AVPictureType::AV_PICTURE_TYPE_I;
                 (*input).flags |= ff::AV_FRAME_FLAG_KEY as i32;

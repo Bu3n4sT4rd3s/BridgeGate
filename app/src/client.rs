@@ -60,6 +60,9 @@ struct Stats {
     enc_sum: AtomicU64,
     dec_sum: AtomicU64,
     lost: AtomicU64,
+    fec_recovered: AtomicU64,
+    /// Pérdida de paquetes del último segundo, en décimas de %.
+    loss_permille: AtomicU64,
     last_rx_us: AtomicU64,
     config: Mutex<Option<Config>>,
     hw_decode: AtomicBool,
@@ -181,6 +184,8 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
     let _ = STATS.set(stats.clone());
     let running = Arc::new(AtomicBool::new(true));
 
+    // Wi-Fi en modo "media streaming": menos escaneos en segundo plano = menos picos de latencia.
+    let _wifi = crate::win::wlan::StreamingMode::enable();
     let hwnd = create_window(res)?;
     let _ = INPUT.set(Mutex::new(InputState {
         sock: sock.clone(),
@@ -267,6 +272,13 @@ fn net_loop(
     let mut best_rtt_at = Instant::now();
     let mut sent_mode: Option<bool> = None;
     let mut last_mode = Instant::now();
+    // Informe de red para el control de congestión del host.
+    let mut fb_t = Instant::now();
+    let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
+    let mut max_seq = 0u64;
+    let mut frames_lost_sent = 0u64;
+    let mut delay = QueueDelay::default();
+    let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
 
     while running.load(Ordering::Relaxed) {
         if configured.is_none() && last_hello.elapsed() > Duration::from_millis(300) {
@@ -288,6 +300,26 @@ fn net_loop(
         if let Some(inp) = INPUT.get() {
             inp.lock().unwrap().flush_if_due();
         }
+        if configured.is_some() && fb_t.elapsed() >= Duration::from_millis(100) {
+            let fb = net::Feedback {
+                interval_ms: fb_t.elapsed().as_millis().min(u16::MAX as u128) as u16,
+                received: fb_recv,
+                lost: fb_lost,
+                bytes: fb_bytes,
+                queue_delay_us: delay.take_queue_delay_us(),
+                frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
+            };
+            frames_lost_sent = reasm.frames_lost;
+            tx.lock().unwrap().seal(kind::FEEDBACK, &fb.encode(), &mut out);
+            let _ = sock.send(&out);
+            (fb_recv, fb_lost, fb_bytes) = (0, 0, 0);
+            fb_t = Instant::now();
+        }
+        if sec_t.elapsed() >= Duration::from_secs(1) {
+            let total = sec_recv + sec_lost;
+            stats.loss_permille.store(if total > 0 { sec_lost * 1000 / total } else { 0 }, Ordering::Relaxed);
+            (sec_recv, sec_lost, sec_t) = (0, 0, Instant::now());
+        }
         let desktop = DESKTOP_MODE.load(Ordering::Relaxed);
         if configured.is_some() && (sent_mode != Some(desktop) || last_mode.elapsed() > Duration::from_secs(1)) {
             tx.lock().unwrap().seal(kind::CURSOR, &[!desktop as u8], &mut out);
@@ -301,22 +333,42 @@ fn net_loop(
             None => continue,
         };
         let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
+        // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
+        let seq = rx.last_seq;
+        if seq > max_seq {
+            if max_seq > 0 {
+                let gap = (seq - max_seq - 1).min(10_000) as u32;
+                fb_lost += gap;
+                sec_lost += gap as u64;
+            }
+            max_seq = seq;
+        }
+        fb_recv += 1;
+        sec_recv += 1;
+        fb_bytes = fb_bytes.saturating_add(n as u32);
         stats.bytes.fetch_add(n as u64, Ordering::Relaxed);
         stats.last_rx_us.store(win::now_us(), Ordering::Relaxed);
         match k {
             kind::CONFIG => {
                 let cfg: Config = serde_json::from_slice(payload)?;
+                // Solo un cambio de códec o de codificador obliga a recrear el decodificador; un cambio
+                // de resolución lo resuelve el propio flujo (el nuevo keyframe trae los parámetros).
+                let same_stream = configured.as_ref().is_some_and(|c| c.codec == cfg.codec && c.encoder == cfg.encoder);
                 if configured.as_ref() != Some(&cfg) {
                     info!("configuración: {} ({}) {}x{} {} fps {} kbps", cfg.codec, cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps);
                     *stats.config.lock().unwrap() = Some(cfg.clone());
-                    reasm = Reassembler::default();
-                    let _ = render.send(RenderMsg::Config(cfg.clone()));
+                    if !same_stream {
+                        reasm = Reassembler::default();
+                        let _ = render.send(RenderMsg::Config(cfg.clone()));
+                    }
                     configured = Some(cfg);
                 }
             }
             kind::VIDEO if configured.is_some() => match reasm.push(payload) {
                 Reassembled::Frame => {
+                    stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
                     while let Some(f) = reasm.ready.pop_front() {
+                        delay.on_frame(win::now_us(), f.capture_us + f.encode_us as u64);
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
                         let _ = render.send(RenderMsg::Frame(f));
                     }
@@ -361,6 +413,46 @@ fn net_loop(
         }
     }
     Ok(())
+}
+
+/// Retraso de cola: cuánto más tardan ahora los frames que el mínimo de los últimos ~10 s.
+/// (No hace falta sincronizar relojes: el desfase entre PCs es constante y se cancela.)
+#[derive(Default)]
+struct QueueDelay {
+    min_cur: Option<i64>,
+    min_prev: Option<i64>,
+    window_start: Option<Instant>,
+    sum: i64,
+    n: i64,
+}
+
+impl QueueDelay {
+    fn on_frame(&mut self, now_client_us: u64, ready_host_us: u64) {
+        let rel = now_client_us as i64 - ready_host_us as i64;
+        if self.window_start.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            self.min_prev = self.min_cur;
+            self.min_cur = None;
+            self.window_start = Some(Instant::now());
+        }
+        self.min_cur = Some(self.min_cur.map_or(rel, |m| m.min(rel)));
+        self.sum += rel;
+        self.n += 1;
+    }
+
+    fn take_queue_delay_us(&mut self) -> u32 {
+        let base = match (self.min_cur, self.min_prev) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            _ => return 0,
+        };
+        if self.n == 0 {
+            return 0;
+        }
+        let avg = self.sum / self.n;
+        self.sum = 0;
+        self.n = 0;
+        (avg - base).clamp(0, u32::MAX as i64) as u32
+    }
 }
 
 fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, running: Arc<AtomicBool>) -> Result<()> {
@@ -757,7 +849,7 @@ fn update_title(hwnd: HWND) {
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
-            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · perdidos {} · {}",
+            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {}",
             c.width,
             c.height,
             c.encoder,
@@ -767,6 +859,8 @@ fn update_title(hwnd: HWND) {
             s.rtt_us.load(Ordering::Relaxed) as f64 / 2000.0,
             dec,
             if s.hw_decode.load(Ordering::Relaxed) { "GPU" } else { "CPU" },
+            s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
+            s.fec_recovered.load(Ordering::Relaxed),
             s.lost.load(Ordering::Relaxed),
             match (captured, DESKTOP_MODE.load(Ordering::SeqCst)) {
                 (false, _) => "clic para controlar",
