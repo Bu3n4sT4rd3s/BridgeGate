@@ -35,6 +35,7 @@ pub mod kind {
     pub const PONG: u8 = 7; // host → cliente: t_cliente_us + t_host_us
     pub const BYE: u8 = 8; // cualquiera
     pub const ERROR: u8 = 9; // host → cliente: texto del error que impide el streaming
+    pub const FEEDBACK: u8 = 11; // cliente → host: informe de red cada ~100 ms
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 
@@ -85,6 +86,8 @@ pub struct Crypto {
     tx_dir: Dir,
     tx_seq: u64,
     replay: ReplayWindow,
+    /// Secuencia del último paquete aceptado (el cliente cuenta pérdidas con los huecos).
+    pub last_seq: u64,
 }
 
 impl Crypto {
@@ -94,6 +97,7 @@ impl Crypto {
             tx_dir,
             tx_seq: 0,
             replay: ReplayWindow::default(),
+            last_seq: 0,
         }
     }
 
@@ -156,19 +160,20 @@ impl Crypto {
             .decrypt_inout_detached(&Self::nonce(rx_dir, seq).into(), hdr, body.into(), &tag.into())
             .ok()?;
         self.replay.mark(seq);
+        self.last_seq = seq;
         Some((kind, body))
     }
 }
 
-/// Ventana anti-repetición de 256 posiciones (tolera desorden moderado).
+/// Ventana anti-repetición de 1024 posiciones (tolera el desorden de una Wi-Fi).
 #[derive(Default)]
 struct ReplayWindow {
     max: u64,
-    bits: [u64; 4],
+    bits: [u64; 16],
 }
 
 impl ReplayWindow {
-    const SIZE: u64 = 256;
+    const SIZE: u64 = 1024;
 
     fn check(&self, seq: u64) -> bool {
         if seq == 0 {
@@ -188,10 +193,10 @@ impl ReplayWindow {
         if seq > self.max {
             let shift = seq - self.max;
             if shift >= Self::SIZE {
-                self.bits = [0; 4];
+                self.bits = [0; 16];
             } else {
                 // desplazar el bitset `shift` posiciones (bit 0 = max)
-                let mut new = [0u64; 4];
+                let mut new = [0u64; 16];
                 for i in 0..Self::SIZE {
                     let j = i + shift;
                     if j < Self::SIZE && self.bits[(i / 64) as usize] & (1 << (i % 64)) != 0 {
@@ -234,31 +239,38 @@ pub struct Config {
 
 pub const PROTO_VERSION: u32 = 1;
 
-// ---------------------------------------------------------------- vídeo: fragmentación
+// ---------------------------------------------------------------- vídeo: fragmentación + FEC
 
 /// Cabecera de fragmento de vídeo (dentro de la parte cifrada).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FragHeader {
     pub frame_id: u32,
+    /// 0..data_shards = datos; data_shards.. = paridad Reed-Solomon.
     pub index: u16,
-    pub count: u16,
+    pub data_shards: u16,
+    pub parity_shards: u16,
     pub flags: u8,
+    /// Longitud real del frame (el último trozo de datos va relleno con ceros).
+    pub frame_len: u32,
     /// Momento de captura en el reloj del host (µs).
     pub capture_us: u64,
     /// Lo que tardó la conversión + codificación (µs).
     pub encode_us: u32,
 }
 
-pub const FRAG_HEADER: usize = 4 + 2 + 2 + 1 + 8 + 4;
-pub const FRAG_DATA: usize = MAX_PAYLOAD - FRAG_HEADER;
+pub const FRAG_HEADER: usize = 4 + 2 + 2 + 2 + 1 + 4 + 8 + 4;
+/// Tamaño de cada trozo (Reed-Solomon exige un tamaño par e igual para todos).
+pub const SHARD: usize = (MAX_PAYLOAD - FRAG_HEADER) & !1;
 pub const FLAG_KEY: u8 = 1;
 
 impl FragHeader {
     pub fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.frame_id.to_le_bytes());
         out.extend_from_slice(&self.index.to_le_bytes());
-        out.extend_from_slice(&self.count.to_le_bytes());
+        out.extend_from_slice(&self.data_shards.to_le_bytes());
+        out.extend_from_slice(&self.parity_shards.to_le_bytes());
         out.push(self.flags);
+        out.extend_from_slice(&self.frame_len.to_le_bytes());
         out.extend_from_slice(&self.capture_us.to_le_bytes());
         out.extend_from_slice(&self.encode_us.to_le_bytes());
     }
@@ -267,51 +279,75 @@ impl FragHeader {
         if b.len() < FRAG_HEADER {
             return None;
         }
+        let u16_at = |o: usize| u16::from_le_bytes(b[o..o + 2].try_into().unwrap());
         let h = Self {
             frame_id: u32::from_le_bytes(b[0..4].try_into().unwrap()),
-            index: u16::from_le_bytes(b[4..6].try_into().unwrap()),
-            count: u16::from_le_bytes(b[6..8].try_into().unwrap()),
-            flags: b[8],
-            capture_us: u64::from_le_bytes(b[9..17].try_into().unwrap()),
-            encode_us: u32::from_le_bytes(b[17..21].try_into().unwrap()),
+            index: u16_at(4),
+            data_shards: u16_at(6),
+            parity_shards: u16_at(8),
+            flags: b[10],
+            frame_len: u32::from_le_bytes(b[11..15].try_into().unwrap()),
+            capture_us: u64::from_le_bytes(b[15..23].try_into().unwrap()),
+            encode_us: u32::from_le_bytes(b[23..27].try_into().unwrap()),
         };
-        if h.count == 0 || h.index >= h.count {
+        let total = h.data_shards as usize + h.parity_shards as usize;
+        if h.data_shards == 0 || h.index as usize >= total || h.frame_len as usize > h.data_shards as usize * SHARD {
             return None;
         }
-        Some((h, &b[FRAG_HEADER..]))
+        let shard = &b[FRAG_HEADER..];
+        if shard.len() != SHARD {
+            return None;
+        }
+        Some((h, shard))
     }
 }
 
-/// Parte un frame codificado en cargas de fragmento (sin cifrar todavía).
-pub fn fragment(
-    frame_id: u32,
-    key: bool,
-    capture_us: u64,
-    encode_us: u32,
-    data: &[u8],
-) -> impl Iterator<Item = Vec<u8>> + '_ {
-    let count = data.len().div_ceil(FRAG_DATA).max(1);
-    assert!(count <= u16::MAX as usize, "frame demasiado grande");
-    (0..count).map(move |i| {
-        let chunk = &data[i * FRAG_DATA..((i + 1) * FRAG_DATA).min(data.len())];
-        let mut p = Vec::with_capacity(FRAG_HEADER + chunk.len());
-        FragHeader {
-            frame_id,
-            index: i as u16,
-            count: count as u16,
-            flags: if key { FLAG_KEY } else { 0 },
-            capture_us,
-            encode_us,
+/// Parte un frame codificado en trozos de datos + `fec_pct` % de trozos de paridad (mínimo 1 si
+/// `fec_pct` > 0). Con que lleguen tantos trozos cualesquiera como trozos de datos haya, el frame
+/// se reconstruye entero.
+pub fn fragment(frame_id: u32, key: bool, capture_us: u64, encode_us: u32, data: &[u8], fec_pct: u32) -> Vec<Vec<u8>> {
+    let k = data.len().div_ceil(SHARD).max(1);
+    let m = if fec_pct == 0 { 0 } else { (k * fec_pct as usize).div_ceil(100).max(1) };
+    assert!(k + m <= u16::MAX as usize, "frame demasiado grande");
+    let mut shards: Vec<Vec<u8>> = (0..k)
+        .map(|i| {
+            let mut s = data[(i * SHARD).min(data.len())..((i + 1) * SHARD).min(data.len())].to_vec();
+            s.resize(SHARD, 0);
+            s
+        })
+        .collect();
+    if m > 0 {
+        match reed_solomon_simd::encode(k, m, &shards) {
+            Ok(parity) => shards.extend(parity),
+            Err(_) => {} // combinación no soportada (no debería pasar): sin paridad
         }
-        .write(&mut p);
-        p.extend_from_slice(chunk);
-        p
-    })
+    }
+    let m = shards.len() - k;
+    shards
+        .into_iter()
+        .enumerate()
+        .map(|(i, shard)| {
+            let mut p = Vec::with_capacity(FRAG_HEADER + SHARD);
+            FragHeader {
+                frame_id,
+                index: i as u16,
+                data_shards: k as u16,
+                parity_shards: m as u16,
+                flags: if key { FLAG_KEY } else { 0 },
+                frame_len: data.len() as u32,
+                capture_us,
+                encode_us,
+            }
+            .write(&mut p);
+            p.extend_from_slice(&shard);
+            p
+        })
+        .collect()
 }
 
 /// Frame completo listo para decodificar.
 #[derive(Debug)]
-#[allow(dead_code)] // id/key se usarán en F3 (estadísticas y recuperación)
+#[allow(dead_code)] // id/key: diagnóstico
 pub struct Frame {
     pub id: u32,
     pub key: bool,
@@ -325,26 +361,54 @@ pub enum Reassembled {
     Nothing,
     /// Frame completo.
     Frame,
-    /// Se ha perdido algún frame: hay que descartar hasta el próximo keyframe y pedir uno.
+    /// Se ha perdido algún frame (ni con FEC): hay que descartar hasta el próximo keyframe y pedir uno.
     Loss,
 }
 
 struct Partial {
-    count: u16,
-    got: u16,
+    k: usize,
+    m: usize,
+    got: usize,
     key: bool,
+    frame_len: usize,
     capture_us: u64,
     encode_us: u32,
-    parts: Vec<Option<Vec<u8>>>,
+    shards: Vec<Option<Vec<u8>>>,
 }
 
-/// Reensambla fragmentos. Sin FEC todavía (llega en F3): una pérdida obliga a esperar un keyframe.
+impl Partial {
+    /// Intenta reconstruir el frame (con FEC si faltan trozos de datos). Devuelve (datos, recuperados).
+    fn rebuild(&mut self) -> Option<(Vec<u8>, usize)> {
+        if self.got < self.k {
+            return None;
+        }
+        let missing: Vec<usize> = (0..self.k).filter(|&i| self.shards[i].is_none()).collect();
+        if !missing.is_empty() {
+            let originals = (0..self.k).filter_map(|i| self.shards[i].as_ref().map(|s| (i, s)));
+            let recovery = (0..self.m).filter_map(|j| self.shards[self.k + j].as_ref().map(|s| (j, s)));
+            let restored = reed_solomon_simd::decode(self.k, self.m, originals, recovery).ok()?;
+            for (i, s) in restored {
+                self.shards[i] = Some(s);
+            }
+        }
+        let mut data = Vec::with_capacity(self.k * SHARD);
+        for i in 0..self.k {
+            data.extend_from_slice(self.shards[i].as_ref()?);
+        }
+        data.truncate(self.frame_len);
+        Some((data, missing.len()))
+    }
+}
+
+/// Reensambla fragmentos y recupera pérdidas con la paridad Reed-Solomon.
 pub struct Reassembler {
     partial: BTreeMap<u32, Partial>,
     last_done: Option<u32>,
     waiting_key: bool,
     pub ready: VecDeque<Frame>,
     pub frames_lost: u64,
+    /// Frames que se salvaron gracias al FEC.
+    pub fec_recovered: u64,
 }
 
 impl Default for Reassembler {
@@ -355,34 +419,38 @@ impl Default for Reassembler {
             waiting_key: true, // hasta el primer keyframe no se puede decodificar nada
             ready: VecDeque::new(),
             frames_lost: 0,
+            fec_recovered: 0,
         }
     }
 }
 
 impl Reassembler {
     pub fn push(&mut self, payload: &[u8]) -> Reassembled {
-        let Some((h, data)) = FragHeader::read(payload) else {
+        let Some((h, shard)) = FragHeader::read(payload) else {
             return Reassembled::Nothing;
         };
         if self.last_done.is_some_and(|d| !newer(h.frame_id, d)) {
-            return Reassembled::Nothing; // frame antiguo o duplicado
+            return Reassembled::Nothing; // frame ya entregado (o antiguo): sobran trozos de paridad
         }
+        let (k, m) = (h.data_shards as usize, h.parity_shards as usize);
         let p = self.partial.entry(h.frame_id).or_insert_with(|| Partial {
-            count: h.count,
+            k,
+            m,
             got: 0,
             key: h.flags & FLAG_KEY != 0,
+            frame_len: h.frame_len as usize,
             capture_us: h.capture_us,
             encode_us: h.encode_us,
-            parts: vec![None; h.count as usize],
+            shards: vec![None; k + m],
         });
-        if p.count != h.count || p.parts[h.index as usize].is_some() {
+        if p.k != k || p.m != m || p.shards[h.index as usize].is_some() {
             return Reassembled::Nothing;
         }
-        p.parts[h.index as usize] = Some(data.to_vec());
+        p.shards[h.index as usize] = Some(shard.to_vec());
         p.got += 1;
-        if p.got < p.count {
+        let Some((data, recovered)) = p.rebuild() else {
             // Si se acumulan demasiados frames incompletos, el más viejo ya no llegará.
-            if self.partial.len() > 4 {
+            if self.partial.len() > 6 {
                 let oldest = *self.partial.keys().next().unwrap();
                 self.partial.remove(&oldest);
                 self.frames_lost += 1;
@@ -390,9 +458,11 @@ impl Reassembler {
                 return Reassembled::Loss;
             }
             return Reassembled::Nothing;
-        }
-
+        };
         let p = self.partial.remove(&h.frame_id).unwrap();
+        if recovered > 0 {
+            self.fec_recovered += 1;
+        }
         // ¿Quedan frames anteriores sin completar, o hay un hueco de IDs? → pérdida.
         let older: Vec<u32> = self.partial.keys().copied().filter(|&id| newer(h.frame_id, id)).collect();
         let gap = self.last_done.is_some_and(|d| h.frame_id != d.wrapping_add(1));
@@ -412,14 +482,7 @@ impl Reassembler {
         if p.key {
             self.waiting_key = false;
         }
-        let data = p.parts.into_iter().flat_map(|x| x.unwrap()).collect();
-        self.ready.push_back(Frame {
-            id: h.frame_id,
-            key: p.key,
-            capture_us: p.capture_us,
-            encode_us: p.encode_us,
-            data,
-        });
+        self.ready.push_back(Frame { id: h.frame_id, key: p.key, capture_us: p.capture_us, encode_us: p.encode_us, data });
         Reassembled::Frame
     }
 
@@ -431,6 +494,48 @@ impl Reassembler {
 /// `a` es posterior a `b` (con vuelta de contador).
 fn newer(a: u32, b: u32) -> bool {
     a != b && a.wrapping_sub(b) < u32::MAX / 2
+}
+
+// ---------------------------------------------------------------- informe de red (cliente → host)
+
+/// Lo que ve el cliente en los últimos ~100 ms: con esto el host ajusta bitrate, resolución y FEC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Feedback {
+    pub interval_ms: u16,
+    pub received: u32,
+    pub lost: u32,
+    pub bytes: u32,
+    /// Retraso de cola estimado (µs): cuánto más tardan ahora los frames que el mínimo reciente.
+    pub queue_delay_us: u32,
+    pub frames_lost: u16,
+}
+
+impl Feedback {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(20);
+        v.extend_from_slice(&self.interval_ms.to_le_bytes());
+        v.extend_from_slice(&self.received.to_le_bytes());
+        v.extend_from_slice(&self.lost.to_le_bytes());
+        v.extend_from_slice(&self.bytes.to_le_bytes());
+        v.extend_from_slice(&self.queue_delay_us.to_le_bytes());
+        v.extend_from_slice(&self.frames_lost.to_le_bytes());
+        v
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < 20 {
+            return None;
+        }
+        let u32_at = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        Some(Self {
+            interval_ms: u16::from_le_bytes(b[0..2].try_into().unwrap()),
+            received: u32_at(2),
+            lost: u32_at(6),
+            bytes: u32_at(10),
+            queue_delay_us: u32_at(14),
+            frames_lost: u16::from_le_bytes(b[18..20].try_into().unwrap()),
+        })
+    }
 }
 
 // ---------------------------------------------------------------- entradas
@@ -631,26 +736,25 @@ mod tests {
             w.mark(s);
         }
         assert!(!w.check(3));
-        assert!(!w.check(40)); // fuera de la ventana (300-40 >= 256)
         assert!(w.check(299));
-    }
-
-    fn reasm_frames(r: &mut Reassembler, frags: Vec<Vec<u8>>) -> Vec<Reassembled> {
-        frags.iter().map(|f| r.push(f)).collect()
+        w.mark(2000);
+        assert!(!w.check(300)); // fuera de la ventana (2000-300 >= 1024)
+        assert!(w.check(1999));
     }
 
     #[test]
     fn fragmentar_y_reensamblar() {
-        let data: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
-        let frags: Vec<_> = fragment(1, true, 99, 7, &data).collect();
-        assert_eq!(frags.len(), 5000usize.div_ceil(FRAG_DATA));
+        let data: Vec<u8> = (0..5000u32).map(|i| (i * 7) as u8).collect();
+        let frags = fragment(1, true, 99, 7, &data, 20);
+        let k = 5000usize.div_ceil(SHARD);
+        assert_eq!(frags.len(), k + (k * 20).div_ceil(100));
         assert!(frags.iter().all(|f| f.len() <= MAX_PAYLOAD));
         let mut r = Reassembler::default();
         // en desorden
         let mut fr = frags.clone();
         fr.reverse();
-        let res = reasm_frames(&mut r, fr);
-        assert_eq!(res.last(), Some(&Reassembled::Frame));
+        let res: Vec<_> = fr.iter().map(|f| r.push(f)).collect();
+        assert!(res.contains(&Reassembled::Frame));
         let f = r.ready.pop_front().unwrap();
         assert_eq!(f.data, data);
         assert!(f.key);
@@ -660,19 +764,49 @@ mod tests {
     }
 
     #[test]
+    fn fec_recupera_perdidas() {
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i ^ (i >> 3)) as u8).collect();
+        let frags = fragment(7, false, 0, 0, &data, 30);
+        let k = data.len().div_ceil(SHARD);
+        let m = frags.len() - k;
+        assert!(m >= 1);
+        // se pierden exactamente m trozos (incluidos de datos): se recupera
+        let mut r = Reassembler::default();
+        r.waiting_key = false;
+        for (i, f) in frags.iter().enumerate() {
+            if i % 3 == 0 && i / 3 < m {
+                continue;
+            }
+            r.push(f);
+        }
+        assert_eq!(r.ready.pop_front().map(|f| f.data), Some(data.clone()));
+        assert_eq!(r.fec_recovered, 1);
+        // se pierde uno más de la cuenta: no se puede; el siguiente frame lo delata como pérdida
+        let frags = fragment(8, false, 0, 0, &data, 30);
+        for f in frags.iter().skip(m + 1) {
+            r.push(f);
+        }
+        assert!(r.ready.is_empty());
+        let next = fragment(9, false, 0, 0, b"p", 30);
+        let res: Vec<_> = next.iter().map(|f| r.push(f)).collect();
+        assert!(res.contains(&Reassembled::Loss));
+        assert!(r.waiting_key());
+    }
+
+    #[test]
     fn perdida_espera_keyframe() {
         let mut r = Reassembler::default();
         // un P-frame sin keyframe previo no sale
-        assert_eq!(r.push(&fragment(1, false, 0, 0, b"p").next().unwrap()), Reassembled::Nothing);
-        assert_eq!(r.push(&fragment(2, true, 0, 0, b"k").next().unwrap()), Reassembled::Frame);
+        assert_eq!(r.push(&fragment(1, false, 0, 0, b"p", 0)[0]), Reassembled::Nothing);
+        assert_eq!(r.push(&fragment(2, true, 0, 0, b"k", 0)[0]), Reassembled::Frame);
         r.ready.clear();
-        // frame 3 pierde un fragmento; llega el 4 completo → pérdida
-        let f3: Vec<_> = fragment(3, false, 0, 0, &[0u8; 3000]).collect();
+        // frame 3 pierde un trozo (sin FEC); llega el 4 completo → pérdida
+        let f3 = fragment(3, false, 0, 0, &[0u8; 3000], 0);
         r.push(&f3[0]);
-        assert_eq!(r.push(&fragment(4, false, 0, 0, b"p").next().unwrap()), Reassembled::Loss);
+        assert_eq!(r.push(&fragment(4, false, 0, 0, b"p", 0)[0]), Reassembled::Loss);
         assert!(r.waiting_key());
-        assert_eq!(r.push(&fragment(5, false, 0, 0, b"p").next().unwrap()), Reassembled::Nothing);
-        assert_eq!(r.push(&fragment(6, true, 0, 0, b"k").next().unwrap()), Reassembled::Frame);
+        assert_eq!(r.push(&fragment(5, false, 0, 0, b"p", 0)[0]), Reassembled::Nothing);
+        assert_eq!(r.push(&fragment(6, true, 0, 0, b"k", 0)[0]), Reassembled::Frame);
         assert!(!r.waiting_key());
         assert_eq!(r.frames_lost, 1);
     }
@@ -680,9 +814,15 @@ mod tests {
     #[test]
     fn hueco_de_ids_es_perdida() {
         let mut r = Reassembler::default();
-        r.push(&fragment(10, true, 0, 0, b"k").next().unwrap());
-        // el frame 11 no llegó nunca (ni un fragmento)
-        assert_eq!(r.push(&fragment(12, false, 0, 0, b"p").next().unwrap()), Reassembled::Loss);
+        r.push(&fragment(10, true, 0, 0, b"k", 10)[0]);
+        // el frame 11 no llegó nunca (ni un trozo)
+        assert_eq!(r.push(&fragment(12, false, 0, 0, b"p", 10)[0]), Reassembled::Loss);
+    }
+
+    #[test]
+    fn feedback_ida_vuelta() {
+        let f = Feedback { interval_ms: 100, received: 900, lost: 12, bytes: 1_000_000, queue_delay_us: 15_000, frames_lost: 1 };
+        assert_eq!(Feedback::decode(&f.encode()), Some(f));
     }
 
     #[test]

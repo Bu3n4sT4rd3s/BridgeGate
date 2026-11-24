@@ -2,6 +2,8 @@
 //! F1: solo red local, con código de sesión. En F2 llega la conexión por internet y el emparejamiento.
 
 use crate::auth::Guard;
+use crate::cc::{self, RateController};
+use crate::pacer::Pacer;
 use crate::connect::{self, Connected, HostCtx, ServerInfo};
 use crate::ice::Transport;
 use crate::net::{self, Config, Crypto, Dir, Hello, InputReceiver, kind};
@@ -45,6 +47,8 @@ struct Shared {
     /// Dibujar el cursor del host en el vídeo (modo juego) o no (modo escritorio: el cliente usa el suyo).
     draw_cursor: AtomicBool,
     config: Mutex<Option<Config>>,
+    /// Informes de red del cliente pendientes de procesar (control de congestión).
+    feedback: Mutex<Vec<net::Feedback>>,
 }
 
 /// La sesión activa (solo una a la vez).
@@ -274,6 +278,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     idr: AtomicBool::new(false),
                     draw_cursor: AtomicBool::new(true),
                     config: Mutex::new(None),
+                    feedback: Mutex::new(Vec::new()),
                 });
                 let worker = {
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
@@ -292,6 +297,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
         match k {
             kind::INPUT => s.inputs.receive(payload, inject::apply),
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
+            kind::FEEDBACK => {
+                if let Some(fb) = net::Feedback::decode(payload) {
+                    s.shared.feedback.lock().unwrap().push(fb);
+                }
+            }
             kind::CURSOR if !payload.is_empty() => {
                 let on = payload[0] != 0;
                 if s.shared.draw_cursor.swap(on, Ordering::SeqCst) != on {
@@ -381,8 +391,12 @@ fn stream(
     };
 
     let fps = hello.fps.clamp(10, 240);
-    let kbps = hello.bitrate_kbps.clamp(500, 150_000);
-    let out = (hello.width.clamp(320, 7680) & !1, hello.height.clamp(240, 4320) & !1);
+    let max_kbps = hello.bitrate_kbps.clamp(500, 150_000);
+    let base_out = (hello.width.clamp(320, 7680) & !1, hello.height.clamp(240, 4320) & !1);
+    let mut rc = RateController::new(max_kbps, base_out, fps, Instant::now());
+    let mut decision = rc.decision();
+    let kbps = decision.kbps;
+    let mut out = base_out;
     let mut enc = None;
     for codec in hello.codecs.iter().map(String::as_str).chain(["h264"]) {
         match Encoder::open(&hw, codec, out, fps, kbps) {
@@ -394,33 +408,66 @@ fn stream(
         }
     }
     let mut enc = enc.context("no se pudo abrir ningún codificador")?;
-    let cfg = Config {
-        codec: enc.codec.clone(),
-        encoder: enc.name.clone(),
-        width: out.0,
-        height: out.1,
-        fps,
-        bitrate_kbps: kbps,
+    let announce = |enc: &Encoder, out: (u32, u32), kbps: u32| -> Result<()> {
+        let cfg = Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps };
+        *shared.config.lock().unwrap() = Some(cfg.clone());
+        send(&transport, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
+        Ok(())
     };
-    *shared.config.lock().unwrap() = Some(cfg.clone());
-    send(&transport, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
+    announce(&enc, out, kbps)?;
+    let pacer = Pacer::spawn(transport.clone(), tx.clone());
 
     let mut vp: Option<VideoProc> = None;
     let mut in_views = HashMap::new();
     let mut out_views = HashMap::new();
     // Cada frame nuevo se codifica EN CUANTO llega (sin esperar a un "tick"), con un único límite:
     // no superar los FPS pedidos. Margen del 10 % para no descartar frames por variaciones mínimas.
-    let min_gap = 1_000_000 / fps as u64 * 9 / 10;
+    let base_gap = 1_000_000 / fps as u64 * 9 / 10;
+    let mut min_gap = base_gap;
     let mut last_encode = 0u64;
     let mut captured_at = win::now_us(); // momento real de captura (para medir la latencia total)
     let mut dirty = true;
     let mut first = true;
     let mut frame_id: u32 = 0;
-    let mut pkt = Vec::with_capacity(net::MAX_DATAGRAM);
     let mut stats_t = Instant::now();
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
 
     while !shared.stop.load(Ordering::Relaxed) {
+        // ---- Control de congestión con los informes del cliente.
+        let fbs: Vec<net::Feedback> = std::mem::take(&mut *shared.feedback.lock().unwrap());
+        for fb in &fbs {
+            let d = rc.on_feedback(fb, Instant::now());
+            if d.level != decision.level {
+                // Cambio de resolución: nuevo codificador (empieza con keyframe) y aviso al cliente.
+                let size = cc::level_size(base_out, d.level);
+                info!("red: resolución {}x{} → {}x{} ({} kbps)", out.0, out.1, size.0, size.1, d.kbps);
+                let codec = enc.codec.clone();
+                drop(enc);
+                enc = Encoder::open(&hw, &codec, size, fps, d.kbps)?;
+                out = size;
+                vp = None;
+                announce(&enc, out, d.kbps)?;
+                first = true;
+            } else if d.kbps.abs_diff(decision.kbps) * 100 > decision.kbps * 3 && !enc.set_bitrate(d.kbps, fps) {
+                // Este codificador no cambia el bitrate en caliente: se reabre (solo si el cambio es notable).
+                if d.kbps.abs_diff(decision.kbps) * 100 > decision.kbps * 15 {
+                    let codec = enc.codec.clone();
+                    drop(enc);
+                    enc = Encoder::open(&hw, &codec, out, fps, d.kbps)?;
+                    vp = None;
+                    first = true;
+                } else {
+                    continue; // cambio pequeño: se ignora y se mantiene la decisión anterior
+                }
+            }
+            if d.fps_div != decision.fps_div {
+                info!("red: {} fps", fps / d.fps_div);
+                min_gap = base_gap * d.fps_div as u64;
+            }
+            enc.pts_step = d.fps_div as i64;
+            decision = d;
+        }
+
         let since = win::now_us().saturating_sub(last_encode);
         let idr_pending = shared.idr.load(Ordering::Relaxed) || first;
         let ready = since >= min_gap;
@@ -483,25 +530,26 @@ fn stream(
         dirty = false;
         first = false;
 
-        let mut txg = tx.lock().unwrap();
+        // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
+        let rate = decision.kbps as f64 * 1000.0 * 2.5;
         for p in packets {
             frame_id = frame_id.wrapping_add(1);
-            for frag in net::fragment(frame_id, p.key, capture_us, enc_us, &p.data) {
-                txg.seal(kind::VIDEO, &frag, &mut pkt);
-                transport.send(&pkt);
-            }
             n_bytes += p.data.len() as u64;
+            pacer.send(net::fragment(frame_id, p.key, capture_us, enc_us, &p.data, decision.fec_pct), rate);
         }
-        drop(txg);
         n_frames += 1;
         enc_us_sum += enc_us as u64;
         if stats_t.elapsed() >= Duration::from_secs(5) {
             let secs = stats_t.elapsed().as_secs_f64();
             info!(
-                "{:.0} fps · {:.1} Mbps · codificación {:.1} ms",
+                "{:.0} fps · {:.1} Mbps · codificación {:.1} ms · objetivo {} kbps · FEC {} % · {}x{}",
                 n_frames as f64 / secs,
                 n_bytes as f64 * 8.0 / secs / 1e6,
-                enc_us_sum as f64 / n_frames.max(1) as f64 / 1000.0
+                enc_us_sum as f64 / n_frames.max(1) as f64 / 1000.0,
+                decision.kbps,
+                decision.fec_pct,
+                out.0,
+                out.1
             );
             stats_t = Instant::now();
             (n_frames, n_bytes, enc_us_sum) = (0, 0, 0);

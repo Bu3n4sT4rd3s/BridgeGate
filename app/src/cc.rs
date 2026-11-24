@@ -1,0 +1,238 @@
+//! Control de congestión y adaptación (lógica pura, con tests): a partir de los informes del
+//! cliente decide bitrate, % de FEC, resolución y FPS. Prioridad del proyecto: **antes se pierde
+//! calidad de imagen que latencia**.
+//!
+//! - Bitrate: AIMD por retardo y pérdidas. Si crece la cola (retardo) o hay pérdidas fuertes, se baja
+//!   rápido; si la red va limpia, se sube poco a poco hasta el máximo elegido por el usuario.
+//! - FEC: proporcional a la pérdida reciente (5 % mínimo como seguro; hasta 50 %).
+//! - Resolución: si el bitrate disponible da muy pocos bits por píxel, se baja un escalón
+//!   (1080 → 900 → 720 → 540 → 405); se sube cuando sobra, con histéresis.
+//! - FPS: solo como último recurso (en el escalón más bajo), a la mitad.
+
+use crate::net::Feedback;
+use std::time::{Duration, Instant};
+
+/// Decisión del controlador.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Decision {
+    pub kbps: u32,
+    pub fec_pct: u32,
+    /// Escalón de resolución (0 = la pedida).
+    pub level: usize,
+    /// 1 = FPS completos, 2 = la mitad.
+    pub fps_div: u32,
+}
+
+pub const SCALES: [f64; 5] = [1.0, 0.8333, 0.6667, 0.5, 0.375];
+
+/// Tamaño de un escalón (múltiplo de 8, que les gusta a los codificadores).
+pub fn level_size(base: (u32, u32), level: usize) -> (u32, u32) {
+    let s = SCALES[level.min(SCALES.len() - 1)];
+    let r8 = |v: u32| (((v as f64 * s) / 8.0).round() as u32 * 8).max(64);
+    (r8(base.0), r8(base.1))
+}
+
+pub struct RateController {
+    max_kbps: u32,
+    min_kbps: u32,
+    base: (u32, u32),
+    fps: u32,
+    kbps: f64,
+    loss_ewma: f64,
+    level: usize,
+    fps_div: u32,
+    last_decrease: Option<Instant>,
+    last_congestion: Option<Instant>,
+    last_level_change: Instant,
+}
+
+/// Bits por píxel y frame por debajo de los cuales la imagen se emborrona (H.264/HEVC aprox.).
+const BPP_DOWN: f64 = 0.045;
+/// Por encima de esto en el escalón superior, merece la pena subir resolución.
+const BPP_UP: f64 = 0.09;
+
+impl RateController {
+    pub fn new(max_kbps: u32, base: (u32, u32), fps: u32, now: Instant) -> Self {
+        Self {
+            max_kbps,
+            min_kbps: 500.min(max_kbps),
+            base,
+            fps: fps.max(1),
+            // Arranque prudente: 70 % del máximo; sube solo si la red lo permite.
+            kbps: max_kbps as f64 * 0.7,
+            loss_ewma: 0.0,
+            level: 0,
+            fps_div: 1,
+            last_decrease: None,
+            last_congestion: None,
+            last_level_change: now,
+        }
+    }
+
+    pub fn decision(&self) -> Decision {
+        Decision { kbps: self.kbps.round() as u32, fec_pct: self.fec_pct(), level: self.level, fps_div: self.fps_div }
+    }
+
+    fn fec_pct(&self) -> u32 {
+        (5.0 + self.loss_ewma * 400.0).clamp(5.0, 50.0).round() as u32
+    }
+
+    fn bpp(&self, level: usize, fps_div: u32) -> f64 {
+        let (w, h) = level_size(self.base, level);
+        // con FEC, parte del bitrate no es imagen
+        let video_kbps = self.kbps / (1.0 + self.fec_pct() as f64 / 100.0);
+        video_kbps * 1000.0 / (w as f64 * h as f64 * (self.fps / fps_div) as f64)
+    }
+
+    pub fn on_feedback(&mut self, fb: &Feedback, now: Instant) -> Decision {
+        let total = fb.received + fb.lost;
+        let loss = if total > 0 { fb.lost as f64 / total as f64 } else { 0.0 };
+        self.loss_ewma = self.loss_ewma * 0.8 + loss * 0.2;
+        let qd_ms = fb.queue_delay_us as f64 / 1000.0;
+        let since_dec = self.last_decrease.map_or(Duration::MAX, |t| now - t);
+
+        // Lo que llega de verdad (para no pedir más de lo que la red está entregando).
+        let delivered_kbps = if fb.interval_ms > 0 { fb.bytes as f64 * 8.0 / fb.interval_ms as f64 } else { 0.0 };
+
+        let severe = qd_ms > 40.0 || loss > 0.10;
+        let mild = qd_ms > 20.0 || loss > 0.03;
+        if severe && since_dec > Duration::from_millis(300) {
+            // Bajada fuerte, sin pasar de lo que realmente está llegando.
+            let mut next = self.kbps * 0.7;
+            if delivered_kbps > 0.0 {
+                next = next.min(delivered_kbps * 0.9);
+            }
+            self.kbps = next;
+            self.last_decrease = Some(now);
+            self.last_congestion = Some(now);
+        } else if mild && since_dec > Duration::from_millis(500) {
+            self.kbps *= 0.9;
+            self.last_decrease = Some(now);
+            self.last_congestion = Some(now);
+        } else if !mild && since_dec > Duration::from_secs(1) {
+            // Subida aditiva-multiplicativa suave (~+6 % por segundo con informes cada 100 ms).
+            self.kbps = self.kbps * 1.006 + 20.0;
+        }
+        self.kbps = self.kbps.clamp(self.min_kbps as f64, self.max_kbps as f64);
+
+        self.adapt_level(now);
+        self.decision()
+    }
+
+    fn adapt_level(&mut self, now: Instant) {
+        let since_change = now - self.last_level_change;
+        let calm = self.last_congestion.is_none_or(|t| now - t > Duration::from_secs(5));
+        let last = SCALES.len() - 1;
+        if self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
+            if self.level < last {
+                self.level += 1;
+                self.last_level_change = now;
+            } else if self.fps_div == 1 && self.bpp(self.level, 1) < BPP_DOWN * 0.66 {
+                self.fps_div = 2; // último recurso
+                self.last_level_change = now;
+            }
+        } else if calm && since_change > Duration::from_secs(8) {
+            if self.fps_div == 2 && self.bpp(self.level, 1) > BPP_DOWN * 1.3 {
+                self.fps_div = 1;
+                self.last_level_change = now;
+            } else if self.fps_div == 1 && self.level > 0 && self.bpp(self.level - 1, 1) > BPP_UP {
+                self.level -= 1;
+                self.last_level_change = now;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fb(received: u32, lost: u32, kbps: f64, qd_ms: u32) -> Feedback {
+        Feedback { interval_ms: 100, received, lost, bytes: (kbps * 100.0 / 8.0) as u32, queue_delay_us: qd_ms * 1000, frames_lost: 0 }
+    }
+
+    #[test]
+    fn escalones() {
+        assert_eq!(level_size((1920, 1080), 0), (1920, 1080));
+        assert_eq!(level_size((1920, 1080), 2), (1280, 720));
+        assert_eq!(level_size((1920, 1080), 3), (960, 544));
+    }
+
+    #[test]
+    fn red_limpia_sube_hasta_el_maximo() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let mut d = c.decision();
+        for i in 1..=600 {
+            d = c.on_feedback(&fb(500, 0, d.kbps as f64, 2), t0 + Duration::from_millis(100 * i));
+        }
+        assert_eq!(d.kbps, 15_000);
+        assert_eq!(d.fec_pct, 5);
+        assert_eq!(d.level, 0);
+    }
+
+    #[test]
+    fn congestion_baja_rapido_y_sube_fec() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let start = c.decision().kbps;
+        // la red solo entrega 4 Mbps, con cola creciente y 15 % de pérdidas
+        let mut d = c.decision();
+        for i in 1..=20 {
+            d = c.on_feedback(&fb(340, 60, 4_000.0, 60), t0 + Duration::from_millis(100 * i));
+        }
+        assert!(d.kbps < start / 2, "{d:?}");
+        assert!(d.kbps <= 4_000, "no debe pedir más de lo que llega: {d:?}");
+        assert!(d.fec_pct >= 25, "{d:?}");
+    }
+
+    #[test]
+    fn poco_ancho_de_banda_baja_resolucion_antes_que_fps() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(2_000, (1920, 1080), 60, t0);
+        let mut d = c.decision();
+        let mut t = t0;
+        for _ in 0..200 {
+            t += Duration::from_millis(100);
+            d = c.on_feedback(&fb(200, 0, d.kbps as f64, 2), t);
+        }
+        // 2 Mbps a 1080p60 es muy poco → baja de resolución, y los FPS siguen enteros
+        assert!(d.level >= 2, "{d:?}");
+        assert_eq!(d.fps_div, 1, "{d:?}");
+    }
+
+    #[test]
+    fn red_muy_mala_llega_a_bajar_fps() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(500, (1920, 1080), 60, t0);
+        let mut d = c.decision();
+        let mut t = t0;
+        for _ in 0..400 {
+            t += Duration::from_millis(100);
+            d = c.on_feedback(&fb(100, 0, d.kbps as f64, 2), t);
+        }
+        assert_eq!(d.level, SCALES.len() - 1);
+        assert_eq!(d.fps_div, 2);
+    }
+
+    #[test]
+    fn se_recupera_la_resolucion_cuando_mejora() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(20_000, (1920, 1080), 60, t0);
+        let mut t = t0;
+        let mut d = c.decision();
+        // mala racha
+        for _ in 0..60 {
+            t += Duration::from_millis(100);
+            d = c.on_feedback(&fb(300, 80, 1_500.0, 80), t);
+        }
+        assert!(d.level > 0, "{d:?}");
+        // red limpia durante un buen rato
+        for _ in 0..1500 {
+            t += Duration::from_millis(100);
+            d = c.on_feedback(&fb(1000, 0, d.kbps as f64, 1), t);
+        }
+        assert_eq!(d.level, 0, "{d:?}");
+        assert!(d.kbps > 15_000, "{d:?}");
+    }
+}
