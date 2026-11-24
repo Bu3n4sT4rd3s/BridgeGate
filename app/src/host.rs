@@ -49,7 +49,9 @@ struct Session {
     shared: Arc<Shared>,
     inputs: InputReceiver,
     last_rx: Instant,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<Result<()>>>,
+    /// Error que paró el streaming: se le repite al cliente en cada HELLO (sin reintentar en bucle).
+    failed: Option<String>,
 }
 
 impl Session {
@@ -66,7 +68,7 @@ pub fn run(args: HostArgs) -> Result<()> {
     let monitors = capture::monitors()?;
     anyhow::ensure!(!monitors.is_empty(), "no hay ningún monitor activo que capturar");
     for (i, m) in monitors.iter().enumerate() {
-        info!("monitor {i}: {} {}x{}", m.name, m.width, m.height);
+        info!("monitor {i}: {} {}x{} (conectado a {})", m.name, m.width, m.height, m.gpu);
     }
     anyhow::ensure!(args.monitor < monitors.len(), "el monitor {} no existe", args.monitor);
     drop(monitors);
@@ -94,9 +96,14 @@ pub fn run(args: HostArgs) -> Result<()> {
                 s.stop();
                 session = None;
             } else if s.worker.as_ref().is_some_and(|w| w.is_finished()) {
-                warn!("el streaming terminó (ver errores arriba); fin de la sesión");
-                s.stop();
-                session = None;
+                let msg = match s.worker.take().unwrap().join() {
+                    Ok(Err(e)) => format!("{e:#}"),
+                    Ok(Ok(())) => "el streaming terminó".into(),
+                    Err(_) => "fallo interno del hilo de captura".into(),
+                };
+                error!("streaming: {msg}");
+                send(&sock, s.peer, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
+                s.failed = Some(msg);
             }
         }
         let (n, from) = match sock.recv_from(&mut buf) {
@@ -129,11 +136,9 @@ pub fn run(args: HostArgs) -> Result<()> {
                 let shared = Arc::new(Shared { stop: AtomicBool::new(false), idr: AtomicBool::new(false), config: Mutex::new(None) });
                 let worker = {
                     let (sock, tx, shared, monitor) = (sock.try_clone()?, tx.clone(), shared.clone(), args.monitor);
-                    std::thread::Builder::new().name("captura".into()).spawn(move || {
-                        if let Err(e) = stream(sock, from, tx, shared, monitor, hello) {
-                            error!("streaming: {e:#}");
-                        }
-                    })?
+                    std::thread::Builder::new()
+                        .name("captura".into())
+                        .spawn(move || stream(sock, from, tx, shared, monitor, hello))?
                 };
                 session = Some(Session {
                     random,
@@ -144,6 +149,7 @@ pub fn run(args: HostArgs) -> Result<()> {
                     inputs: InputReceiver::default(),
                     last_rx: Instant::now(),
                     worker: Some(worker),
+                    failed: None,
                 });
                 continue;
             }
@@ -164,8 +170,10 @@ pub fn run(args: HostArgs) -> Result<()> {
                 send(&sock, s.peer, &s.tx, kind::PONG, &p);
             }
             kind::HELLO => {
-                // Reenvío del cliente: aún no le llegó la configuración.
-                if let Some(cfg) = s.shared.config.lock().unwrap().clone() {
+                // Reenvío del cliente: aún no le llegó la configuración (o hubo un error).
+                if let Some(msg) = &s.failed {
+                    send(&sock, s.peer, &s.tx, kind::ERROR, truncate(msg).as_bytes());
+                } else if let Some(cfg) = s.shared.config.lock().unwrap().clone() {
                     send(&sock, s.peer, &s.tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
                 }
             }
@@ -183,6 +191,15 @@ fn send(sock: &UdpSocket, to: SocketAddr, tx: &Mutex<Crypto>, k: u8, payload: &[
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     tx.lock().unwrap().seal(k, payload, &mut out);
     let _ = sock.send_to(&out, to);
+}
+
+/// Cabe en un datagrama.
+fn truncate(msg: &str) -> String {
+    let mut m = msg.to_string();
+    while m.len() > 900 {
+        m.pop();
+    }
+    m
 }
 
 fn make_socket(port: u16) -> Result<UdpSocket> {

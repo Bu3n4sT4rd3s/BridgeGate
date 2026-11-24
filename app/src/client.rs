@@ -31,7 +31,6 @@ use windows::{
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
             Input::{KeyboardAndMouse::{VK_F11, VK_RETURN}, *},
             WindowsAndMessaging::*,
         },
@@ -63,6 +62,7 @@ struct Stats {
     last_rx_us: AtomicU64,
     config: Mutex<Option<Config>>,
     hw_decode: AtomicBool,
+    host_error: Mutex<Option<String>>,
 }
 
 enum RenderMsg {
@@ -152,9 +152,6 @@ impl InputState {
 
 pub fn run(args: ClientArgs) -> Result<()> {
     win::high_res_timer();
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
     let res = args.res.unwrap_or_else(|| unsafe {
         (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
     });
@@ -331,6 +328,14 @@ fn net_loop(
                     best_rtt_at = Instant::now();
                     let offset = t_host as i64 - (t_cli + rtt / 2) as i64;
                     stats.offset_us.store(offset, Ordering::Relaxed);
+                }
+            }
+            kind::ERROR => {
+                let msg = String::from_utf8_lossy(payload).into_owned();
+                let mut cur = stats.host_error.lock().unwrap();
+                if cur.as_deref() != Some(msg.as_str()) {
+                    error!("error en el host: {msg}");
+                    *cur = Some(msg);
                 }
             }
             kind::BYE => {
@@ -689,7 +694,9 @@ fn update_title(hwnd: HWND) {
     let silent = win::now_us().saturating_sub(s.last_rx_us.load(Ordering::Relaxed)) > 3_000_000;
     let captured = CAPTURED.load(Ordering::SeqCst);
     let cfg = s.config.lock().unwrap().clone();
+    let host_error = s.host_error.lock().unwrap().clone();
     let text = match cfg {
+        None if host_error.is_some() => format!("Puente — ERROR EN EL HOST: {} (detalles en puente.log del host)", host_error.unwrap()),
         None => "Puente — conectando… (¿código e IP correctos?)".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
