@@ -50,6 +50,8 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     init_logging();
+    #[cfg(windows)]
+    win::init_ffmpeg_log();
     tracing::info!("Puente v{}", env!("CARGO_PKG_VERSION"));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Abierto con doble clic (sin opciones): menú interactivo, y pausa al final para poder leer.

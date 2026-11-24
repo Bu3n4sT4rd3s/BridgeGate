@@ -119,6 +119,35 @@ impl Drop for HwDevice {
     }
 }
 
+/// Lleva los avisos y errores internos de FFmpeg a nuestro log (por defecto se pierden en la
+/// consola y suelen ser la única pista de por qué falla un codificador).
+pub fn init_ffmpeg_log() {
+    unsafe extern "C" fn cb(ptr: *mut std::ffi::c_void, level: i32, fmt: *const std::ffi::c_char, vl: ff::va_list) {
+        if level > ff::AV_LOG_WARNING as i32 {
+            return;
+        }
+        let mut buf = [0 as std::ffi::c_char; 1024];
+        let mut prefix = 1;
+        unsafe {
+            ff::av_log_format_line2(ptr, level, fmt, vl, buf.as_mut_ptr(), buf.len() as i32, &mut prefix);
+            let line = std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy();
+            let line = line.trim_end();
+            if line.is_empty() {
+                return;
+            }
+            if level <= ff::AV_LOG_ERROR as i32 {
+                tracing::error!("ffmpeg: {line}");
+            } else {
+                tracing::warn!("ffmpeg: {line}");
+            }
+        }
+    }
+    unsafe {
+        ff::av_log_set_level(ff::AV_LOG_WARNING as i32);
+        ff::av_log_set_callback(Some(cb));
+    }
+}
+
 pub fn av_err(code: i32) -> String {
     let mut buf = [0 as std::ffi::c_char; 128];
     unsafe {
