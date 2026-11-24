@@ -26,7 +26,7 @@ fn init_logging() {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| ".".into());
     let file = std::fs::File::create(dir.join("puente.log")).ok();
-    let stderr = fmt::layer().with_target(false).with_writer(std::io::stderr);
+    let stderr = fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr);
     let file_layer = file.map(|f| fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(f)));
     tracing_subscriber::registry().with(stderr).with(file_layer).init();
 }
@@ -44,16 +44,64 @@ fn opt<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>> {
 fn main() {
     init_logging();
     tracing::info!("Puente v{}", env!("CARGO_PKG_VERSION"));
-    if let Err(e) = real_main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Abierto con doble clic (sin opciones): menú interactivo, y pausa al final para poder leer.
+    let interactive = args.is_empty();
+    if interactive {
+        match menu() {
+            Some(a) => args = a,
+            None => return,
+        }
+    }
+    let result = real_main(args);
+    if let Err(e) = &result {
         tracing::error!("{e:#}");
         eprintln!("\n{USO}");
+    }
+    if interactive {
+        println!("\nPulsa Enter para cerrar…");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    if result.is_err() {
         std::process::exit(1);
     }
 }
 
+fn ask(question: &str) -> String {
+    use std::io::Write;
+    print!("{question}");
+    let _ = std::io::stdout().flush();
+    let mut s = String::new();
+    let _ = std::io::stdin().read_line(&mut s);
+    s.trim().to_string()
+}
+
+fn menu() -> Option<Vec<String>> {
+    println!();
+    println!("  PUENTE — ¿qué quieres hacer en este PC?");
+    println!("    1) Compartir mis juegos (este es PC2, el host)");
+    println!("    2) Jugar a los juegos de otro PC (este es PC1, el cliente)");
+    loop {
+        match ask("  Elige 1 o 2: ").as_str() {
+            "1" => return Some(vec!["--host".into()]),
+            "2" => {
+                let ip = ask("  IP del PC2 (la que muestra su ventana): ");
+                let code = ask("  Código que muestra el PC2: ");
+                let mut a = vec!["--cliente".into(), ip, code];
+                let mbps = ask("  Mbps máximos (Enter = 15; con Wi-Fi floja prueba 8): ");
+                if !mbps.is_empty() {
+                    a.extend(["--mbps".into(), mbps]);
+                }
+                return Some(a);
+            }
+            "" => return None,
+            _ => println!("  Escribe 1 o 2 (o Enter para salir)."),
+        }
+    }
+}
+
 #[cfg(windows)]
-fn real_main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn real_main(args: Vec<String>) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("--host") => host::run(host::HostArgs {
             port: opt(&args, "--puerto")?.unwrap_or(net::DEFAULT_PORT),
@@ -87,11 +135,11 @@ fn real_main() -> Result<()> {
                 codec,
             })
         }
-        _ => bail!("modo no indicado"),
+        _ => bail!("modo no indicado (usa --host o --cliente, o ábrelo sin opciones para ver el menú)"),
     }
 }
 
 #[cfg(not(windows))]
-fn real_main() -> Result<()> {
+fn real_main(_args: Vec<String>) -> Result<()> {
     bail!("Puente solo funciona en Windows")
 }
