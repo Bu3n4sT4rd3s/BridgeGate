@@ -69,12 +69,20 @@ fn low_latency_opts(name: &str) -> &'static [(&'static str, &'static str)] {
 impl Encoder {
     /// Prueba los codificadores en orden y se queda con el primero que abra.
     pub fn open(hw: &HwDevice, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        let frames = unsafe { make_frames(hw, size)? };
+        let r = Self::open_with(hw, frames, codec, size, fps, kbps);
+        let mut f = frames;
+        unsafe { ff::av_buffer_unref(&mut f) }; // cada codificador abierto guarda su propia referencia
+        r
+    }
+
+    fn open_with(hw: &HwDevice, frames: *mut ff::AVBufferRef, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
         let mut errors = Vec::new();
         for name in candidates(codec) {
             // Primero con texturas de GPU; si el codificador no las acepta, con memoria de sistema.
             let modes: &[bool] = if is_software(name) { &[true] } else { &[false, true] };
             for &download in modes {
-                match unsafe { Self::try_open(hw, name, codec, size, fps, kbps, download) } {
+                match unsafe { Self::try_open(hw, frames, name, codec, size, fps, kbps, download) } {
                     Ok(e) => {
                         info!("codificador: {name} ({}) {}x{} {fps} fps {kbps} kbps", if download { "memoria" } else { "GPU" }, size.0, size.1);
                         return Ok(e);
@@ -86,8 +94,10 @@ impl Encoder {
         bail!("ningún codificador {codec} disponible:\n  {}", errors.join("\n  "))
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn try_open(
         hw: &HwDevice,
+        frames: *mut ff::AVBufferRef,
         name: &str,
         codec: &str,
         size: (u32, u32),
@@ -101,26 +111,7 @@ impl Encoder {
             if enc.is_null() {
                 bail!("no incluido en esta build de FFmpeg");
             }
-            // Pool de superficies NV12 en la GPU (destino del conversor de color).
-            let frames = ff::av_hwframe_ctx_alloc(hw.buf);
-            if frames.is_null() {
-                bail!("av_hwframe_ctx_alloc");
-            }
-            let fc = (*frames).data as *mut ff::AVHWFramesContext;
-            (*fc).format = ff::AVPixelFormat::AV_PIX_FMT_D3D11;
-            (*fc).sw_format = ff::AVPixelFormat::AV_PIX_FMT_NV12;
-            (*fc).width = size.0 as i32;
-            (*fc).height = size.1 as i32;
-            (*fc).initial_pool_size = 8;
-            let d3d = (*fc).hwctx as *mut ff::AVD3D11VAFramesContext;
-            (*d3d).BindFlags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
-            let r = ff::av_hwframe_ctx_init(frames);
-            if r < 0 {
-                let mut f = frames;
-                ff::av_buffer_unref(&mut f);
-                bail!("av_hwframe_ctx_init: {}", av_err(r));
-            }
-
+            let frames = ff::av_buffer_ref(frames);
             let ctx = ff::avcodec_alloc_context3(enc);
             let c = &mut *ctx;
             c.width = size.0 as i32;
@@ -240,6 +231,41 @@ impl Encoder {
             Ok(out)
         }
     }
+}
+
+/// Pool de superficies NV12 en la GPU (destino del conversor de color, entrada del codificador).
+/// Se prueban varias configuraciones: no todos los drivers aceptan todas las combinaciones.
+unsafe fn make_frames(hw: &HwDevice, size: (u32, u32)) -> Result<*mut ff::AVBufferRef> {
+    let rt = D3D11_BIND_RENDER_TARGET.0 as u32;
+    let srv = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+    // (BindFlags, tamaño inicial del pool: >0 = array de texturas, 0 = texturas sueltas bajo demanda)
+    let configs = [(rt, 8, "RT, array de 8"), (rt, 0, "RT, sueltas"), (rt | srv, 0, "RT+SRV, sueltas"), (0, 0, "sin flags, sueltas")];
+    let mut errors = Vec::new();
+    for (bind, pool, label) in configs {
+        unsafe {
+            let frames = ff::av_hwframe_ctx_alloc(hw.buf);
+            if frames.is_null() {
+                bail!("av_hwframe_ctx_alloc");
+            }
+            let fc = (*frames).data as *mut ff::AVHWFramesContext;
+            (*fc).format = ff::AVPixelFormat::AV_PIX_FMT_D3D11;
+            (*fc).sw_format = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+            (*fc).width = size.0 as i32;
+            (*fc).height = size.1 as i32;
+            (*fc).initial_pool_size = pool;
+            let d3d = (*fc).hwctx as *mut ff::AVD3D11VAFramesContext;
+            (*d3d).BindFlags = bind;
+            let r = ff::av_hwframe_ctx_init(frames);
+            if r >= 0 {
+                info!("superficies de codificación: NV12 {}x{} ({label})", size.0, size.1);
+                return Ok(frames);
+            }
+            let mut f = frames;
+            ff::av_buffer_unref(&mut f);
+            errors.push(format!("{label}: {}", av_err(r)));
+        }
+    }
+    bail!("no se pudieron crear superficies NV12 en la GPU:\n  {}", errors.join("\n  "))
 }
 
 impl Drop for Encoder {
