@@ -36,6 +36,7 @@ pub mod kind {
     pub const PONG: u8 = 7; // host → cliente: t_cliente_us + t_host_us
     pub const BYE: u8 = 8; // cualquiera
     pub const ERROR: u8 = 9; // host → cliente: texto del error que impide el streaming
+    pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 
 /// Sentido del tráfico: forma parte del nonce para que host y cliente nunca lo repitan.
@@ -466,6 +467,8 @@ pub enum InputEvent {
     MouseButton { button: u8, down: bool },
     Wheel { delta: i16 },
     HWheel { delta: i16 },
+    /// Posición absoluta (modo escritorio), normalizada 0..=65535 sobre la imagen del vídeo.
+    MouseAbs { x: u16, y: u16 },
 }
 
 impl InputEvent {
@@ -493,6 +496,11 @@ impl InputEvent {
                 out.push(6);
                 out.extend_from_slice(&delta.to_le_bytes());
             }
+            InputEvent::MouseAbs { x, y } => {
+                out.push(7);
+                out.extend_from_slice(&x.to_le_bytes());
+                out.extend_from_slice(&y.to_le_bytes());
+            }
         }
     }
 
@@ -510,6 +518,7 @@ impl InputEvent {
             ),
             5 => (InputEvent::Wheel { delta: i16_at(1)? }, 3),
             6 => (InputEvent::HWheel { delta: i16_at(1)? }, 3),
+            7 => (InputEvent::MouseAbs { x: i16_at(1)? as u16, y: i16_at(3)? as u16 }, 5),
             _ => return None,
         })
     }
@@ -731,7 +740,9 @@ mod tests {
         tx.push(InputEvent::Wheel { delta: -120 });
         tx.push(InputEvent::MouseButton { button: 3, down: true });
         tx.push(InputEvent::HWheel { delta: 120 });
+        tx.push(InputEvent::MouseAbs { x: 65535, y: 40000 });
         rx.receive(&tx.payload().unwrap(), |e| aplicados.push(e));
-        assert_eq!(aplicados.len(), 6);
+        assert_eq!(aplicados.len(), 7);
+        assert_eq!(aplicados[6], InputEvent::MouseAbs { x: 65535, y: 40000 });
     }
 }

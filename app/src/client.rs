@@ -5,8 +5,10 @@
 //! - red: HELLO/PING, recepción y reensamblado de vídeo, petición de keyframes
 //! - render: decodificación por hardware + presentación
 //!
-//! Atajos (con el ratón capturado): Ctrl+Alt+Mayús+Z suelta el ratón · Ctrl+Alt+Mayús+F pantalla
-//! completa · Ctrl+Alt+Mayús+Q salir. Sin capturar: clic en la ventana para capturar.
+//! Atajos (con el control activo): Ctrl+Alt+Mayús+Z suelta el control · Ctrl+Alt+Mayús+M cambia
+//! entre modo juego (ratón relativo, cursor del host dibujado en el vídeo) y modo escritorio (ratón
+//! absoluto con el cursor local, sin retraso) · Ctrl+Alt+Mayús+F pantalla completa ·
+//! Ctrl+Alt+Mayús+Q salir. Sin control: clic en la ventana para activarlo.
 
 use crate::net::{self, Config, Crypto, Dir, Frame, Hello, InputEvent, InputSender, Reassembled, Reassembler, kind};
 use crate::win::{self, HwDevice, decode::Decoder, render::Renderer};
@@ -79,6 +81,7 @@ struct InputState {
     pressed: HashSet<u16>,
     pending_dx: i32,
     pending_dy: i32,
+    pending_abs: Option<(u16, u16)>,
     last_send: Instant,
 }
 
@@ -88,6 +91,8 @@ static INPUT: OnceLock<Mutex<InputState>> = OnceLock::new();
 static CAPTURED: AtomicBool = AtomicBool::new(false);
 /// Solo lo toca `toggle_fullscreen` (nunca con el Mutex de entradas tomado).
 static FULLSCREEN: Mutex<Option<WINDOWPLACEMENT>> = Mutex::new(None);
+/// Modo escritorio: ratón absoluto con el cursor local (el host no dibuja el suyo).
+static DESKTOP_MODE: AtomicBool = AtomicBool::new(false);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -102,6 +107,9 @@ impl InputState {
     }
 
     fn flush_mouse_into_queue(&mut self) {
+        if let Some((x, y)) = self.pending_abs.take() {
+            self.sender.push(InputEvent::MouseAbs { x, y });
+        }
         while self.pending_dx != 0 || self.pending_dy != 0 {
             let dx = self.pending_dx.clamp(i16::MIN as i32, i16::MAX as i32);
             let dy = self.pending_dy.clamp(i16::MIN as i32, i16::MAX as i32);
@@ -120,9 +128,18 @@ impl InputState {
         }
     }
 
+    fn mouse_abs(&mut self, x: u16, y: u16) {
+        self.pending_abs = Some((x, y));
+        if self.last_send.elapsed() >= MOUSE_FLUSH {
+            self.flush_mouse_into_queue();
+            self.send();
+        }
+    }
+
     /// Lo llama el hilo de red periódicamente para no dejar movimiento pendiente.
     fn flush_if_due(&mut self) {
-        if (self.pending_dx != 0 || self.pending_dy != 0) && self.last_send.elapsed() >= MOUSE_FLUSH {
+        let pending = self.pending_dx != 0 || self.pending_dy != 0 || self.pending_abs.is_some();
+        if pending && self.last_send.elapsed() >= MOUSE_FLUSH {
             self.flush_mouse_into_queue();
             self.send();
         }
@@ -183,6 +200,7 @@ pub fn run(args: ClientArgs) -> Result<()> {
         pressed: HashSet::new(),
         pending_dx: 0,
         pending_dy: 0,
+        pending_abs: None,
         last_send: Instant::now(),
     }));
     register_raw_input(hwnd, false);
@@ -258,6 +276,8 @@ fn net_loop(
     let mut last_idr = Instant::now() - Duration::from_secs(1);
     let mut best_rtt = u64::MAX;
     let mut best_rtt_at = Instant::now();
+    let mut sent_mode: Option<bool> = None;
+    let mut last_mode = Instant::now();
 
     while running.load(Ordering::Relaxed) {
         if configured.is_none() && last_hello.elapsed() > Duration::from_millis(300) {
@@ -278,6 +298,13 @@ fn net_loop(
         }
         if let Some(inp) = INPUT.get() {
             inp.lock().unwrap().flush_if_due();
+        }
+        let desktop = DESKTOP_MODE.load(Ordering::Relaxed);
+        if configured.is_some() && (sent_mode != Some(desktop) || last_mode.elapsed() > Duration::from_secs(1)) {
+            tx.lock().unwrap().seal(kind::CURSOR, &[!desktop as u8], &mut out);
+            let _ = sock.send(&out);
+            sent_mode = Some(desktop);
+            last_mode = Instant::now();
         }
 
         let n = match sock.recv(&mut buf) {
@@ -447,10 +474,12 @@ fn create_window(res: (u32, u32)) -> Result<HWND> {
 
 fn register_raw_input(hwnd: HWND, captured: bool) {
     // Capturado: NOLEGACY → Windows no procesa esas teclas/clics (Alt+F4, Win…) y van al juego.
-    let flags = if captured { RIDEV_NOLEGACY } else { RAWINPUTDEVICE_FLAGS(0) };
+    // En modo escritorio el ratón conserva los mensajes normales (WM_MOUSEMOVE da la posición absoluta).
+    let kb = if captured { RIDEV_NOLEGACY } else { RAWINPUTDEVICE_FLAGS(0) };
+    let mouse = if captured && !DESKTOP_MODE.load(Ordering::SeqCst) { RIDEV_NOLEGACY } else { RAWINPUTDEVICE_FLAGS(0) };
     let devs = [
-        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: flags, hwndTarget: hwnd },
-        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: flags, hwndTarget: hwnd },
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: mouse, hwndTarget: hwnd },
+        RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: kb, hwndTarget: hwnd },
     ];
     unsafe {
         if let Err(e) = RegisterRawInputDevices(&devs, std::mem::size_of::<RAWINPUTDEVICE>() as u32) {
@@ -465,17 +494,39 @@ fn set_captured(hwnd: HWND, st: &mut InputState, on: bool) {
     }
     st.captured = on;
     CAPTURED.store(on, Ordering::SeqCst);
+    if !on {
+        st.release_all();
+    }
+    apply_mouse_mode(hwnd);
+}
+
+/// Cursor local oculto y encerrado en la ventana solo en modo juego con el control activo.
+fn apply_mouse_mode(hwnd: HWND) {
+    let captured = CAPTURED.load(Ordering::SeqCst);
+    let game = captured && !DESKTOP_MODE.load(Ordering::SeqCst);
     unsafe {
-        if on {
+        if game {
             clip_to_window(hwnd);
             while ShowCursor(false) >= 0 {}
         } else {
-            st.release_all();
             let _ = ClipCursor(None);
             while ShowCursor(true) < 0 {}
         }
     }
-    register_raw_input(hwnd, on);
+    register_raw_input(hwnd, captured);
+}
+
+/// Posición del ratón (cliente) → coordenadas normalizadas sobre la imagen del vídeo.
+fn video_coords(hwnd: HWND, mx: i32, my: i32) -> Option<(u16, u16)> {
+    let cfg = STATS.get()?.config.lock().unwrap().clone()?;
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+    }
+    let pic = crate::win::vproc::letterbox((cfg.width, cfg.height), (r.right.max(1) as u32, r.bottom.max(1) as u32));
+    let fx = ((mx - pic.left) as f64 / (pic.right - pic.left).max(1) as f64).clamp(0.0, 1.0);
+    let fy = ((my - pic.top) as f64 / (pic.bottom - pic.top).max(1) as f64).clamp(0.0, 1.0);
+    Some(((fx * 65535.0) as u16, (fy * 65535.0) as u16))
 }
 
 fn clip_to_window(hwnd: HWND) {
@@ -528,6 +579,7 @@ const SC_SHIFT: [u16; 2] = [0x2a, 0x36];
 const SC_Z: u16 = 0x2c;
 const SC_F: u16 = 0x21;
 const SC_Q: u16 = 0x10;
+const SC_M: u16 = 0x32;
 
 fn combo_held(st: &InputState) -> bool {
     let any = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
@@ -555,8 +607,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 set_captured(hwnd, &mut input.lock().unwrap(), false);
                 LRESULT(0)
             }
+            WM_MOUSEMOVE => {
+                if CAPTURED.load(Ordering::SeqCst) && DESKTOP_MODE.load(Ordering::SeqCst) {
+                    let (mx, my) = ((lparam.0 & 0xffff) as i16 as i32, ((lparam.0 >> 16) & 0xffff) as i16 as i32);
+                    if let Some((x, y)) = video_coords(hwnd, mx, my) {
+                        input.lock().unwrap().mouse_abs(x, y);
+                    }
+                }
+                LRESULT(0)
+            }
             WM_SIZE | WM_MOVE => {
-                if CAPTURED.load(Ordering::SeqCst) {
+                if CAPTURED.load(Ordering::SeqCst) && !DESKTOP_MODE.load(Ordering::SeqCst) {
                     clip_to_window(hwnd);
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -610,7 +671,9 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
         if raw.header.dwType == RIM_TYPEMOUSE.0 {
             let m = raw.data.mouse;
             // Movimiento absoluto (escritorio remoto, tabletas): no aplica a juegos; se ignora.
-            if m.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 && (m.lLastX != 0 || m.lLastY != 0) {
+            // En modo escritorio el movimiento va por WM_MOUSEMOVE (posición absoluta).
+            let desktop = DESKTOP_MODE.load(Ordering::SeqCst);
+            if !desktop && m.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 && (m.lLastX != 0 || m.lLastY != 0) {
                 st.mouse_move(m.lLastX, m.lLastY);
             }
             let f = m.Anonymous.Anonymous.usButtonFlags as u32;
@@ -648,9 +711,15 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let down = flags & RI_KEY_BREAK == 0;
             if down {
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && matches!(sc, SC_Z | SC_F | SC_Q) {
+                if combo_held(&st) && matches!(sc, SC_Z | SC_F | SC_Q | SC_M) {
                     match sc {
                         SC_Z => set_captured(hwnd, &mut st, false),
+                        SC_M => {
+                            let desktop = !DESKTOP_MODE.load(Ordering::SeqCst);
+                            DESKTOP_MODE.store(desktop, Ordering::SeqCst);
+                            info!("modo {}", if desktop { "escritorio" } else { "juego" });
+                            apply_mouse_mode(hwnd);
+                        }
                         SC_F => {
                             drop(st);
                             toggle_fullscreen(hwnd);
@@ -711,7 +780,11 @@ fn update_title(hwnd: HWND) {
             dec,
             if s.hw_decode.load(Ordering::Relaxed) { "GPU" } else { "CPU" },
             s.lost.load(Ordering::Relaxed),
-            if captured { "Ctrl+Alt+Mayús+Z suelta el ratón" } else { "clic para controlar" }
+            match (captured, DESKTOP_MODE.load(Ordering::SeqCst)) {
+                (false, _) => "clic para controlar",
+                (true, false) => "MODO JUEGO · Ctrl+Alt+Mayús+M escritorio · Ctrl+Alt+Mayús+Z soltar",
+                (true, true) => "MODO ESCRITORIO · Ctrl+Alt+Mayús+M juego · Ctrl+Alt+Mayús+Z soltar",
+            }
         ),
     };
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();

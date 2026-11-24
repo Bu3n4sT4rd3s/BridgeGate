@@ -3,7 +3,52 @@
 //! Nota: para controlar juegos que corren como administrador, Puente también debe estarlo (UIPI).
 
 use crate::net::InputEvent;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use std::sync::Mutex;
+use windows::Win32::{
+    Foundation::RECT,
+    UI::{
+        Input::KeyboardAndMouse::*,
+        WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN},
+    },
+};
+
+/// Cómo pasar de coordenadas del vídeo a coordenadas del escritorio del host (modo escritorio).
+#[derive(Clone, Copy)]
+pub struct AbsMap {
+    /// Monitor capturado, en coordenadas del escritorio virtual.
+    pub desktop: RECT,
+    /// Tamaño del vídeo enviado.
+    pub out: (u32, u32),
+    /// Zona del vídeo que ocupa la captura (sin bandas negras).
+    pub picture: RECT,
+}
+
+pub static ABS_MAP: Mutex<Option<AbsMap>> = Mutex::new(None);
+
+fn absolute(x: u16, y: u16) -> Option<INPUT> {
+    let m = (*ABS_MAP.lock().unwrap())?;
+    // vídeo → captura
+    let fx = x as f64 / 65535.0 * m.out.0 as f64;
+    let fy = y as f64 / 65535.0 * m.out.1 as f64;
+    let pw = (m.picture.right - m.picture.left).max(1) as f64;
+    let ph = (m.picture.bottom - m.picture.top).max(1) as f64;
+    let cx = ((fx - m.picture.left as f64) / pw).clamp(0.0, 1.0);
+    let cy = ((fy - m.picture.top as f64) / ph).clamp(0.0, 1.0);
+    // captura → escritorio → coordenadas normalizadas del escritorio virtual (0..65535)
+    let px = m.desktop.left as f64 + cx * (m.desktop.right - m.desktop.left - 1) as f64;
+    let py = m.desktop.top as f64 + cy * (m.desktop.bottom - m.desktop.top - 1) as f64;
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN) as f64,
+            GetSystemMetrics(SM_YVIRTUALSCREEN) as f64,
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2) as f64,
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2) as f64,
+        )
+    };
+    let nx = ((px - vx) * 65535.0 / (vw - 1.0)).round() as i32;
+    let ny = ((py - vy) * 65535.0 / (vh - 1.0)).round() as i32;
+    Some(mouse(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK))
+}
 
 pub fn apply(ev: InputEvent) {
     let input = match ev {
@@ -47,6 +92,10 @@ pub fn apply(ev: InputEvent) {
         }
         InputEvent::Wheel { delta } => mouse(0, 0, delta as i32, MOUSEEVENTF_WHEEL),
         InputEvent::HWheel { delta } => mouse(0, 0, delta as i32, MOUSEEVENTF_HWHEEL),
+        InputEvent::MouseAbs { x, y } => match absolute(x, y) {
+            Some(i) => i,
+            None => return,
+        },
     };
     unsafe {
         SendInput(&[input], std::mem::size_of::<INPUT>() as i32);

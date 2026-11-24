@@ -5,6 +5,7 @@ use crate::net::{self, Config, Crypto, Dir, Hello, InputReceiver, kind};
 use crate::win::{
     self, HwDevice,
     capture::{self, Capture},
+    cursor::CursorPainter,
     encode::Encoder,
     inject,
     vproc::{VideoProc, letterbox},
@@ -38,6 +39,8 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 struct Shared {
     stop: AtomicBool,
     idr: AtomicBool,
+    /// Dibujar el cursor del host en el vídeo (modo juego) o no (modo escritorio: el cliente usa el suyo).
+    draw_cursor: AtomicBool,
     config: Mutex<Option<Config>>,
 }
 
@@ -133,7 +136,12 @@ pub fn run(args: HostArgs) -> Result<()> {
                 }
                 info!("cliente {from}: {}x{} {} fps {} kbps {:?}", hello.width, hello.height, hello.fps, hello.bitrate_kbps, hello.codecs);
                 let tx = Arc::new(Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient)));
-                let shared = Arc::new(Shared { stop: AtomicBool::new(false), idr: AtomicBool::new(false), config: Mutex::new(None) });
+                let shared = Arc::new(Shared {
+                    stop: AtomicBool::new(false),
+                    idr: AtomicBool::new(false),
+                    draw_cursor: AtomicBool::new(true),
+                    config: Mutex::new(None),
+                });
                 let worker = {
                     let (sock, tx, shared, monitor) = (sock.try_clone()?, tx.clone(), shared.clone(), args.monitor);
                     std::thread::Builder::new()
@@ -164,6 +172,12 @@ pub fn run(args: HostArgs) -> Result<()> {
         match k {
             kind::INPUT => s.inputs.receive(payload, inject::apply),
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
+            kind::CURSOR if !payload.is_empty() => {
+                let on = payload[0] != 0;
+                if s.shared.draw_cursor.swap(on, Ordering::SeqCst) != on {
+                    info!("modo {}", if on { "juego (cursor en el vídeo)" } else { "escritorio (ratón absoluto)" });
+                }
+            }
             kind::PING if payload.len() >= 8 => {
                 let mut p = payload[..8].to_vec();
                 p.extend_from_slice(&win::now_us().to_le_bytes());
@@ -236,6 +250,13 @@ fn stream(
     win::raise_gpu_priority(&device);
     let hw = HwDevice::new(&device)?;
     let mut cap = Capture::new(&device, &ctx, &mon.output)?;
+    let mut painter = match CursorPainter::new(&device, &ctx) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            warn!("no se podrá dibujar el cursor: {e:#}");
+            None
+        }
+    };
 
     let fps = hello.fps.clamp(10, 240);
     let kbps = hello.bitrate_kbps.clamp(500, 150_000);
@@ -263,7 +284,7 @@ fn stream(
     send(&sock, peer, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
 
     let mut vp: Option<VideoProc> = None;
-    let mut in_view = None;
+    let mut in_views = HashMap::new();
     let mut out_views = HashMap::new();
     // Cada frame nuevo se codifica EN CUANTO llega (sin esperar a un "tick"), con un único límite:
     // no superar los FPS pedidos. Margen del 10 % para no descartar frames por variaciones mínimas.
@@ -304,12 +325,21 @@ fn stream(
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
             )?);
-            in_view = None;
+            in_views.clear();
             out_views.clear();
+            *inject::ABS_MAP.lock().unwrap() =
+                Some(inject::AbsMap { desktop: mon.desktop, out, picture: letterbox(cap.size, out) });
         }
         let v = vp.as_ref().unwrap();
-        if in_view.is_none() {
-            in_view = Some(v.input_view(&src_tex, 0)?);
+
+        // Cursor del host encima de la imagen (solo en modo juego).
+        let src_tex = match painter.as_mut() {
+            Some(p) if shared.draw_cursor.load(Ordering::Relaxed) => p.compose(&src_tex, cap.size, &cap.cursor)?,
+            _ => src_tex,
+        };
+        let in_key = windows::core::Interface::as_raw(&src_tex) as usize;
+        if !in_views.contains_key(&in_key) {
+            in_views.insert(in_key, v.input_view(&src_tex, 0)?);
         }
 
         let t0 = win::now_us();
@@ -324,7 +354,7 @@ fn stream(
             }
         };
         let src = RECT { left: 0, top: 0, right: cap.size.0 as i32, bottom: cap.size.1 as i32 };
-        v.blt(in_view.as_ref().unwrap(), ov, src, letterbox(cap.size, out))?;
+        v.blt(&in_views[&in_key], ov, src, letterbox(cap.size, out))?;
         let packets = enc.encode(surface, idr)?;
         let enc_us = (win::now_us() - t0) as u32;
         let capture_us = if dirty { captured_at } else { t0 };

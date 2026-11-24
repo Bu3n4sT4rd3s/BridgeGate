@@ -17,6 +17,8 @@ pub struct Monitor {
     pub output: IDXGIOutput1,
     pub name: String,
     pub gpu: String,
+    /// Posición en el escritorio virtual (para el ratón absoluto del modo escritorio).
+    pub desktop: windows::Win32::Foundation::RECT,
     pub width: u32,
     pub height: u32,
 }
@@ -50,6 +52,7 @@ pub fn monitors() -> Result<Vec<Monitor>> {
                     output: output.cast()?,
                     name,
                     gpu: gpu.clone(),
+                    desktop: r,
                     width: (r.right - r.left) as u32,
                     height: (r.bottom - r.top) as u32,
                 });
@@ -57,6 +60,26 @@ pub fn monitors() -> Result<Vec<Monitor>> {
         }
     }
     Ok(out)
+}
+
+/// Forma del cursor convertida a BGRA con alfa normal.
+#[derive(Clone)]
+pub struct CursorShape {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Estado del cursor del host (Desktop Duplication no lo incluye en la imagen).
+#[derive(Clone, Default)]
+pub struct CursorState {
+    pub visible: bool,
+    /// Esquina superior izquierda de la forma (ya descontado el "hotspot"), en píxeles del monitor.
+    pub x: i32,
+    pub y: i32,
+    pub shape: Option<CursorShape>,
+    /// Sube cada vez que cambia la forma (para recrear la textura).
+    pub shape_version: u64,
 }
 
 pub struct Capture {
@@ -67,6 +90,8 @@ pub struct Capture {
     /// Copia propia del último frame (la de DXGI hay que devolverla cuanto antes).
     pub texture: Option<ID3D11Texture2D>,
     pub size: (u32, u32),
+    pub cursor: CursorState,
+    shape_buf: Vec<u8>,
 }
 
 impl Capture {
@@ -78,6 +103,8 @@ impl Capture {
             dup: None,
             texture: None,
             size: (0, 0),
+            cursor: CursorState::default(),
+            shape_buf: Vec::new(),
         };
         c.reopen()?;
         Ok(c)
@@ -129,7 +156,7 @@ impl Capture {
     }
 
     /// Espera hasta `timeout_ms` un frame nuevo y lo copia a `self.texture`.
-    /// Devuelve `true` si hay imagen nueva.
+    /// Devuelve `true` si hay imagen nueva o si el cursor se ha movido o cambiado.
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<bool> {
         if self.dup.is_none() {
             // Tras perder el acceso (cambio de modo, UAC, bloqueo…) se reintenta sin tumbar la sesión.
@@ -153,7 +180,35 @@ impl Capture {
             Err(e) => bail!("AcquireNextFrame: {e}"),
         }
         let mut new = false;
-        // LastPresentTime == 0 → solo cambió el cursor; la imagen es la misma.
+        if info.LastMouseUpdateTime != 0 {
+            let p = info.PointerPosition;
+            let (vis, x, y) = (p.Visible.as_bool(), p.Position.x, p.Position.y);
+            if vis != self.cursor.visible || (vis && (x, y) != (self.cursor.x, self.cursor.y)) {
+                new = true;
+            }
+            self.cursor.visible = vis;
+            self.cursor.x = x;
+            self.cursor.y = y;
+        }
+        if info.PointerShapeBufferSize > 0 {
+            self.shape_buf.resize(info.PointerShapeBufferSize as usize, 0);
+            let mut needed = 0;
+            let mut si = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+            let ok = unsafe {
+                dup.GetFramePointerShape(
+                    self.shape_buf.len() as u32,
+                    self.shape_buf.as_mut_ptr() as *mut _,
+                    &mut needed,
+                    &mut si,
+                )
+            };
+            if ok.is_ok() {
+                self.cursor.shape = convert_shape(&si, &self.shape_buf);
+                self.cursor.shape_version += 1;
+                new = true;
+            }
+        }
+        // LastPresentTime == 0 → la imagen del escritorio es la misma.
         if info.LastPresentTime != 0 {
             if let Some(res) = res {
                 let src: ID3D11Texture2D = res.cast()?;
@@ -166,4 +221,59 @@ impl Capture {
         }
         Ok(new)
     }
+}
+
+/// Convierte los tres formatos de cursor de Windows a BGRA con alfa normal.
+/// Los píxeles "inversores" (XOR, p. ej. el cursor de texto) se aproximan con negro con borde blanco
+/// implícito: no se puede invertir el fondo sin leerlo, y así se ve sobre fondos claros y oscuros.
+fn convert_shape(si: &DXGI_OUTDUPL_POINTER_SHAPE_INFO, buf: &[u8]) -> Option<CursorShape> {
+    let (w, pitch) = (si.Width as usize, si.Pitch as usize);
+    let kind = si.Type;
+    let h = if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 { si.Height as usize / 2 } else { si.Height as usize };
+    if w == 0 || h == 0 || w > 256 || h > 256 {
+        return None;
+    }
+    let mut out = vec![0u8; w * h * 4];
+    let px = |out: &mut Vec<u8>, x: usize, y: usize, bgra: [u8; 4]| {
+        let o = (y * w + x) * 4;
+        out[o..o + 4].copy_from_slice(&bgra);
+    };
+    if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32 {
+        for y in 0..h {
+            let row = buf.get(y * pitch..y * pitch + w * 4)?;
+            out[y * w * 4..(y + 1) * w * 4].copy_from_slice(row);
+        }
+    } else if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32 {
+        for y in 0..h {
+            for x in 0..w {
+                let p = buf.get(y * pitch + x * 4..y * pitch + x * 4 + 4)?;
+                let c = if p[3] == 0 {
+                    [p[0], p[1], p[2], 255] // color opaco
+                } else if p[0] | p[1] | p[2] == 0 {
+                    [0, 0, 0, 0] // XOR con 0 = transparente
+                } else {
+                    [0, 0, 0, 255] // inversor → negro
+                };
+                px(&mut out, x, y, c);
+            }
+        }
+    } else if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 {
+        let bit = |row: usize, x: usize| -> Option<bool> { Some(buf.get(row * pitch + x / 8)? & (0x80 >> (x % 8)) != 0) };
+        for y in 0..h {
+            for x in 0..w {
+                let and = bit(y, x)?;
+                let xor = bit(y + h, x)?;
+                let c = match (and, xor) {
+                    (false, false) => [0, 0, 0, 255],
+                    (false, true) => [255, 255, 255, 255],
+                    (true, false) => [0, 0, 0, 0],
+                    (true, true) => [0, 0, 0, 255], // inversor → negro
+                };
+                px(&mut out, x, y, c);
+            }
+        }
+    } else {
+        return None;
+    }
+    Some(CursorShape { width: w as u32, height: h as u32, bgra: out })
 }
