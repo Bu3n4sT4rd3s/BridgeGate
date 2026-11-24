@@ -239,7 +239,8 @@ unsafe fn make_frames(hw: &HwDevice, size: (u32, u32)) -> Result<*mut ff::AVBuff
     let rt = D3D11_BIND_RENDER_TARGET.0 as u32;
     let srv = D3D11_BIND_SHADER_RESOURCE.0 as u32;
     // (BindFlags, tamaño inicial del pool: >0 = array de texturas, 0 = texturas sueltas bajo demanda)
-    let configs = [(rt, 8, "RT, array de 8"), (rt, 0, "RT, sueltas"), (rt | srv, 0, "RT+SRV, sueltas"), (0, 0, "sin flags, sueltas")];
+    // (el array de 8 falla con E_INVALIDARG en la RTX 5070 Ti; las sueltas funcionan → primero)
+    let configs = [(rt, 0, "RT, sueltas"), (rt, 8, "RT, array de 8"), (rt | srv, 0, "RT+SRV, sueltas"), (0, 0, "sin flags, sueltas")];
     let mut errors = Vec::new();
     for (bind, pool, label) in configs {
         unsafe {

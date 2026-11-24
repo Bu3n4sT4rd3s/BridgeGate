@@ -2,6 +2,7 @@
 //! decodificación, renderizado e inyección de entradas.
 
 pub mod capture;
+pub mod cursor;
 pub mod decode;
 pub mod encode;
 pub mod inject;
