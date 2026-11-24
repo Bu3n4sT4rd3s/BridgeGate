@@ -229,6 +229,7 @@ fn host_handle(ctx: &HostCtx, session: u64, rx: mpsc::Receiver<Event>, out: &mps
 fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -> Result<()> {
     let resp = IkResponder::read(private, first)?;
     let key = B64.encode(&resp.client_public);
+    info!("conexión de «{}» (v{})", resp.hello.name, resp.hello.version);
     let Some(client) = ctx.store.clients()?.into_iter().find(|c| c.noise_public == key) else {
         warn!("conexión rechazada: PC no emparejado ({})", store::huella(&key));
         s.reject("este PC no está emparejado con el PC2 (o se le retiró el permiso)");

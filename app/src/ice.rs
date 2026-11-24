@@ -9,7 +9,7 @@
 //! falsificarlas para desviar el tráfico.
 
 use crate::turn::{TurnClient, canonical, to_sock_addr};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use hmac::{KeyInit, Mac};
 use sha2::Sha256;
 use std::{
@@ -175,10 +175,6 @@ impl Transport {
             out.push(Candidate { kind: CandKind::Relay, addr: t.relayed });
         }
         out
-    }
-
-    pub fn has_turn(&self) -> bool {
-        self.turn.is_some()
     }
 
     pub fn path(&self) -> Option<Path> {
@@ -392,6 +388,15 @@ impl Transport {
     }
 }
 
+impl Drop for Transport {
+    /// Libera el relay en coturn al terminar (si no, caducaría solo a los 10 min).
+    fn drop(&mut self) {
+        if let Some(t) = &self.turn {
+            t.lock().unwrap().release(&self.sock);
+        }
+    }
+}
+
 /// Pequeña ayuda para el host: candidatos remotos en texto → estructura.
 pub fn decode_all(list: &[String]) -> Vec<Candidate> {
     list.iter().filter_map(|s| Candidate::decode(s)).collect()
@@ -406,10 +411,6 @@ pub fn turn_server(urls: &[String]) -> Option<SocketAddr> {
     urls.iter()
         .find_map(|u| u.strip_prefix("turn:").map(|r| r.split('?').next().unwrap_or(r).to_string()))
         .and_then(|a| a.parse().ok())
-}
-
-pub fn context_turn(urls: &[String]) -> Result<SocketAddr> {
-    turn_server(urls).context("la señalización no dio servidor TURN")
 }
 
 #[cfg(test)]
