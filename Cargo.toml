@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/signal", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Personal"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

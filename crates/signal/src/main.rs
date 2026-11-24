@@ -1,0 +1,456 @@
+//! puente-signal: servidor de señalización de Puente.
+//!
+//! Qué hace: registra hosts (autenticados por firma Ed25519), une clientes con hosts, reenvía
+//! mensajes OPACOS entre ellos y, cuando el host acepta, entrega credenciales TURN efímeras.
+//! Qué NO hace: guardar cuentas, contraseñas o permisos; leer el contenido (va cifrado E2E).
+//! No persiste nada en disco: todo el estado vive en memoria.
+
+use std::{
+    collections::VecDeque,
+    net::{IpAddr, SocketAddr},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Router,
+    extract::{
+        ConnectInfo, State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    response::IntoResponse,
+    routing::get,
+};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use dashmap::DashMap;
+use futures_util::{SinkExt, StreamExt};
+use hmac::{KeyInit, Mac};
+use puente_proto::*;
+use tokio::sync::mpsc;
+use tracing::{info, warn};
+
+type ConnId = u64;
+
+// Límites anti-abuso.
+const MAX_CONNS_PER_IP: u32 = 8;
+const CONNECT_PER_MIN_PER_IP: usize = 10;
+const AUTH_FAILS_PER_10MIN_PER_IP: usize = 5;
+const MAX_PENDING_PER_HOST: usize = 4;
+const MAX_SIGNALS_PER_SESSION: u32 = 500;
+const PENDING_TIMEOUT: Duration = Duration::from_secs(60);
+const ACCEPTED_LIFETIME: Duration = Duration::from_secs(15 * 60);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+const TURN_TTL: Duration = Duration::from_secs(6 * 3600);
+
+struct Config {
+    turn_secret: String,
+    turn_urls: Vec<String>,
+}
+
+struct Conn {
+    tx: mpsc::Sender<ServerMsg>,
+}
+
+struct Session {
+    host: ConnId,
+    client: ConnId,
+    host_id: String,
+    accepted: bool,
+    signals: u32,
+}
+
+#[derive(Default)]
+struct IpStat {
+    conns: u32,
+    connects: VecDeque<Instant>,
+    auth_fails: VecDeque<Instant>,
+}
+
+struct AppState {
+    cfg: Config,
+    next_conn: AtomicU64,
+    conns: DashMap<ConnId, Conn>,
+    hosts: DashMap<String, ConnId>,
+    sessions: DashMap<u64, Session>,
+    ips: DashMap<IpAddr, IpStat>,
+}
+
+type Shared = Arc<AppState>;
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("falta la variable de entorno {name}"))
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt().with_target(false).init();
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .expect("proveedor criptográfico");
+
+    let public_ip = env("PUENTE_PUBLIC_IP");
+    let bind: SocketAddr = std::env::var("PUENTE_BIND")
+        .unwrap_or_else(|_| "0.0.0.0:8443".into())
+        .parse()
+        .expect("PUENTE_BIND inválido");
+    let state: Shared = Arc::new(AppState {
+        cfg: Config {
+            turn_secret: env("TURN_SECRET"),
+            turn_urls: vec![
+                format!("stun:{public_ip}:3478"),
+                format!("turn:{public_ip}:3478?transport=udp"),
+                format!("turn:{public_ip}:3478?transport=tcp"),
+            ],
+        },
+        next_conn: AtomicU64::new(1),
+        conns: DashMap::new(),
+        hosts: DashMap::new(),
+        sessions: DashMap::new(),
+        ips: DashMap::new(),
+    });
+
+    // Limpieza periódica de contadores por IP sin actividad.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                st.ips.retain(|_, s| {
+                    prune(&mut s.connects, Duration::from_secs(60));
+                    prune(&mut s.auth_fails, Duration::from_secs(600));
+                    s.conns > 0 || !s.connects.is_empty() || !s.auth_fails.is_empty()
+                });
+            }
+        });
+    }
+
+    let app = Router::new()
+        .route("/v1/ws", get(ws_handler))
+        .route("/health", get(|| async { "ok" }))
+        .with_state(state);
+
+    let svc = app.into_make_service_with_connect_info::<SocketAddr>();
+    info!("puente-signal v{} escuchando en {bind}", env!("CARGO_PKG_VERSION"));
+    match (std::env::var("PUENTE_CERT"), std::env::var("PUENTE_KEY")) {
+        (Ok(cert), Ok(key)) => {
+            let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
+                .await
+                .expect("no se pudo cargar el certificado TLS");
+            axum_server::bind_rustls(bind, tls).serve(svc).await.expect("servidor");
+        }
+        // Sin TLS solo se permite en loopback (tests locales).
+        _ if bind.ip().is_loopback() => {
+            warn!("SIN TLS: solo para pruebas locales");
+            axum_server::bind(bind).serve(svc).await.expect("servidor");
+        }
+        _ => panic!("faltan PUENTE_CERT/PUENTE_KEY (sin TLS solo se permite en 127.0.0.1)"),
+    }
+}
+
+fn prune(q: &mut VecDeque<Instant>, window: Duration) {
+    while q.front().is_some_and(|t| t.elapsed() > window) {
+        q.pop_front();
+    }
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(st): State<Shared>,
+) -> impl IntoResponse {
+    let ip = canonical_ip(addr.ip());
+    {
+        let mut s = st.ips.entry(ip).or_default();
+        if s.conns >= MAX_CONNS_PER_IP {
+            return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        s.conns += 1;
+    }
+    ws.max_message_size(MAX_MSG_BYTES)
+        .max_frame_size(MAX_MSG_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, ip, st))
+}
+
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
+async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
+    let id = st.next_conn.fetch_add(1, Ordering::Relaxed);
+    let (tx, mut rx) = mpsc::channel::<ServerMsg>(64);
+    st.conns.insert(id, Conn { tx: tx.clone() });
+    let (mut sink, mut stream) = socket.split();
+
+    // Escritor: todo lo que va a este peer pasa por su canal.
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let txt = serde_json::to_string(&msg).expect("serializar");
+            if sink.send(Message::Text(txt.into())).await.is_err() {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    let nonce: [u8; 32] = rand::random();
+    let _ = tx
+        .send(ServerMsg::Challenge { nonce: B64.encode(nonce), version: SIGNAL_VERSION })
+        .await;
+
+    let mut my_host_id: Option<String> = None;
+    loop {
+        let msg = match tokio::time::timeout(IDLE_TIMEOUT, stream.next()).await {
+            Ok(Some(Ok(m))) => m,
+            _ => break, // timeout, error o cierre
+        };
+        let text = match msg {
+            Message::Text(t) => t,
+            Message::Close(_) => break,
+            _ => continue, // ping/pong los gestiona axum; binarios no se usan
+        };
+        let Ok(pm) = serde_json::from_str::<PeerMsg>(&text) else {
+            let _ = tx.send(ServerMsg::Error { code: ErrorCode::BadMessage }).await;
+            continue;
+        };
+        if !handle_msg(&st, id, ip, &nonce, &mut my_host_id, pm, &tx).await {
+            break;
+        }
+    }
+
+    disconnect(&st, id, ip, my_host_id.as_deref());
+    drop(tx); // con la conn fuera del mapa, este era el último emisor → el escritor vacía y cierra
+    if tokio::time::timeout(Duration::from_secs(2), writer).await.is_err() {
+        warn!("conn {id}: el escritor no terminó a tiempo");
+    }
+}
+
+/// Devuelve `false` si hay que cerrar la conexión.
+async fn handle_msg(
+    st: &Shared,
+    id: ConnId,
+    ip: IpAddr,
+    nonce: &[u8; 32],
+    my_host_id: &mut Option<String>,
+    msg: PeerMsg,
+    tx: &mpsc::Sender<ServerMsg>,
+) -> bool {
+    let reply = |m: ServerMsg| {
+        let tx = tx.clone();
+        async move {
+            let _ = tx.send(m).await;
+        }
+    };
+    match msg {
+        PeerMsg::Ping => reply(ServerMsg::Pong).await,
+
+        PeerMsg::HostAuth { pubkey, sig } => {
+            if my_host_id.is_some() {
+                reply(ServerMsg::Error { code: ErrorCode::NotAllowed }).await;
+                return true;
+            }
+            {
+                let mut s = st.ips.entry(ip).or_default();
+                prune(&mut s.auth_fails, Duration::from_secs(600));
+                if s.auth_fails.len() >= AUTH_FAILS_PER_10MIN_PER_IP {
+                    drop(s);
+                    reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await;
+                    return false;
+                }
+            }
+            match verify_host(&pubkey, &sig, nonce) {
+                Some(host_id) => {
+                    // Si el mismo host se reconecta, la conexión nueva sustituye a la vieja.
+                    if let Some(old) = st.hosts.insert(host_id.clone(), id) {
+                        if old != id {
+                            if let Some(c) = st.conns.get(&old) {
+                                let _ = c.tx.try_send(ServerMsg::Error { code: ErrorCode::NotAllowed });
+                            }
+                        }
+                    }
+                    info!("host {host_id} registrado (conn {id})");
+                    *my_host_id = Some(host_id.clone());
+                    reply(ServerMsg::Registered { host_id }).await;
+                }
+                None => {
+                    st.ips.entry(ip).or_default().auth_fails.push_back(Instant::now());
+                    warn!("firma de host inválida (conn {id})");
+                    reply(ServerMsg::Error { code: ErrorCode::BadAuth }).await;
+                    return false;
+                }
+            }
+        }
+
+        PeerMsg::Connect { host_id } => {
+            {
+                let mut s = st.ips.entry(ip).or_default();
+                prune(&mut s.connects, Duration::from_secs(60));
+                if s.connects.len() >= CONNECT_PER_MIN_PER_IP {
+                    drop(s);
+                    reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await;
+                    return true;
+                }
+                s.connects.push_back(Instant::now());
+            }
+            let Some(host_id) = normalize_host_id(&host_id) else {
+                reply(ServerMsg::Error { code: ErrorCode::BadMessage }).await;
+                return true;
+            };
+            let Some(host_conn) = st.hosts.get(&host_id).map(|h| *h) else {
+                reply(ServerMsg::Error { code: ErrorCode::HostOffline }).await;
+                return true;
+            };
+            let pending = st
+                .sessions
+                .iter()
+                .filter(|s| s.host_id == host_id && !s.accepted)
+                .count();
+            if pending >= MAX_PENDING_PER_HOST {
+                reply(ServerMsg::Error { code: ErrorCode::HostBusy }).await;
+                return true;
+            }
+            let session: u64 = rand::random::<u64>() >> 11; // cabe exacto en un f64 de JSON
+            st.sessions.insert(
+                session,
+                Session { host: host_conn, client: id, host_id: host_id.clone(), accepted: false, signals: 0 },
+            );
+            send_to(st, host_conn, ServerMsg::Incoming { session });
+            reply(ServerMsg::Waiting { session }).await;
+            info!("sesión {session:x} pedida para host {host_id}");
+
+            // Caducidad: pendiente → 60 s; aceptada → 15 min de señalización.
+            let st2 = st.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(PENDING_TIMEOUT).await;
+                let expired = st2.sessions.get(&session).is_some_and(|s| !s.accepted);
+                if expired {
+                    end_session(&st2, session, CloseReason::Timeout, None);
+                    return;
+                }
+                tokio::time::sleep(ACCEPTED_LIFETIME - PENDING_TIMEOUT).await;
+                end_session(&st2, session, CloseReason::Timeout, None);
+            });
+        }
+
+        PeerMsg::Signal { session, data } => {
+            let target = {
+                let Some(mut s) = st.sessions.get_mut(&session) else {
+                    reply(ServerMsg::Error { code: ErrorCode::UnknownSession }).await;
+                    return true;
+                };
+                if s.host != id && s.client != id {
+                    drop(s);
+                    reply(ServerMsg::Error { code: ErrorCode::UnknownSession }).await;
+                    return true;
+                }
+                s.signals += 1;
+                if s.signals > MAX_SIGNALS_PER_SESSION {
+                    drop(s);
+                    end_session(st, session, CloseReason::Closed, None);
+                    reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await;
+                    return true;
+                }
+                if s.host == id { s.client } else { s.host }
+            };
+            send_to(st, target, ServerMsg::Signal { session, data });
+        }
+
+        PeerMsg::Accept { session } => {
+            let client = match st.sessions.get_mut(&session) {
+                Some(mut s) if s.host == id && !s.accepted => {
+                    s.accepted = true;
+                    s.client
+                }
+                _ => {
+                    reply(ServerMsg::Error { code: ErrorCode::UnknownSession }).await;
+                    return true;
+                }
+            };
+            let turn = turn_creds(&st.cfg, session);
+            send_to(st, client, ServerMsg::Accepted { session, turn: turn.clone() });
+            reply(ServerMsg::Accepted { session, turn }).await;
+            info!("sesión {session:x} aceptada");
+        }
+
+        PeerMsg::Reject { session } => {
+            if st.sessions.get(&session).is_some_and(|s| s.host == id) {
+                end_session(st, session, CloseReason::Rejected, Some(id));
+            }
+        }
+
+        PeerMsg::Close { session } => {
+            if st.sessions.get(&session).is_some_and(|s| s.host == id || s.client == id) {
+                end_session(st, session, CloseReason::Closed, Some(id));
+            }
+        }
+    }
+    true
+}
+
+fn verify_host(pubkey_b64: &str, sig_b64: &str, nonce: &[u8; 32]) -> Option<String> {
+    let pk: [u8; 32] = B64.decode(pubkey_b64).ok()?.try_into().ok()?;
+    let sig: [u8; 64] = B64.decode(sig_b64).ok()?.try_into().ok()?;
+    let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).ok()?;
+    let sig = ed25519_dalek::Signature::from_bytes(&sig);
+    let mut msg = HOST_AUTH_CONTEXT.to_vec();
+    msg.extend_from_slice(nonce);
+    vk.verify_strict(&msg, &sig).ok()?;
+    Some(host_id_from_pubkey(&pk))
+}
+
+/// Credenciales TURN REST (las valida coturn con `use-auth-secret`), válidas TURN_TTL.
+fn turn_creds(cfg: &Config, session: u64) -> TurnCreds {
+    let expiry = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + TURN_TTL;
+    let username = format!("{}:s{session:x}", expiry.as_secs());
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(cfg.turn_secret.as_bytes()).unwrap();
+    mac.update(username.as_bytes());
+    TurnCreds {
+        urls: cfg.turn_urls.clone(),
+        password: B64.encode(mac.finalize().into_bytes()),
+        username,
+        ttl_secs: TURN_TTL.as_secs(),
+    }
+}
+
+fn send_to(st: &Shared, conn: ConnId, msg: ServerMsg) {
+    if let Some(c) = st.conns.get(&conn) {
+        let _ = c.tx.try_send(msg);
+    }
+}
+
+/// Cierra una sesión y avisa a quien no la haya cerrado.
+fn end_session(st: &Shared, session: u64, reason: CloseReason, by: Option<ConnId>) {
+    if let Some((_, s)) = st.sessions.remove(&session) {
+        for peer in [s.host, s.client] {
+            if Some(peer) != by {
+                send_to(st, peer, ServerMsg::Closed { session, reason });
+            }
+        }
+    }
+}
+
+fn disconnect(st: &Shared, id: ConnId, ip: IpAddr, host_id: Option<&str>) {
+    st.conns.remove(&id);
+    if let Some(h) = host_id {
+        if st.hosts.remove_if(h, |_, c| *c == id).is_some() {
+            info!("host {h} desconectado");
+        }
+    }
+    let mine: Vec<u64> = st
+        .sessions
+        .iter()
+        .filter(|s| s.host == id || s.client == id)
+        .map(|s| *s.key())
+        .collect();
+    for s in mine {
+        end_session(st, s, CloseReason::PeerGone, Some(id));
+    }
+    if let Some(mut s) = st.ips.get_mut(&ip) {
+        s.conns = s.conns.saturating_sub(1);
+    }
+}
