@@ -248,8 +248,11 @@ fn stream(
     let mut vp: Option<VideoProc> = None;
     let mut in_view = None;
     let mut out_views = HashMap::new();
-    let interval = 1_000_000 / fps as u64;
-    let mut deadline = win::now_us();
+    // Cada frame nuevo se codifica EN CUANTO llega (sin esperar a un "tick"), con un único límite:
+    // no superar los FPS pedidos. Margen del 10 % para no descartar frames por variaciones mínimas.
+    let min_gap = 1_000_000 / fps as u64 * 9 / 10;
+    let mut last_encode = 0u64;
+    let mut captured_at = win::now_us(); // momento real de captura (para medir la latencia total)
     let mut dirty = true;
     let mut first = true;
     let mut frame_id: u32 = 0;
@@ -258,23 +261,20 @@ fn stream(
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
 
     while !shared.stop.load(Ordering::Relaxed) {
-        let now = win::now_us();
-        let wait_ms = deadline.saturating_sub(now).div_ceil(1000) as u32;
-        if cap.acquire(wait_ms)? {
-            dirty = true;
-        }
-        let now = win::now_us();
-        if now < deadline {
+        let since = win::now_us().saturating_sub(last_encode);
+        let idr_pending = shared.idr.load(Ordering::Relaxed) || first;
+        let ready = since >= min_gap;
+        if !(ready && (dirty || idr_pending)) {
+            // Esperar un frame nuevo: si ya hay uno pendiente, solo hasta que toque codificarlo
+            // (por si llega otro más reciente); si no, como mucho 20 ms para atender peticiones.
+            let timeout_ms = if dirty { (min_gap - since.min(min_gap)).div_ceil(1000) as u32 } else { 20 };
+            if cap.acquire(timeout_ms)? {
+                dirty = true;
+                captured_at = win::now_us();
+            }
             continue;
         }
-        deadline += interval;
-        if deadline + interval < now {
-            deadline = now + interval; // nos hemos retrasado: no acumular frames atrasados
-        }
         let idr = shared.idr.swap(false, Ordering::SeqCst) || first;
-        if !(dirty || idr) {
-            continue; // pantalla quieta: no se gasta red
-        }
         let Some(src_tex) = cap.texture.clone() else { continue };
 
         // (Re)crear el conversor si cambió la resolución capturada.
@@ -296,6 +296,7 @@ fn stream(
         }
 
         let t0 = win::now_us();
+        last_encode = t0;
         let surface = enc.surface()?;
         let key = (windows::core::Interface::as_raw(&surface.texture) as usize, surface.slice);
         let ov = match out_views.get(&key) {
@@ -309,13 +310,14 @@ fn stream(
         v.blt(in_view.as_ref().unwrap(), ov, src, letterbox(cap.size, out))?;
         let packets = enc.encode(surface, idr)?;
         let enc_us = (win::now_us() - t0) as u32;
+        let capture_us = if dirty { captured_at } else { t0 };
         dirty = false;
         first = false;
 
         let mut txg = tx.lock().unwrap();
         for p in packets {
             frame_id = frame_id.wrapping_add(1);
-            for frag in net::fragment(frame_id, p.key, t0, enc_us, &p.data) {
+            for frag in net::fragment(frame_id, p.key, capture_us, enc_us, &p.data) {
                 txg.seal(kind::VIDEO, &frag, &mut pkt);
                 let _ = sock.send_to(&pkt, peer);
             }
