@@ -336,4 +336,15 @@ mod tests {
     fn la_clave_publica_es_valida() {
         public_key().unwrap();
     }
+
+    /// Comprueba un `ultima.txt` real: `PUENTE_PROBAR_ULTIMA=ruta cargo test`.
+    #[test]
+    fn firma_de_un_ultima_txt() {
+        let Ok(path) = std::env::var("PUENTE_PROBAR_ULTIMA") else { return };
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut l = text.lines();
+        let (json, sig) = (l.next().unwrap(), l.next().unwrap());
+        let sig = Signature::from_slice(&data_encoding::HEXLOWER.decode(sig.as_bytes()).unwrap()).unwrap();
+        public_key().unwrap().verify(json.as_bytes(), &sig).unwrap();
+    }
 }
