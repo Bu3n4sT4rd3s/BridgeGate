@@ -216,6 +216,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
     let transport = c.transport.clone();
     let base_key = c.stream_secret;
     let mut session: Option<Session> = None;
+    let mut version_warned = false;
+    let mut mismatch_tx: Option<([u8; 32], Mutex<Crypto>)> = None;
     let mut buf = vec![0u8; 2048];
     let mut pending = c.first_packet.clone();
     let mut last_any = Instant::now();
@@ -267,6 +269,19 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     _ => None,
                 };
                 let Some(hello) = hello else { continue };
+                if hello.version != net::PROTO_VERSION {
+                    if !version_warned {
+                        warn!("{} (PC1 v{}, este PC v{})", net::VERSION_MISMATCH, hello.version, net::PROTO_VERSION);
+                        version_warned = true;
+                    }
+                    transport.set_path(path);
+                    // Un único cifrador por sesión (nunca repetir nonce con la misma clave).
+                    if mismatch_tx.as_ref().is_none_or(|(r, _)| *r != random) {
+                        mismatch_tx = Some((random, Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient))));
+                    }
+                    send(&transport, &mismatch_tx.as_ref().unwrap().1, kind::ERROR, net::VERSION_MISMATCH.as_bytes());
+                    continue;
+                }
                 transport.set_path(path);
                 last_any = Instant::now();
                 if let Some(mut old) = session.take() {
@@ -410,7 +425,7 @@ fn stream(
     }
     let mut enc = enc.context("no se pudo abrir ningún codificador")?;
     let announce = |enc: &Encoder, out: (u32, u32), kbps: u32| -> Result<()> {
-        let cfg = Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps };
+        let cfg = Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps, version: net::PROTO_VERSION };
         *shared.config.lock().unwrap() = Some(cfg.clone());
         send(&transport, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
         Ok(())

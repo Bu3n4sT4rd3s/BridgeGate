@@ -235,9 +235,15 @@ pub struct Config {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Versión del protocolo del host (las versiones antiguas no la mandan → 0).
+    #[serde(default)]
+    pub version: u32,
 }
 
-pub const PROTO_VERSION: u32 = 1;
+/// Súbela cada vez que cambie el formato de los paquetes: PC1 y PC2 deben tener la misma.
+pub const PROTO_VERSION: u32 = 2;
+
+pub const VERSION_MISMATCH: &str = "PC1 y PC2 tienen versiones distintas de Puente: pon la misma versión en los dos PCs";
 
 // ---------------------------------------------------------------- vídeo: fragmentación + FEC
 

@@ -72,7 +72,7 @@ fn main() {
     init_logging();
     #[cfg(windows)]
     win::init_ffmpeg_log();
-    tracing::info!("Puente v{}", env!("CARGO_PKG_VERSION"));
+    tracing::info!("Puente v{} (protocolo {})", env!("CARGO_PKG_VERSION"), net::PROTO_VERSION);
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Abierto con doble clic (sin opciones): menú interactivo, y pausa al final para poder leer.
     let interactive = args.is_empty();
