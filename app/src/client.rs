@@ -486,6 +486,12 @@ fn net_loop(
                 tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
                 let _ = sock.send(&out);
             }
+            if let Some((a, n)) = lib.power {
+                // (3 veces por si se pierde alguna; el PC2 solo hace caso a la primera)
+                tx.lock().unwrap().seal(kind::POWER, &[a], &mut out);
+                let _ = sock.send(&out);
+                lib.power = if n >= 2 { None } else { Some((a, n + 1)) };
+            }
             if let Some(sh) = &shared {
                 if sh.lock().unwrap().quit {
                     let h = STREAM_HWND.load(Ordering::SeqCst);
@@ -644,6 +650,13 @@ fn net_loop(
             kind::BYE => {
                 warn!("el host cerró la sesión");
                 configured = None;
+                // Con la ventana de Puente: terminar y contar por qué (horario, límite…).
+                if let Some(sh) = &shared {
+                    let why = stats.host_error.lock().unwrap().clone().unwrap_or_else(|| "el otro PC cerró la conexión".into());
+                    let mut g = sh.lock().unwrap();
+                    g.error = Some(why);
+                    g.quit = true;
+                }
             }
             _ => {}
         }

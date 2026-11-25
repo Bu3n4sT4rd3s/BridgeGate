@@ -1063,6 +1063,12 @@ pub fn close() {
     }
 }
 
+/// Aviso para el PC1 (se le muestra como estado del juego).
+pub fn notice(msg: &str) {
+    let mut st = STATE.lock().unwrap();
+    set_status(&mut st, "error", "", msg);
+}
+
 /// Estado actual del juego (sin vigilar).
 pub fn status() -> GameStatus {
     STATE.lock().unwrap().status.clone()

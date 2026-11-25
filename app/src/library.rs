@@ -477,6 +477,8 @@ pub enum Cmd {
     /// Desde la UI: por id (no depende del orden de la lista).
     LaunchId(String),
     HideId(String),
+    /// Apagar (1), reiniciar (2) o suspender (3) el PC2.
+    Power(u8),
 }
 
 pub fn parse_cmd(line: &str) -> Option<Cmd> {
@@ -498,11 +500,13 @@ pub struct LibClient {
     /// (petición, acción, id, primer envío, último envío)
     pending: Option<(u32, u8, String, std::time::Instant, std::time::Instant)>,
     pub status: GameStatus,
+    /// Orden de energía pendiente (acción, veces enviada).
+    pub power: Option<(u8, u8)>,
 }
 
 impl Default for LibClient {
     fn default() -> Self {
-        Self { asm: Assembler::default(), games: Vec::new(), last_req: None, next_req: 1, pending: None, status: GameStatus::default() }
+        Self { asm: Assembler::default(), games: Vec::new(), last_req: None, next_req: 1, pending: None, status: GameStatus::default(), power: None }
     }
 }
 
@@ -544,6 +548,10 @@ impl LibClient {
             }
             Cmd::Close => (action::CLOSE, String::new()),
             Cmd::LaunchId(id) => (action::LAUNCH, id),
+            Cmd::Power(a) => {
+                self.power = Some((a, 0));
+                return;
+            }
             Cmd::HideId(id) => (action::HIDE, id),
             Cmd::Hide(n) => match self.games.get(n - 1) {
                 Some(g) => {

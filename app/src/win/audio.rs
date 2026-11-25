@@ -514,3 +514,33 @@ mod tests {
         assert_eq!(d.take(&pkt(5, b"f", b"e")), vec![&b"f"[..]], "hueco grande: se sigue");
     }
 }
+
+/// Silencia los altavoces de este PC mientras exista (y los deja como estaban al soltarlo).
+pub struct MuteGuard {
+    vol: windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume,
+    was_muted: bool,
+}
+
+unsafe impl Send for MuteGuard {}
+
+impl MuteGuard {
+    pub fn new() -> Option<Self> {
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        unsafe {
+            let dev = default_endpoint(eRender).ok()?;
+            let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
+            let was_muted = vol.GetMute().ok()?.as_bool();
+            vol.SetMute(true, std::ptr::null()).ok()?;
+            tracing::info!("altavoces de este PC silenciados mientras juegan a distancia");
+            Some(Self { vol, was_muted })
+        }
+    }
+}
+
+impl Drop for MuteGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.vol.SetMute(self.was_muted, std::ptr::null());
+        }
+    }
+}

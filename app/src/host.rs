@@ -119,6 +119,7 @@ impl HostHandle {
 /// `approver(nombre, huella)` decide los emparejamientos.
 pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> Result<HostHandle> {
     let instance = single_instance()?;
+    let approver: Arc<dyn Fn(&str, &str) -> bool + Send + Sync> = Arc::from(approver);
     win::high_res_timer();
     win::firewall::ensure_in_background();
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
@@ -156,7 +157,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         server: ServerInfo::default(),
         guard: Mutex::new(Guard::default()),
         pairing: Mutex::new(None),
-        approver,
+        approver: {
+            let a = approver.clone();
+            Box::new(move |n: &str, h: &str| a(n, h))
+        },
         on_connected: {
             let (active, monitor) = (active.clone(), monitor);
             Box::new(move |c: Connected| {
@@ -176,6 +180,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
                     let start = store::now_secs();
                     let _ = win::library::take_session_games();
+                    let prof = crate::profile::profile();
+                    let _privacy = if prof.privacy_screen { win::privacy::show() } else { None };
+                    let _mute = if prof.mute_remote { win::audio::MuteGuard::new() } else { None };
                     if let Err(e) = serve(c, monitor, stop) {
                         error!("sesión: {e:#}");
                     }
@@ -196,9 +203,23 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         },
         can_connect: {
             let active = active.clone();
-            Box::new(move |key: &str| match &*active.lock().unwrap() {
-                Some(a) if a.peer_key != key => Some(format!("el PC2 ya está en uso por «{}»", a.peer_name)),
-                _ => None,
+            let approver = approver.clone();
+            Box::new(move |key: &str| {
+                if let Some(a) = &*active.lock().unwrap() {
+                    if a.peer_key != key {
+                        return Some(format!("el PC2 ya está en uso por «{}»", a.peer_name));
+                    }
+                }
+                let c = peer_cfg(key)?;
+                if let Some(why) = access_denied(&c, 0) {
+                    info!("conexión de «{}» rechazada: {why}", c.shown_name());
+                    return Some(why);
+                }
+                // «#entrar»: no es un emparejamiento, es permiso para esta conexión
+                if c.ask_each_time && !approver(c.shown_name(), "#entrar") {
+                    return Some("el dueño de este PC no ha aceptado la conexión".into());
+                }
+                None
             })
         },
         force_relay: false,
@@ -227,10 +248,14 @@ pub fn run(args: HostArgs) -> Result<()> {
             let background = args.background;
             Box::new(move |name: &str, huella: &str| {
                 if background {
-                    let ok = win::tray::ask(
-                        "Puente — emparejar",
-                        &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
-                    );
+                    let ok = if huella == "#entrar" {
+                        win::tray::ask("Puente", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
+                    } else {
+                        win::tray::ask(
+                            "Puente — emparejar",
+                            &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
+                        )
+                    };
                     info!("emparejamiento con «{name}» {}", if ok { "aceptado" } else { "rechazado" });
                     return ok;
                 }
@@ -467,6 +492,75 @@ fn print_help() {
 }
 
 /// Sirve el streaming a un PC1 ya autenticado, por la ruta encontrada.
+/// Desfase de la hora local respecto a UTC (segundos).
+fn local_offset_secs() -> i64 {
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+    let (l, u) = unsafe { (GetLocalTime(), GetSystemTime()) };
+    let mut d = (l.wHour as i64 * 60 + l.wMinute as i64) - (u.wHour as i64 * 60 + u.wMinute as i64);
+    if l.wDay != u.wDay {
+        // un día de diferencia (local por delante o por detrás)
+        let ahead = (l.wDay > u.wDay && !(l.wDay > 27 && u.wDay == 1)) || (l.wDay == 1 && u.wDay > 27);
+        d += if ahead { 1440 } else { -1440 };
+    }
+    d * 60
+}
+
+/// ¿Puede entrar (o seguir) ahora este PC1? Some(motivo) si no. `session_secs`: lo que lleva
+/// la sesión actual.
+fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
+    let now = store::now_secs();
+    if c.expires_at.is_some_and(|t| now >= t) {
+        return Some("tu acceso de invitado ha caducado".into());
+    }
+    let off = local_offset_secs();
+    let local = now as i64 + off;
+    if let Some(sch) = c.schedule {
+        let hour = (local.rem_euclid(86_400) / 3600) as u8;
+        if !store::in_schedule(hour, sch) {
+            return Some(format!("solo se puede jugar de {} a {} h", sch.0, sch.1));
+        }
+    }
+    if let Some(limit) = c.daily_limit_min {
+        let day_start = (local - local.rem_euclid(86_400) - off).max(0) as u64;
+        let used: u64 = crate::profile::history()
+            .iter()
+            .filter(|r| r.key == c.noise_public && r.end > day_start)
+            .map(|r| r.end - r.start.max(day_start))
+            .sum::<u64>()
+            + session_secs;
+        if used >= limit as u64 * 60 {
+            return Some(format!("ya has jugado tus {limit} min de hoy"));
+        }
+    }
+    None
+}
+
+/// Apagar (1), reiniciar (2) o suspender (3) este PC dentro de unos segundos.
+fn power_action(a: u8) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        vdisplay::restore_pending();
+        match a {
+            1 => {
+                let _ = std::process::Command::new("shutdown").args(["/s", "/t", "0"]).spawn();
+            }
+            2 => {
+                let _ = std::process::Command::new("shutdown").args(["/r", "/t", "0"]).spawn();
+            }
+            3 => unsafe {
+                use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+                if let Ok(lib) = LoadLibraryW(windows::core::w!("powrprof.dll")) {
+                    if let Some(f) = GetProcAddress(lib, windows::core::s!("SetSuspendState")) {
+                        let f: unsafe extern "system" fn(u8, u8, u8) -> u8 = std::mem::transmute(f);
+                        f(0, 0, 0);
+                    }
+                }
+            },
+            _ => {}
+        }
+    });
+}
+
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key)
@@ -505,10 +599,24 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
             }
-            // Permiso de escritorio: se aplica al momento si el dueño lo cambia.
+            // Permisos: se aplican al momento si el dueño los cambia (escritorio, horario, límite…).
             if s.perm_at.elapsed() > Duration::from_secs(2) {
                 s.perm_at = Instant::now();
-                s.shared.game_only.store(!peer_cfg(&c_key).is_some_and(|p| p.desktop), Ordering::SeqCst);
+                let cfg = peer_cfg(&c_key);
+                s.shared.game_only.store(!cfg.as_ref().is_some_and(|p| p.desktop), Ordering::SeqCst);
+                let why = match &cfg {
+                    None => Some("este PC ya no tiene acceso".to_string()),
+                    Some(c) => access_denied(c, s.started.elapsed().as_secs()),
+                };
+                if let Some(why) = why {
+                    warn!("fin de la sesión: {why}");
+                    for _ in 0..3 {
+                        send(&transport, &s.tx, kind::ERROR, truncate(&why).as_bytes());
+                    }
+                    send(&transport, &s.tx, kind::BYE, &[]);
+                    s.stop();
+                    return Ok(());
+                }
             }
             // Mi perfil al PC1 (al empezar y a los 3 s).
             if s.profile_sent.0 < 2 && (s.profile_sent.0 == 0 || s.profile_sent.1.elapsed() > Duration::from_secs(3)) {
@@ -613,6 +721,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     profile_asm: Default::default(),
                     profile_sent: (0, Instant::now()),
                     perm_at: Instant::now(),
+                    started: Instant::now(),
+                    power_done: false,
                     covers: {
                         let (ctx, crx) = mpsc::channel::<String>();
                         let (t, tx) = (transport.clone(), tx.clone());
@@ -694,6 +804,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     send(&transport, &s.tx, kind::LIBRARY, &part);
                 }
             }
+            kind::POWER if !payload.is_empty() && !s.power_done => {
+                if peer_cfg(&c_key).is_some_and(|p| p.power) && (1..=3).contains(&payload[0]) {
+                    s.power_done = true;
+                    info!("el PC1 pide {} este PC", ["", "apagar", "reiniciar", "suspender"][payload[0] as usize]);
+                    win::library::notice(["", "Apagando el PC…", "Reiniciando el PC…", "Suspendiendo el PC…"][payload[0] as usize]);
+                    power_action(payload[0]);
+                } else {
+                    win::library::notice("No tienes permiso para apagar este PC");
+                }
+            }
             kind::PROFILE => match s.profile_asm.push(payload) {
                 Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&c_key, &name, Some(&png), false),
                 Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&c_key, &name, None, false),
@@ -754,6 +874,8 @@ struct Session {
     profile_asm: crate::library::BlobAssembler,
     profile_sent: (u8, Instant),
     perm_at: Instant,
+    started: Instant,
+    power_done: bool,
 }
 
 impl Session {

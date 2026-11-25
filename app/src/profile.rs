@@ -52,6 +52,12 @@ pub struct Profile {
     /// "es" o "en".
     #[serde(default)]
     pub lang: String,
+    /// Mientras alguien juega a distancia: pantalla negra de privacidad en los monitores de este PC.
+    #[serde(default)]
+    pub privacy_screen: bool,
+    /// Mientras alguien juega a distancia: silenciar los altavoces de este PC.
+    #[serde(default)]
+    pub mute_remote: bool,
 }
 
 pub fn profile() -> Profile {

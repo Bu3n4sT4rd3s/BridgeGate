@@ -366,6 +366,11 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
         profile_name: None,
         denied_games: Vec::new(),
         desktop: false,
+        schedule: None,
+        daily_limit_min: None,
+        expires_at: store::NEXT_PAIR_EXPIRES.lock().unwrap().take(),
+        ask_each_time: false,
+        power: false,
     });
     ctx.store.save_clients(&clients)?;
     s.send(&sec.seal(&Ctrl::Paired)?);
