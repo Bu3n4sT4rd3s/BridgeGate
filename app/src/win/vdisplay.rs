@@ -1,12 +1,12 @@
 //! Pantalla virtual en el PC2 (driver Virtual Display Driver, MIT, firmado): durante la sesión se
 //! crea una pantalla "invisible" con la resolución y los Hz exactos del PC1 y se pone como
 //! PRINCIPAL, así los juegos se abren en ella y el PC2 puede tener sus monitores apagados.
-//! Al terminar se deja todo como estaba (también si Puente se cerró de golpe: se restaura al
-//! volver a arrancar).
+//! Solo se usa si el PC1 la pide (Ctrl+Alt+Mayús+V). Los cambios son TEMPORALES (no se guardan en
+//! Windows): al terminar, al cerrar Puente o al reiniciar el PC2, todo vuelve a como estaba.
 //!
 //! - Instalación (una vez, con permiso de administrador): `puente --instalar-pantalla`.
 //! - Control (sin administrador): ajustes en %ProgramData%\Puente\vdd\vdd_settings.xml + orden
-//!   RELOAD_DRIVER por la tubería del driver, y la API clásica ChangeDisplaySettingsEx.
+//!   RELOAD_DRIVER por la tubería del driver, y SetDisplayConfig (CCD) para la disposición.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -19,8 +19,8 @@ use std::{
 use tracing::{info, warn};
 use windows::{
     Win32::{
-        Devices::DeviceAndDriverInstallation::*,
-        Foundation::POINTL,
+        Devices::{DeviceAndDriverInstallation::*, Display::*},
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID, POINTL},
         Graphics::Gdi::*,
         UI::{Shell::{IsUserAnAdmin, ShellExecuteW}, WindowsAndMessaging::SW_HIDE},
     },
@@ -153,6 +153,17 @@ pub fn install() -> Result<()> {
         UpdateDriverForPlugAndPlayDevicesW(None, &HSTRING::from(HWID), &HSTRING::from(inf.as_str()), INSTALLFLAG_FORCE, Some(&mut reboot))
             .context("instalar el driver (¿aceptaste el aviso de Windows?)")?;
     }
+    // Recién instalada, Windows la enciende como pantalla extra (o como principal si recuerda una
+    // configuración antigua): se apaga y se guarda así. Solo se enciende durante las sesiones.
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) {
+        if virtual_active() {
+            std::thread::sleep(Duration::from_millis(500));
+            deactivate_virtual("", true);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
     Ok(())
 }
 
@@ -192,77 +203,177 @@ pub fn ensure_in_background() {
 
 // ---------------------------------------------------------------- uso durante la sesión
 
-#[derive(Serialize, Deserialize)]
-struct SavedDisplay {
-    name: String,
-    x: i32,
-    y: i32,
-    primary: bool,
+// Disposición con la API moderna (CCD, SetDisplayConfig):
+// - Durante la sesión los cambios se aplican SIN guardarlos en Windows: si el PC se reinicia o
+//   Puente se cierra de golpe, al reiniciar vuelve la configuración de siempre.
+// - Al terminar (o al arrancar el host, si quedó algo puesto) se apaga la salida virtual, se
+//   devuelven los monitores a su sitio y ESO sí se guarda, para que Windows recuerde que la
+//   pantalla virtual va apagada aunque el driver siga instalado.
+
+const MODE_IDX_INVALID: u32 = 0xffff_ffff;
+const PATH_ACTIVE: u32 = 0x1;
+
+#[derive(Serialize, Deserialize, Default)]
+struct Saved {
+    /// Monitor físico que era el principal (\\.\DISPLAYn).
+    primary: String,
 }
 
-fn current_pos(name: &str) -> Option<(i32, i32, u32, u32)> {
-    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    if !unsafe { EnumDisplaySettingsW(&HSTRING::from(name), ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool() {
-        return None;
+#[derive(Clone)]
+struct Layout {
+    paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
+}
+
+fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Option<Layout> {
+    unsafe {
+        for _ in 0..3 {
+            let (mut np, mut nm) = (0u32, 0u32);
+            if GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) != ERROR_SUCCESS {
+                return None;
+            }
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+            let r = QueryDisplayConfig(flags, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None);
+            if r == ERROR_SUCCESS {
+                paths.truncate(np as usize);
+                modes.truncate(nm as usize);
+                return Some(Layout { paths, modes });
+            }
+            if r != ERROR_INSUFFICIENT_BUFFER {
+                return None;
+            }
+        }
+        None
     }
-    let p = unsafe { dm.Anonymous1.Anonymous2.dmPosition };
-    Some((p.x, p.y, dm.dmPelsWidth, dm.dmPelsHeight))
 }
 
-/// Prepara un cambio (se aplican todos juntos con `apply`).
-fn stage(name: &str, pos: (i32, i32), size: Option<(u32, u32, u32)>, primary: bool) -> bool {
-    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    dm.dmFields = DM_POSITION;
-    dm.Anonymous1.Anonymous2.dmPosition = POINTL { x: pos.0, y: pos.1 };
-    if let Some((w, h, hz)) = size {
-        dm.dmFields |= DM_PELSWIDTH | DM_PELSHEIGHT;
-        dm.dmPelsWidth = w;
-        dm.dmPelsHeight = h;
-        if hz > 0 {
-            dm.dmFields |= DM_DISPLAYFREQUENCY;
-            dm.dmDisplayFrequency = hz;
+fn source_name(adapter: LUID, id: u32) -> Option<String> {
+    let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    src.header.adapterId = adapter;
+    src.header.id = id;
+    (unsafe { DisplayConfigGetDeviceInfo(&mut src.header) } == 0).then(|| wide_str(&src.viewGdiDeviceName))
+}
+
+fn same(a: LUID, b: LUID) -> bool {
+    a.LowPart == b.LowPart && a.HighPart == b.HighPart
+}
+
+fn src_idx(p: &DISPLAYCONFIG_PATH_INFO) -> u32 {
+    unsafe { p.sourceInfo.Anonymous.modeInfoIdx }
+}
+
+fn tgt_idx(p: &DISPLAYCONFIG_PATH_INFO) -> u32 {
+    unsafe { p.targetInfo.Anonymous.modeInfoIdx }
+}
+
+/// Copia solo los modos que usan `paths` (reindexados): SetDisplayConfig no admite sobrantes.
+fn compact(paths: &[DISPLAYCONFIG_PATH_INFO], modes: &[DISPLAYCONFIG_MODE_INFO]) -> Layout {
+    let mut out = Layout { paths: Vec::new(), modes: Vec::new() };
+    let mut map = std::collections::HashMap::new();
+    let mut take = |i: u32, out: &mut Layout| -> u32 {
+        if i == MODE_IDX_INVALID || i as usize >= modes.len() {
+            return MODE_IDX_INVALID;
+        }
+        *map.entry(i).or_insert_with(|| {
+            out.modes.push(modes[i as usize]);
+            (out.modes.len() - 1) as u32
+        })
+    };
+    for p in paths {
+        let mut q = *p;
+        q.sourceInfo.Anonymous.modeInfoIdx = take(src_idx(p), &mut out);
+        q.targetInfo.Anonymous.modeInfoIdx = take(tgt_idx(p), &mut out);
+        out.paths.push(q);
+    }
+    out
+}
+
+fn set(l: &Layout, save: bool) -> i32 {
+    let mut flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    if save {
+        flags |= SDC_SAVE_TO_DATABASE;
+    }
+    unsafe { SetDisplayConfig(Some(&l.paths), Some(&l.modes), flags) }
+}
+
+fn virtual_name() -> Option<String> {
+    displays().into_iter().find(|d| d.is_virtual).map(|d| d.name)
+}
+
+/// GPU (LUID) de la pantalla virtual.
+fn virtual_adapter(vname: &str) -> Option<LUID> {
+    let all = query(QDC_ALL_PATHS)?;
+    all.paths.iter().find(|p| source_name(p.sourceInfo.adapterId, p.sourceInfo.id).is_some_and(|n| n.eq_ignore_ascii_case(vname))).map(|p| p.sourceInfo.adapterId)
+}
+
+fn source_pos(l: &Layout, p: &DISPLAYCONFIG_PATH_INFO) -> Option<(i32, i32)> {
+    let m = l.modes.get(src_idx(p) as usize)?;
+    (m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE).then(|| unsafe { (m.Anonymous.sourceMode.position.x, m.Anonymous.sourceMode.position.y) })
+}
+
+/// ¿Está la pantalla virtual encendida (en el escritorio)?
+fn virtual_active() -> bool {
+    displays().iter().any(|d| d.is_virtual && d.attached)
+}
+
+/// Apaga la salida virtual y pone de principal `primary` (o el monitor físico más a la izquierda),
+/// moviendo los demás con él. `save`: que Windows lo recuerde.
+fn deactivate_virtual(primary: &str, save: bool) -> bool {
+    let Some(cur) = query(QDC_ONLY_ACTIVE_PATHS) else { return false };
+    let vluid = virtual_name().and_then(|n| virtual_adapter(&n));
+    let phys: Vec<DISPLAYCONFIG_PATH_INFO> = cur.paths.iter().filter(|p| !vluid.is_some_and(|v| same(p.sourceInfo.adapterId, v))).copied().collect();
+    if phys.is_empty() {
+        warn!("pantallas: no hay ningún monitor físico activo; se deja la pantalla virtual");
+        return false;
+    }
+    let mut l = compact(&phys, &cur.modes);
+    // Origen: el antiguo principal; si no se sabe, el que esté más a la izquierda (y arriba).
+    let named = l.paths.iter().find(|p| source_name(p.sourceInfo.adapterId, p.sourceInfo.id).is_some_and(|n| !primary.is_empty() && n.eq_ignore_ascii_case(primary)));
+    let origin = named.and_then(|p| source_pos(&l, p)).or_else(|| l.paths.iter().filter_map(|p| source_pos(&l, p)).min_by_key(|&(x, y)| (x, y)));
+    if let Some((ox, oy)) = origin {
+        for m in l.modes.iter_mut().filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            unsafe {
+                m.Anonymous.sourceMode.position.x -= ox;
+                m.Anonymous.sourceMode.position.y -= oy;
+            }
         }
     }
-    let mut flags = CDS_UPDATEREGISTRY | CDS_NORESET;
-    if primary {
-        flags |= CDS_SET_PRIMARY;
+    let r = set(&l, save);
+    if r != 0 {
+        warn!("pantallas: Windows no aceptó restaurar los monitores ({r})");
+        // Último recurso: la configuración que Windows tiene guardada.
+        let r2 = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_USE_DATABASE_CURRENT) };
+        return r2 == 0 && !virtual_active();
     }
-    let r = unsafe { ChangeDisplaySettingsExW(&HSTRING::from(name), Some(&dm), None, flags, None) };
-    if r != DISP_CHANGE_SUCCESSFUL {
-        warn!("pantallas: no se pudo preparar {name} ({})", r.0);
-    }
-    r == DISP_CHANGE_SUCCESSFUL
+    true
 }
 
-fn apply() {
-    let _ = unsafe { ChangeDisplaySettingsExW(PCWSTR::null(), None, None, CDS_TYPE(0), None) };
+fn read_saved() -> Option<Saved> {
+    serde_json::from_slice(&std::fs::read(saved_layout_file()).ok()?).ok()
 }
 
-fn restore(saved: &[SavedDisplay]) {
-    for d in displays().iter().filter(|d| d.is_virtual && d.attached) {
-        stage(&d.name, (0, 0), Some((0, 0, 0)), false); // desconectar la virtual
-    }
-    for s in saved {
-        stage(&s.name, (s.x, s.y), None, s.primary);
-    }
-    apply();
-}
-
-/// Si Puente se cerró con la pantalla virtual puesta, deja las pantallas como estaban.
+/// Deja las pantallas normales si quedó la virtual puesta (cierre inesperado, versión antigua…).
+/// Seguro llamarlo siempre: si no hay nada que arreglar, no toca nada.
 pub fn restore_pending() {
-    let f = saved_layout_file();
-    let Ok(raw) = std::fs::read(&f) else { return };
-    if let Ok(saved) = serde_json::from_slice::<Vec<SavedDisplay>>(&raw) {
-        info!("restaurando las pantallas del PC2 tras un cierre inesperado");
-        restore(&saved);
+    let saved = read_saved();
+    if virtual_active() {
+        info!("pantallas: la pantalla virtual seguía encendida; se apaga y se restauran los monitores");
+        let primary = saved.as_ref().map(|s| s.primary.clone()).unwrap_or_default();
+        if deactivate_virtual(&primary, true) {
+            let _ = std::fs::remove_file(saved_layout_file());
+        }
+    } else if saved.is_some() {
+        let _ = std::fs::remove_file(saved_layout_file());
     }
-    let _ = std::fs::remove_file(f);
 }
 
 /// Pantalla virtual activa; al soltarla se restauran las pantallas.
 pub struct VirtualDisplay {
     pub name: String,
-    saved: Vec<SavedDisplay>,
+    primary: String,
 }
 
 impl VirtualDisplay {
@@ -288,54 +399,95 @@ impl VirtualDisplay {
         }
         // 2) Esperar a que exista la salida virtual.
         let t = Instant::now();
-        let vname = loop {
-            if let Some(d) = displays().into_iter().find(|d| d.is_virtual) {
-                break d.name;
+        let (vname, vluid) = loop {
+            if let Some(n) = virtual_name() {
+                if let Some(l) = virtual_adapter(&n) {
+                    break (n, l);
+                }
             }
             if t.elapsed() > Duration::from_secs(8) {
                 bail!("la pantalla virtual no responde");
             }
             std::thread::sleep(Duration::from_millis(200));
         };
-        // 3) Guardar la disposición actual (por si Puente se cierra de golpe).
-        let mut saved = Vec::new();
-        for d in displays().iter().filter(|d| d.attached && !d.is_virtual) {
-            if let Some((x, y, _, _)) = current_pos(&d.name) {
-                saved.push(SavedDisplay { name: d.name.clone(), x, y, primary: d.primary });
-            }
-        }
+        // 3) Disposición actual de los monitores físicos (sin la virtual, por si ya estaba).
+        let cur = query(QDC_ONLY_ACTIVE_PATHS).context("no se pudo leer la disposición de pantallas")?;
+        let phys: Vec<DISPLAYCONFIG_PATH_INFO> = cur.paths.iter().filter(|p| !same(p.sourceInfo.adapterId, vluid)).copied().collect();
+        anyhow::ensure!(!phys.is_empty(), "no hay monitores físicos activos");
+        let primary = displays().into_iter().find(|d| d.primary && !d.is_virtual).map(|d| d.name).unwrap_or_default();
         let f = saved_layout_file();
         if let Some(dir) = f.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        // (si ya había una copia de un cierre inesperado, esa es la buena: no se sobrescribe)
-        if !f.exists() {
-            std::fs::write(&f, serde_json::to_vec(&saved)?)?;
-        } else if let Ok(prev) = serde_json::from_slice::<Vec<SavedDisplay>>(&std::fs::read(&f)?) {
-            saved = prev;
+        // (si ya había una copia de un cierre inesperado, esa es la buena)
+        let primary = match read_saved() {
+            Some(s) if !s.primary.is_empty() => s.primary,
+            _ => {
+                std::fs::write(&f, serde_json::to_vec(&Saved { primary: primary.clone() })?)?;
+                primary
+            }
+        };
+        // 4) Virtual = principal en (0,0); los físicos, a su derecha tal cual estaban. SIN guardar.
+        let mut l = compact(&phys, &cur.modes);
+        let min_x = l.paths.iter().filter_map(|p| source_pos(&l, p)).map(|p| p.0).min().unwrap_or(0);
+        let min_y = l.paths.iter().filter_map(|p| source_pos(&l, p)).map(|p| p.1).min().unwrap_or(0);
+        for m in l.modes.iter_mut().filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) {
+            unsafe {
+                m.Anonymous.sourceMode.position.x += width as i32 - min_x;
+                m.Anonymous.sourceMode.position.y -= min_y;
+            }
         }
-        // 4) Virtual = principal en (0,0); los monitores físicos, a su derecha tal cual estaban.
-        let min_x = saved.iter().map(|s| s.x).min().unwrap_or(0);
-        let min_y = saved.iter().map(|s| s.y).min().unwrap_or(0);
-        let ok = stage(&vname, (0, 0), Some((width, height, fps)), true);
-        for s in &saved {
-            stage(&s.name, (s.x - min_x + width as i32, s.y - min_y), None, false);
-        }
-        apply();
-        if !ok {
-            restore(&saved);
+        let all = query(QDC_ALL_PATHS).context("no se pudo leer las salidas de pantalla")?;
+        let mut vp = *all
+            .paths
+            .iter()
+            .find(|p| same(p.sourceInfo.adapterId, vluid) && same(p.targetInfo.adapterId, vluid) && p.targetInfo.targetAvailable.as_bool())
+            .context("la salida de la pantalla virtual no está disponible")?;
+        vp.flags = PATH_ACTIVE;
+        l.modes.push(DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            id: vp.sourceInfo.id,
+            adapterId: vluid,
+            Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                sourceMode: DISPLAYCONFIG_SOURCE_MODE { width, height, pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP, position: POINTL { x: 0, y: 0 } },
+            },
+        });
+        vp.sourceInfo.Anonymous.modeInfoIdx = (l.modes.len() - 1) as u32;
+        vp.targetInfo.Anonymous.modeInfoIdx = MODE_IDX_INVALID;
+        l.paths.insert(0, vp);
+        let r = set(&l, false);
+        if r != 0 {
             let _ = std::fs::remove_file(&f);
-            bail!("Windows no aceptó {width}x{height} {fps} Hz en la pantalla virtual");
+            restore_pending();
+            bail!("Windows no aceptó la pantalla virtual ({r})");
         }
-        info!("pantalla virtual {vname} activa: {width}x{height} {fps} Hz (principal)");
-        Ok(Self { name: vname, saved })
+        // 5) Hz exactos (cambio dinámico, tampoco se guarda).
+        std::thread::sleep(Duration::from_millis(300));
+        let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if unsafe { EnumDisplaySettingsW(&HSTRING::from(vname.as_str()), ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool()
+            && (dm.dmDisplayFrequency != fps || dm.dmPelsWidth != width || dm.dmPelsHeight != height)
+        {
+            dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+            dm.dmPelsWidth = width;
+            dm.dmPelsHeight = height;
+            dm.dmDisplayFrequency = fps;
+            let r = unsafe { ChangeDisplaySettingsExW(&HSTRING::from(vname.as_str()), Some(&dm), None, CDS_TYPE(0), None) };
+            if r != DISP_CHANGE_SUCCESSFUL {
+                warn!("pantalla virtual: no se pudo poner {width}x{height} {fps} Hz ({})", r.0);
+            }
+        }
+        info!("pantalla virtual {vname} activa: {width}x{height} {fps} Hz (principal, temporal)");
+        Ok(Self { name: vname, primary })
     }
 }
 
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
-        restore(&self.saved);
-        let _ = std::fs::remove_file(saved_layout_file());
-        info!("pantalla virtual desconectada; pantallas del PC2 restauradas");
+        if deactivate_virtual(&self.primary, true) {
+            let _ = std::fs::remove_file(saved_layout_file());
+            info!("pantalla virtual apagada; pantallas del PC2 restauradas");
+        } else {
+            warn!("pantallas: no se pudieron restaurar; reiniciar el PC2 las deja como siempre");
+        }
     }
 }

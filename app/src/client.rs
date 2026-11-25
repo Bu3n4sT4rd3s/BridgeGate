@@ -99,7 +99,7 @@ static DESKTOP_MODE: AtomicBool = AtomicBool::new(false);
 static VIEW_MONITOR: AtomicU8 = AtomicU8::new(net::VIEW_DEFAULT);
 static VIEW_STRETCH: AtomicU8 = AtomicU8::new(0);
 /// 1 = jugar en la pantalla virtual del PC2 (por defecto), 0 = en sus monitores físicos.
-static VIEW_VIRTUAL: AtomicU8 = AtomicU8::new(1);
+static VIEW_VIRTUAL: AtomicU8 = AtomicU8::new(0);
 /// Enviar el micrófono al PC2 (apagado por defecto: privacidad).
 static MIC_ON: AtomicBool = AtomicBool::new(false);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
