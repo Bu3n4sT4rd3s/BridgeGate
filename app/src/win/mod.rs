@@ -14,6 +14,7 @@ pub mod install;
 pub mod library;
 pub mod pads_client;
 pub mod pads_host;
+pub mod privacy;
 pub mod render;
 pub mod screens;
 pub mod tray;

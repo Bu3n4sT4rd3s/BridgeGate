@@ -69,7 +69,36 @@ pub struct PairedClient {
     /// Puede ver y controlar el escritorio completo (si no, solo el juego).
     #[serde(default)]
     pub desktop: bool,
+    /// Horario permitido (hora local): de `.0` a `.1` (p. ej. 17 → 21). None = siempre.
+    #[serde(default)]
+    pub schedule: Option<(u8, u8)>,
+    /// Minutos al día como mucho. None = sin límite.
+    #[serde(default)]
+    pub daily_limit_min: Option<u32>,
+    /// Acceso de invitado: caduca en este instante (segundos Unix). None = permanente.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    /// Pedir permiso en este PC cada vez que entre.
+    #[serde(default)]
+    pub ask_each_time: bool,
+    /// Puede apagar, reiniciar o suspender este PC.
+    #[serde(default)]
+    pub power: bool,
 }
+
+/// ¿Está una hora dentro de un horario? (admite horarios que pasan la medianoche: 22 → 2).
+pub fn in_schedule(hour: u8, (from, to): (u8, u8)) -> bool {
+    if from == to {
+        true
+    } else if from < to {
+        hour >= from && hour < to
+    } else {
+        hour >= from || hour < to
+    }
+}
+
+/// Acceso de invitado para el próximo emparejamiento (lo elige quien genera el código).
+pub static NEXT_PAIR_EXPIRES: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
 impl PairedClient {
     pub fn shown_name(&self) -> &str {
@@ -197,6 +226,17 @@ impl Store {
             None => m.remove(host_id),
         };
         self.write("contrasenas.bin", &m)
+    }
+}
+
+#[cfg(test)]
+mod horario_tests {
+    #[test]
+    fn horario() {
+        use super::in_schedule;
+        assert!(in_schedule(18, (17, 21)));
+        assert!(!in_schedule(21, (17, 21)));
+        assert!(in_schedule(23, (22, 2)) && in_schedule(1, (22, 2)) && !in_schedule(3, (22, 2)));
     }
 }
 

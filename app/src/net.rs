@@ -46,6 +46,7 @@ pub mod kind {
     pub const GAME_STATUS: u8 = 20; // host → cliente: [última petición atendida u32][GameStatus JSON]
     pub const COVER_REQ: u8 = 21; // cliente → host: id del juego
     pub const COVER: u8 = 22; // host → cliente: trozo de carátula (library::split_blob)
+    pub const POWER: u8 = 24; // cliente → host: [1 apagar · 2 reiniciar · 3 suspender] (con permiso)
     pub const PROFILE: u8 = 23; // los dos sentidos: perfil (split_blob: id = nombre, datos = foto PNG)
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)

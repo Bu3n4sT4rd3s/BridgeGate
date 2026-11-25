@@ -90,6 +90,8 @@ struct App {
     autostart: Option<bool>,
     connected_to: Option<String>,
     applied_theme: Option<String>,
+    guest_hours: u32,
+    power_confirm: Option<u8>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -215,6 +217,8 @@ impl App {
             autostart: None,
             connected_to: None,
             applied_theme: None,
+            guest_hours: 0,
+            power_confirm: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -842,6 +846,20 @@ impl App {
                 self.send(Cmd::Close);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button("PC ⏻", |ui| {
+                    if ui.button("Apagar el otro PC").clicked() {
+                        self.power_confirm = Some(1);
+                        ui.close();
+                    }
+                    if ui.button("Reiniciar el otro PC").clicked() {
+                        self.power_confirm = Some(2);
+                        ui.close();
+                    }
+                    if ui.button("Suspender el otro PC").clicked() {
+                        self.power_confirm = Some(3);
+                        ui.close();
+                    }
+                });
                 if let Some(s) = &self.shared {
                     let mut g = s.lock().unwrap();
                     ui.checkbox(&mut g.show_video, "Ver el escritorio").on_hover_text("Solo si ese PC te ha dado permiso de escritorio completo; si no, se ve en negro");
@@ -855,6 +873,19 @@ impl App {
         });
         if matches!(status.state.as_str(), "abriendo" | "jugando") {
             ui.label(RichText::new(backend::stats_text()).small().weak());
+        }
+        if let Some(a) = self.power_confirm {
+            let what = ["", "apagar", "reiniciar", "suspender"][a as usize];
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("¿Seguro que quieres {what} el otro PC?")).strong());
+                if ui.button("Sí").clicked() {
+                    self.send(Cmd::Power(a));
+                    self.power_confirm = None;
+                }
+                if ui.button("No").clicked() {
+                    self.power_confirm = None;
+                }
+            });
         }
         ui.add_space(6.0);
         let filter = self.search.to_lowercase();
@@ -924,6 +955,13 @@ impl App {
         }
         ui.add_space(16.0);
         ui.separator();
+        ui.label(RichText::new("Mientras alguien juega en este PC:").strong());
+        let mut changed = ui.checkbox(&mut self.prof.privacy_screen, "Poner sus monitores en negro (pantalla de privacidad; quien juega sigue viendo el juego)").changed();
+        changed |= ui.checkbox(&mut self.prof.mute_remote, "Silenciar sus altavoces (si en el otro PC deja de oírse, desactívalo)").changed();
+        if changed {
+            let _ = profile::save_profile(&self.prof);
+        }
+        ui.add_space(6.0);
         let mut on = *self.autostart.get_or_insert_with(backend::autostart_enabled);
         if ui.checkbox(&mut on, "Abrir Puente al encender el PC (minimizado junto al reloj) para compartir siempre").changed() {
             backend::set_autostart(on);
@@ -955,6 +993,18 @@ impl App {
                     ui.end_row();
                 });
                 ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Acceso:");
+                    let mut g = self.guest_hours;
+                    ui.selectable_value(&mut g, 0, "Permanente");
+                    ui.selectable_value(&mut g, 1, "Invitado 1 h");
+                    ui.selectable_value(&mut g, 4, "4 h");
+                    ui.selectable_value(&mut g, 24, "24 h");
+                    if g != self.guest_hours {
+                        self.guest_hours = g;
+                    }
+                });
+                *crate::store::NEXT_PAIR_EXPIRES.lock().unwrap() = (self.guest_hours > 0).then(|| crate::store::now_secs() + self.guest_hours as u64 * 3600);
                 ui.label(RichText::new("El código sirve una sola vez y caduca en 5 minutos. Cuando lo usen, aquí te pediremos que lo aceptes.").weak());
                 new_code = ui.button("Otro código").clicked();
             }
@@ -998,6 +1048,53 @@ impl App {
         });
         if ui.checkbox(&mut c.desktop, "Puede ver y controlar el escritorio completo (si no, solo el juego)").changed() {
             dirty = true;
+        }
+        if ui.checkbox(&mut c.ask_each_time, "Pedirme permiso cada vez que quiera entrar").changed() {
+            dirty = true;
+        }
+        if ui.checkbox(&mut c.power, "Puede apagar, reiniciar o suspender este PC").changed() {
+            dirty = true;
+        }
+        ui.horizontal(|ui| {
+            let mut on = c.schedule.is_some();
+            if ui.checkbox(&mut on, "Horario:").changed() {
+                c.schedule = on.then_some((17, 21));
+                dirty = true;
+            }
+            if let Some((a, b)) = &mut c.schedule {
+                ui.label("de");
+                dirty |= ui.add(egui::DragValue::new(a).range(0..=23).suffix(" h")).changed();
+                ui.label("a");
+                dirty |= ui.add(egui::DragValue::new(b).range(0..=23).suffix(" h")).changed();
+            } else {
+                ui.label(RichText::new("a cualquier hora").weak());
+            }
+        });
+        ui.horizontal(|ui| {
+            let mut on = c.daily_limit_min.is_some();
+            if ui.checkbox(&mut on, "Límite diario:").changed() {
+                c.daily_limit_min = on.then_some(120);
+                dirty = true;
+            }
+            if let Some(m) = &mut c.daily_limit_min {
+                dirty |= ui.add(egui::DragValue::new(m).range(15..=1440).speed(5).suffix(" min")).changed();
+            } else {
+                ui.label(RichText::new("sin límite").weak());
+            }
+        });
+        if let Some(t) = c.expires_at {
+            ui.horizontal(|ui| {
+                let now = crate::store::now_secs();
+                if t > now {
+                    ui.label(RichText::new(format!("Invitado: le quedan {}", profile::duration_text(t - now))).color(Color32::from_rgb(230, 180, 80)));
+                } else {
+                    ui.label(RichText::new("Invitado: su acceso ha caducado").color(Color32::LIGHT_RED));
+                }
+                if ui.small_button("Hacerlo permanente").clicked() {
+                    c.expires_at = None;
+                    dirty = true;
+                }
+            });
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -1065,9 +1162,13 @@ impl App {
         let Some((name, huella)) = pending else { return };
         let mut answer: Option<bool> = None;
         egui::Window::new("Nueva conexión").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(format!("«{name}» quiere conectarse a este PC."));
-            ui.label(format!("Huella: {huella}"));
-            ui.label(RichText::new("Comprueba que coincide con la que muestra ese PC.").weak());
+            if huella == "#entrar" {
+                ui.label(format!("«{name}» quiere jugar en este PC ahora."));
+            } else {
+                ui.label(format!("«{name}» quiere conectarse a este PC."));
+                ui.label(format!("Huella: {huella}"));
+                ui.label(RichText::new("Comprueba que coincide con la que muestra ese PC.").weak());
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Aceptar").clicked() {
