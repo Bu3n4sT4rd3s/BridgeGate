@@ -1,23 +1,42 @@
-//! Ventana de Puente (egui): jugar en un PC2 emparejado con la biblioteca de juegos y sus
-//! carátulas, emparejar un PC nuevo y compartir este PC (modo host).
-//! La sesión de juego se abre en su propia ventana de vídeo; esta sigue abierta para elegir juego.
+//! Ventana de Puente (egui), estilo "launcher":
+//! - Inicio: tus juegos (los de este PC) y tu perfil.
+//! - Conectarme a un PC: tus PC2 (o agregar uno) → contraseña → su biblioteca → al entrar en un
+//!   juego se abre la ventana de vídeo con SOLO ese juego.
+//! - Mis conexiones: los PC1 que pueden entrar en este PC (o agregar uno) y sus ajustes (nombre,
+//!   juegos permitidos, escritorio completo).
+//! - Perfil: nombre, foto y tus juegos (nombre, carátula, ocultar).
+//!
+//! Este PC se comparte mientras Puente está abierto (también minimizado junto al reloj).
 
 use crate::{
-    library::{Cmd, LibShared, Shared, UiLink},
-    store::{PairedHost, Store},
+    library::{Cmd, Game, LibShared, Shared, UiLink},
+    profile::{self, GameCfg},
+    store::{PairedClient, PairedHost, Store},
 };
-use eframe::egui;
+use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Vec2};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
-#[derive(PartialEq, Clone, Copy)]
-enum Tab {
-    Play,
-    Pair,
-    Host,
+const CARD: Vec2 = Vec2::new(132.0, 198.0);
+
+#[derive(Clone, PartialEq)]
+enum Screen {
+    Home,
+    Profile,
+    Hosts,
+    AddHost,
+    Password(usize),
+    Remote,
+    Clients,
+    AddClient,
+    ClientCfg(String),
 }
 
 enum Conn {
@@ -26,78 +45,614 @@ enum Conn {
     Playing,
 }
 
+/// Petición de emparejamiento pendiente de aceptar en la ventana.
+type Approval = Arc<Mutex<Option<(String, String, mpsc::Sender<bool>)>>>;
+
+/// Lo que pide el icono de la bandeja.
+#[derive(Default)]
+pub struct TrayFlags {
+    pub show: AtomicBool,
+    pub exit: AtomicBool,
+}
+
 struct App {
-    tab: Tab,
+    screen: Screen,
     store: Option<Store>,
     hosts: Vec<PairedHost>,
-    sel: usize,
+    clients: Vec<PairedClient>,
+    prof: profile::Profile,
+    avatar: Option<Option<egui::TextureHandle>>,
+    local: Vec<Game>,
+    local_all: Vec<(Game, GameCfg)>,
+    /// Carátulas de los juegos de este PC: None = pedida y aún no ha llegado.
+    local_covers: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
+    requested: std::collections::HashSet<String>,
+    cover_req: Option<mpsc::Sender<String>>,
+    textures: HashMap<String, Option<egui::TextureHandle>>,
+    search: String,
     pw: String,
     remember: bool,
     mbps: u32,
     conn: Conn,
     shared: Option<Shared>,
     cmd_tx: Option<mpsc::Sender<Cmd>>,
+    remote_tex: HashMap<String, Option<egui::TextureHandle>>,
     msg: String,
-    search: String,
-    textures: HashMap<String, Option<egui::TextureHandle>>,
-    pair_id: String,
-    pair_code: String,
-    pair_pw: String,
-    pair_pw2: String,
+    pair: [String; 4],
     pair_rx: Option<mpsc::Receiver<Result<String, String>>>,
-    pair_msg: String,
-    host_msg: String,
+    host: Option<backend::Host>,
+    host_err: Option<String>,
+    approval: Approval,
+    code: Option<String>,
+    tray: Arc<TrayFlags>,
+    tray_started: bool,
     autostart: Option<bool>,
 }
 
+fn color_for(name: &str) -> Color32 {
+    let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    egui::ecolor::Hsva::new((h % 360) as f32 / 360.0, 0.55, 0.45, 1.0).into()
+}
+
+/// Tarjeta de juego: carátula o, si no hay, una generada con el nombre.
+fn card(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, size: Vec2) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter_at(rect);
+    let r = CornerRadius::same(8);
+    match tex {
+        Some(t) => {
+            p.rect_filled(rect, r, Color32::BLACK);
+            p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            let c = color_for(name);
+            p.rect_filled(rect, r, c);
+            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(0.0, rect.height() * 0.6), Vec2::new(rect.width(), rect.height() * 0.4)), r, c.gamma_multiply(0.6));
+            let size_font = if size.x < 80.0 { 9.0 } else { 17.0 };
+            let g = p.layout(name.to_string(), FontId::proportional(size_font), Color32::WHITE, rect.width() - 8.0);
+            p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+        }
+    }
+    if resp.hovered() {
+        p.rect_stroke(rect, r, egui::Stroke::new(2.0, Color32::from_rgb(90, 170, 255)), egui::StrokeKind::Inside);
+    }
+    resp
+}
+
+fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, d: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
+    let p = ui.painter_at(rect);
+    match tex {
+        Some(t) => {
+            p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        None => {
+            p.circle_filled(rect.center(), d / 2.0, color_for(name));
+            let ini: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, ini, FontId::proportional(d * 0.5), Color32::WHITE);
+        }
+    }
+    resp
+}
+
+fn add_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let mut clicked = false;
+    ui.vertical(|ui| {
+        ui.set_width(120.0);
+        let (rect, r) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::click());
+        ui.painter().circle_stroke(rect.center(), 46.0, egui::Stroke::new(2.0, Color32::GRAY));
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(44.0), Color32::GRAY);
+        clicked = r.clicked();
+        ui.label(label);
+    });
+    clicked
+}
+
+fn load_tex(ctx: &egui::Context, key: &str, data: &[u8], w: u32, h: u32) -> Option<egui::TextureHandle> {
+    let img = image::load_from_memory(data).ok()?.thumbnail(w, h).to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    Some(ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR))
+}
+
+fn pick_image() -> Option<Vec<u8>> {
+    let f = rfd::FileDialog::new().add_filter("Imágenes", &["png", "jpg", "jpeg"]).pick_file()?;
+    std::fs::read(f).ok()
+}
+
 impl App {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context, tray: Arc<TrayFlags>) -> Self {
         let store = Store::open().ok();
-        let hosts = store.as_ref().and_then(|s| s.hosts().ok()).unwrap_or_default();
         let mut a = Self {
-            tab: if hosts.is_empty() { Tab::Pair } else { Tab::Play },
+            screen: Screen::Home,
+            hosts: store.as_ref().and_then(|s| s.hosts().ok()).unwrap_or_default(),
+            clients: store.as_ref().and_then(|s| s.clients().ok()).unwrap_or_default(),
             store,
-            hosts,
-            sel: 0,
+            prof: profile::profile(),
+            avatar: None,
+            local: Vec::new(),
+            local_all: Vec::new(),
+            local_covers: Arc::new(Mutex::new(HashMap::new())),
+            requested: Default::default(),
+            cover_req: None,
+            textures: HashMap::new(),
+            search: String::new(),
             pw: String::new(),
             remember: false,
             mbps: 15,
             conn: Conn::Idle,
             shared: None,
             cmd_tx: None,
+            remote_tex: HashMap::new(),
             msg: String::new(),
-            search: String::new(),
-            textures: HashMap::new(),
-            pair_id: String::new(),
-            pair_code: String::new(),
-            pair_pw: String::new(),
-            pair_pw2: String::new(),
+            pair: Default::default(),
             pair_rx: None,
-            pair_msg: String::new(),
-            host_msg: String::new(),
+            host: None,
+            host_err: None,
+            approval: Arc::new(Mutex::new(None)),
+            code: None,
+            tray,
+            tray_started: false,
             autostart: None,
         };
-        a.load_saved_password();
+        a.start_cover_worker(ctx.clone());
+        a.reload_local();
+        a.start_sharing(ctx.clone());
         a
     }
 
-    fn load_saved_password(&mut self) {
-        if let (Some(st), Some(h)) = (&self.store, self.hosts.get(self.sel)) {
-            match st.saved_password(&h.host_id) {
-                Some(p) => {
-                    self.pw = p;
-                    self.remember = true;
+    /// Hilo que busca carátulas de los juegos de este PC (pueden tardar: tienda de Steam).
+    fn start_cover_worker(&mut self, ctx: egui::Context) {
+        let (tx, rx) = mpsc::channel::<String>();
+        let covers = self.local_covers.clone();
+        std::thread::Builder::new()
+            .name("caratulas-ui".into())
+            .spawn(move || {
+                while let Ok(id) = rx.recv() {
+                    let c = backend::local_cover(&id);
+                    covers.lock().unwrap().insert(id, c);
+                    ctx.request_repaint();
                 }
-                None => {
-                    self.pw.clear();
-                    self.remember = false;
+            })
+            .ok();
+        self.cover_req = Some(tx);
+    }
+
+    fn reload_local(&mut self) {
+        self.local = backend::local_games();
+        self.local_all = backend::local_games_all();
+    }
+
+    fn start_sharing(&mut self, ctx: egui::Context) {
+        let approval = self.approval.clone();
+        let tray = self.tray.clone();
+        let approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync> = Box::new(move |name: &str, huella: &str| {
+            let (tx, rx) = mpsc::channel();
+            *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
+            tray.show.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.request_repaint();
+            let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
+            *approval.lock().unwrap() = None;
+            ok
+        });
+        match backend::start_host(approver) {
+            Ok(h) => self.host = Some(h),
+            Err(e) => self.host_err = Some(format!("{e:#}")),
+        }
+    }
+
+    fn reload_peers(&mut self) {
+        if let Some(st) = &self.store {
+            self.hosts = st.hosts().unwrap_or_default();
+            self.clients = st.clients().unwrap_or_default();
+        }
+    }
+
+    fn local_tex(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.textures.get(id) {
+            return t.clone();
+        }
+        let got = self.local_covers.lock().unwrap().get(id).cloned();
+        match got {
+            Some(data) => {
+                let t = data.and_then(|d| load_tex(ctx, &format!("l:{id}"), &d, 264, 396));
+                self.textures.insert(id.to_string(), t.clone());
+                t
+            }
+            None => {
+                if self.requested.insert(id.to_string()) {
+                    if let Some(tx) = &self.cover_req {
+                        let _ = tx.send(id.to_string());
+                    }
                 }
+                None
             }
         }
     }
 
-    fn connect(&mut self) {
-        let Some(host) = self.hosts.get(self.sel).cloned() else { return };
+    fn invalidate_local_cover(&mut self, id: &str) {
+        self.local_covers.lock().unwrap().remove(id);
+        self.textures.remove(id);
+        self.requested.remove(id);
+    }
+
+    fn remote_texture(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.remote_tex.get(id) {
+            return t.clone();
+        }
+        let data = self.shared.as_ref()?.lock().unwrap().covers.get(id)?.clone();
+        let t = data.and_then(|d| load_tex(ctx, &format!("r:{id}"), &d, 264, 396));
+        self.remote_tex.insert(id.to_string(), t.clone());
+        t
+    }
+
+    fn avatar_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.avatar.is_none() {
+            self.avatar = Some(profile::avatar().and_then(|d| load_tex(ctx, "avatar", &d, 128, 128)));
+        }
+        self.avatar.clone().flatten()
+    }
+
+    fn peer_tex(&mut self, ctx: &egui::Context, key: &str) -> Option<egui::TextureHandle> {
+        let k = format!("p:{key}");
+        if let Some(t) = self.textures.get(&k) {
+            return t.clone();
+        }
+        let t = profile::peer_avatar(key).and_then(|d| load_tex(ctx, &k, &d, 128, 128));
+        self.textures.insert(k, t.clone());
+        t
+    }
+
+    // ------------------------------------------------------------ cabecera
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal(|ui| {
+            let tex = self.avatar_tex(&ctx);
+            if avatar_circle(ui, &self.prof.name, tex.as_ref(), 40.0).on_hover_text("Tu perfil").clicked() {
+                self.screen = Screen::Profile;
+            }
+            if ui.add(egui::Label::new(RichText::new(&self.prof.name).size(18.0).strong()).sense(Sense::click())).clicked() {
+                self.screen = Screen::Profile;
+            }
+            ui.add_space(20.0);
+            if ui.selectable_label(self.screen == Screen::Home, "Mis juegos").clicked() {
+                self.search.clear();
+                self.screen = Screen::Home;
+            }
+            let in_hosts = matches!(self.screen, Screen::Hosts | Screen::AddHost | Screen::Password(_) | Screen::Remote);
+            if ui.selectable_label(in_hosts, "Conectarme a un PC").clicked() {
+                self.search.clear();
+                self.screen = if matches!(self.conn, Conn::Playing) { Screen::Remote } else { Screen::Hosts };
+            }
+            let in_clients = matches!(self.screen, Screen::Clients | Screen::AddClient | Screen::ClientCfg(_));
+            if ui.selectable_label(in_clients, "Mis conexiones").clicked() {
+                self.reload_peers();
+                self.screen = Screen::Clients;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(crate::update::version_text()).small().weak());
+                match (&self.host, &self.host_err) {
+                    (Some(h), _) => match h.playing() {
+                        Some((_, n)) => ui.label(RichText::new(format!("● «{n}» está jugando en este PC")).color(Color32::from_rgb(90, 200, 120))),
+                        None => ui.label(RichText::new("● Compartiendo este PC").color(Color32::from_rgb(90, 200, 120))),
+                    },
+                    (None, Some(_)) => ui.label(RichText::new("○ Sin compartir").weak()),
+                    _ => ui.label(""),
+                };
+            });
+        });
+    }
+
+    // ------------------------------------------------------------ inicio: mis juegos
+
+    fn home(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("Mis juegos");
+            ui.add_space(12.0);
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar…").desired_width(220.0));
+            if ui.button("Actualizar").clicked() {
+                self.reload_local();
+            }
+            ui.label(RichText::new(format!("{} juegos · clic = jugar aquí · clic derecho = opciones", self.local.len())).weak());
+        });
+        ui.add_space(6.0);
+        let filter = self.search.to_lowercase();
+        let games: Vec<Game> = self.local.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).cloned().collect();
+        let ctx = ui.ctx().clone();
+        let mut hide: Option<String> = None;
+        let mut edit: Option<String> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
+                for g in &games {
+                    let tex = self.local_tex(&ctx, &g.id);
+                    ui.vertical(|ui| {
+                        ui.set_width(CARD.x);
+                        let r = card(ui, &g.name, tex.as_ref(), CARD).on_hover_text(format!("{} ({})", g.name, g.source));
+                        if r.clicked() {
+                            backend::launch_local(&g.id);
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button("Jugar").clicked() {
+                                backend::launch_local(&g.id);
+                                ui.close();
+                            }
+                            if ui.button("Editar (nombre, carátula)…").clicked() {
+                                edit = Some(g.name.clone());
+                                ui.close();
+                            }
+                            if ui.button("Ocultar").clicked() {
+                                hide = Some(g.id.clone());
+                                ui.close();
+                            }
+                        });
+                        ui.label(RichText::new(&g.name).small());
+                    });
+                }
+            });
+        });
+        if let Some(id) = hide {
+            let mut c = profile::games_cfg().remove(&id).unwrap_or_default();
+            c.hidden = true;
+            let _ = profile::set_game_cfg(&id, c);
+            self.reload_local();
+        }
+        if let Some(name) = edit {
+            self.search = name;
+            self.screen = Screen::Profile;
+        }
+    }
+
+    // ------------------------------------------------------------ perfil
+
+    fn profile_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.heading("Tu perfil");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let tex = self.avatar_tex(&ctx);
+            avatar_circle(ui, &self.prof.name, tex.as_ref(), 72.0);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Nombre:");
+                    if ui.add(egui::TextEdit::singleline(&mut self.prof.name).desired_width(220.0)).lost_focus() {
+                        let _ = profile::save_profile(&self.prof);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Cambiar foto…").clicked() {
+                        if let Some(d) = pick_image() {
+                            match profile::set_avatar(&d) {
+                                Ok(()) => self.avatar = None,
+                                Err(e) => self.msg = format!("Esa imagen no vale: {e:#}"),
+                            }
+                        }
+                    }
+                    if ui.button("Quitar foto").clicked() {
+                        profile::clear_avatar();
+                        self.avatar = None;
+                    }
+                });
+                ui.label(RichText::new("Tu nombre y tu foto los verán los PCs con los que te conectes.").weak());
+            });
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.heading("Tus juegos");
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar…").desired_width(200.0));
+            if ui.button("Añadir un juego (.exe)…").clicked() {
+                if let Some(f) = rfd::FileDialog::new().add_filter("Programa", &["exe"]).pick_file() {
+                    let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    match backend::add_custom(f, name) {
+                        Ok(()) => self.reload_local(),
+                        Err(e) => self.msg = format!("{e:#}"),
+                    }
+                }
+            }
+        });
+        if !self.msg.is_empty() {
+            ui.label(&self.msg);
+        }
+        let filter = self.search.to_lowercase();
+        let rows: Vec<(Game, GameCfg)> = self
+            .local_all
+            .iter()
+            .filter(|(g, c)| filter.is_empty() || g.name.to_lowercase().contains(&filter) || c.name.as_ref().is_some_and(|n| n.to_lowercase().contains(&filter)))
+            .cloned()
+            .collect();
+        let mut changed: Option<(String, GameCfg)> = None;
+        let mut reload = false;
+        let mut cover_changed: Option<String> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (g, c) in rows {
+                ui.horizontal(|ui| {
+                    let tex = self.local_tex(&ctx, &g.id);
+                    let shown = c.name.clone().unwrap_or_else(|| g.name.clone());
+                    card(ui, &shown, tex.as_ref(), Vec2::new(48.0, 72.0));
+                    ui.vertical(|ui| {
+                        let mut name = shown.clone();
+                        ui.horizontal(|ui| {
+                            let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0));
+                            ui.label(RichText::new(format!("({})", g.source)).weak());
+                            if r.changed() {
+                                let mut nc = c.clone();
+                                nc.name = if name.trim().is_empty() || name == g.name { None } else { Some(name.clone()) };
+                                changed = Some((g.id.clone(), nc));
+                            }
+                            if r.lost_focus() {
+                                reload = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button("Cambiar carátula…").clicked() {
+                                if let Some(d) = pick_image() {
+                                    if profile::set_own_cover(&g.id, &d).is_ok() {
+                                        cover_changed = Some(g.id.clone());
+                                    }
+                                }
+                            }
+                            if c.cover && ui.button("Quitar carátula").clicked() {
+                                let _ = profile::clear_own_cover(&g.id);
+                                cover_changed = Some(g.id.clone());
+                            }
+                            let mut hidden = c.hidden;
+                            if ui.checkbox(&mut hidden, "Oculto").changed() {
+                                let mut nc = c.clone();
+                                nc.hidden = hidden;
+                                changed = Some((g.id.clone(), nc));
+                                reload = true;
+                            }
+                        });
+                    });
+                });
+                ui.separator();
+            }
+        });
+        if let Some(id) = cover_changed {
+            self.invalidate_local_cover(&id);
+            reload = true;
+        }
+        if let Some((id, c)) = changed {
+            let _ = profile::set_game_cfg(&id, c);
+            if let Some(row) = self.local_all.iter_mut().find(|(g, _)| g.id == id) {
+                row.1 = profile::games_cfg().remove(&id).unwrap_or_default();
+            }
+        }
+        if reload {
+            self.reload_local();
+        }
+    }
+
+    // ------------------------------------------------------------ conectarme a un PC (PC2)
+
+    fn hosts_screen(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Conectarme a un PC");
+        ui.label(RichText::new("Elige el PC cuyos juegos quieres jugar desde aquí.").weak());
+        if !self.msg.is_empty() {
+            ui.label(&self.msg);
+        }
+        ui.add_space(10.0);
+        let ctx = ui.ctx().clone();
+        let mut open: Option<usize> = None;
+        let mut forget: Option<usize> = None;
+        let hosts = self.hosts.clone();
+        let mut add = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
+            for (i, h) in hosts.iter().enumerate() {
+                let tex = self.peer_tex(&ctx, &h.noise_public);
+                ui.vertical(|ui| {
+                    ui.set_width(120.0);
+                    let r = avatar_circle(ui, h.shown_name(), tex.as_ref(), 96.0).on_hover_text(&h.host_id);
+                    if r.clicked() {
+                        open = Some(i);
+                    }
+                    r.context_menu(|ui| {
+                        if ui.button("Olvidar este PC").clicked() {
+                            forget = Some(i);
+                            ui.close();
+                        }
+                    });
+                    ui.label(h.shown_name());
+                });
+            }
+            add = add_button(ui, "Agregar PC");
+        });
+        if add {
+            self.pair = Default::default();
+            self.msg.clear();
+            self.screen = Screen::AddHost;
+        }
+        if let Some(i) = open {
+            self.select_host(i);
+        }
+        if let (Some(i), Some(st)) = (forget, &self.store) {
+            let mut hs = self.hosts.clone();
+            let h = hs.remove(i);
+            let _ = st.save_hosts(&hs);
+            let _ = st.save_password(&h.host_id, None);
+            self.reload_peers();
+        }
+    }
+
+    fn select_host(&mut self, i: usize) {
+        self.pw.clear();
+        self.remember = false;
+        if let (Some(st), Some(h)) = (&self.store, self.hosts.get(i)) {
+            if let Some(p) = st.saved_password(&h.host_id) {
+                self.pw = p;
+                self.remember = true;
+            }
+        }
+        self.msg.clear();
+        self.screen = Screen::Password(i);
+    }
+
+    fn password_screen(&mut self, ui: &mut egui::Ui, i: usize) {
+        let Some(h) = self.hosts.get(i).cloned() else {
+            self.screen = Screen::Hosts;
+            return;
+        };
+        if let Conn::Connecting(rx) = &self.conn {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.conn = Conn::Playing;
+                    self.msg.clear();
+                    self.screen = Screen::Remote;
+                    return;
+                }
+                Ok(Err(e)) => {
+                    self.conn = Conn::Idle;
+                    self.msg = e;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.conn = Conn::Idle,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if ui.button("← Volver").clicked() {
+            self.screen = Screen::Hosts;
+            return;
+        }
+        ui.add_space(10.0);
+        let ctx = ui.ctx().clone();
+        let tex = self.peer_tex(&ctx, &h.noise_public);
+        ui.horizontal(|ui| {
+            avatar_circle(ui, h.shown_name(), tex.as_ref(), 64.0);
+            ui.heading(h.shown_name());
+        });
+        ui.add_space(10.0);
+        let busy = matches!(self.conn, Conn::Connecting(_));
+        let mut go = false;
+        ui.horizontal(|ui| {
+            ui.label("Contraseña de la conexión:");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.pw).password(true).desired_width(220.0));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                go = true;
+            }
+        });
+        ui.checkbox(&mut self.remember, "Recordar en este PC");
+        egui::CollapsingHeader::new("Avanzado").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Mbps máximos:");
+                ui.add(egui::Slider::new(&mut self.mbps, 3..=50));
+                ui.label(RichText::new("(con Wi-Fi floja, 8)").weak());
+            });
+        });
+        ui.add_space(8.0);
+        if ui.add_enabled(!busy && !self.pw.is_empty(), egui::Button::new(if busy { "Conectando…" } else { "Entrar" })).clicked() {
+            go = true;
+        }
+        if go && !busy && !self.pw.is_empty() {
+            self.connect(h);
+        }
+        if !self.msg.is_empty() {
+            ui.add_space(6.0);
+            ui.label(&self.msg);
+        }
+    }
+
+    fn connect(&mut self, host: PairedHost) {
         if let Some(st) = &self.store {
             let _ = st.save_password(&host.host_id, self.remember.then_some(self.pw.as_str()));
         }
@@ -106,13 +661,10 @@ impl App {
         let (res_tx, res_rx) = mpsc::channel();
         let (pw, mbps) = (self.pw.clone(), self.mbps);
         let link = UiLink { cmds: cmd_rx, shared: shared.clone() };
-        std::thread::Builder::new()
-            .name("sesion".into())
-            .spawn(move || backend::play(host, pw, mbps, link, res_tx))
-            .ok();
+        std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play(host, pw, mbps, link, res_tx)).ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
-        self.textures.clear();
+        self.remote_tex.clear();
         self.conn = Conn::Connecting(res_rx);
         self.msg = "Conectando…".into();
     }
@@ -123,262 +675,355 @@ impl App {
         }
     }
 
-    fn texture(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
-        if let Some(t) = self.textures.get(id) {
-            return t.clone();
-        }
-        let data = self.shared.as_ref()?.lock().unwrap().covers.get(id)?.clone();
-        let tex = data.and_then(|d| image::load_from_memory(&d).ok()).map(|img| {
-            let img = img.thumbnail(240, 360).to_rgba8();
-            let size = [img.width() as usize, img.height() as usize];
-            ctx.load_texture(id, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR)
-        });
-        self.textures.insert(id.to_string(), tex.clone());
-        tex
-    }
-
-    fn play_tab(&mut self, ui: &mut egui::Ui) {
-        // Estado de la conexión
-        if let Conn::Connecting(rx) = &self.conn {
-            match rx.try_recv() {
-                Ok(Ok(())) => {
-                    self.conn = Conn::Playing;
-                    self.msg.clear();
+    fn add_host_screen(&mut self, ui: &mut egui::Ui) {
+        if let Some(rx) = &self.pair_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.pair_rx = None;
+                match r {
+                    Ok(name) => {
+                        self.msg = format!("¡Agregado «{name}»!");
+                        self.reload_peers();
+                        self.screen = Screen::Hosts;
+                        return;
+                    }
+                    Err(e) => self.msg = e,
                 }
-                Ok(Err(e)) => {
-                    self.conn = Conn::Idle;
-                    self.msg = e;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.conn = Conn::Idle,
-                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if matches!(self.conn, Conn::Playing) {
-            let (running, err) = self.shared.as_ref().map(|s| {
-                let g = s.lock().unwrap();
-                (g.running, g.error.clone())
-            }).unwrap_or((false, None));
-            if !running {
-                self.conn = Conn::Idle;
-                self.msg = err.map(|e| format!("La sesión terminó: {e}")).unwrap_or_else(|| "Sesión terminada.".into());
-            }
-        }
-
-        if !matches!(self.conn, Conn::Playing) {
-            if self.hosts.is_empty() {
-                ui.label("Este PC aún no está emparejado con ningún PC2. Ve a «Emparejar».");
-                return;
-            }
-            ui.add_space(8.0);
-            ui.label("PC2:");
-            let before = self.sel;
-            for (i, h) in self.hosts.iter().enumerate() {
-                ui.radio_value(&mut self.sel, i, format!("{}  ({})", h.name, h.host_id));
-            }
-            if self.sel != before {
-                self.load_saved_password();
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Contraseña:");
-                ui.add(egui::TextEdit::singleline(&mut self.pw).password(true).desired_width(220.0));
-                ui.checkbox(&mut self.remember, "Recordar en este PC");
-            });
-            ui.horizontal(|ui| {
-                ui.label("Mbps máximos:");
-                ui.add(egui::Slider::new(&mut self.mbps, 3..=50));
-                ui.label("(con Wi-Fi floja, 8)");
-            });
-            ui.add_space(8.0);
-            let busy = matches!(self.conn, Conn::Connecting(_));
-            if ui.add_enabled(!busy && !self.pw.is_empty(), egui::Button::new(if busy { "Conectando…" } else { "Conectar" })).clicked() {
-                self.connect();
-            }
-            if !self.msg.is_empty() {
-                ui.add_space(6.0);
-                ui.label(&self.msg);
-            }
+        if ui.button("← Volver").clicked() {
+            self.msg.clear();
+            self.screen = Screen::Hosts;
             return;
         }
+        ui.heading("Agregar un PC");
+        ui.label("En el otro PC: Puente → Mis conexiones → Agregar. Te mostrará su ID y un código de un solo uso.");
+        ui.add_space(8.0);
+        egui::Grid::new("pair").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            ui.label("ID del PC:");
+            ui.add(egui::TextEdit::singleline(&mut self.pair[0]).hint_text("ABCD-EFGH-IJKL-MNOP").desired_width(240.0));
+            ui.end_row();
+            ui.label("Código:");
+            ui.add(egui::TextEdit::singleline(&mut self.pair[1]).desired_width(240.0));
+            ui.end_row();
+            ui.label("Contraseña de la conexión:");
+            ui.add(egui::TextEdit::singleline(&mut self.pair[2]).password(true).desired_width(240.0));
+            ui.end_row();
+            ui.label("Repítela:");
+            ui.add(egui::TextEdit::singleline(&mut self.pair[3]).password(true).desired_width(240.0));
+            ui.end_row();
+        });
+        if let Some(st) = &self.store {
+            if let Ok(me) = st.identity() {
+                ui.label(RichText::new(format!("El otro PC verá la huella {}: compruébala antes de aceptar.", crate::store::huella(&me.noise_public))).weak());
+            }
+        }
+        ui.add_space(6.0);
+        let busy = self.pair_rx.is_some();
+        if ui.add_enabled(!busy, egui::Button::new(if busy { "Esperando a que acepten en el otro PC…" } else { "Agregar" })).clicked() {
+            if self.pair[2].chars().count() < crate::auth::MIN_PASSWORD {
+                self.msg = format!("La contraseña debe tener al menos {} caracteres.", crate::auth::MIN_PASSWORD);
+            } else if self.pair[2] != self.pair[3] {
+                self.msg = "Las contraseñas no coinciden.".into();
+            } else {
+                let (tx, rx) = mpsc::channel();
+                let (id, code, pw) = (self.pair[0].trim().to_string(), self.pair[1].trim().to_string(), self.pair[2].clone());
+                std::thread::spawn(move || {
+                    let r = (|| -> anyhow::Result<String> {
+                        let st = Store::open()?;
+                        Ok(crate::connect::pair(&st, &crate::connect::ServerInfo::default(), &id, &code, &pw)?.name)
+                    })();
+                    let _ = tx.send(r.map_err(|e| format!("No se pudo agregar: {e:#}")));
+                });
+                self.pair_rx = Some(rx);
+                self.msg = "Conectando… acepta la petición en el otro PC.".into();
+            }
+        }
+        if !self.msg.is_empty() {
+            ui.label(&self.msg);
+        }
+    }
 
-        // Conectado: biblioteca
-        let (games, status) = self.shared.as_ref().map(|s| {
-            let g = s.lock().unwrap();
-            (g.games.clone(), g.status.clone())
-        }).unwrap_or_default();
+    fn remote_screen(&mut self, ui: &mut egui::Ui) {
+        let (running, err, games, status) = match &self.shared {
+            Some(s) => {
+                let g = s.lock().unwrap();
+                (g.running, g.error.clone(), g.games.clone(), g.status.clone())
+            }
+            None => (false, None, Vec::new(), Default::default()),
+        };
+        if !running {
+            self.conn = Conn::Idle;
+            self.msg = err.map(|e| format!("La conexión terminó: {e}")).unwrap_or_else(|| "Conexión terminada.".into());
+            self.screen = Screen::Hosts;
+            return;
+        }
         ui.horizontal(|ui| {
+            ui.heading("Juegos del otro PC");
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Buscar…").desired_width(200.0));
             match status.state.as_str() {
                 "abriendo" => ui.label(format!("Abriendo «{}»…", status.name)),
-                "jugando" => ui.label(format!("Jugando a «{}»", status.name)),
+                "jugando" => ui.label(RichText::new(format!("Jugando a «{}»", status.name)).strong()),
                 "cerrando" => ui.label(format!("Cerrando «{}»…", status.name)),
-                "bloqueado" | "error" => ui.label(format!("«{}»: {}", status.name, status.msg)),
-                _ => ui.label("Elige un juego (se abre en el PC2 y lo ves en la ventana de vídeo)."),
+                "bloqueado" | "error" => ui.label(RichText::new(format!("«{}»: {}", status.name, status.msg)).color(Color32::LIGHT_RED)),
+                _ => ui.label(RichText::new("Clic en un juego para jugarlo").weak()),
             };
             if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.button("Cerrar juego").clicked() {
                 self.send(Cmd::Close);
             }
-            if ui.button("Desconectar").clicked() {
-                if let Some(s) = &self.shared {
-                    s.lock().unwrap().quit = true;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Desconectar").clicked() {
+                    if let Some(s) = &self.shared {
+                        s.lock().unwrap().quit = true;
+                    }
                 }
-            }
+            });
         });
-        ui.horizontal(|ui| {
-            ui.label("Buscar:");
-            ui.add(egui::TextEdit::singleline(&mut self.search).desired_width(240.0));
-            ui.label(format!("{} juegos", games.len()));
-        });
-        ui.separator();
+        ui.add_space(6.0);
         let filter = self.search.to_lowercase();
         let ctx = ui.ctx().clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
                 for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)) {
-                    let tex = self.texture(&ctx, &g.id);
+                    let tex = self.remote_texture(&ctx, &g.id);
                     ui.vertical(|ui| {
-                        ui.set_width(124.0);
-                        let size = egui::vec2(120.0, 180.0);
-                        let resp = match &tex {
-                            Some(t) => ui.add(egui::Image::from_texture(egui::load::SizedTexture::from_handle(t)).fit_to_exact_size(size).corner_radius(6.0).sense(egui::Sense::click())),
-                            None => ui.add_sized(size, egui::Button::new(egui::RichText::new(&g.name).size(15.0)).wrap()),
-                        };
-                        let resp = resp.on_hover_text(format!("{} ({})", g.name, g.source));
-                        if resp.clicked() {
+                        ui.set_width(CARD.x);
+                        let r = card(ui, &g.name, tex.as_ref(), CARD).on_hover_text(format!("{} ({})", g.name, g.source));
+                        if r.clicked() {
                             self.send(Cmd::LaunchId(g.id.clone()));
                         }
-                        resp.context_menu(|ui| {
-                            if ui.button("Abrir").clicked() {
-                                self.send(Cmd::LaunchId(g.id.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Ocultar (no es un juego)").clicked() {
-                                self.send(Cmd::HideId(g.id.clone()));
-                                ui.close();
-                            }
-                        });
-                        ui.label(egui::RichText::new(&g.name).small());
+                        ui.label(RichText::new(&g.name).small());
                     });
                 }
             });
         });
     }
 
-    fn pair_tab(&mut self, ui: &mut egui::Ui) {
-        if let Some(rx) = &self.pair_rx {
-            if let Ok(r) = rx.try_recv() {
-                self.pair_rx = None;
-                match r {
-                    Ok(name) => {
-                        self.pair_msg = format!("¡Emparejado con «{name}»! Ya puedes jugar.");
-                        self.hosts = self.store.as_ref().and_then(|s| s.hosts().ok()).unwrap_or_default();
-                        self.pair_pw.clear();
-                        self.pair_pw2.clear();
-                        self.pair_code.clear();
+    // ------------------------------------------------------------ mis conexiones (PC1)
+
+    fn clients_screen(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Mis conexiones");
+        ui.label(RichText::new("Los PCs que pueden jugar a los juegos de este PC.").weak());
+        if let Some(e) = &self.host_err {
+            ui.label(RichText::new(format!("Este PC no se está compartiendo: {e}")).color(Color32::LIGHT_RED));
+        }
+        ui.add_space(10.0);
+        let ctx = ui.ctx().clone();
+        let playing_key = self.host.as_ref().and_then(|h| h.playing()).map(|(k, _)| k);
+        let mut open: Option<String> = None;
+        let clients = self.clients.clone();
+        let mut add = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
+            for c in &clients {
+                let tex = self.peer_tex(&ctx, &c.noise_public);
+                ui.vertical(|ui| {
+                    ui.set_width(120.0);
+                    if avatar_circle(ui, c.shown_name(), tex.as_ref(), 96.0).clicked() {
+                        open = Some(c.noise_public.clone());
                     }
-                    Err(e) => self.pair_msg = e,
-                }
-            }
-        }
-        ui.add_space(8.0);
-        ui.label("En el PC2: abre Puente en modo host y escribe «e» para ver su ID y un código de un solo uso.");
-        ui.add_space(6.0);
-        egui::Grid::new("pair").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-            ui.label("ID del PC2:");
-            ui.add(egui::TextEdit::singleline(&mut self.pair_id).hint_text("ABCD-EFGH-IJKL-MNOP").desired_width(240.0));
-            ui.end_row();
-            ui.label("Código:");
-            ui.add(egui::TextEdit::singleline(&mut self.pair_code).desired_width(240.0));
-            ui.end_row();
-            ui.label("Contraseña nueva:");
-            ui.add(egui::TextEdit::singleline(&mut self.pair_pw).password(true).desired_width(240.0));
-            ui.end_row();
-            ui.label("Repítela:");
-            ui.add(egui::TextEdit::singleline(&mut self.pair_pw2).password(true).desired_width(240.0));
-            ui.end_row();
-        });
-        if let Some(st) = &self.store {
-            if let Ok(me) = st.identity() {
-                ui.label(format!("Este PC se presentará como «{}» (huella {}). Comprueba la huella en el PC2.", me.name, crate::store::huella(&me.noise_public)));
-            }
-        }
-        ui.add_space(6.0);
-        let busy = self.pair_rx.is_some();
-        if ui.add_enabled(!busy, egui::Button::new(if busy { "Esperando a que aceptes en el PC2…" } else { "Emparejar" })).clicked() {
-            if self.pair_pw.chars().count() < crate::auth::MIN_PASSWORD {
-                self.pair_msg = format!("La contraseña debe tener al menos {} caracteres.", crate::auth::MIN_PASSWORD);
-            } else if self.pair_pw != self.pair_pw2 {
-                self.pair_msg = "Las contraseñas no coinciden.".into();
-            } else {
-                let (tx, rx) = mpsc::channel();
-                let (id, code, pw) = (self.pair_id.trim().to_string(), self.pair_code.trim().to_string(), self.pair_pw.clone());
-                std::thread::spawn(move || {
-                    let r = (|| -> anyhow::Result<String> {
-                        let st = Store::open()?;
-                        Ok(crate::connect::pair(&st, &crate::connect::ServerInfo::default(), &id, &code, &pw)?.name)
-                    })();
-                    let _ = tx.send(r.map_err(|e| format!("No se pudo emparejar: {e:#}")));
+                    ui.label(c.shown_name());
+                    if playing_key.as_deref() == Some(c.noise_public.as_str()) {
+                        ui.label(RichText::new("● jugando").color(Color32::from_rgb(90, 200, 120)).small());
+                    }
                 });
-                self.pair_rx = Some(rx);
-                self.pair_msg = "Conectando… acepta la petición en el PC2.".into();
             }
+            add = add_button(ui, "Agregar");
+        });
+        if add {
+            self.code = self.host.as_ref().map(|h| h.pairing_code());
+            self.screen = Screen::AddClient;
         }
-        if !self.pair_msg.is_empty() {
-            ui.label(&self.pair_msg);
+        ui.add_space(16.0);
+        ui.separator();
+        let mut on = *self.autostart.get_or_insert_with(backend::autostart_enabled);
+        if ui.checkbox(&mut on, "Abrir Puente al encender el PC (minimizado junto al reloj) para compartir siempre").changed() {
+            backend::set_autostart(on);
+            self.autostart = Some(backend::autostart_enabled());
+        }
+        if let Some(k) = open {
+            self.screen = Screen::ClientCfg(k);
         }
     }
 
-    fn host_tab(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.label("Comparte los juegos de ESTE PC (será el PC2) para jugarlos desde otro.");
-        ui.add_space(8.0);
+    fn add_client_screen(&mut self, ui: &mut egui::Ui) {
+        if ui.button("← Volver").clicked() {
+            self.reload_peers();
+            self.screen = Screen::Clients;
+            return;
+        }
+        ui.heading("Agregar una conexión");
+        let mut new_code = false;
+        match (&self.host, &self.code) {
+            (Some(h), Some(code)) => {
+                ui.label("En el otro PC: Puente → Conectarme a un PC → Agregar PC, y escribe:");
+                ui.add_space(8.0);
+                egui::Grid::new("code").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+                    ui.label("ID de este PC:");
+                    ui.label(RichText::new(h.host_id.clone()).size(22.0).monospace().strong());
+                    ui.end_row();
+                    ui.label("Código:");
+                    ui.label(RichText::new(code).size(22.0).monospace().strong());
+                    ui.end_row();
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("El código sirve una sola vez y caduca en 5 minutos. Cuando lo usen, aquí te pediremos que lo aceptes.").weak());
+                new_code = ui.button("Otro código").clicked();
+            }
+            _ => {
+                ui.label("Este PC no se está compartiendo, así que nadie puede conectarse.");
+            }
+        }
+        if new_code {
+            self.code = self.host.as_ref().map(|h| h.pairing_code());
+        }
+    }
+
+    fn client_cfg_screen(&mut self, ui: &mut egui::Ui, key: &str) {
+        let Some(idx) = self.clients.iter().position(|c| c.noise_public == key) else {
+            self.screen = Screen::Clients;
+            return;
+        };
+        if ui.button("← Volver").clicked() {
+            self.screen = Screen::Clients;
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let tex = self.peer_tex(&ctx, key);
+        let mut c = self.clients[idx].clone();
+        let mut dirty = false;
         ui.horizontal(|ui| {
-            if ui.button("Compartir en segundo plano").on_hover_text("Sin ventana: icono junto al reloj (emparejar, desconectar, salir)").clicked() {
-                self.host_msg = match backend::start_host(true) {
-                    Ok(()) => "Compartiendo: busca el icono de Puente junto al reloj.".into(),
-                    Err(e) => format!("No se pudo iniciar: {e:#}"),
-                };
-            }
-            if ui.button("Compartir con ventana de consola").on_hover_text("Con órdenes de texto: e, j, l, r N, o N…").clicked() {
-                self.host_msg = match backend::start_host(false) {
-                    Ok(()) => "Modo host abierto en su propia ventana.".into(),
-                    Err(e) => format!("No se pudo iniciar: {e:#}"),
-                };
-            }
+            avatar_circle(ui, c.shown_name(), tex.as_ref(), 64.0);
+            ui.vertical(|ui| {
+                ui.heading(c.shown_name().to_string());
+                ui.label(RichText::new(format!("Ordenador: {} · huella {}", c.name, crate::store::huella(&c.noise_public))).weak());
+            });
         });
         ui.add_space(8.0);
-        let mut on = *self.autostart.get_or_insert_with(backend::autostart_enabled);
-        if ui.checkbox(&mut on, "Compartir siempre al encender el PC (en segundo plano)").changed() {
-            // pide permiso de administrador una vez
-            self.host_msg = if backend::set_autostart(on) {
-                if on { "Activado: al iniciar sesión, Puente compartirá este PC en segundo plano." } else { "Desactivado." }.into()
-            } else {
-                "No se pudo cambiar (¿se canceló el permiso de administrador?).".into()
-            };
-            self.autostart = Some(backend::autostart_enabled());
+        ui.horizontal(|ui| {
+            ui.label("Nombre:");
+            let mut alias = c.alias.clone().unwrap_or_else(|| c.shown_name().to_string());
+            if ui.add(egui::TextEdit::singleline(&mut alias).desired_width(220.0)).changed() {
+                c.alias = if alias.trim().is_empty() { None } else { Some(alias) };
+                dirty = true;
+            }
+        });
+        if ui.checkbox(&mut c.desktop, "Puede ver y controlar el escritorio completo (si no, solo el juego)").changed() {
+            dirty = true;
         }
-        if !self.host_msg.is_empty() {
-            ui.add_space(6.0);
-            ui.label(&self.host_msg);
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Juegos a los que puede acceder").strong());
+            if ui.small_button("Todos").clicked() {
+                c.denied_games.clear();
+                dirty = true;
+            }
+            if ui.small_button("Ninguno").clicked() {
+                c.denied_games = self.local.iter().map(|g| g.id.clone()).collect();
+                dirty = true;
+            }
+        });
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 50.0).max(100.0)).show(ui, |ui| {
+            for g in &self.local {
+                let mut allowed = !c.denied_games.contains(&g.id);
+                if ui.checkbox(&mut allowed, &g.name).changed() {
+                    if allowed {
+                        c.denied_games.retain(|d| d != &g.id);
+                    } else {
+                        c.denied_games.push(g.id.clone());
+                    }
+                    dirty = true;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let revoke = ui.button(RichText::new("Quitar el acceso a este PC").color(Color32::LIGHT_RED)).clicked();
+        if dirty || revoke {
+            if let Some(st) = &self.store {
+                let mut all = st.clients().unwrap_or_default();
+                if revoke {
+                    all.retain(|x| x.noise_public != key);
+                    if let Some(h) = &self.host {
+                        if h.playing().is_some_and(|(k, _)| k == key) {
+                            h.disconnect();
+                        }
+                    }
+                } else if let Some(x) = all.iter_mut().find(|x| x.noise_public == key) {
+                    *x = c;
+                }
+                let _ = st.save_clients(&all);
+            }
+            self.reload_peers();
+            if revoke {
+                self.screen = Screen::Clients;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ emparejamiento pendiente
+
+    fn approval_dialog(&mut self, ctx: &egui::Context) {
+        let pending = self.approval.lock().unwrap().as_ref().map(|(n, h, _)| (n.clone(), h.clone()));
+        let Some((name, huella)) = pending else { return };
+        let mut answer: Option<bool> = None;
+        egui::Window::new("Nueva conexión").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(format!("«{name}» quiere conectarse a este PC."));
+            ui.label(format!("Huella: {huella}"));
+            ui.label(RichText::new("Comprueba que coincide con la que muestra ese PC.").weak());
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Aceptar").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Rechazar").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(a) = answer {
+            if let Some((_, _, tx)) = self.approval.lock().unwrap().take() {
+                let _ = tx.send(a);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            self.reload_peers();
         }
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("pestanas").show_inside(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Puente");
-                ui.add_space(16.0);
-                ui.selectable_value(&mut self.tab, Tab::Play, "Jugar");
-                ui.selectable_value(&mut self.tab, Tab::Pair, "Emparejar");
-                ui.selectable_value(&mut self.tab, Tab::Host, "Compartir este PC");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(crate::update::version_text()).small().weak());
-                });
-            });
+        let ctx = ui.ctx().clone();
+        if !self.tray_started {
+            self.tray_started = true;
+            backend::tray(ctx.clone(), self.tray.clone());
+        }
+        // Bandeja: mostrar / salir. Cerrar la ventana = minimizar junto al reloj (sigue compartiendo).
+        if self.tray.show.swap(false, Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        let exiting = self.tray.exit.load(Ordering::SeqCst);
+        if ctx.input(|i| i.viewport().close_requested()) && !exiting && self.host.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if exiting {
+            if let Some(s) = &self.shared {
+                s.lock().unwrap().quit = true;
+            }
+            if let Some(h) = &self.host {
+                h.disconnect();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        egui::Panel::top("cabecera").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.header(ui);
+            ui.add_space(4.0);
         });
         if backend::offer_install() {
-            egui::Panel::top("instalar").show_inside(ui, |ui| {
+            egui::Panel::bottom("instalar").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Puente no está instalado en este PC (se ejecuta desde esta carpeta).");
                     if ui.button("Instalar").on_hover_text("Menú Inicio, escritorio, desinstalador y exclusión de Defender").clicked() {
@@ -390,30 +1035,119 @@ impl eframe::App for App {
                 });
             });
         }
-        egui::CentralPanel::default_margins().show(ui, |ui| match self.tab {
-            Tab::Play => self.play_tab(ui),
-            Tab::Pair => self.pair_tab(ui),
-            Tab::Host => self.host_tab(ui),
+        let screen = self.screen.clone();
+        egui::CentralPanel::default_margins().show(ui, |ui| match screen {
+            Screen::Home => self.home(ui),
+            Screen::Profile => self.profile_screen(ui),
+            Screen::Hosts => self.hosts_screen(ui),
+            Screen::AddHost => self.add_host_screen(ui),
+            Screen::Password(i) => self.password_screen(ui, i),
+            Screen::Remote => self.remote_screen(ui),
+            Screen::Clients => self.clients_screen(ui),
+            Screen::AddClient => self.add_client_screen(ui),
+            Screen::ClientCfg(k) => self.client_cfg_screen(ui, &k),
         });
-        // Mientras hay algo en marcha, refrescar (estado del juego, carátulas que llegan…).
-        if !matches!(self.conn, Conn::Idle) || self.pair_rx.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
+        self.approval_dialog(&ctx);
+        ctx.request_repaint_after(Duration::from_millis(if matches!(self.conn, Conn::Idle) { 1000 } else { 250 }));
     }
 }
 
-/// Abre la ventana de Puente (bloquea hasta cerrarla).
-pub fn run() -> anyhow::Result<()> {
+/// Abre la ventana de Puente (bloquea hasta salir). `hidden`: empezar minimizado junto al reloj.
+pub fn run(hidden: bool) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([980.0, 680.0]).with_min_inner_size([640.0, 420.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden),
         ..Default::default()
     };
-    eframe::run_native("Puente", options, Box::new(|_cc| Ok(Box::new(App::new())))).map_err(|e| anyhow::anyhow!("ventana: {e}"))
+    let tray = Arc::new(TrayFlags::default());
+    eframe::run_native("Puente", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, tray))))).map_err(|e| anyhow::anyhow!("ventana: {e}"))
 }
 
 #[cfg(windows)]
 mod backend {
     use super::*;
+
+    pub struct Host(crate::host::HostHandle);
+
+    impl Host {
+        pub fn playing(&self) -> Option<(String, String)> {
+            self.0.active.lock().unwrap().as_ref().map(|a| (a.peer_key.clone(), a.peer_name.clone()))
+        }
+        pub fn pairing_code(&self) -> String {
+            self.0.ctx.new_pairing_code()
+        }
+        pub fn disconnect(&self) {
+            self.0.disconnect()
+        }
+    }
+
+    impl std::ops::Deref for Host {
+        type Target = crate::host::HostHandle;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    pub fn start_host(approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> anyhow::Result<Host> {
+        crate::host::start(0, approver).map(Host)
+    }
+
+    pub fn local_games() -> Vec<Game> {
+        crate::win::library::list().1
+    }
+
+    pub fn local_games_all() -> Vec<(Game, GameCfg)> {
+        let mut v = crate::win::library::list_all();
+        v.sort_by_key(|(g, c)| c.name.clone().unwrap_or_else(|| g.name.clone()).to_lowercase());
+        v
+    }
+
+    pub fn local_cover(id: &str) -> Option<Vec<u8>> {
+        crate::win::library::cover(id)
+    }
+
+    pub fn launch_local(id: &str) {
+        crate::win::library::launch(id);
+    }
+
+    pub fn add_custom(exe: std::path::PathBuf, name: String) -> anyhow::Result<()> {
+        let mut list = crate::win::library::customs();
+        list.push(crate::win::library::Custom { name, exe: exe.display().to_string(), args: String::new() });
+        crate::win::library::save_customs(&list)
+    }
+
+    pub fn tray(ctx: egui::Context, flags: Arc<TrayFlags>) {
+        std::thread::Builder::new()
+            .name("bandeja".into())
+            .spawn(move || {
+                let _ = crate::win::tray::run(
+                    "Puente",
+                    || vec![(1, "Abrir Puente".into(), true), (0, String::new(), false), (2, "Salir (dejar de compartir)".into(), true)],
+                    move |id| {
+                        match id {
+                            1 => flags.show.store(true, Ordering::SeqCst),
+                            2 => flags.exit.store(true, Ordering::SeqCst),
+                            _ => {}
+                        }
+                        // la ventana puede estar oculta: mostrarla para que procese la orden
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(id == 1));
+                        ctx.request_repaint();
+                        if id == 2 {
+                            // por si la ventana no llega a procesarlo
+                            let c = ctx.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_secs(3));
+                                c.request_repaint();
+                                std::thread::sleep(Duration::from_secs(2));
+                                crate::win::vdisplay::restore_pending();
+                                std::process::exit(0);
+                            });
+                        }
+                        id != 2
+                    },
+                );
+            })
+            .ok();
+    }
 
     pub fn play(host: PairedHost, pw: String, mbps: u32, link: UiLink, res: mpsc::Sender<Result<(), String>>) {
         let shared = link.shared.clone();
@@ -433,44 +1167,27 @@ mod backend {
         let _ = res.send(Ok(()));
         let args = crate::client::ClientArgs { res: None, fps: 60, mbps, codec: "auto".into() };
         if let Err(e) = crate::client::run(args, conn, Some(link)) {
-            let mut g = shared.lock().unwrap();
-            g.error = Some(format!("{e:#}"));
+            shared.lock().unwrap().error = Some(format!("{e:#}"));
         }
         shared.lock().unwrap().running = false;
-    }
-
-    pub fn start_host(background: bool) -> anyhow::Result<()> {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut c = std::process::Command::new(std::env::current_exe()?);
-        c.arg("--host");
-        if background {
-            c.arg("--segundo-plano").creation_flags(CREATE_NO_WINDOW);
-        } else {
-            c.creation_flags(CREATE_NEW_CONSOLE);
-        }
-        c.spawn()?;
-        Ok(())
     }
 
     pub fn autostart_enabled() -> bool {
         crate::win::autostart::enabled()
     }
 
+    pub fn set_autostart(on: bool) -> bool {
+        crate::win::autostart::request(on)
+    }
+
     pub fn offer_install() -> bool {
         !crate::win::install::running_installed()
     }
 
-    /// Instala y abre la copia instalada (la UI se cierra después).
     pub fn install() -> anyhow::Result<()> {
         let exe = crate::win::install::install()?;
         std::process::Command::new(exe).spawn()?;
         Ok(())
-    }
-
-    pub fn set_autostart(on: bool) -> bool {
-        crate::win::autostart::request(on)
     }
 }
 
@@ -478,27 +1195,50 @@ mod backend {
 mod backend {
     use super::*;
 
+    pub struct Host {
+        pub host_id: String,
+    }
+
+    impl Host {
+        pub fn playing(&self) -> Option<(String, String)> {
+            None
+        }
+        pub fn pairing_code(&self) -> String {
+            String::new()
+        }
+        pub fn disconnect(&self) {}
+    }
+
+    pub fn start_host(_a: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> anyhow::Result<Host> {
+        anyhow::bail!("solo funciona en Windows")
+    }
+    pub fn local_games() -> Vec<Game> {
+        Vec::new()
+    }
+    pub fn local_games_all() -> Vec<(Game, GameCfg)> {
+        Vec::new()
+    }
+    pub fn local_cover(_id: &str) -> Option<Vec<u8>> {
+        None
+    }
+    pub fn launch_local(_id: &str) {}
+    pub fn add_custom(_exe: std::path::PathBuf, _name: String) -> anyhow::Result<()> {
+        anyhow::bail!("solo funciona en Windows")
+    }
+    pub fn tray(_ctx: egui::Context, _flags: Arc<TrayFlags>) {}
     pub fn play(_host: PairedHost, _pw: String, _mbps: u32, _link: UiLink, res: mpsc::Sender<Result<(), String>>) {
         let _ = res.send(Err("solo funciona en Windows".into()));
     }
-
-    pub fn start_host(_background: bool) -> anyhow::Result<()> {
-        anyhow::bail!("solo funciona en Windows")
-    }
-
     pub fn autostart_enabled() -> bool {
         false
     }
-
+    pub fn set_autostart(_on: bool) -> bool {
+        false
+    }
     pub fn offer_install() -> bool {
         false
     }
-
     pub fn install() -> anyhow::Result<()> {
         anyhow::bail!("solo funciona en Windows")
-    }
-
-    pub fn set_autostart(_on: bool) -> bool {
-        false
     }
 }

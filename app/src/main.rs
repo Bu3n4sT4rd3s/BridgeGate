@@ -142,13 +142,14 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Abierto con doble clic (sin opciones): la ventana de Puente. «--consola» = el menú de texto.
     args.retain(|a| a != "--sin-actualizar");
-    if args.is_empty() {
+    let hidden = args.len() == 1 && args[0] == "--segundo-plano";
+    if args.is_empty() || hidden {
         #[cfg(windows)]
         unsafe {
             // la consola no hace falta con la ventana (el log va a puente.log)
             let _ = windows::Win32::System::Console::FreeConsole();
         }
-        if let Err(e) = ui::run() {
+        if let Err(e) = ui::run(hidden) {
             tracing::error!("{e:#}");
         }
         return;
