@@ -779,8 +779,16 @@ pub fn cover(id: &str) -> Option<Vec<u8>> {
     if let Some(c) = steam_cache_cover(id) {
         return Some(c);
     }
-    let name = entries().1.into_iter().find(|e| e.game.id == id).map(|e| e.game.name)?;
-    crate::profile::store_cover(&name)
+    let e = entries().1.into_iter().find(|e| e.game.id == id)?;
+    if let Some(c) = crate::profile::store_cover(&e.game.name) {
+        return Some(c);
+    }
+    // Último recurso: el icono del juego (cuadrado: la ventana lo pinta sobre una carátula generada).
+    let exe = match &e.launch {
+        Launch::Exe { path, .. } if !path.to_string_lossy().to_lowercase().ends_with("explorer.exe") => Some(path.clone()),
+        _ => e.dir.as_deref().and_then(|d| main_exe(d, &e.game.name)),
+    }?;
+    super::icon::exe_icon_png(&exe)
 }
 
 fn steam_cache_cover(id: &str) -> Option<Vec<u8>> {
@@ -1012,6 +1020,11 @@ pub fn close() {
         let name = r.game.name.clone();
         set_status(&mut st, "cerrando", &name, "");
     }
+}
+
+/// Estado actual del juego (sin vigilar).
+pub fn status() -> GameStatus {
+    STATE.lock().unwrap().status.clone()
 }
 
 /// Vigila el juego (llamar cada ~1 s). Devuelve el estado actual.

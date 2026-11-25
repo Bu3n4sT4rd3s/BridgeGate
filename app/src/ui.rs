@@ -87,6 +87,7 @@ struct App {
     tray: Arc<TrayFlags>,
     tray_started: bool,
     autostart: Option<bool>,
+    connected_to: Option<String>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -99,18 +100,31 @@ fn card(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, size: 
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter_at(rect);
     let r = CornerRadius::same(8);
+    // Carátula de verdad (vertical) o generada: color + nombre (+ icono del juego si lo hay).
+    let icon = tex.filter(|t| {
+        let [w, h] = t.size();
+        h > 0 && (w as f32 / h as f32) > 0.8
+    });
     match tex {
-        Some(t) => {
+        Some(t) if icon.is_none() => {
             p.rect_filled(rect, r, Color32::BLACK);
             p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
-        None => {
+        _ => {
             let c = color_for(name);
             p.rect_filled(rect, r, c);
             p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(0.0, rect.height() * 0.6), Vec2::new(rect.width(), rect.height() * 0.4)), r, c.gamma_multiply(0.6));
             let size_font = if size.x < 80.0 { 9.0 } else { 17.0 };
             let g = p.layout(name.to_string(), FontId::proportional(size_font), Color32::WHITE, rect.width() - 8.0);
-            p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+            match icon {
+                Some(t) => {
+                    let side = rect.width() * 0.55;
+                    let ir = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + rect.height() * 0.36), Vec2::splat(side));
+                    p.image(t.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.min.y + rect.height() * 0.68), g, Color32::WHITE);
+                }
+                None => p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE),
+            }
         }
     }
     if resp.hovered() {
@@ -193,6 +207,7 @@ impl App {
             tray,
             tray_started: false,
             autostart: None,
+            connected_to: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -334,15 +349,37 @@ impl App {
                 self.screen = Screen::Clients;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let green = Color32::from_rgb(90, 200, 120);
+                let blue = Color32::from_rgb(110, 170, 255);
                 ui.label(RichText::new(crate::update::version_text()).small().weak());
+                // Este PC compartiendo (PC2): quién está conectado y a qué juega.
                 match (&self.host, &self.host_err) {
                     (Some(h), _) => match h.playing() {
-                        Some((_, n)) => ui.label(RichText::new(format!("● «{n}» está jugando en este PC")).color(Color32::from_rgb(90, 200, 120))),
-                        None => ui.label(RichText::new("● Compartiendo este PC").color(Color32::from_rgb(90, 200, 120))),
+                        Some((key, n)) => {
+                            let who = self.clients.iter().find(|c| c.noise_public == key).map(|c| c.shown_name().to_string()).unwrap_or(n);
+                            let st = backend::game_status();
+                            let text = match st.state.as_str() {
+                                "abriendo" | "jugando" => format!("● «{who}» juega aquí a «{}»", st.name),
+                                _ => format!("● «{who}» conectado a este PC"),
+                            };
+                            ui.label(RichText::new(text).color(green).strong())
+                        }
+                        None => ui.label(RichText::new("● Compartiendo este PC").color(green)),
                     },
                     (None, Some(_)) => ui.label(RichText::new("○ Sin compartir").weak()),
                     _ => ui.label(""),
                 };
+                // Este PC conectado a otro (PC1).
+                if matches!(self.conn, Conn::Playing) {
+                    let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+                    let to = self.connected_to.clone().unwrap_or_default();
+                    let text = match st.state.as_str() {
+                        "abriendo" | "jugando" => format!("▶ Jugando a «{}» en «{to}»", st.name),
+                        _ => format!("▶ Conectado a «{to}»"),
+                    };
+                    ui.separator();
+                    ui.label(RichText::new(text).color(blue).strong());
+                }
             });
         });
     }
@@ -664,6 +701,7 @@ impl App {
         let (res_tx, res_rx) = mpsc::channel();
         let (pw, mbps) = (self.pw.clone(), self.mbps);
         let link = UiLink { cmds: cmd_rx, shared: shared.clone() };
+        self.connected_to = Some(host.shown_name().to_string());
         std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play(host, pw, mbps, link, res_tx)).ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
@@ -811,8 +849,18 @@ impl App {
     fn clients_screen(&mut self, ui: &mut egui::Ui) {
         ui.heading("Mis conexiones");
         ui.label(RichText::new("Los PCs que pueden jugar a los juegos de este PC.").weak());
+        let mut retry = false;
         if let Some(e) = &self.host_err {
             ui.label(RichText::new(format!("Este PC no se está compartiendo: {e}")).color(Color32::LIGHT_RED));
+            if e.contains("ya está abierto") && ui.button("Cerrar el modo host antiguo y compartir desde aquí").clicked() {
+                backend::close_other_instances();
+                retry = true;
+            }
+        }
+        if retry {
+            self.host_err = None;
+            let ctx = ui.ctx().clone();
+            self.start_sharing(ctx);
         }
         ui.add_space(10.0);
         let ctx = ui.ctx().clone();
@@ -1061,6 +1109,10 @@ impl eframe::App for App {
 
 /// Abre la ventana de Puente (bloquea hasta salir). `hidden`: empezar minimizado junto al reloj.
 pub fn run(hidden: bool) -> anyhow::Result<()> {
+    // Una sola ventana de Puente: si ya hay una (quizá junto al reloj), se muestra esa.
+    if !backend::first_instance() {
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden),
         ..Default::default()
@@ -1102,6 +1154,56 @@ mod backend {
         crate::win::library::list().1
     }
 
+    pub fn game_status() -> crate::library::GameStatus {
+        crate::win::library::status()
+    }
+
+    static SHOW_EVENT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+    /// ¿Somos la única ventana? Si no, avisa a la otra para que se muestre.
+    pub fn first_instance() -> bool {
+        use windows::Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+            System::Threading::{CreateEventW, CreateMutexW, OpenEventW, EVENT_MODIFY_STATE, SetEvent},
+        };
+        use windows::core::w;
+        // tras una actualización, la anterior puede tardar un poco en cerrarse
+        let tries = if std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() { 30 } else { 1 };
+        for i in 0..tries {
+            unsafe {
+                let Ok(m) = CreateMutexW(None, true, w!("Local\\PuenteVentana")) else { return true };
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    std::mem::forget(m);
+                    if let Ok(ev) = CreateEventW(None, false, false, w!("Local\\PuenteMostrar")) {
+                        let _ = SHOW_EVENT.set(ev.0 as usize);
+                    }
+                    return true;
+                }
+                let _ = windows::Win32::Foundation::CloseHandle(m);
+                if i + 1 == tries {
+                    if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\PuenteMostrar")) {
+                        let _ = SetEvent(ev);
+                    }
+                    return false;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        true
+    }
+
+    /// Cierra otros procesos de Puente (p. ej. un modo host antiguo con privilegios).
+    pub fn close_other_instances() {
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE};
+        use windows::core::{HSTRING, w};
+        let me = std::process::id();
+        let args = HSTRING::from(format!("/c taskkill /F /IM puente.exe /FI \"PID ne {me}\""));
+        unsafe {
+            let _ = ShellExecuteW(None, w!("runas"), w!("cmd.exe"), &args, None, SW_HIDE);
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+
     pub fn local_games_all() -> Vec<(Game, GameCfg)> {
         let mut v = crate::win::library::list_all();
         v.sort_by_key(|(g, c)| c.name.clone().unwrap_or_else(|| g.name.clone()).to_lowercase());
@@ -1123,6 +1225,19 @@ mod backend {
     }
 
     pub fn tray(ctx: egui::Context, flags: Arc<TrayFlags>) {
+        // Otra ventana de Puente pide mostrar esta.
+        if let Some(&ev) = SHOW_EVENT.get() {
+            let (ctx, flags) = (ctx.clone(), flags.clone());
+            std::thread::spawn(move || loop {
+                use windows::Win32::{Foundation::{HANDLE, WAIT_OBJECT_0}, System::Threading::{INFINITE, WaitForSingleObject}};
+                if unsafe { WaitForSingleObject(HANDLE(ev as *mut _), INFINITE) } != WAIT_OBJECT_0 {
+                    break;
+                }
+                flags.show.store(true, Ordering::SeqCst);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.request_repaint();
+            });
+        }
         std::thread::Builder::new()
             .name("bandeja".into())
             .spawn(move || {
@@ -1222,6 +1337,13 @@ mod backend {
     pub fn local_games() -> Vec<Game> {
         Vec::new()
     }
+    pub fn game_status() -> crate::library::GameStatus {
+        Default::default()
+    }
+    pub fn first_instance() -> bool {
+        true
+    }
+    pub fn close_other_instances() {}
     pub fn local_games_all() -> Vec<(Game, GameCfg)> {
         Vec::new()
     }
