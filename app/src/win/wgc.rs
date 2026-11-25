@@ -47,6 +47,8 @@ unsafe impl Send for WindowCapture {}
 impl WindowCapture {
     pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext, hwnd: HWND, draw_cursor: bool) -> Result<Self> {
         unsafe {
+            // WinRT necesita el apartamento multihilo en este hilo (si no, no llegan frames).
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("captura de ventanas no disponible")?;
             let item: GraphicsCaptureItem = interop.CreateForWindow(hwnd).context("no se puede capturar la ventana del juego")?;
             let dxgi: IDXGIDevice = device.cast()?;
@@ -84,11 +86,7 @@ impl WindowCapture {
 
     /// Zona de la pantalla que ocupa la ventana capturada (para colocar el ratón).
     pub fn desktop(&self) -> RECT {
-        let mut r = RECT::default();
-        unsafe {
-            let _ = DwmGetWindowAttribute(self.hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32);
-        }
-        r
+        window_rect(self.hwnd)
     }
 
     /// Espera un frame nuevo (como mucho `timeout_ms`).
@@ -141,6 +139,15 @@ impl WindowCapture {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
+}
+
+/// Rectángulo visible de una ventana en el escritorio.
+pub fn window_rect(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32);
+    }
+    r
 }
 
 impl Drop for WindowCapture {

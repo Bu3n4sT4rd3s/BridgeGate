@@ -111,6 +111,8 @@ struct App {
     q_res: Option<(u32, u32)>,
     sort_by: u8,
     open_opts: Option<String>,
+    /// Menú de Puente abierto encima del juego (Ctrl+Mayús+O).
+    overlay: bool,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -266,6 +268,7 @@ impl App {
             q_res: None,
             sort_by: 0,
             open_opts: None,
+            overlay: false,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -325,6 +328,23 @@ impl App {
             let _ = tx.send(r);
         });
         self.host_rx = Some(rx);
+    }
+
+    /// Abre (encima del juego) o cierra el menú de Puente.
+    fn set_overlay(&mut self, ctx: &egui::Context, on: bool) {
+        if on == self.overlay {
+            return;
+        }
+        self.overlay = on;
+        if on {
+            self.screen = Screen::Remote;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            backend::focus_video();
+        }
     }
 
     fn reload_peers(&mut self) {
@@ -969,6 +989,25 @@ impl App {
     }
 
     fn remote_screen(&mut self, ui: &mut egui::Ui) {
+        let in_game = self.shared.as_ref().is_some_and(|s| {
+            let g = s.lock().unwrap();
+            g.show_video || matches!(g.status.state.as_str(), "abriendo" | "jugando" | "cerrando")
+        });
+        if in_game {
+            ui.horizontal(|ui| {
+                let back = ui.add(egui::Button::new(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).size(18.0).strong()).min_size(Vec2::new(220.0, 36.0)));
+                if back.clicked() {
+                    let ctx = ui.ctx().clone();
+                    if self.overlay {
+                        self.set_overlay(&ctx, false);
+                    } else {
+                        backend::focus_video();
+                    }
+                }
+                ui.label(RichText::new(tx!("En la partida, Ctrl+Mayús+O abre y cierra este menú", "In game, Ctrl+Shift+O opens and closes this menu")).weak());
+            });
+            ui.separator();
+        }
         let (running, err, games, status) = match &self.shared {
             Some(s) => {
                 let g = s.lock().unwrap();
@@ -1409,6 +1448,33 @@ impl eframe::App for App {
                 }
             }
         }
+        // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
+        if matches!(self.conn, Conn::Playing) && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
+            self.conn = Conn::Idle;
+            let err = self.shared.as_ref().and_then(|s| s.lock().unwrap().error.clone());
+            self.msg = match err {
+                Some(e) => tx!("La conexión terminó: {e}", "The connection ended: {e}"),
+                None => tx!("Conexión terminada.", "Connection ended."),
+            };
+            if matches!(self.screen, Screen::Remote) {
+                self.screen = Screen::Hosts;
+            }
+            self.set_overlay(&ctx, false);
+        }
+        // Overlay: Ctrl+Mayús+O en la ventana del juego abre/cierra este menú encima.
+        if backend::take_overlay_request() && matches!(self.conn, Conn::Playing) {
+            let on = !self.overlay;
+            self.set_overlay(&ctx, on);
+        }
+        // Si se cierra el juego con el menú abierto, el menú se queda como ventana normal.
+        if self.overlay {
+            let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.state.clone()).unwrap_or_default();
+            let video = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video);
+            if !matches!(st.as_str(), "abriendo" | "jugando" | "cerrando") && !video {
+                self.overlay = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            }
+        }
         if !self.tray_started {
             self.tray_started = true;
             backend::tray(ctx.clone(), self.tray.clone());
@@ -1521,6 +1587,14 @@ mod backend {
 
     pub fn stats_text() -> String {
         crate::client::stats_text()
+    }
+
+    pub fn take_overlay_request() -> bool {
+        crate::client::take_overlay_request()
+    }
+
+    pub fn focus_video() {
+        crate::client::focus_video()
     }
 
     pub struct Pad {
@@ -1754,6 +1828,10 @@ mod backend {
     pub fn stats_text() -> String {
         String::new()
     }
+    pub fn take_overlay_request() -> bool {
+        false
+    }
+    pub fn focus_video() {}
     pub struct Pad {
         pub player: usize,
         pub name: String,

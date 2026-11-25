@@ -1299,6 +1299,16 @@ fn stream(
                     (Some(_), None) => true,
                     (None, _) => !cap.is_blank(),
                 };
+                // La captura de la ventana no da imagen (algunos juegos): plan B, recortar el monitor.
+                if !switch && cap.window_stalled() {
+                    if let (Some(h), Ok(m)) = (target, capture::monitors()) {
+                        warn!("la captura de la ventana del juego no da imagen: se recorta del monitor");
+                        if let Ok(s) = Screens::window_crop(&device, &ctx, &m, h) {
+                            cap = s;
+                            (vp, first, dirty) = (None, true, true);
+                        }
+                    }
+                }
                 if switch {
                     match game_view(&device, &ctx, base_out, cursor_on) {
                         Ok(s) => {
