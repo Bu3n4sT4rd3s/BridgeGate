@@ -5,7 +5,7 @@
 //! Juegos personalizados: %APPDATA%\Puente\juegos.json (se añaden desde la consola del host con
 //! `a <ruta del exe> [nombre]`).
 
-use crate::library::{GAME_MARKERS, Game, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
+use crate::library::{GAME_EXTS, GAME_MARKERS, Game, generic_folder, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -236,9 +236,21 @@ fn has_markers(dir: &Path) -> bool {
     if dir.join("Engine").join("Binaries").is_dir() {
         return true; // Unreal
     }
-    walk(dir, 2).iter().any(|(p, _)| {
+    // Unity: carpeta <Juego>_Data con sus datos
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            if n.ends_with("_data") && (e.path().join("globalgamemanagers").exists() || e.path().join("Managed").is_dir()) {
+                return true;
+            }
+            if n == "renpy" && e.path().is_dir() {
+                return true; // Ren'Py
+            }
+        }
+    }
+    walk(dir, 3).iter().any(|(p, _)| {
         let f = p.rsplit('\\').next().unwrap_or(p).to_lowercase();
-        GAME_MARKERS.contains(&f.as_str())
+        GAME_MARKERS.contains(&f.as_str()) || GAME_EXTS.iter().any(|e| f.ends_with(e))
     })
 }
 
@@ -420,6 +432,111 @@ fn loose_folders() -> Vec<Entry> {
     out
 }
 
+/// Carpeta principal de un juego a partir de su exe (sube por bin, x64, Binaries\Win64…).
+fn game_root(exe: &Path) -> Option<PathBuf> {
+    let mut d = exe.parent()?.to_path_buf();
+    for _ in 0..4 {
+        let name = d.file_name()?.to_string_lossy().into_owned();
+        if !generic_folder(&name) {
+            break;
+        }
+        d = d.parent()?.to_path_buf();
+    }
+    Some(d)
+}
+
+fn in_system_dir(p: &Path) -> bool {
+    let l = p.to_string_lossy().to_lowercase();
+    ["\\windows\\", "\\windowsapps\\", "\\microsoft\\", "\\nvidia", "\\amd\\", "\\common files\\", "\\puente"].iter().any(|s| l.contains(s))
+}
+
+fn exe_entry(exe: PathBuf, name: Option<String>) -> Option<Entry> {
+    if !exe.is_file() || in_system_dir(&exe) {
+        return None;
+    }
+    let dir = game_root(&exe)?;
+    let name = name.unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    Some(Entry {
+        game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into() },
+        launch: Launch::Exe { path: exe, args: String::new() },
+        dir: Some(dir),
+    })
+}
+
+/// Juegos que Windows ya reconoció al ejecutarse (Barra de juego / Modo juego).
+fn game_config_store() -> Vec<Entry> {
+    let key = r"System\GameConfigStore\Children";
+    reg_subkeys(HKEY_CURRENT_USER, key)
+        .into_iter()
+        .filter_map(|sub| reg_str(HKEY_CURRENT_USER, &format!(r"{key}\{sub}"), "MatchedExeFullPath"))
+        .filter_map(|exe| exe_entry(PathBuf::from(exe), None))
+        .collect()
+}
+
+/// Destino de un acceso directo .lnk.
+fn lnk_target(lnk: &Path) -> Option<PathBuf> {
+    use windows::Win32::{
+        Storage::FileSystem::WIN32_FIND_DATAW,
+        System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ},
+        UI::Shell::{IShellLinkW, ShellLink},
+    };
+    use windows::core::Interface;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut fd = WIN32_FIND_DATAW::default();
+        link.GetPath(&mut buf, &mut fd, 0).ok()?;
+        let s = String::from_utf16_lossy(&buf);
+        let s = s.trim_end_matches('\0');
+        (!s.is_empty()).then(|| PathBuf::from(s))
+    }
+}
+
+/// Accesos directos del menú Inicio y del escritorio que apuntan a un juego.
+fn shortcuts() -> Vec<Entry> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(p) = env("PROGRAMDATA") {
+        dirs.push(p.join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Some(p) = env("APPDATA") {
+        dirs.push(p.join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Some(p) = env("PUBLIC") {
+        dirs.push(p.join("Desktop"));
+    }
+    for k in ["USERPROFILE", "OneDrive"] {
+        if let Some(p) = env(k) {
+            dirs.push(p.join("Desktop"));
+            dirs.push(p.join("Escritorio"));
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        for (rel, _) in walk(&d, 3) {
+            if !rel.to_lowercase().ends_with(".lnk") {
+                continue;
+            }
+            let lnk = d.join(&rel);
+            let Some(target) = lnk_target(&lnk) else { continue };
+            if !target.to_string_lossy().to_lowercase().ends_with(".exe") {
+                continue;
+            }
+            let Some(root) = game_root(&target) else { continue };
+            if in_system_dir(&root) || !has_markers(&root) {
+                continue;
+            }
+            let name = lnk.file_stem().map(|n| n.to_string_lossy().into_owned());
+            if let Some(e) = exe_entry(target, name) {
+                out.push(e);
+            }
+        }
+    }
+    out
+}
+
 /// ¿Se solapan dos carpetas (igual, o una dentro de la otra)?
 fn overlaps(a: &Path, b: &Path) -> bool {
     let (a, b) = (a.to_string_lossy().to_lowercase(), b.to_string_lossy().to_lowercase());
@@ -506,7 +623,7 @@ fn entries() -> (u32, Vec<Entry>) {
     }
     let t = Instant::now();
     let mut all: Vec<Entry> = Vec::new();
-    for part in [custom(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), loose_folders()] {
+    for part in [custom(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()] {
         let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists())).collect();
         add_unique(&mut all, part);
     }

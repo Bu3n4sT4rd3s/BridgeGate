@@ -113,7 +113,7 @@ impl RateController {
         // Lo que llega de verdad (para no pedir más de lo que la red está entregando).
         let delivered_kbps = if fb.interval_ms > 0 { fb.bytes as f64 * 8.0 / fb.interval_ms as f64 } else { 0.0 };
 
-        self.proven_kbps = (self.proven_kbps * 0.995).max(delivered_kbps);
+        self.proven_kbps = (self.proven_kbps * 0.998).max(delivered_kbps);
 
         // Pérdidas sueltas (típicas de la Wi-Fi) las arregla el FEC: solo cuentan si son muchas.
         let severe = qd_ms > 40.0 || loss > 0.15;
@@ -124,6 +124,11 @@ impl RateController {
             // Solo si la red se "come" parte de lo enviado, lo entregado marca su capacidad real.
             if delivered_kbps > 0.0 && delivered_kbps < sent_kbps * 0.8 {
                 next = next.min(delivered_kbps * 0.9);
+            }
+            // Solo retraso, sin pérdidas: casi siempre es el PC2 atascado (p. ej. cargando un juego),
+            // no la red → no bajar del 60 % de lo que la red ya ha demostrado aguantar.
+            if loss < 0.05 {
+                next = next.max(self.proven_kbps * 0.6);
             }
             self.kbps = next;
             self.last_decrease = Some(now);
@@ -327,5 +332,22 @@ mod tests {
             d = c.on_feedback(&fb(8, lost, 800.0, 3), 800.0, t0 + Duration::from_millis(100 * i));
         }
         assert_eq!(d.level, 0, "no debe bajar de 1080p");
+    }
+
+    #[test]
+    fn atasco_del_host_sin_perdidas_no_hunde_la_calidad() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let mut d = c.decision();
+        // 20 s de red buena a ~12 Mbps
+        for i in 1..=200u64 {
+            d = c.on_feedback(&fb(300, 0, 12_000.0, 3), 12_000.0, t0 + Duration::from_millis(100 * i));
+        }
+        // 5 s con el PC2 atascado: pocos paquetes y mucho retraso, sin pérdidas
+        for i in 201..=250u64 {
+            d = c.on_feedback(&fb(20, 0, 600.0, 90), 600.0, t0 + Duration::from_millis(100 * i));
+        }
+        assert!(d.kbps >= 5_000, "bajó a {}", d.kbps);
+        assert_eq!(d.level, 0);
     }
 }

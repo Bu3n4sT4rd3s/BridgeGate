@@ -192,7 +192,7 @@ pub fn publisher_id(publisher: &str) -> String {
 }
 
 /// Archivos que delatan un juego (motores y SDK de juegos).
-pub const GAME_MARKERS: [&str; 18] = [
+pub const GAME_MARKERS: [&str; 24] = [
     "unityplayer.dll",
     "gameassembly.dll",
     "steam_api.dll",
@@ -211,7 +211,24 @@ pub const GAME_MARKERS: [&str; 18] = [
     "physx3_x64.dll",
     "physxloader.dll",
     "xinput1_3.dll",
+    "xinput9_1_0.dll",
+    "sdl2.dll",
+    "openal32.dll",
+    "d3dx9_43.dll",
+    "nvphysx.dll",
+    "mono-2.0-bdwgc.dll",
 ];
+
+/// Extensiones de archivo que delatan un juego (Godot, RPG Maker).
+pub const GAME_EXTS: [&str; 4] = [".pck", ".rgssad", ".rgss2a", ".rgss3a"];
+
+/// Carpetas "genéricas" dentro de un juego (para subir hasta su carpeta principal desde el exe).
+pub fn generic_folder(name: &str) -> bool {
+    matches!(
+        name.to_lowercase().as_str(),
+        "bin" | "bin64" | "bin32" | "x64" | "x86" | "win64" | "win32" | "binaries" | "retail" | "release" | "shipping" | "game" | "system" | "exe" | "windows" | "wingdk"
+    )
+}
 
 /// Elige el ejecutable principal de un juego: `exes` = (ruta relativa con '\\', tamaño).
 pub fn choose_exe(exes: &[(String, u64)], name: &str) -> Option<String> {

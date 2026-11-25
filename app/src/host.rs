@@ -75,6 +75,11 @@ pub fn run(args: HostArgs) -> Result<()> {
     // cierra esta ventana, también.
     vdisplay::restore_pending();
     win::library::warm_up();
+    // Prioridad alta en la CPU: el juego no debe frenar el envío del vídeo.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, HIGH_PRIORITY_CLASS, SetPriorityClass};
+        let _ = SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+    }
     unsafe {
         unsafe extern "system" fn on_close(_: u32) -> windows::core::BOOL {
             vdisplay::restore_pending();
@@ -639,6 +644,11 @@ fn stream(
     let adapter = mons.get(monitor).context("no hay monitores")?.adapter.clone();
     let dev_luid = luid(&adapter);
     let (device, ctx) = win::create_device(Some(&adapter))?;
+    // Prioridad alta en la GPU: si el juego la satura (p. ej. cargando), la captura y la
+    // codificación no se quedan esperando.
+    if let Ok(d) = windows::core::Interface::cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>(&device) {
+        let _ = unsafe { d.SetGPUThreadPriority(7) };
+    }
     win::raise_gpu_priority(&device);
     let hw = HwDevice::new(&device)?;
     let mut cap = open_view(&device, &ctx, &mons, Some(monitor), dev_luid)?;
