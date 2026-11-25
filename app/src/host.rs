@@ -216,6 +216,58 @@ pub fn run(args: HostArgs) -> Result<()> {
                 }
                 println!("  Permiso retirado a «{}». Tendrá que volver a emparejarse.", removed.name);
             }
+            "j" => {
+                let (_, games) = win::library::list();
+                if games.is_empty() {
+                    println!("  No se ha encontrado ningún juego (Steam, Epic, GOG, Ubisoft). Añade uno con: a <ruta del .exe> [nombre]");
+                }
+                for (i, g) in games.iter().enumerate() {
+                    println!("  {:>3}) {}  ({})", i + 1, g.name, g.source);
+                }
+                let c = win::library::customs();
+                if !c.is_empty() {
+                    println!("  Personalizados (borrar con «b N»):");
+                    for (i, g) in c.iter().enumerate() {
+                        println!("    {}) {}  {}", i + 1, g.name, g.exe);
+                    }
+                }
+            }
+            c if c.starts_with("a ") => {
+                // a <ruta del exe> [nombre]   (la ruta puede ir entre comillas)
+                let rest = line.trim()[2..].trim();
+                let (exe, name) = if let Some(r) = rest.strip_prefix('"') {
+                    match r.split_once('"') {
+                        Some((e, n)) => (e.to_string(), n.trim().to_string()),
+                        None => (r.to_string(), String::new()),
+                    }
+                } else {
+                    match rest.to_lowercase().find(".exe") {
+                        Some(i) => (rest[..i + 4].to_string(), rest[i + 4..].trim().to_string()),
+                        None => (rest.to_string(), String::new()),
+                    }
+                };
+                let path = std::path::Path::new(&exe);
+                if !path.is_file() {
+                    println!("  No existe el archivo «{exe}».");
+                    continue;
+                }
+                let name = if name.is_empty() { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { name };
+                let mut list = win::library::customs();
+                list.push(win::library::Custom { name: name.clone(), exe, args: String::new() });
+                win::library::save_customs(&list)?;
+                println!("  Añadido «{name}» a la biblioteca.");
+            }
+            c if c.starts_with("b ") => {
+                let n: usize = c[2..].trim().parse().unwrap_or(0);
+                let mut list = win::library::customs();
+                if n == 0 || n > list.len() {
+                    println!("  Uso: b <número> (mira la lista con j)");
+                    continue;
+                }
+                let g = list.remove(n - 1);
+                win::library::save_customs(&list)?;
+                println!("  Quitado «{}».", g.name);
+            }
             "x" => {
                 if let Some(a) = &*active.lock().unwrap() {
                     a.stop.store(true, Ordering::SeqCst);
@@ -229,6 +281,7 @@ pub fn run(args: HostArgs) -> Result<()> {
 
 fn print_help() {
     println!("  Órdenes: e = emparejar un PC nuevo · l = PCs emparejados · r N = retirar permiso al N");
+    println!("           j = biblioteca de juegos · a <ruta .exe> [nombre] = añadir juego · b N = quitar el añadido N");
     println!("           x = desconectar la sesión actual · cualquier otra cosa = esta ayuda");
 }
 
@@ -264,6 +317,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 error!("streaming: {msg}");
                 send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
+            }
+            // Estado del juego: al cambiar y cada 2 s (por si se pierde algún paquete).
+            if s.game_sent.0.elapsed() > Duration::from_secs(1) {
+                send_game_status(&transport, s, false);
             }
         } else if last_any.elapsed() > Duration::from_secs(15) {
             anyhow::bail!("el PC1 no inició el streaming");
@@ -350,6 +407,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     worker: Some(worker),
                     audio: Some(audio),
                     failed: None,
+                    game_req: 0,
+                    game_sent: (Instant::now() - Duration::from_secs(10), Default::default()),
                 });
                 continue;
             }
@@ -399,6 +458,25 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     send(&transport, &s.tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
                 }
             }
+            kind::LIBRARY_REQ => {
+                let (version, games) = win::library::list();
+                for part in crate::library::split(&games, version) {
+                    send(&transport, &s.tx, kind::LIBRARY, &part);
+                }
+            }
+            kind::GAME if payload.len() >= 5 => {
+                let req = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                if req > s.game_req {
+                    s.game_req = req;
+                    let id = String::from_utf8_lossy(&payload[5..]).into_owned();
+                    match payload[4] {
+                        crate::library::action::LAUNCH => win::library::launch(&id),
+                        crate::library::action::CLOSE => win::library::close(),
+                        _ => {}
+                    }
+                }
+                send_game_status(&transport, s, true);
+            }
             kind::BYE => {
                 info!("el PC1 cerró la sesión");
                 s.stop();
@@ -423,6 +501,9 @@ struct Session {
     audio: Option<JoinHandle<()>>,
     /// Error que paró el streaming: se le repite al cliente en cada HELLO.
     failed: Option<String>,
+    /// Biblioteca: última orden de juego atendida y último estado enviado.
+    game_req: u32,
+    game_sent: (Instant, crate::library::GameStatus),
 }
 
 impl Session {
@@ -434,6 +515,17 @@ impl Session {
         if let Some(a) = self.audio.take() {
             let _ = a.join();
         }
+    }
+}
+
+/// Envía el estado del juego al PC1 si cambió, cada 2 s, o si `now`.
+fn send_game_status(transport: &Transport, s: &mut Session, now: bool) {
+    let st = win::library::tick();
+    if now || st != s.game_sent.1 || s.game_sent.0.elapsed() > Duration::from_secs(2) {
+        let mut p = s.game_req.to_le_bytes().to_vec();
+        p.extend_from_slice(&serde_json::to_vec(&st).unwrap_or_default());
+        send(transport, &s.tx, kind::GAME_STATUS, &p);
+        s.game_sent = (Instant::now(), st);
     }
 }
 
@@ -457,9 +549,10 @@ fn luid(a: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -> (u32, i32) {
     unsafe { a.GetDesc1() }.map(|d| (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart)).unwrap_or_default()
 }
 
-/// Monitor a seguir en modo automático: el de la ventana activa.
+/// Monitor a seguir en modo automático: el del juego abierto desde Puente o, si no hay, el de la
+/// ventana activa.
 fn follow_target(mons: &[capture::Monitor]) -> Option<usize> {
-    let fg = screens::foreground_monitor()?;
+    let fg = win::library::game_window().and_then(screens::monitor_of).or_else(screens::foreground_monitor)?;
     mons.iter().position(|m| m.name.eq_ignore_ascii_case(&fg))
 }
 

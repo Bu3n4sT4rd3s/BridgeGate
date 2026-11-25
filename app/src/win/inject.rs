@@ -110,3 +110,11 @@ fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
         },
     }
 }
+
+/// Un movimiento de ratón nulo: Windows deja que el último proceso con entrada traiga una ventana al
+/// frente (SetForegroundWindow), sin que el juego note nada.
+pub fn nudge_foreground() {
+    unsafe {
+        SendInput(&[mouse(0, 0, 0, MOUSEEVENTF_MOVE)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
