@@ -371,6 +371,8 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
         expires_at: store::NEXT_PAIR_EXPIRES.lock().unwrap().take(),
         ask_each_time: false,
         power: false,
+        clipboard: false,
+        files: false,
     });
     ctx.store.save_clients(&clients)?;
     s.send(&sec.seal(&Ctrl::Paired)?);
@@ -454,7 +456,7 @@ pub fn pair(store: &Store, server: &ServerInfo, host_id: &str, code: &str, passw
     }
     cs.close();
     let host_key = B64.encode(sec.remote_static().context("sin clave del PC2")?);
-    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs(), alias: None, profile_name: None, fps: None, mbps: None, codec: None, res: None };
+    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs(), alias: None, profile_name: None, fps: None, mbps: None, codec: None, res: None, macs: Vec::new() };
     let mut hosts = store.hosts()?;
     hosts.retain(|h| h.host_id != host_id);
     hosts.push(ph.clone());

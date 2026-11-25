@@ -609,6 +609,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 s.perm_at = Instant::now();
                 let cfg = peer_cfg(&c_key);
                 s.shared.game_only.store(!cfg.as_ref().is_some_and(|p| p.desktop), Ordering::SeqCst);
+                s.clip_ok = cfg.as_ref().is_some_and(|p| p.clipboard);
+                s.files_ok = cfg.as_ref().is_some_and(|p| p.files);
                 let why = match &cfg {
                     None => Some("este PC ya no tiene acceso".to_string()),
                     Some(c) => access_denied(c, s.started.elapsed().as_secs()),
@@ -623,11 +625,27 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     return Ok(());
                 }
             }
+            // Portapapeles: lo que se copie aquí va al PC1 (con permiso).
+            if s.clip_ok && s.clip_at.elapsed() > Duration::from_millis(500) {
+                s.clip_at = Instant::now();
+                let seq = win::clipboard::seq();
+                if seq != s.clip_seq {
+                    s.clip_seq = seq;
+                    if let Some(t) = win::clipboard::get_text().filter(|t| *t != s.clip_last && t.len() <= 100_000) {
+                        for p in crate::library::split_blob("c", t.as_bytes()) {
+                            send(&transport, &s.tx, kind::CLIPBOARD, &p);
+                        }
+                        s.clip_last = t;
+                    }
+                }
+            }
             // Mi perfil al PC1 (al empezar y a los 3 s).
             if s.profile_sent.0 < 2 && (s.profile_sent.0 == 0 || s.profile_sent.1.elapsed() > Duration::from_secs(3)) {
                 for p in crate::profile::my_profile_packets() {
                     send(&transport, &s.tx, kind::PROFILE, &p);
                 }
+                let info = serde_json::json!({ "macs": my_macs() }).to_string();
+                send(&transport, &s.tx, kind::HOSTINFO, info.as_bytes());
                 s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
             }
             // Estado del juego: al cambiar y cada 2 s (por si se pierde algún paquete).
@@ -729,6 +747,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     perm_at: Instant::now(),
                     started: Instant::now(),
                     power_done: false,
+                    clip_ok: false,
+                    files_ok: false,
+                    clip_asm: Default::default(),
+                    clip_seq: win::clipboard::seq(),
+                    clip_last: String::new(),
+                    clip_at: Instant::now(),
+                    file: None,
                     covers: {
                         let (ctx, crx) = mpsc::channel::<String>();
                         let (t, tx) = (transport.clone(), tx.clone());
@@ -820,6 +845,70 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     win::library::notice("No tienes permiso para apagar este PC");
                 }
             }
+            kind::CLIPBOARD if s.clip_ok => {
+                if let Some(crate::library::Blob::Done(_, d)) = s.clip_asm.push(payload) {
+                    let t = String::from_utf8_lossy(&d).into_owned();
+                    if t != s.clip_last {
+                        win::clipboard::set_text(&t);
+                        s.clip_seq = win::clipboard::seq();
+                        s.clip_last = t;
+                    }
+                }
+            }
+            kind::FILE_META => {
+                if !s.files_ok {
+                    win::library::notice("Este PC no acepta archivos tuyos (pídele permiso)");
+                } else if let Ok(meta) = serde_json::from_slice::<crate::library::FileMeta>(payload) {
+                    let fresh = !s.file.as_ref().is_some_and(|f| f.recv.meta.id == meta.id);
+                    if fresh && meta.size <= 4_000_000_000 {
+                        let name: String = std::path::Path::new(&meta.name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archivo".into());
+                        let dir = downloads_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        let part = dir.join(format!("{name}.part"));
+                        if let Ok(out) = std::fs::File::create(&part) {
+                            let _ = out.set_len(meta.size);
+                            info!("recibiendo «{name}» ({} MB) del PC1", meta.size / 1_000_000);
+                            s.file = Some(IncomingFile { recv: crate::library::FileRecv::new(crate::library::FileMeta { name, ..meta }), out, part, last_ack: Instant::now() });
+                        }
+                    }
+                    if let Some(f) = &s.file {
+                        send(&transport, &s.tx, kind::FILE_ACK, &f.recv.ack());
+                    }
+                }
+            }
+            kind::FILE if payload.len() > 8 => {
+                let id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let idx = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                let mut done = None;
+                if let Some(f) = s.file.as_mut().filter(|f| f.recv.meta.id == id) {
+                    if f.recv.mark(idx) {
+                        use std::io::{Seek, SeekFrom, Write};
+                        let _ = f.out.seek(SeekFrom::Start(idx as u64 * crate::library::FILE_CHUNK as u64));
+                        let _ = f.out.write_all(&payload[8..]);
+                    }
+                    if idx % 64 == 63 || f.recv.missing == 0 || f.last_ack.elapsed() > Duration::from_millis(150) {
+                        f.last_ack = Instant::now();
+                        send(&transport, &s.tx, kind::FILE_ACK, &f.recv.ack());
+                    }
+                    if f.recv.missing == 0 {
+                        done = Some((f.part.clone(), f.recv.meta.name.clone()));
+                    }
+                }
+                if let Some((part, name)) = done {
+                    // (la confirmación final, repetida por si se pierde)
+                    let mut fin_ack = id.to_le_bytes().to_vec();
+                    fin_ack.extend_from_slice(&u32::MAX.to_le_bytes());
+                    for _ in 0..3 {
+                        send(&transport, &s.tx, kind::FILE_ACK, &fin_ack);
+                    }
+                    s.file = None;
+                    let fin = part.with_file_name(&name);
+                    let _ = std::fs::remove_file(&fin);
+                    let _ = std::fs::rename(&part, &fin);
+                    info!("archivo recibido: {}", fin.display());
+                    win::tray::balloon("Puente", &format!("Archivo recibido: {name} (en Descargas\\Puente)"));
+                }
+            }
             kind::PROFILE => match s.profile_asm.push(payload) {
                 Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&c_key, &name, Some(&png), false),
                 Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&c_key, &name, None, false),
@@ -882,6 +971,31 @@ struct Session {
     perm_at: Instant,
     started: Instant,
     power_done: bool,
+    clip_ok: bool,
+    files_ok: bool,
+    clip_asm: crate::library::BlobAssembler,
+    clip_seq: u32,
+    clip_last: String,
+    clip_at: Instant,
+    file: Option<IncomingFile>,
+}
+
+/// Archivo que está llegando del PC1.
+struct IncomingFile {
+    recv: crate::library::FileRecv,
+    out: std::fs::File,
+    part: std::path::PathBuf,
+    last_ack: Instant,
+}
+
+fn downloads_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(|| ".".into()).join("Downloads").join("Puente")
+}
+
+/// MACs de este PC (se calculan una vez).
+fn my_macs() -> Vec<String> {
+    static M: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    M.get_or_init(win::clipboard::macs).clone()
 }
 
 impl Session {

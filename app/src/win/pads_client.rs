@@ -37,6 +37,25 @@ struct Sdl {
     SDL_GetGamepadButton: unsafe extern "C" fn(Gamepad, c_int) -> bool,
     SDL_GetGamepadAxis: unsafe extern "C" fn(Gamepad, c_int) -> i16,
     SDL_RumbleGamepad: unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
+    SDL_SetGamepadPlayerIndex: unsafe extern "C" fn(Gamepad, c_int) -> bool,
+    SDL_GetGamepadPowerInfo: unsafe extern "C" fn(Gamepad, *mut c_int) -> c_int,
+}
+
+/// Mando conectado (para la ventana de Puente): jugador (1..4), nombre y batería.
+#[derive(Clone, Debug)]
+pub struct PadInfo {
+    pub player: usize,
+    pub name: String,
+    /// Porcentaje de batería (None = con cable / no se sabe).
+    pub battery: Option<i32>,
+    pub charging: bool,
+}
+
+static PADS: std::sync::Mutex<Vec<PadInfo>> = std::sync::Mutex::new(Vec::new());
+
+/// Mandos conectados a este PC ahora mismo.
+pub fn pads() -> Vec<PadInfo> {
+    PADS.lock().unwrap().clone()
 }
 
 const SDL_INIT_GAMEPAD: u32 = 0x0000_2000;
@@ -64,6 +83,8 @@ impl Sdl {
                 SDL_GetGamepadButton: f!("SDL_GetGamepadButton"),
                 SDL_GetGamepadAxis: f!("SDL_GetGamepadAxis"),
                 SDL_RumbleGamepad: f!("SDL_RumbleGamepad"),
+                SDL_SetGamepadPlayerIndex: f!("SDL_SetGamepadPlayerIndex"),
+                SDL_GetGamepadPowerInfo: f!("SDL_GetGamepadPowerInfo"),
             })
         }
     }
@@ -157,6 +178,8 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                 }
                                 let name = CStr::from_ptr((sdl.SDL_GetGamepadName)(pad)).to_string_lossy().into_owned();
                                 info!("mando {} conectado: {name}", free + 1);
+                                // luz del mando = número de jugador (si tiene)
+                                (sdl.SDL_SetGamepadPlayerIndex)(pad, free as c_int);
                                 slots[free] = Some(Slot {
                                     id,
                                     pad,
@@ -169,6 +192,17 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                             }
                             (sdl.SDL_free)(ids as *mut c_void);
                         }
+                        // Estado para la ventana de Puente (jugador, nombre, batería).
+                        let mut info = Vec::new();
+                        for (i, s) in slots.iter().enumerate() {
+                            let Some(s) = s else { continue };
+                            let mut pct: c_int = -1;
+                            let state = (sdl.SDL_GetGamepadPowerInfo)(s.pad, &mut pct);
+                            // SDL_PowerState: 1 con batería, 2 sin batería (cable), 3 cargando, 4 cargado
+                            let name = CStr::from_ptr((sdl.SDL_GetGamepadName)(s.pad)).to_string_lossy().into_owned();
+                            info.push(PadInfo { player: i + 1, name, battery: (matches!(state, 1 | 3) && pct >= 0).then_some(pct), charging: state == 3 });
+                        }
+                        *PADS.lock().unwrap() = info;
                     }
                     // Vibración pedida por el juego en el PC2.
                     while let Ok([i, big, small]) = rumble_rx.try_recv() {
@@ -206,6 +240,7 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                     }
                 }
             }
+            PADS.lock().unwrap().clear();
             // Fin de la sesión: avisar de que ya no hay mandos.
             for (i, s) in slots.iter_mut().enumerate() {
                 if let Some(s) = s.take() {

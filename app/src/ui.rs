@@ -686,6 +686,7 @@ impl App {
         let mut forget: Option<usize> = None;
         let hosts = self.hosts.clone();
         let mut add = false;
+        let mut wake_msg: Option<String> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
             for (i, h) in hosts.iter().enumerate() {
@@ -697,6 +698,15 @@ impl App {
                         open = Some(i);
                     }
                     r.context_menu(|ui| {
+                        if !h.macs.is_empty() && ui.button("Encender este PC (Wake-on-LAN)").clicked() {
+                            let n = crate::library::wake(&h.macs);
+                            wake_msg = Some(if n > 0 {
+                                format!("Señal de encendido enviada a «{}». Solo funciona si está en tu misma red y tiene Wake-on-LAN activado.", h.shown_name())
+                            } else {
+                                "No se pudo enviar la señal de encendido.".to_string()
+                            });
+                            ui.close();
+                        }
                         if ui.button("Olvidar este PC").clicked() {
                             forget = Some(i);
                             ui.close();
@@ -707,6 +717,9 @@ impl App {
             }
             add = add_button(ui, "Agregar PC");
         });
+        if let Some(m) = wake_msg {
+            self.msg = m;
+        }
         if add {
             self.pair = Default::default();
             self.msg.clear();
@@ -988,6 +1001,38 @@ impl App {
         if matches!(status.state.as_str(), "abriendo" | "jugando") {
             ui.label(RichText::new(backend::stats_text()).small().weak());
         }
+        ui.horizontal(|ui| {
+            if let Some(sh) = &self.shared {
+                let mut g = sh.lock().unwrap();
+                ui.checkbox(&mut g.clipboard, "Portapapeles compartido").on_hover_text("Necesita también el permiso en el otro PC");
+                drop(g);
+            }
+            if ui.button("Enviar archivo…").clicked() {
+                if let Some(f) = rfd::FileDialog::new().pick_file() {
+                    self.send(Cmd::SendFile(f));
+                }
+            }
+            let fs = self.shared.as_ref().map(|s| s.lock().unwrap().file_status.clone()).unwrap_or_default();
+            if !fs.is_empty() {
+                ui.label(RichText::new(fs).small());
+            }
+        });
+        let pads = backend::pads();
+        if !pads.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Mandos:").small());
+                for p in &pads {
+                    let bat = match (p.battery, p.charging) {
+                        (Some(b), true) => format!(" · {b} % (cargando)"),
+                        (Some(b), false) => format!(" · {b} %"),
+                        _ => String::new(),
+                    };
+                    let low = p.battery.is_some_and(|b| b <= 20) && !p.charging;
+                    let t = RichText::new(format!("Jugador {}: {}{bat}", p.player, p.name)).small();
+                    ui.label(if low { t.color(Color32::LIGHT_RED) } else { t });
+                }
+            });
+        }
         if let Some(a) = self.power_confirm {
             let what = ["", "apagar", "reiniciar", "suspender"][a as usize];
             ui.horizontal(|ui| {
@@ -1174,6 +1219,12 @@ impl App {
             dirty = true;
         }
         if ui.checkbox(&mut c.power, "Puede apagar, reiniciar o suspender este PC").changed() {
+            dirty = true;
+        }
+        if ui.checkbox(&mut c.clipboard, "Portapapeles compartido (lo que se copie en un PC se puede pegar en el otro)").changed() {
+            dirty = true;
+        }
+        if ui.checkbox(&mut c.files, "Puede enviarme archivos (se guardan en Descargas\\Puente)").changed() {
             dirty = true;
         }
         ui.horizontal(|ui| {
@@ -1448,6 +1499,17 @@ mod backend {
         crate::client::stats_text()
     }
 
+    pub struct Pad {
+        pub player: usize,
+        pub name: String,
+        pub battery: Option<i32>,
+        pub charging: bool,
+    }
+
+    pub fn pads() -> Vec<Pad> {
+        crate::win::pads_client::pads().into_iter().map(|p| Pad { player: p.player, name: p.name, battery: p.battery, charging: p.charging }).collect()
+    }
+
     static SHOW_EVENT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
     /// ¿Somos la única ventana? Si no, avisa a la otra para que se muestre.
@@ -1667,6 +1729,15 @@ mod backend {
     }
     pub fn stats_text() -> String {
         String::new()
+    }
+    pub struct Pad {
+        pub player: usize,
+        pub name: String,
+        pub battery: Option<i32>,
+        pub charging: bool,
+    }
+    pub fn pads() -> Vec<Pad> {
+        Vec::new()
     }
     pub fn first_instance() -> bool {
         true

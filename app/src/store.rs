@@ -84,6 +84,12 @@ pub struct PairedClient {
     /// Puede apagar, reiniciar o suspender este PC.
     #[serde(default)]
     pub power: bool,
+    /// Portapapeles compartido con ese PC.
+    #[serde(default)]
+    pub clipboard: bool,
+    /// Puede enviarme archivos (van a Descargas\Puente).
+    #[serde(default)]
+    pub files: bool,
 }
 
 /// ¿Está una hora dentro de un horario? (admite horarios que pasan la medianoche: 22 → 2).
@@ -126,6 +132,9 @@ pub struct PairedHost {
     pub codec: Option<String>,
     #[serde(default)]
     pub res: Option<(u32, u32)>,
+    /// Direcciones MAC del PC2 (para encenderlo con Wake-on-LAN).
+    #[serde(default)]
+    pub macs: Vec<String>,
 }
 
 impl PairedHost {

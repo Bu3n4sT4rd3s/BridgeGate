@@ -452,6 +452,10 @@ pub struct LibShared {
     pub quit: bool,
     /// La UI pide ver la ventana de vídeo aunque no haya juego (permiso de escritorio).
     pub show_video: bool,
+    /// Portapapeles compartido activado en este PC.
+    pub clipboard: bool,
+    /// Estado del envío de archivo en curso.
+    pub file_status: String,
     /// Por qué terminó (error) si terminó mal.
     pub error: Option<String>,
 }
@@ -487,6 +491,114 @@ impl GameOnlyFilter {
     }
 }
 
+// ---------------------------------------------------------------- encender a distancia
+
+/// Paquete mágico de Wake-on-LAN para una MAC ("AA-BB-CC-DD-EE-FF" o con ":").
+pub fn magic_packet(mac: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = mac.split(['-', ':']).filter_map(|h| u8::from_str_radix(h, 16).ok()).collect();
+    if bytes.len() != 6 {
+        return None;
+    }
+    let mut p = vec![0xFF; 6];
+    for _ in 0..16 {
+        p.extend_from_slice(&bytes);
+    }
+    Some(p)
+}
+
+/// Intenta encender un PC de la red local (necesita Wake-on-LAN activado en ese PC).
+pub fn wake(macs: &[String]) -> usize {
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else { return 0 };
+    let _ = sock.set_broadcast(true);
+    let mut sent = 0;
+    for m in macs {
+        if let Some(p) = magic_packet(m) {
+            for port in [9, 7] {
+                if sock.send_to(&p, ("255.255.255.255", port)).is_ok() {
+                    sent += 1;
+                }
+            }
+        }
+    }
+    sent
+}
+
+// ---------------------------------------------------------------- envío de archivos
+
+pub const FILE_CHUNK: usize = 1000;
+/// Ventana de envío (trozos sin confirmar a la vez).
+pub const FILE_WINDOW: u32 = 512;
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FileMeta {
+    pub id: u32,
+    pub name: String,
+    pub size: u64,
+    pub chunks: u32,
+}
+
+/// Lado que recibe: qué trozos han llegado.
+pub struct FileRecv {
+    pub meta: FileMeta,
+    got: Vec<bool>,
+    pub missing: u32,
+}
+
+impl FileRecv {
+    pub fn new(meta: FileMeta) -> Self {
+        let n = meta.chunks as usize;
+        Self { meta, got: vec![false; n], missing: n as u32 }
+    }
+
+    /// Marca un trozo; devuelve true si es nuevo.
+    pub fn mark(&mut self, idx: u32) -> bool {
+        match self.got.get_mut(idx as usize) {
+            Some(g) if !*g => {
+                *g = true;
+                self.missing -= 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Confirmación: desde el primer trozo que falta, mapa de FILE_WINDOW trozos.
+    pub fn ack(&self) -> Vec<u8> {
+        let mut p = self.meta.id.to_le_bytes().to_vec();
+        if self.missing == 0 {
+            p.extend_from_slice(&u32::MAX.to_le_bytes());
+            return p;
+        }
+        let base = self.got.iter().position(|g| !g).unwrap_or(0) as u32;
+        let n = FILE_WINDOW.min(self.meta.chunks - base);
+        p.extend_from_slice(&base.to_le_bytes());
+        p.extend_from_slice(&(n as u16).to_le_bytes());
+        let mut bits = vec![0u8; (n as usize).div_ceil(8)];
+        for k in 0..n {
+            if self.got[(base + k) as usize] {
+                bits[k as usize / 8] |= 1 << (k % 8);
+            }
+        }
+        p.extend_from_slice(&bits);
+        p
+    }
+}
+
+/// Lado que envía: interpreta una confirmación → (completo, trozos que faltan dentro de la ventana).
+pub fn parse_ack(p: &[u8], id: u32) -> Option<(bool, Vec<u32>)> {
+    if p.len() < 8 || u32::from_le_bytes(p[0..4].try_into().ok()?) != id {
+        return None;
+    }
+    let base = u32::from_le_bytes(p[4..8].try_into().ok()?);
+    if base == u32::MAX {
+        return Some((true, Vec::new()));
+    }
+    let n = u16::from_le_bytes(p.get(8..10)?.try_into().ok()?) as u32;
+    let bits = p.get(10..)?;
+    let missing = (0..n).filter(|k| bits.get(*k as usize / 8).is_some_and(|b| b & (1 << (k % 8)) == 0)).map(|k| base + k).collect();
+    Some((false, missing))
+}
+
 /// Orden escrita en la consola del PC1.
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
@@ -499,6 +611,8 @@ pub enum Cmd {
     HideId(String),
     /// Apagar (1), reiniciar (2) o suspender (3) el PC2.
     Power(u8),
+    /// Enviar un archivo al PC2.
+    SendFile(std::path::PathBuf),
 }
 
 pub fn parse_cmd(line: &str) -> Option<Cmd> {
@@ -572,6 +686,7 @@ impl LibClient {
                 self.power = Some((a, 0));
                 return;
             }
+            Cmd::SendFile(_) => return, // (lo atiende la sesión)
             Cmd::HideId(id) => (action::HIDE, id),
             Cmd::Hide(n) => match self.games.get(n - 1) {
                 Some(g) => {
@@ -768,6 +883,24 @@ mod tests {
         assert!(f.allow_key(0x1D, true));
         assert!(!f.allow_key(0x01, true)); // Ctrl+Esc
         assert!(f.allow_key(0x1E, true)); // Ctrl+A
+    }
+
+    #[test]
+    fn wol_y_archivos() {
+        let p = magic_packet("AA-BB-CC-DD-EE-01").unwrap();
+        assert_eq!(p.len(), 102);
+        assert_eq!(&p[6..12], &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]);
+        assert!(magic_packet("nada").is_none());
+        let meta = FileMeta { id: 7, name: "a.txt".into(), size: 5000, chunks: 5 };
+        let mut r = FileRecv::new(meta);
+        assert!(r.mark(0) && r.mark(2) && !r.mark(2));
+        let (done, miss) = parse_ack(&r.ack(), 7).unwrap();
+        assert!(!done);
+        assert_eq!(miss, vec![1, 3, 4]);
+        for i in [1, 3, 4] {
+            r.mark(i);
+        }
+        assert_eq!(parse_ack(&r.ack(), 7).unwrap(), (true, vec![]));
     }
 
     #[test]
