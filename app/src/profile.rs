@@ -101,6 +101,43 @@ pub fn save_peer_avatar(peer_key: &str, png: &[u8]) {
     }
 }
 
+/// Paquetes con mi perfil (nombre + foto) para el otro PC.
+pub fn my_profile_packets() -> Vec<Vec<u8>> {
+    let name: String = profile().name.chars().take(40).collect();
+    crate::library::split_blob(&name, &avatar().unwrap_or_default())
+}
+
+/// Guarda el perfil recibido del otro PC (clave `peer_key`). `host` = el otro es un PC2.
+pub fn store_peer_profile(peer_key: &str, name: &str, png: Option<&[u8]>, host: bool) {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
+    if let Some(p) = png {
+        save_peer_avatar(peer_key, p);
+    } else {
+        let _ = std::fs::remove_file(peer_avatar_path(peer_key));
+    }
+    if name.is_empty() {
+        return;
+    }
+    let Ok(st) = crate::store::Store::open() else { return };
+    if host {
+        let mut hs = st.hosts().unwrap_or_default();
+        if let Some(h) = hs.iter_mut().find(|h| h.noise_public == peer_key) {
+            if h.profile_name.as_deref() != Some(name.as_str()) {
+                h.profile_name = Some(name);
+                let _ = st.save_hosts(&hs);
+            }
+        }
+    } else {
+        let mut cs = st.clients().unwrap_or_default();
+        if let Some(c) = cs.iter_mut().find(|c| c.noise_public == peer_key) {
+            if c.profile_name.as_deref() != Some(name.as_str()) {
+                c.profile_name = Some(name);
+                let _ = st.save_clients(&cs);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- ajustes de juegos
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]

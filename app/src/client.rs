@@ -193,6 +193,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     let tx = Arc::new(Mutex::new(Crypto::new(&keys.c2h, Dir::ClientToHost)));
     let rx = Crypto::new(&keys.h2c, Dir::ClientToHost);
     let sock = conn.transport.clone();
+    let peer_key = conn.peer_key.clone();
     let stats = Arc::new(Stats::default());
     let _ = STATS.set(stats.clone());
     let running = Arc::new(AtomicBool::new(true));
@@ -283,7 +284,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
             if let Some(s) = &sh {
                 s.lock().unwrap().running = true;
             }
-            let r = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx, shared);
+            let r = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx, shared, peer_key);
             if let Err(e) = &r {
                 error!("red: {e:#}");
             }
@@ -362,8 +363,12 @@ fn net_loop(
     rumble_tx: mpsc::Sender<[u8; 3]>,
     cmd_rx: mpsc::Receiver<crate::library::Cmd>,
     shared: Option<crate::library::Shared>,
+    peer_key: String,
 ) -> Result<()> {
     let mut lib = crate::library::LibClient::default();
+    // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
+    let mut profile_sent: (u8, Instant) = (0, Instant::now());
+    let mut profile_asm = crate::library::BlobAssembler::default();
     let mut covers = CoverFetcher::default();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
@@ -445,6 +450,13 @@ fn net_loop(
         // Biblioteca y órdenes de juego.
         if configured.is_some() {
             let now = Instant::now();
+            if profile_sent.0 < 2 && (profile_sent.0 == 0 || now - profile_sent.1 > Duration::from_secs(3)) {
+                for p in crate::profile::my_profile_packets() {
+                    tx.lock().unwrap().seal(kind::PROFILE, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
+                profile_sent = (profile_sent.0 + 1, now);
+            }
             if lib.wants_library(now) {
                 tx.lock().unwrap().seal(kind::LIBRARY_REQ, &[], &mut out);
                 let _ = sock.send(&out);
@@ -564,6 +576,11 @@ fn net_loop(
                     sh.lock().unwrap().games = lib.games.clone();
                 }
             }
+            kind::PROFILE => match profile_asm.push(payload) {
+                Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),
+                Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&peer_key, &name, None, true),
+                None => {}
+            },
             kind::COVER => {
                 if let (Some(sh), Some(b)) = (&shared, covers.asm.push(payload)) {
                     covers.done(b, sh);

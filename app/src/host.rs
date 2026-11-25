@@ -494,6 +494,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
             }
+            // Mi perfil al PC1 (al empezar y a los 3 s).
+            if s.profile_sent.0 < 2 && (s.profile_sent.0 == 0 || s.profile_sent.1.elapsed() > Duration::from_secs(3)) {
+                for p in crate::profile::my_profile_packets() {
+                    send(&transport, &s.tx, kind::PROFILE, &p);
+                }
+                s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
+            }
             // Estado del juego: al cambiar y cada 2 s (por si se pierde algún paquete).
             if s.game_sent.0.elapsed() > Duration::from_secs(1) {
                 send_game_status(&transport, s, false);
@@ -587,6 +594,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     game_req: 0,
                     game_sent: (Instant::now() - Duration::from_secs(10), Default::default()),
                     keys: Default::default(),
+                    profile_asm: Default::default(),
+                    profile_sent: (0, Instant::now()),
                     covers: {
                         let (ctx, crx) = mpsc::channel::<String>();
                         let (t, tx) = (transport.clone(), tx.clone());
@@ -668,6 +677,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     send(&transport, &s.tx, kind::LIBRARY, &part);
                 }
             }
+            kind::PROFILE => match s.profile_asm.push(payload) {
+                Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&c_key, &name, Some(&png), false),
+                Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&c_key, &name, None, false),
+                None => {}
+            },
             kind::COVER_REQ if !payload.is_empty() => {
                 // (buscarla puede tardar: lo hace el hilo de carátulas)
                 let _ = s.covers.send(String::from_utf8_lossy(payload).into_owned());
@@ -720,6 +734,8 @@ struct Session {
     /// Peticiones de carátula para su hilo.
     covers: mpsc::Sender<String>,
     keys: crate::library::GameOnlyFilter,
+    profile_asm: crate::library::BlobAssembler,
+    profile_sent: (u8, Instant),
 }
 
 impl Session {
