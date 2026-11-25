@@ -137,7 +137,19 @@ pub fn vdf_pairs(text: &str) -> Vec<(String, String)> {
 pub fn steam_is_tool(appid: &str, name: &str) -> bool {
     const TOOLS: [&str; 7] = ["redistributable", "steamworks", "proton", "steam linux runtime", "steamvr", "dedicated server", "sdk"];
     let n = name.to_ascii_lowercase();
-    appid == "228980" || TOOLS.iter().any(|t| n.contains(t))
+    appid == "228980" || TOOLS.iter().any(|t| n.contains(t)) || is_not_a_game(name)
+}
+
+/// Programas que se cuelan por parecer juegos (launchers, herramientas, utilidades).
+pub fn is_not_a_game(name: &str) -> bool {
+    const WORDS: [&str; 40] = [
+        "launcher", "update", "actualización", "actualizacion", "online services", "overwolf", "terabox", "hoyoplay", "installer", "setup", "helper", "service",
+        "redistributable", "driver", "wallpaper engine", "crosshair", "eye tracker", "lossless scaling", "soundpad", "vtube studio", "obs studio", "voicemod",
+        "benchmark", "3dmark", "furmark", "msi afterburner", "rivatuner", "discord", "spotify", "browser", "anti-cheat", "anticheat", "easyanticheat", "battleye",
+        "uninstall", "crash", "reporter", "overlay", "companion", "game bar",
+    ];
+    let n = name.to_lowercase();
+    WORDS.iter().any(|w| n.contains(w))
 }
 
 fn digest(s: &str) -> [u8; 8] {
@@ -224,9 +236,14 @@ pub const GAME_EXTS: [&str; 4] = [".pck", ".rgssad", ".rgss2a", ".rgss3a"];
 
 /// Carpetas "genéricas" dentro de un juego (para subir hasta su carpeta principal desde el exe).
 pub fn generic_folder(name: &str) -> bool {
+    let n = name.to_lowercase();
+    // carpetas de versión: version-5a21…, app-1.2.3, 1.0.4
+    if n.starts_with("version-") || n.starts_with("app-") || (!n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '.')) {
+        return true;
+    }
     matches!(
         name.to_lowercase().as_str(),
-        "bin" | "bin64" | "bin32" | "x64" | "x86" | "win64" | "win32" | "binaries" | "retail" | "release" | "shipping" | "game" | "system" | "exe" | "windows" | "wingdk"
+        "bin" | "bin64" | "bin32" | "x64" | "x86" | "win64" | "win32" | "binaries" | "retail" | "release" | "shipping" | "game" | "system" | "exe" | "windows" | "wingdk" | "versions" | "live" | "current" | "app"
     )
 }
 
@@ -532,6 +549,11 @@ mod tests {
         assert!(is_blocked("custom:x", ["randgrid.sys"]));
         assert!(!is_blocked("steam:730", ["cs2.exe", "steam_api64.dll"]));
         assert!(steam_is_tool("228980", "Steamworks Common Redistributables"));
+        assert!(steam_is_tool("431960", "Wallpaper Engine"));
+        assert!(is_not_a_game("Epic Games Launcher") && is_not_a_game("Actualización de EA app") && is_not_a_game("TeraBox"));
+        assert!(!is_not_a_game("Stardew Valley") && !is_not_a_game("Victoria 3"));
+        assert!(generic_folder("version-5a21b87bbc2641cf") && generic_folder("Versions") && generic_folder("live") && generic_folder("1.2.3"));
+        assert!(!generic_folder("Roblox"));
         assert!(!steam_is_tool("730", "Counter-Strike 2"));
     }
 }
