@@ -535,7 +535,7 @@ fn net_loop(
                 // Ventana de vídeo visible solo con un juego abierto (o si la UI lo pide).
                 let want = {
                     let g = sh.lock().unwrap();
-                    g.show_video || matches!(lib.status.state.as_str(), "abriendo" | "jugando" | "cerrando")
+                    g.show_video || matches!(lib.status.state.as_str(), "abriendo" | "jugando")
                 };
                 if want != video_shown {
                     video_shown = want;
@@ -547,13 +547,7 @@ fn net_loop(
                     }
                     // Sin juego: la ventana de Puente vuelve a verse (aunque estuviera oculta).
                     if !want {
-                        use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
-                        unsafe {
-                            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\PuenteMostrar")) {
-                                let _ = SetEvent(ev);
-                                let _ = CloseHandle(ev);
-                            }
-                        }
+                        signal_event(w!("Local\\PuenteMostrar"));
                     }
                 }
                 // Carátulas: de una en una (cada una son ~100 paquetes).
@@ -1131,6 +1125,25 @@ const WM_APP_FOCUS: u32 = WM_APP + 12;
 
 /// Ctrl+Mayús+O: abrir/cerrar el menú de Puente (overlay) durante la partida.
 static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
+/// La O del atajo está pulsada (para no contar la repetición).
+static O_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// ¿Ctrl y Mayús pulsadas ahora mismo? (estado real del teclado, no el de esta ventana)
+fn mods_ctrl_shift() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 && (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
+}
+
+/// Avisa a la ventana de Puente (evento con nombre).
+fn signal_event(name: windows::core::PCWSTR) {
+    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    unsafe {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, name) {
+            let _ = SetEvent(ev);
+            let _ = CloseHandle(ev);
+        }
+    }
+}
 
 pub fn take_overlay_request() -> bool {
     OVERLAY_REQ.swap(false, Ordering::SeqCst)
@@ -1335,29 +1348,18 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             }
             let sc = k.MakeCode | if flags & RI_KEY_E0 != 0 { 0x100 } else { 0 };
             let down = flags & RI_KEY_BREAK == 0;
+            if !down && sc == SC_O && O_DOWN.swap(false, Ordering::SeqCst) {
+                return; // (la O del atajo del menú: no llega al PC2)
+            }
             if down {
-                // Menú de Puente (overlay): Ctrl+Mayús+O (o Ctrl+Alt+Mayús+O).
-                let held = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
-                if sc == SC_O && held(SC_CTRL) && held(SC_SHIFT) {
-                    // (manteniendo las teclas, la repetición no debe abrir y cerrar sin parar)
-                    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-                    let mut last = LAST.lock().unwrap();
-                    if last.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
-                        return;
-                    }
-                    *last = Some(Instant::now());
-                    drop(last);
-                    set_captured(hwnd, &mut st, false);
-                    st.pressed.clear();
-                    OVERLAY_REQ.store(true, Ordering::SeqCst);
-                    // despierta la ventana de Puente aunque esté oculta junto al reloj
-                    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
-                    #[allow(unused_unsafe)]
-                    unsafe {
-                        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\PuenteMostrar")) {
-                            let _ = SetEvent(ev);
-                            let _ = CloseHandle(ev);
-                        }
+                // Menú de Puente (overlay): Ctrl+Mayús+O. Cada pulsación de la O (sin soltar Ctrl+Mayús)
+                // lo abre o lo cierra; la repetición de la tecla mantenida no cuenta.
+                if sc == SC_O && mods_ctrl_shift() {
+                    if !O_DOWN.swap(true, Ordering::SeqCst) {
+                        set_captured(hwnd, &mut st, false);
+                        st.pressed.clear();
+                        OVERLAY_REQ.store(true, Ordering::SeqCst);
+                        signal_event(w!("Local\\PuenteOverlay"));
                     }
                     return;
                 }

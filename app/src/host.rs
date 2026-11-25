@@ -74,6 +74,8 @@ struct Shared {
     view_virtual: AtomicU8,
     /// Solo se ve y se controla el juego (el PC1 no tiene permiso de escritorio completo).
     game_only: AtomicBool,
+    /// Se aceptan teclado y ratón del PC1 (en «solo el juego», solo si hay un juego en pantalla).
+    input_ok: AtomicBool,
     config: Mutex<Option<Config>>,
     /// Informes de red del cliente pendientes de procesar (control de congestión).
     feedback: Mutex<Vec<net::Feedback>>,
@@ -713,6 +715,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     view_stretch: AtomicU8::new(0),
                     view_virtual: AtomicU8::new(0),
                     game_only: AtomicBool::new(!peer_cfg(&c_key).is_some_and(|p| p.desktop)),
+                    input_ok: AtomicBool::new(true),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                 });
@@ -783,6 +786,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
         transport.set_path(path);
         s.last_rx = Instant::now();
         match k {
+            kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
             kind::INPUT => {
                 let game_only = s.shared.game_only.load(Ordering::Relaxed);
                 let keys = &mut s.keys;
@@ -1285,6 +1289,9 @@ fn stream(
         // no puede salir de ella. Sin cambios de monitor ni escritorio.
         // (el permiso puede cambiar durante la sesión)
         let now_game_only = shared.game_only.load(Ordering::Relaxed);
+        if !now_game_only {
+            shared.input_ok.store(true, Ordering::Relaxed);
+        }
         if now_game_only != game_only {
             game_only = now_game_only;
             info!("permiso de escritorio cambiado: {}", if game_only { "solo el juego" } else { "escritorio completo" });
@@ -1326,6 +1333,8 @@ fn stream(
                     }
                 }
                 clip_cursor(cap.is_window().map(|_| cap.desktop));
+                // sin juego en pantalla, el PC1 no controla nada (ni el escritorio un instante)
+                shared.input_ok.store(cap.is_window().is_some(), Ordering::Relaxed);
                 let want_cursor = shared.draw_cursor.load(Ordering::Relaxed);
                 if want_cursor != cursor_on {
                     cursor_on = want_cursor;
