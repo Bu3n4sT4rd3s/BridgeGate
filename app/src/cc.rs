@@ -39,6 +39,8 @@ pub struct RateController {
     fps: u32,
     kbps: f64,
     loss_ewma: f64,
+    /// Paquetes acumulados para medir la pérdida con una muestra suficiente.
+    acc: (u32, u32),
     /// Máximo entregado recientemente (decae): lo que la red ha DEMOSTRADO aguantar.
     proven_kbps: f64,
     level: usize,
@@ -64,6 +66,7 @@ impl RateController {
             // Arranque prudente: 70 % del máximo; sube solo si la red lo permite.
             kbps: max_kbps as f64 * 0.7,
             loss_ewma: 0.0,
+            acc: (0, 0),
             proven_kbps: 0.0,
             level: 0,
             fps_div: 1,
@@ -91,9 +94,19 @@ impl RateController {
     /// `sent_kbps`: lo que el host envió de verdad en ese intervalo. Si es poco (escritorio quieto,
     /// menú estático…), lo entregado también es poco y NO indica falta de ancho de banda.
     pub fn on_feedback(&mut self, fb: &Feedback, sent_kbps: f64, now: Instant) -> Decision {
-        let total = fb.received + fb.lost;
-        let loss = if total > 0 { fb.lost as f64 / total as f64 } else { 0.0 };
-        self.loss_ewma = self.loss_ewma * 0.8 + loss * 0.2;
+        // Pérdida sobre al menos 40 paquetes: con la pantalla casi quieta llegan muy pocos por
+        // informe y 1 perdido de 8 parecería un 12 % (falsas congestiones → resolución por los suelos).
+        self.acc.0 += fb.received;
+        self.acc.1 += fb.lost;
+        let total = self.acc.0 + self.acc.1;
+        let loss = if total >= 40 {
+            let l = self.acc.1 as f64 / total as f64;
+            self.acc = (0, 0);
+            self.loss_ewma = self.loss_ewma * 0.8 + l * 0.2;
+            l
+        } else {
+            0.0
+        };
         let qd_ms = fb.queue_delay_us as f64 / 1000.0;
         let since_dec = self.last_decrease.map_or(Duration::MAX, |t| now - t);
 
@@ -301,5 +314,18 @@ mod tests {
         }
         assert_eq!(d.level, 0, "{d:?}");
         assert!(d.kbps > 15_000, "{d:?}");
+    }
+
+    #[test]
+    fn pocas_perdidas_con_pocos_paquetes_no_bajan_la_resolucion() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let mut d = c.decision();
+        // Escritorio casi quieto: 8 paquetes por informe y de vez en cuando se pierde 1 (~1-2 %).
+        for i in 1..=600u64 {
+            let lost = if i % 7 == 0 { 1 } else { 0 };
+            d = c.on_feedback(&fb(8, lost, 800.0, 3), 800.0, t0 + Duration::from_millis(100 * i));
+        }
+        assert_eq!(d.level, 0, "no debe bajar de 1080p");
     }
 }
