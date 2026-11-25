@@ -780,15 +780,42 @@ pub fn cover(id: &str) -> Option<Vec<u8>> {
         return Some(c);
     }
     let e = entries().1.into_iter().find(|e| e.game.id == id)?;
+    // Juegos de Xbox: su propio logo (MicrosoftGame.config → ShellVisuals).
+    if id.starts_with("xbox:") {
+        if let Some(c) = e.dir.as_deref().and_then(xbox_logo) {
+            return Some(c);
+        }
+    }
     if let Some(c) = crate::profile::store_cover(&e.game.name) {
         return Some(c);
     }
     // Último recurso: el icono del juego (cuadrado: la ventana lo pinta sobre una carátula generada).
     let exe = match &e.launch {
         Launch::Exe { path, .. } if !path.to_string_lossy().to_lowercase().ends_with("explorer.exe") => Some(path.clone()),
-        _ => e.dir.as_deref().and_then(|d| main_exe(d, &e.game.name)),
+        _ => e.dir.as_deref().and_then(|d| main_exe(d, &e.game.name).or_else(|| deep_exe(d, &e.game.name))),
     }?;
     super::icon::exe_icon_png(&exe)
+}
+
+/// Exe principal buscando más hondo (Unreal: Juego\Binaries\Win64\Juego-Win64-Shipping.exe).
+fn deep_exe(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exes: Vec<(String, u64)> = walk(dir, 4).into_iter().filter(|(p, _)| p.to_lowercase().ends_with(".exe")).collect();
+    choose_exe(&exes, name).map(|r| dir.join(r))
+}
+
+/// Logo de un juego de Xbox / Microsoft Store (el más grande que declare).
+fn xbox_logo(content: &Path) -> Option<Vec<u8>> {
+    let cfg = std::fs::read_to_string(content.join("MicrosoftGame.config")).ok()?;
+    for attr in ["Square480x480Logo", "Square150x150Logo", "StoreLogo", "Square44x44Logo"] {
+        let Some(rel) = xml_attr(&cfg, "ShellVisuals", attr) else { continue };
+        let p = content.join(rel.replace('/', "\\"));
+        if let Ok(d) = std::fs::read(&p) {
+            if image::load_from_memory(&d).is_ok() {
+                return Some(d);
+            }
+        }
+    }
+    None
 }
 
 fn steam_cache_cover(id: &str) -> Option<Vec<u8>> {
@@ -951,6 +978,14 @@ struct State {
     status: GameStatus,
 }
 
+/// Juegos abiertos durante la sesión en curso (para el historial).
+static SESSION_GAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Devuelve y vacía la lista de juegos abiertos en la sesión.
+pub fn take_session_games() -> Vec<String> {
+    std::mem::take(&mut *SESSION_GAMES.lock().unwrap())
+}
+
 static STATE: Mutex<State> = Mutex::new(State { running: None, status: GameStatus { state: String::new(), name: String::new(), msg: String::new() } });
 
 fn set_status(st: &mut State, state: &str, name: &str, msg: &str) {
@@ -1000,6 +1035,12 @@ pub fn launch(id: &str) {
         return;
     }
     let name = e.game.name.clone();
+    {
+        let mut sg = SESSION_GAMES.lock().unwrap();
+        if !sg.contains(&name) {
+            sg.push(name.clone());
+        }
+    }
     st.running = Some(Running { game: e.game, dir: e.dir, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false });
     set_status(&mut st, "abriendo", &name, "");
 }

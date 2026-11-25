@@ -89,6 +89,7 @@ struct App {
     tray_started: bool,
     autostart: Option<bool>,
     connected_to: Option<String>,
+    applied_theme: Option<String>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -119,8 +120,11 @@ fn card(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, size: 
             let g = p.layout(name.to_string(), FontId::proportional(size_font), Color32::WHITE, rect.width() - 8.0);
             match icon {
                 Some(t) => {
-                    let side = rect.width() * 0.55;
-                    let ir = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + rect.height() * 0.36), Vec2::splat(side));
+                    // icono o logo, sin deformar
+                    let [tw, th] = t.size();
+                    let max = Vec2::new(rect.width() * 0.8, rect.height() * 0.42);
+                    let k = (max.x / tw as f32).min(max.y / th as f32);
+                    let ir = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + rect.height() * 0.36), Vec2::new(tw as f32 * k, th as f32 * k));
                     p.image(t.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.min.y + rect.height() * 0.68), g, Color32::WHITE);
                 }
@@ -210,6 +214,7 @@ impl App {
             tray_started: false,
             autostart: None,
             connected_to: None,
+            applied_theme: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -490,6 +495,16 @@ impl App {
                     }
                 });
                 ui.label(RichText::new("Tu nombre y tu foto los verán los PCs con los que te conectes.").weak());
+                ui.horizontal(|ui| {
+                    ui.label("Tema:");
+                    let before = self.prof.theme.clone();
+                    ui.selectable_value(&mut self.prof.theme, String::new(), "Como Windows");
+                    ui.selectable_value(&mut self.prof.theme, "oscuro".to_string(), "Oscuro");
+                    ui.selectable_value(&mut self.prof.theme, "claro".to_string(), "Claro");
+                    if self.prof.theme != before {
+                        let _ = profile::save_profile(&self.prof);
+                    }
+                });
             });
         });
         ui.separator();
@@ -838,6 +853,9 @@ impl App {
                 }
             });
         });
+        if matches!(status.state.as_str(), "abriendo" | "jugando") {
+            ui.label(RichText::new(backend::stats_text()).small().weak());
+        }
         ui.add_space(6.0);
         let filter = self.search.to_lowercase();
         let ctx = ui.ctx().clone();
@@ -1007,6 +1025,16 @@ impl App {
             }
         });
         ui.add_space(6.0);
+        egui::CollapsingHeader::new("Historial de sesiones").show(ui, |ui| {
+            let h: Vec<profile::SessionRec> = profile::history().into_iter().filter(|r| r.key == key).rev().take(15).collect();
+            if h.is_empty() {
+                ui.label(RichText::new("Todavía no ha jugado.").weak());
+            }
+            for r in h {
+                let games = if r.games.is_empty() { "sin abrir juegos".to_string() } else { r.games.join(", ") };
+                ui.label(format!("{} · {} · {}", profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start)), games));
+            }
+        });
         let revoke = ui.button(RichText::new("Quitar el acceso a este PC").color(Color32::LIGHT_RED)).clicked();
         if dirty || revoke {
             if let Some(st) = &self.store {
@@ -1063,6 +1091,15 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let theme = self.prof.theme.clone();
+        if self.applied_theme.as_deref() != Some(theme.as_str()) {
+            match theme.as_str() {
+                "claro" => ctx.set_visuals(egui::Visuals::light()),
+                "oscuro" => ctx.set_visuals(egui::Visuals::dark()),
+                _ => {}
+            }
+            self.applied_theme = Some(theme);
+        }
         if let Some(rx) = &self.host_rx {
             if let Ok(r) = rx.try_recv() {
                 self.host_rx = None;
@@ -1183,6 +1220,10 @@ mod backend {
 
     pub fn game_status() -> crate::library::GameStatus {
         crate::win::library::status()
+    }
+
+    pub fn stats_text() -> String {
+        crate::client::stats_text()
     }
 
     static SHOW_EVENT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -1401,6 +1442,9 @@ mod backend {
     }
     pub fn game_status() -> crate::library::GameStatus {
         Default::default()
+    }
+    pub fn stats_text() -> String {
+        String::new()
     }
     pub fn first_instance() -> bool {
         true

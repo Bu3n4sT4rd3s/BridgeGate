@@ -144,14 +144,19 @@ pub fn steam_is_tool(appid: &str, name: &str) -> bool {
 
 /// Programas que se cuelan por parecer juegos (launchers, herramientas, utilidades).
 pub fn is_not_a_game(name: &str) -> bool {
-    const WORDS: [&str; 40] = [
+    const WORDS: [&str; 66] = [
         "launcher", "update", "actualización", "actualizacion", "online services", "overwolf", "terabox", "hoyoplay", "installer", "setup", "helper", "service",
         "redistributable", "driver", "wallpaper engine", "crosshair", "eye tracker", "lossless scaling", "soundpad", "vtube studio", "obs studio", "voicemod",
         "benchmark", "3dmark", "furmark", "msi afterburner", "rivatuner", "discord", "spotify", "browser", "anti-cheat", "anticheat", "easyanticheat", "battleye",
-        "uninstall", "crash", "reporter", "overlay", "companion", "game bar",
+        "uninstall", "crash", "reporter", "overlay", "companion", "game bar", "operating system", "microsoft windows", "dnspy", "ilspy", "cheat engine",
+        "visual studio", "unity hub", "unreal editor", "blender", "steamcmd", "eoshost", "eoshust", "epic online", "java", "python", "nvidia", "geforce", "radeon",
+        "razer", "logitech", "corsair", "realtek", "7-zip", "winrar", "teamviewer", "anydesk",
     ];
+    /// Nombres que no dicen nada (carpetas de versión, binarios…).
+    const BARE: [&str; 12] = ["live", "game", "client", "bin", "app", "main", "start", "run", "play", "default", "win64", "shipping"];
     let n = name.to_lowercase();
-    WORDS.iter().any(|w| n.contains(w))
+    let t = n.trim();
+    t.chars().count() < 2 || BARE.contains(&t) || WORDS.iter().any(|w| n.contains(w))
 }
 
 fn digest(s: &str) -> [u8; 8] {
@@ -747,6 +752,8 @@ mod tests {
         assert!(steam_is_tool("431960", "Wallpaper Engine"));
         assert!(is_not_a_game("Epic Games Launcher") && is_not_a_game("Actualización de EA app") && is_not_a_game("TeraBox"));
         assert!(!is_not_a_game("Stardew Valley") && !is_not_a_game("Victoria 3"));
+        assert!(is_not_a_game("Microsoft® Windows® Operating System") && is_not_a_game("Live") && is_not_a_game("dnSpy"));
+        assert!(!is_not_a_game("League of Legends") && !is_not_a_game("osu!(lazer)") && !is_not_a_game("Fortnite"));
         assert!(generic_folder("version-5a21b87bbc2641cf") && generic_folder("Versions") && generic_folder("live") && generic_folder("1.2.3"));
         assert!(!generic_folder("Roblox"));
         assert_eq!(clean_folder_name("Five Hearts Under One Roof season2_b20853985_ElEnemigos"), "Five Hearts Under One Roof season2");

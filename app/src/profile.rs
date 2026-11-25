@@ -46,6 +46,12 @@ pub fn shrink_image(data: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct Profile {
     pub name: String,
+    /// "oscuro", "claro" o "" (como Windows).
+    #[serde(default)]
+    pub theme: String,
+    /// "es" o "en".
+    #[serde(default)]
+    pub lang: String,
 }
 
 pub fn profile() -> Profile {
@@ -138,6 +144,49 @@ pub fn store_peer_profile(peer_key: &str, name: &str, png: Option<&[u8]>, host: 
     }
 }
 
+// ---------------------------------------------------------------- historial de sesiones
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SessionRec {
+    /// Clave del otro PC.
+    pub key: String,
+    pub name: String,
+    pub start: u64,
+    pub end: u64,
+    #[serde(default)]
+    pub games: Vec<String>,
+}
+
+pub fn history() -> Vec<SessionRec> {
+    read("historial.json")
+}
+
+pub fn add_history(r: SessionRec) {
+    let mut h = history();
+    h.push(r);
+    let n = h.len();
+    if n > 300 {
+        h.drain(..n - 300);
+    }
+    let _ = write("historial.json", &h);
+}
+
+/// "hace 5 min", "hace 3 h", "hace 2 días".
+pub fn ago(secs: u64) -> String {
+    let now = crate::store::now_secs();
+    let d = now.saturating_sub(secs);
+    match d {
+        0..=59 => "hace un momento".into(),
+        60..=3599 => format!("hace {} min", d / 60),
+        3600..=86_399 => format!("hace {} h", d / 3600),
+        _ => format!("hace {} días", d / 86_400),
+    }
+}
+
+pub fn duration_text(secs: u64) -> String {
+    if secs < 3600 { format!("{} min", secs.div_ceil(60)) } else { format!("{} h {} min", secs / 3600, (secs % 3600) / 60) }
+}
+
 // ---------------------------------------------------------------- ajustes de juegos
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
@@ -208,7 +257,7 @@ pub fn clear_own_cover(id: &str) -> anyhow::Result<()> {
 /// Busca la carátula de un juego por su nombre en la tienda pública de Steam (solo se envía el
 /// nombre). Resultado en caché en disco (también "no encontrada", para no repetir).
 pub fn store_cover(name: &str) -> Option<Vec<u8>> {
-    let dir = base().join("caratulas_tienda");
+    let dir = base().join("caratulas_tienda2"); // (2: búsqueda ampliada; se olvidan los «no encontrada» antiguos)
     let key = short_hash(&name.to_lowercase());
     let file = dir.join(format!("{key}.jpg"));
     let miss = dir.join(format!("{key}.no"));
@@ -235,7 +284,55 @@ fn norm(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// Variantes del nombre para buscar: tal cual, sin lo que va entre paréntesis/corchetes, y sin
+/// símbolos ("osu!(lazer)" → "osu!" → "osu").
+fn name_variants(name: &str) -> Vec<String> {
+    let mut v = vec![name.trim().to_string()];
+    let mut no_paren = String::new();
+    let mut depth = 0;
+    for c in name.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 => no_paren.push(c),
+            _ => {}
+        }
+    }
+    let no_paren = no_paren.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain: String = no_paren.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+    for x in [no_paren, plain] {
+        if !x.is_empty() && !v.contains(&x) {
+            v.push(x);
+        }
+    }
+    v
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(8))).user_agent("Puente/1.0 (caratulas de juegos)").build().into()
+}
+
+fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Option<Vec<u8>> {
+    let mut r = agent.get(url).call().ok()?;
+    r.body_mut().with_config().limit(limit).read_to_vec().ok()
+}
+
 fn fetch_store_cover(name: &str) -> Option<Vec<u8>> {
+    let agent = agent();
+    for variant in name_variants(name) {
+        if let Some(c) = steam_search(&agent, &variant) {
+            return Some(c);
+        }
+    }
+    for variant in name_variants(name) {
+        if let Some(c) = wikipedia_image(&agent, &variant) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
     #[derive(Deserialize)]
     struct Item {
         id: u64,
@@ -246,7 +343,6 @@ fn fetch_store_cover(name: &str) -> Option<Vec<u8>> {
         #[serde(default)]
         items: Vec<Item>,
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(8))).build().into();
     let mut r = agent.get("https://store.steampowered.com/api/storesearch/").query("term", name).query("l", "english").query("cc", "US").call().ok()?;
     let raw = r.body_mut().with_config().limit(1_000_000).read_to_vec().ok()?;
     let resp: Resp = serde_json::from_slice(&raw).ok()?;
@@ -254,16 +350,43 @@ fn fetch_store_cover(name: &str) -> Option<Vec<u8>> {
     let want = norm(name);
     let item = resp.items.into_iter().find(|i| {
         let n = norm(&i.name);
-        n == want || (want.len() >= 5 && (n.starts_with(&want) || want.starts_with(&n)))
+        n == want || (want.len() >= 3 && n.len() >= 3 && (n.starts_with(&want) || want.starts_with(&n)))
     })?;
     for url in [
         format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg", item.id),
         format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/library_600x900.jpg", item.id),
     ] {
-        if let Ok(mut r) = agent.get(&url).call() {
-            if let Ok(d) = r.body_mut().with_config().limit(2_000_000).read_to_vec() {
-                if image::load_from_memory(&d).is_ok() {
-                    return Some(d);
+        if let Some(d) = get_bytes(agent, &url, 2_000_000).filter(|d| image::load_from_memory(d).is_ok()) {
+            return Some(d);
+        }
+    }
+    None
+}
+
+fn get_json(agent: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Option<serde_json::Value> {
+    let mut req = agent.get(url);
+    for (k, v) in query {
+        req = req.query(*k, *v);
+    }
+    let mut r = req.call().ok()?;
+    let raw = r.body_mut().with_config().limit(2_000_000).read_to_vec().ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+/// Valor de un campo de la ficha (infobox) en el wikitexto: "| image = X.png".
+fn infobox_field(wikitext: &str, keys: &[&str]) -> Option<String> {
+    for line in wikitext.lines() {
+        let l = line.trim_start().trim_start_matches('|').trim_start();
+        for k in keys {
+            if let Some(rest) = l.strip_prefix(k) {
+                let rest = rest.trim_start();
+                if let Some(v) = rest.strip_prefix('=') {
+                    let v = v.trim();
+                    let v = v.trim_start_matches("[[").trim_start_matches("File:").trim_start_matches("Image:");
+                    let v = v.split(['|', ']', '<', '{']).next().unwrap_or("").trim();
+                    if v.contains('.') {
+                        return Some(v.to_string());
+                    }
                 }
             }
         }
@@ -271,9 +394,43 @@ fn fetch_store_cover(name: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// Imagen de la ficha del artículo de Wikipedia del juego (portada o logo).
+fn wikipedia_image(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
+    const API: &str = "https://en.wikipedia.org/w/api.php";
+    let search = format!("{name} video game");
+    let res = get_json(agent, API, &[("action", "query"), ("format", "json"), ("list", "search"), ("srsearch", &search), ("srlimit", "3")])?;
+    let want = norm(name);
+    let title = res["query"]["search"].as_array()?.iter().filter_map(|x| x["title"].as_str()).find(|t| {
+        let n = norm(t.split(" (").next().unwrap_or(t));
+        n == want || (want.len() >= 3 && n.len() >= 3 && (n.starts_with(&want) || want.starts_with(&n)))
+    })?.to_string();
+    let page = get_json(agent, API, &[("action", "parse"), ("format", "json"), ("page", &title), ("prop", "wikitext"), ("section", "0"), ("redirects", "1")])?;
+    let wikitext = page["parse"]["wikitext"]["*"].as_str()?;
+    let file = infobox_field(wikitext, &["image", "cover", "logo"])?;
+    let ftitle = format!("File:{file}");
+    let info = get_json(agent, API, &[("action", "query"), ("format", "json"), ("titles", &ftitle), ("prop", "imageinfo"), ("iiprop", "url"), ("iiurlwidth", "600")])?;
+    let pages = info["query"]["pages"].as_object()?;
+    let ii = pages.values().next()?["imageinfo"].as_array()?.first()?.clone();
+    let url = ii["thumburl"].as_str().or(ii["url"].as_str())?.to_string();
+    get_bytes(agent, &url, 3_000_000).filter(|d| image::load_from_memory(d).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ficha() {
+        let w = "{{Infobox video game\n| title = Fortnite\n| image = FortniteLogo.svg\n| developer = Epic\n}}";
+        assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "FortniteLogo.svg");
+        let w = "|logo=[[File:Osu! logo.png|200px]]";
+        assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "Osu! logo.png");
+    }
+
+    #[test]
+    fn variantes() {
+        assert_eq!(name_variants("osu!(lazer)"), vec!["osu!(lazer)", "osu!", "osu"]);
+    }
 
     #[test]
     fn imagen_reducida() {
@@ -289,6 +446,9 @@ mod tests {
     #[ignore]
     fn tienda() {
         assert!(fetch_store_cover("Schedule I").is_some());
+        assert!(fetch_store_cover("Fortnite").is_some());
+        assert!(fetch_store_cover("League of Legends").is_some());
+        assert!(fetch_store_cover("osu!(lazer)").is_some());
         assert!(fetch_store_cover("Minecraft Dungeons").is_some());
         assert!(fetch_store_cover("zzzz juego que no existe qqq").is_none());
     }

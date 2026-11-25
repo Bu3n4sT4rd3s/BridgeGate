@@ -171,10 +171,21 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 println!("  Conectado: «{}».", c.peer_name);
                 let active = active.clone();
                 let key = c.peer_key.clone();
+                let shown = peer_cfg(&key).map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
+                win::tray::balloon("Puente", &format!("«{shown}» se ha conectado a este PC"));
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
+                    let start = store::now_secs();
+                    let _ = win::library::take_session_games();
                     if let Err(e) = serve(c, monitor, stop) {
                         error!("sesión: {e:#}");
                     }
+                    crate::profile::add_history(crate::profile::SessionRec {
+                        key: key.clone(),
+                        name: shown,
+                        start,
+                        end: store::now_secs(),
+                        games: win::library::take_session_games(),
+                    });
                     let mut a = active.lock().unwrap();
                     if a.as_ref().is_some_and(|x| x.peer_key == key) {
                         println!("  Sesión terminada: «{}».", a.as_ref().unwrap().peer_name);
