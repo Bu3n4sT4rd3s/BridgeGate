@@ -117,6 +117,15 @@ pub struct PairedHost {
     pub alias: Option<String>,
     #[serde(default)]
     pub profile_name: Option<String>,
+    /// Calidad elegida para este PC: FPS, Mbps máximos, códec ("auto"…), resolución (None = la de esta pantalla).
+    #[serde(default)]
+    pub fps: Option<u32>,
+    #[serde(default)]
+    pub mbps: Option<u32>,
+    #[serde(default)]
+    pub codec: Option<String>,
+    #[serde(default)]
+    pub res: Option<(u32, u32)>,
 }
 
 impl PairedHost {

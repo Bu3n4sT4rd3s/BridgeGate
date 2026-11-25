@@ -150,6 +150,26 @@ pub fn store_peer_profile(peer_key: &str, name: &str, png: Option<&[u8]>, host: 
     }
 }
 
+// ---------------------------------------------------------------- tiempo jugado
+
+/// (segundos jugados, última vez) de un juego.
+pub fn playtime(id: &str) -> (u64, u64) {
+    let m: HashMap<String, (u64, u64)> = read("tiempo_juego.json");
+    m.get(id).copied().unwrap_or_default()
+}
+
+pub fn add_playtime(id: &str, secs: u64) {
+    let mut m: HashMap<String, (u64, u64)> = read("tiempo_juego.json");
+    let e = m.entry(id.to_string()).or_default();
+    e.0 += secs;
+    e.1 = crate::store::now_secs();
+    let _ = write("tiempo_juego.json", &m);
+}
+
+pub fn mark_played(id: &str) {
+    add_playtime(id, 0);
+}
+
 // ---------------------------------------------------------------- historial de sesiones
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -205,6 +225,17 @@ pub struct GameCfg {
     pub cover: bool,
     #[serde(default)]
     pub hidden: bool,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Argumentos de lanzamiento (sustituyen a los del launcher; solo juegos con .exe).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub args: String,
+    /// Abrir como administrador.
+    #[serde(default)]
+    pub admin: bool,
+    /// Abrir en una pantalla virtual con la resolución del PC1.
+    #[serde(default)]
+    pub virtual_display: bool,
 }
 
 pub fn games_cfg() -> HashMap<String, GameCfg> {
