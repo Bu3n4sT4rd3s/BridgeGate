@@ -692,6 +692,7 @@ const SC_F: u16 = 0x21;
 const SC_Q: u16 = 0x10;
 const SC_M: u16 = 0x32;
 const SC_S: u16 = 0x1f;
+const SC_A: u16 = 0x1e;
 const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
 const SC_0: u16 = 0x0b;
 
@@ -825,8 +826,12 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let down = flags & RI_KEY_BREAK == 0;
             if down {
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S) || (SC_1..=SC_0).contains(&sc)) {
+                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
+                        SC_A => {
+                            VIEW_MONITOR.store(net::VIEW_DEFAULT, Ordering::SeqCst);
+                            info!("monitor: automático (sigue al juego)");
+                        }
                         SC_S => {
                             let m = (VIEW_STRETCH.load(Ordering::SeqCst) + 1) % 3;
                             VIEW_STRETCH.store(m, Ordering::SeqCst);
@@ -908,7 +913,7 @@ fn update_title(hwnd: HWND) {
             s.fec_recovered.load(Ordering::Relaxed),
             s.lost.load(Ordering::Relaxed),
             match VIEW_MONITOR.load(Ordering::Relaxed) {
-                net::VIEW_DEFAULT => "inicial".to_string(),
+                net::VIEW_DEFAULT => "auto".to_string(),
                 net::VIEW_ALL => "todos".to_string(),
                 v => (v + 1).to_string(),
             },

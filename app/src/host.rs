@@ -12,7 +12,7 @@ use crate::win::{
     self, HwDevice,
     capture,
     cursor::CursorPainter,
-    screens::Screens,
+    screens::{self, Screens},
     encode::Encoder,
     inject,
     vproc::{VideoProc, letterbox},
@@ -71,7 +71,7 @@ pub fn run(args: HostArgs) -> Result<()> {
     let monitors = capture::monitors()?;
     anyhow::ensure!(!monitors.is_empty(), "no hay ningún monitor activo que capturar");
     for (i, m) in monitors.iter().enumerate() {
-        info!("monitor {i}: {} {}x{} (conectado a {})", m.name, m.width, m.height, m.gpu);
+        info!("monitor {}: {} {}x{} (conectado a {})", i + 1, m.name, m.width, m.height, m.gpu);
     }
     anyhow::ensure!(args.monitor < monitors.len(), "el monitor {} no existe", args.monitor);
     drop(monitors);
@@ -392,6 +392,30 @@ fn truncate(msg: &str) -> String {
     m
 }
 
+/// Identificador estable de una GPU (los objetos COM cambian al volver a enumerar).
+fn luid(a: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -> (u32, i32) {
+    unsafe { a.GetDesc1() }.map(|d| (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart)).unwrap_or_default()
+}
+
+/// Monitor a seguir en modo automático: el de la ventana activa.
+fn follow_target(mons: &[capture::Monitor]) -> Option<usize> {
+    let fg = screens::foreground_monitor()?;
+    mons.iter().position(|m| m.name.eq_ignore_ascii_case(&fg))
+}
+
+/// Abre la captura pedida, solo con monitores de la GPU donde trabaja el codificador.
+fn open_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, mons: &[capture::Monitor], sel: Option<usize>, dev_luid: (u32, i32)) -> Result<Screens> {
+    let adapter_of = mons.iter().position(|m| luid(&m.adapter) == dev_luid).context("no queda ningún monitor en la GPU de captura")?;
+    let sel = match sel {
+        Some(i) if i < mons.len() && luid(&mons[i].adapter) != dev_luid => {
+            warn!("{} va en otra GPU: se usa {}", mons[i].name, mons[adapter_of].name);
+            Some(adapter_of)
+        }
+        s => s,
+    };
+    Screens::open(device, ctx, mons, sel, adapter_of)
+}
+
 /// Hilo de captura → conversión → codificación → envío.
 fn stream(
     transport: Arc<Transport>,
@@ -403,12 +427,21 @@ fn stream(
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
-    let mons = capture::monitors()?;
-    let monitor = monitor.min(mons.len().saturating_sub(1));
-    let (device, ctx) = win::create_device(Some(&mons.get(monitor).context("no hay monitores")?.adapter))?;
+    let mut mons = capture::monitors()?;
+    // Por defecto se sigue al juego: el monitor de la ventana activa (si no, el elegido al arrancar).
+    let monitor = screens::foreground_monitor()
+        .and_then(|fg| mons.iter().position(|m| m.name.eq_ignore_ascii_case(&fg)))
+        .unwrap_or(monitor)
+        .min(mons.len().saturating_sub(1));
+    let adapter = mons.get(monitor).context("no hay monitores")?.adapter.clone();
+    let dev_luid = luid(&adapter);
+    let (device, ctx) = win::create_device(Some(&adapter))?;
     win::raise_gpu_priority(&device);
     let hw = HwDevice::new(&device)?;
-    let mut cap = Screens::open(&device, &ctx, &mons, Some(monitor), monitor)?;
+    let mut cap = open_view(&device, &ctx, &mons, Some(monitor), dev_luid)?;
+    let mut last_follow = Instant::now();
+    let mut lost_since: Option<Instant> = None;
+    let mut last_rescan = Instant::now();
     let mut view = (net::VIEW_DEFAULT, 0u8); // última petición atendida (monitor, estirar)
     let mut picture = RECT::default(); // dónde va la imagen dentro del vídeo
     let mut painter = match CursorPainter::new(&device, &ctx) {
@@ -517,23 +550,61 @@ fn stream(
             if want.0 != view.0 {
                 let sel = match want.0 {
                     net::VIEW_ALL => None,
-                    net::VIEW_DEFAULT => Some(monitor),
-                    i => Some(i as usize),
-                };
-                let ok_gpu = sel.is_none_or(|i| mons.get(i).is_some_and(|m| windows::core::Interface::as_raw(&m.adapter) == windows::core::Interface::as_raw(&mons[monitor].adapter)));
-                if !ok_gpu {
-                    warn!("el monitor {} no existe o va en otra GPU: se sigue con el actual", want.0);
-                } else {
-                    match Screens::open(&device, &ctx, &mons, sel, monitor) {
-                        Ok(s) => cap = s,
-                        Err(e) => warn!("no se pudo cambiar de monitor: {e:#}"),
+                    net::VIEW_DEFAULT => follow_target(&mons),
+                    i if (i as usize) < mons.len() => Some(i as usize),
+                    i => {
+                        warn!("el PC2 no tiene monitor {}", i as usize + 1);
+                        cap.name().and_then(|n| mons.iter().position(|m| m.name == n))
                     }
+                };
+                match open_view(&device, &ctx, &mons, sel, dev_luid) {
+                    Ok(s) => cap = s,
+                    Err(e) => warn!("no se pudo cambiar de monitor: {e:#}"),
                 }
             }
             view = want;
             vp = None; // recalcula conversor, zona de imagen y mapa del ratón
             first = true;
             dirty = true;
+        }
+
+        // ---- Modo automático: si el juego (ventana activa) pasa a otro monitor, se le sigue.
+        if view.0 == net::VIEW_DEFAULT && last_follow.elapsed() > Duration::from_millis(500) {
+            last_follow = Instant::now();
+            if let (Some(i), Some(cur)) = (follow_target(&mons), cap.name()) {
+                if !mons[i].name.eq_ignore_ascii_case(cur) && luid(&mons[i].adapter) == dev_luid {
+                    info!("el juego está en {}: se cambia de monitor", mons[i].name);
+                    if let Ok(s) = open_view(&device, &ctx, &mons, Some(i), dev_luid) {
+                        cap = s;
+                        (vp, first, dirty) = (None, true, true);
+                    }
+                }
+            }
+        }
+        // ---- Captura caída más de 2 s (monitor apagado/desconectado, cambio de pantallas): se vuelven
+        // a enumerar los monitores y se elige de nuevo, en vez de insistir con uno que ya no existe.
+        if cap.available() {
+            lost_since = None;
+        } else if lost_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(2)
+            && last_rescan.elapsed() > Duration::from_secs(3)
+        {
+            last_rescan = Instant::now();
+            if let Ok(m) = capture::monitors() {
+                mons = m;
+                let sel = match view.0 {
+                    net::VIEW_ALL => None,
+                    net::VIEW_DEFAULT => follow_target(&mons),
+                    i => Some((i as usize).min(mons.len().saturating_sub(1))),
+                };
+                match open_view(&device, &ctx, &mons, sel, dev_luid) {
+                    Ok(s) => {
+                        info!("pantallas del PC2 cambiadas: {} monitor(es)", mons.len());
+                        cap = s;
+                        (vp, first, dirty) = (None, true, true);
+                    }
+                    Err(e) => warn!("sin captura: {e:#}"),
+                }
+            }
         }
 
         let since = win::now_us().saturating_sub(last_encode);

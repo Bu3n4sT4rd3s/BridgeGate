@@ -35,7 +35,7 @@ pub fn monitors() -> Result<Vec<Monitor>> {
                 .GetDesc1()
                 .map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
                 .unwrap_or_default();
-            info!("GPU {}: {gpu}", ai - 1);
+            tracing::debug!("GPU {}: {gpu}", ai - 1);
             let mut oi = 0;
             while let Ok(output) = adapter.EnumOutputs(oi) {
                 oi += 1;
@@ -92,6 +92,7 @@ pub struct Capture {
     pub size: (u32, u32),
     pub cursor: CursorState,
     shape_buf: Vec<u8>,
+    last_warn: Option<std::time::Instant>,
 }
 
 impl Capture {
@@ -105,6 +106,7 @@ impl Capture {
             size: (0, 0),
             cursor: CursorState::default(),
             shape_buf: Vec::new(),
+            last_warn: None,
         };
         c.reopen()?;
         Ok(c)
@@ -123,7 +125,9 @@ impl Capture {
         let dup = match modern {
             Ok(d) => d,
             Err(e) => {
-                warn!("DuplicateOutput1 no disponible ({e}); uso DuplicateOutput");
+                if self.last_warn.is_none() {
+                    warn!("DuplicateOutput1 no disponible ({e}); uso DuplicateOutput");
+                }
                 unsafe { self.output.DuplicateOutput(&self.device) }.context(
                     "no se puede capturar la pantalla (DuplicateOutput). Causas típicas: portátil con dos GPU \
                      (el monitor va por la integrada), otra app capturando en exclusiva o pantalla segura (UAC/bloqueo)",
@@ -155,6 +159,11 @@ impl Capture {
         Ok(())
     }
 
+    /// ¿Está capturando? (false mientras Windows no deja: monitor apagado, cambio de modo, UAC…)
+    pub fn available(&self) -> bool {
+        self.dup.is_some()
+    }
+
     /// Espera hasta `timeout_ms` un frame nuevo y lo copia a `self.texture`.
     /// Devuelve `true` si hay imagen nueva o si el cursor se ha movido o cambiado.
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<bool> {
@@ -162,9 +171,13 @@ impl Capture {
             // Tras perder el acceso (cambio de modo, UAC, bloqueo…) se reintenta sin tumbar la sesión.
             if let Err(e) = self.reopen() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                warn!("captura no disponible: {e:#}");
+                if self.last_warn.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5)) {
+                    warn!("captura no disponible: {e:#}");
+                    self.last_warn = Some(std::time::Instant::now());
+                }
                 return Ok(false);
             }
+            self.last_warn = None;
         }
         let dup = self.dup.as_ref().unwrap();
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
