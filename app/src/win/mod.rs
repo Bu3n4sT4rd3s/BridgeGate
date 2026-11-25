@@ -1,6 +1,7 @@
 //! Piezas específicas de Windows: D3D11, FFmpeg (D3D11VA), captura, codificación,
 //! decodificación, renderizado e inyección de entradas.
 
+pub mod audio;
 pub mod capture;
 pub mod cursor;
 pub mod decode;

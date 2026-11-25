@@ -224,8 +224,9 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
 
     let net_thread = {
         let (sock, tx, stats, running) = (sock.clone(), tx.clone(), stats.clone(), running.clone());
+        let player = crate::win::audio::Player::spawn();
         std::thread::Builder::new().name("red".into()).spawn(move || {
-            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running) {
+            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player) {
                 error!("red: {e:#}");
             }
         })?
@@ -270,6 +271,7 @@ fn net_loop(
     render: mpsc::Sender<RenderMsg>,
     stats: Arc<Stats>,
     running: Arc<AtomicBool>,
+    player: crate::win::audio::Player,
 ) -> Result<()> {
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
@@ -429,6 +431,7 @@ fn net_loop(
                     stats.offset_us.store(offset, Ordering::Relaxed);
                 }
             }
+            kind::AUDIO => player.push(payload),
             kind::ERROR => {
                 let msg = String::from_utf8_lossy(payload).into_owned();
                 let mut cur = stats.host_error.lock().unwrap();
