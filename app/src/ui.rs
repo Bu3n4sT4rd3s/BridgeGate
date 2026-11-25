@@ -114,6 +114,8 @@ struct App {
     /// Menú de Puente abierto encima del juego (Ctrl+Mayús+O).
     overlay: bool,
     saved_rect: Option<Rect>,
+    overlay_since: std::time::Instant,
+    overlay_rect: Option<(i32, i32, i32, i32)>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -271,6 +273,8 @@ impl App {
             open_opts: None,
             overlay: false,
             saved_rect: None,
+            overlay_since: std::time::Instant::now(),
+            overlay_rect: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -338,11 +342,20 @@ impl App {
         if on == self.overlay {
             return;
         }
-        self.overlay = on;
         if on {
+            // Solo encima del vídeo si se está viendo; si no, la ventana normal de Puente hace de menú.
+            let Some((x, y, w, h)) = backend::video_window_rect() else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.screen = Screen::Remote;
+                return;
+            };
+            self.overlay = true;
+            self.overlay_since = std::time::Instant::now();
+            self.overlay_rect = Some((x, y, w, h));
             let ppp = ctx.pixels_per_point();
             self.saved_rect = ctx.input(|i| i.viewport().outer_rect);
-            let (x, y, w, h) = backend::video_monitor_rect().unwrap_or((0, 0, 1920, 1080));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
@@ -350,6 +363,8 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         } else {
+            self.overlay = false;
+            self.overlay_rect = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
             if let Some(r) = self.saved_rect.take() {
@@ -366,8 +381,24 @@ impl App {
         let screen = ctx.content_rect();
         ctx.layer_painter(egui::LayerId::background()).rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         // cerrar: Esc, Ctrl+Mayús+O o clic fuera de los paneles
-        let close_keys = ctx.input(|i| i.key_pressed(egui::Key::Escape) || (i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::O)));
-        let click_out = ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
+        // (recién abierto, ignorar la repetición de las teclas que lo abrieron)
+        let fresh = self.overlay_since.elapsed() < Duration::from_millis(600);
+        let close_keys = !fresh && ctx.input(|i| i.key_pressed(egui::Key::Escape) || (i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::O)));
+        let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
+        // Siempre encima de la ventana de vídeo: si se mueve, se sigue; si se minimiza, se cierra.
+        match backend::video_window_rect() {
+            None => {
+                self.set_overlay(ctx, false);
+                return;
+            }
+            Some(r) if Some(r) != self.overlay_rect => {
+                let ppp = ctx.pixels_per_point();
+                self.overlay_rect = Some(r);
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(r.0 as f32 / ppp, r.1 as f32 / ppp)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(r.2 as f32 / ppp, r.3 as f32 / ppp)));
+            }
+            _ => {}
+        }
         let (games, status) = self.shared.as_ref().map(|s| {
             let g = s.lock().unwrap();
             (g.games.clone(), g.status.clone())
@@ -1625,8 +1656,9 @@ impl eframe::App for App {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.state.clone()).unwrap_or_default();
             let video = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video);
             if !matches!(st.as_str(), "abriendo" | "jugando" | "cerrando") && !video {
-                self.overlay = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                self.set_overlay(&ctx, false);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
         if !self.tray_started {
@@ -1752,8 +1784,8 @@ mod backend {
         crate::client::take_overlay_request()
     }
 
-    pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
-        crate::client::video_monitor_rect()
+    pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
+        crate::client::video_window_rect()
     }
 
     pub fn focus_video() {
@@ -1994,7 +2026,7 @@ mod backend {
     pub fn take_overlay_request() -> bool {
         false
     }
-    pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
         None
     }
     pub fn focus_video() {}

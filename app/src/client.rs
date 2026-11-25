@@ -1126,6 +1126,23 @@ pub fn take_overlay_request() -> bool {
     OVERLAY_REQ.swap(false, Ordering::SeqCst)
 }
 
+/// Zona de la pantalla que ocupa la ventana de vídeo (si se ve y no está minimizada).
+pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let hwnd = HWND(h as *mut _);
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+}
+
 /// Monitor donde está la ventana de vídeo: (x, y, ancho, alto) en píxeles.
 pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
     let h = STREAM_HWND.load(Ordering::SeqCst);
@@ -1224,9 +1241,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_APP_FOCUS => {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
-                set_captured(hwnd, &mut input.lock().unwrap(), true);
+                let mut st = input.lock().unwrap();
+                // (las teclas que se soltaron con el menú abierto no llegaron aquí)
+                st.pressed.clear();
+                set_captured(hwnd, &mut st, true);
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -1306,7 +1329,16 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                 // Menú de Puente (overlay): Ctrl+Mayús+O (o Ctrl+Alt+Mayús+O).
                 let held = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
                 if sc == SC_O && held(SC_CTRL) && held(SC_SHIFT) {
+                    // (manteniendo las teclas, la repetición no debe abrir y cerrar sin parar)
+                    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+                    let mut last = LAST.lock().unwrap();
+                    if last.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
+                        return;
+                    }
+                    *last = Some(Instant::now());
+                    drop(last);
                     set_captured(hwnd, &mut st, false);
+                    st.pressed.clear();
                     OVERLAY_REQ.store(true, Ordering::SeqCst);
                     // despierta la ventana de Puente aunque esté oculta junto al reloj
                     use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
