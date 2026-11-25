@@ -1,10 +1,11 @@
-//! Biblioteca del PC2: encuentra los juegos instalados (Steam, Epic, GOG, Ubisoft y los añadidos a
-//! mano), los abre, sabe si siguen abiertos (procesos dentro de su carpeta) y los cierra.
+//! Biblioteca del PC2: encuentra los juegos instalados (Steam, Epic, GOG, Ubisoft, Xbox/Game Pass,
+//! EA, Battle.net, Amazon, Riot, Rockstar, itch.io, juegos sueltos reconocidos por su motor y los
+//! añadidos a mano), los abre, sabe si siguen abiertos (procesos dentro de su carpeta) y los cierra.
 //!
 //! Juegos personalizados: %APPDATA%\Puente\juegos.json (se añaden desde la consola del host con
 //! `a <ruta del exe> [nombre]`).
 
-use crate::library::{Game, GameStatus, is_blocked, steam_is_tool, vdf_pairs};
+use crate::library::{GAME_MARKERS, Game, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -193,6 +194,249 @@ fn ubisoft() -> Vec<Entry> {
     out
 }
 
+// ---------------------------------------------------------------- más plataformas y juegos sueltos
+
+/// Unidades fijas (C:\, D:\…).
+fn fixed_drives() -> Vec<PathBuf> {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    (b'C'..=b'Z')
+        .map(|c| format!("{}:\\", c as char))
+        .filter(|d| unsafe { GetDriveTypeW(&HSTRING::from(d.as_str())) } == 3 /* DRIVE_FIXED */)
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Archivos bajo `dir` hasta `depth` niveles: (ruta relativa con '\', tamaño).
+fn walk(dir: &Path, depth: usize) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new(), 0usize)];
+    while let Some((d, rel, lvl)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for f in rd.flatten().take(3000) {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() { name.clone() } else { format!("{rel}\\{name}") };
+            let Ok(ft) = f.file_type() else { continue };
+            if ft.is_dir() {
+                if lvl < depth {
+                    stack.push((f.path(), r, lvl + 1));
+                }
+            } else if ft.is_file() {
+                out.push((r, f.metadata().map(|m| m.len()).unwrap_or(0)));
+            }
+            if out.len() > 20_000 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// ¿Parece la carpeta de un juego? (motor o SDK de juegos dentro).
+fn has_markers(dir: &Path) -> bool {
+    if dir.join("Engine").join("Binaries").is_dir() {
+        return true; // Unreal
+    }
+    walk(dir, 2).iter().any(|(p, _)| {
+        let f = p.rsplit('\\').next().unwrap_or(p).to_lowercase();
+        GAME_MARKERS.contains(&f.as_str())
+    })
+}
+
+fn main_exe(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exes: Vec<(String, u64)> = walk(dir, 2).into_iter().filter(|(p, _)| p.to_lowercase().ends_with(".exe")).collect();
+    choose_exe(&exes, name).map(|r| dir.join(r))
+}
+
+fn short_hash(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    data_encoding::HEXLOWER.encode(&Sha256::digest(s.to_lowercase().as_bytes())[..6])
+}
+
+/// Juegos de la app Xbox / Game Pass (carpetas XboxGames con MicrosoftGame.config).
+fn xbox() -> Vec<Entry> {
+    let mut roots = Vec::new();
+    for d in fixed_drives() {
+        roots.push(d.join("XboxGames"));
+        // .GamingRoot: carpetas de juegos elegidas en la app Xbox (UTF-16 tras 8 bytes de cabecera)
+        if let Ok(raw) = std::fs::read(d.join(".GamingRoot")) {
+            if raw.len() > 8 {
+                let u: Vec<u16> = raw[8..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                for part in String::from_utf16_lossy(&u).split('\0').filter(|s| !s.trim().is_empty()) {
+                    roots.push(d.join(part.trim()));
+                }
+            }
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for g in rd.flatten() {
+            let content = g.path().join("Content");
+            let Ok(cfg) = std::fs::read_to_string(content.join("MicrosoftGame.config")) else { continue };
+            let (Some(ident), Some(publisher), Some(app)) = (xml_attr(&cfg, "Identity", "Name"), xml_attr(&cfg, "Identity", "Publisher"), xml_attr(&cfg, "Executable", "Id")) else { continue };
+            let name = xml_attr(&cfg, "ShellVisuals", "DefaultDisplayName").filter(|n| !n.starts_with("ms-resource")).unwrap_or_else(|| g.file_name().to_string_lossy().into_owned());
+            let pfn = format!("{ident}_{}", publisher_id(&publisher));
+            out.push(Entry {
+                game: Game { id: format!("xbox:{pfn}"), name, source: "Xbox".into() },
+                launch: Launch::Exe { path: "explorer.exe".into(), args: format!("shell:AppsFolder\\{pfn}!{app}") },
+                dir: Some(content),
+            });
+        }
+    }
+    out
+}
+
+fn battlenet_exe() -> PathBuf {
+    reg_str(HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Blizzard Entertainment\Battle.net\Capabilities", "ApplicationIcon")
+        .map(|s| s.trim_matches('"').split(['"', ',']).next().unwrap_or("").to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| r"C:\Program Files (x86)\Battle.net\Battle.net.exe".into())
+}
+
+/// Primer programa (entre comillas o hasta el espacio) de una línea de órdenes.
+fn first_program(cmd: &str) -> String {
+    let c = cmd.trim();
+    match c.strip_prefix('"') {
+        Some(r) => r.split('"').next().unwrap_or("").to_string(),
+        None => c.split(" -").next().unwrap_or(c).trim().to_string(),
+    }
+}
+
+/// Programas instalados (Panel de control): EA, Battle.net, Amazon, Riot, Rockstar y juegos sueltos.
+fn uninstall() -> Vec<Entry> {
+    const KEYS: [(bool, &str); 3] = [
+        (true, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (true, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (false, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ];
+    let bnet = battlenet_exe();
+    let mut out = Vec::new();
+    for (machine, key) in KEYS {
+        let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+        for sub in reg_subkeys(root, key) {
+            let k = format!(r"{key}\{sub}");
+            let Some(name) = reg_str(root, &k, "DisplayName") else { continue };
+            let us = reg_str(root, &k, "UninstallString").unwrap_or_default();
+            let usl = us.to_lowercase();
+            let publisher = reg_str(root, &k, "Publisher").unwrap_or_default().to_lowercase();
+            let dir = reg_str(root, &k, "InstallLocation").map(|d| PathBuf::from(d.trim_matches('"').trim_end_matches('\\'))).filter(|d| d.is_dir());
+            if usl.contains("steam://") || sub.starts_with("Steam App ") || sub.starts_with("Uplay Install") {
+                continue; // ya los ve Steam / Ubisoft
+            }
+            let entry = if usl.contains("blizzard uninstaller") || usl.contains("battle.net") {
+                if name.eq_ignore_ascii_case("Battle.net") {
+                    continue;
+                }
+                match arg_value(&us, "--uid").as_deref().and_then(battlenet_code) {
+                    Some(code) => Some((format!("bnet:{code}"), "Battle.net", Launch::Exe { path: bnet.clone(), args: format!("--exec=\"launch {code}\"") })),
+                    None => dir.as_deref().and_then(|d| main_exe(d, &name)).map(|e| (format!("bnet:{}", short_hash(&name)), "Battle.net", Launch::Exe { path: e, args: String::new() })),
+                }
+            } else if usl.contains("amazon game remover") {
+                arg_value(&us, "-p").map(|id| (format!("amazon:{id}"), "Amazon", Launch::Url(format!("amazon-games://play/{id}"))))
+            } else if usl.contains("riotclientservices") {
+                let (Some(prod), Some(line)) = (arg_value(&us, "--uninstall-product"), arg_value(&us, "--uninstall-patchline")) else { continue };
+                if prod == "riot_client" {
+                    continue;
+                }
+                Some((format!("riot:{prod}"), "Riot", Launch::Exe { path: first_program(&us).into(), args: format!("--launch-product={prod} --launch-patchline={line}") }))
+            } else {
+                let Some(d) = dir.as_deref() else { continue };
+                let source = if usl.contains("eainstaller") || usl.contains("ea desktop") || usl.contains("origin") || publisher.contains("electronic arts") {
+                    "EA"
+                } else if publisher.contains("rockstar") {
+                    "Rockstar"
+                } else if has_markers(d) {
+                    "Otros"
+                } else {
+                    continue;
+                };
+                main_exe(d, &name).map(|e| (format!("{}:{}", source.to_lowercase(), short_hash(&d.to_string_lossy())), source, Launch::Exe { path: e, args: String::new() }))
+            };
+            if let Some((id, source, launch)) = entry {
+                out.push(Entry { game: Game { id, name, source: source.into() }, launch, dir });
+            }
+        }
+    }
+    out
+}
+
+/// Juegos sueltos: carpetas típicas (C:\Games, D:\Juegos, Archivos de programa, la raíz de cada
+/// disco, itch.io…) cuyo contenido delata un juego.
+fn loose_folders() -> Vec<Entry> {
+    const CONTAINERS: [&str; 14] = [
+        "games", "juegos", "program files", "program files (x86)", "ea games", "origin games", "epic games", "gog games", "rockstar games", "riot games", "amazon games",
+        "library", "apps", "my games",
+    ];
+    const SKIP: [&str; 24] = [
+        "windows", "users", "programdata", "$recycle.bin", "system volume information", "recovery", "perflogs", "windowsapps", "modifiablewindowsapps", "steam",
+        "steamlibrary", "xboxgames", "common files", "internet explorer", "windows defender", "windows nt", "msbuild", "reference assemblies", "nvidia corporation",
+        "amd", "intel", "microsoft", "dotnet", "puente",
+    ];
+    let mut roots: Vec<(PathBuf, usize)> = fixed_drives().into_iter().map(|d| (d, 0)).collect();
+    if let Some(a) = std::env::var_os("APPDATA") {
+        roots.push((PathBuf::from(a).join("itch").join("apps"), 1));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    while let Some((root, lvl)) = roots.pop() {
+        if !seen.insert(root.to_string_lossy().to_lowercase()) {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for c in rd.flatten() {
+            if !c.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let name = c.file_name().to_string_lossy().into_owned();
+            let low = name.to_lowercase();
+            if SKIP.contains(&low.as_str()) || low.starts_with('.') || low.starts_with('$') || low.starts_with("windows") || low.starts_with("microsoft") {
+                continue;
+            }
+            if CONTAINERS.contains(&low.as_str()) {
+                if lvl < 3 {
+                    roots.push((c.path(), lvl + 1));
+                }
+                continue;
+            }
+            if lvl == 0 && !has_markers(&c.path()) {
+                continue; // raíz del disco: solo si es claramente un juego
+            }
+            let dir = c.path();
+            if lvl > 0 && !has_markers(&dir) {
+                continue;
+            }
+            if let Some(exe) = main_exe(&dir, &name) {
+                out.push(Entry {
+                    game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into() },
+                    launch: Launch::Exe { path: exe, args: String::new() },
+                    dir: Some(dir),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// ¿Se solapan dos carpetas (igual, o una dentro de la otra)?
+fn overlaps(a: &Path, b: &Path) -> bool {
+    let (a, b) = (a.to_string_lossy().to_lowercase(), b.to_string_lossy().to_lowercase());
+    let (a, b) = (a.trim_end_matches('\\').to_string() + "\\", b.trim_end_matches('\\').to_string() + "\\");
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// Añade los que no estén ya (por id o por carpeta).
+fn add_unique(all: &mut Vec<Entry>, more: Vec<Entry>) {
+    for e in more {
+        let dup = all.iter().any(|x| x.game.id == e.game.id || matches!((&x.dir, &e.dir), (Some(a), Some(b)) if overlaps(a, b)));
+        if !dup {
+            all.push(e);
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Custom {
     pub name: String,
@@ -257,11 +501,16 @@ fn invalidate() {
 
 fn entries() -> (u32, Vec<Entry>) {
     let mut c = CACHE.lock().unwrap();
-    if let Some(c) = c.as_ref().filter(|c| c.at.elapsed() < Duration::from_secs(60)) {
+    if let Some(c) = c.as_ref().filter(|c| c.at.elapsed() < Duration::from_secs(300)) {
         return (c.version, c.entries.clone());
     }
-    let mut all: Vec<Entry> = [steam(), epic(), gog(), ubisoft(), custom()].concat();
-    all.retain(|e| e.dir.as_ref().is_none_or(|d| d.exists()));
+    let t = Instant::now();
+    let mut all: Vec<Entry> = Vec::new();
+    for part in [custom(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), loose_folders()] {
+        let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists())).collect();
+        add_unique(&mut all, part);
+    }
+    tracing::debug!("biblioteca escaneada en {} ms", t.elapsed().as_millis());
     all.sort_by_key(|e| e.game.name.to_lowercase());
     all.dedup_by(|a, b| a.game.id == b.game.id);
     let version = {
@@ -274,6 +523,13 @@ fn entries() -> (u32, Vec<Entry>) {
     }
     *c = Some(Cache { at: Instant::now(), entries: all.clone(), version });
     (version, all)
+}
+
+/// Prepara la biblioteca en segundo plano (el primer escaneo puede tardar unos segundos).
+pub fn warm_up() {
+    let _ = std::thread::Builder::new().name("biblioteca".into()).spawn(|| {
+        let _ = entries();
+    });
 }
 
 /// (versión, juegos) para enviar al PC1.

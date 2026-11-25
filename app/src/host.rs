@@ -74,6 +74,7 @@ pub fn run(args: HostArgs) -> Result<()> {
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
     // cierra esta ventana, también.
     vdisplay::restore_pending();
+    win::library::warm_up();
     unsafe {
         unsafe extern "system" fn on_close(_: u32) -> windows::core::BOOL {
             vdisplay::restore_pending();
