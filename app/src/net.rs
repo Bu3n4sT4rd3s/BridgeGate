@@ -37,6 +37,8 @@ pub mod kind {
     pub const ERROR: u8 = 9; // host → cliente: texto del error que impide el streaming
     pub const FEEDBACK: u8 = 11; // cliente → host: informe de red cada ~100 ms
     pub const AUDIO: u8 = 13; // host → cliente: [seq u32][len u16][opus][opus anterior]
+    pub const PAD: u8 = 14; // cliente → host: estado de un mando (PadState)
+    pub const RUMBLE: u8 = 15; // host → cliente: [mando, motor grande, motor pequeño]
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
@@ -240,6 +242,59 @@ pub struct Config {
     /// Versión del protocolo del host (las versiones antiguas no la mandan → 0).
     #[serde(default)]
     pub version: u32,
+}
+
+/// Estado completo de un mando (formato Xbox/XInput). Se manda entero en cada cambio y cada
+/// 100 ms aunque no cambie: si se pierde un paquete, el siguiente lo corrige.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PadState {
+    /// 0..3
+    pub slot: u8,
+    pub connected: bool,
+    /// Botones XInput (A=0x1000, B=0x2000, X=0x4000, Y=0x8000, cruceta, etc.).
+    pub buttons: u16,
+    pub lt: u8,
+    pub rt: u8,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+}
+
+pub const MAX_PADS: usize = 4;
+
+impl PadState {
+    pub fn encode(&self) -> [u8; 14] {
+        let mut b = [0u8; 14];
+        b[0] = self.slot;
+        b[1] = self.connected as u8;
+        b[2..4].copy_from_slice(&self.buttons.to_le_bytes());
+        b[4] = self.lt;
+        b[5] = self.rt;
+        b[6..8].copy_from_slice(&self.lx.to_le_bytes());
+        b[8..10].copy_from_slice(&self.ly.to_le_bytes());
+        b[10..12].copy_from_slice(&self.rx.to_le_bytes());
+        b[12..14].copy_from_slice(&self.ry.to_le_bytes());
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < 14 || b[0] as usize >= MAX_PADS {
+            return None;
+        }
+        let i = |o: usize| i16::from_le_bytes([b[o], b[o + 1]]);
+        Some(Self {
+            slot: b[0],
+            connected: b[1] & 1 != 0,
+            buttons: u16::from_le_bytes([b[2], b[3]]),
+            lt: b[4],
+            rt: b[5],
+            lx: i(6),
+            ly: i(8),
+            rx: i(10),
+            ry: i(12),
+        })
+    }
 }
 
 /// Valores especiales del monitor en VIEW.
@@ -699,6 +754,15 @@ impl InputReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mando_ida_vuelta() {
+        let p = PadState { slot: 3, connected: true, buttons: 0x1001, lt: 255, rt: 7, lx: -32768, ly: 32767, rx: -1, ry: 12 };
+        assert_eq!(PadState::decode(&p.encode()), Some(p));
+        let mut bad = p.encode();
+        bad[0] = 4;
+        assert_eq!(PadState::decode(&bad), None, "solo 4 mandos");
+    }
 
     #[test]
     fn cifrado_ida_y_vuelta_y_repeticion() {
