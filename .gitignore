@@ -3,3 +3,5 @@
 /servidor/.env
 /servidor/turnserver.conf
 /servidor/certs/key.pem
+/servidor/actualizaciones/
+/servidor/actualizaciones.log

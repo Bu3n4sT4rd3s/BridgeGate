@@ -1,0 +1,339 @@
+//! Actualizaciones automáticas.
+//!
+//! Cómo llega una versión nueva:
+//!   1. GitHub compila cada cambio y FIRMA el paquete (Ed25519; la clave privada solo está en los
+//!      secretos de GitHub, ni en el repositorio ni en el servidor).
+//!   2. El servidor propio la publica en `https://SERVIDOR/v1/actualizacion/` (certificado fijado).
+//!   3. Puente, al arrancar (y el host cada rato mientras nadie está jugando), mira `ultima.txt`;
+//!      si hay una compilación más nueva la descarga, comprueba firma y SHA-256, sustituye sus
+//!      archivos y se vuelve a abrir solo con las mismas opciones.
+//!
+//! Aunque alguien tomara el servidor, no podría colar un programa: sin la firma no se instala.
+//!
+//! `ultima.txt` = línea 1: `{"build":N,"sha256":"…","size":N}` · línea 2: firma (hex) de la línea 1.
+
+use anyhow::{Context, Result, bail};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tracing::{info, warn};
+
+/// Número de compilación de GitHub (0 = compilado a mano: nunca se actualiza solo).
+pub const BUILD: u32 = match option_env!("PUENTE_BUILD") {
+    Some(s) => parse_u32(s),
+    None => 0,
+};
+
+/// Clave pública con la que se firman las actualizaciones.
+const UPDATE_PUBLIC_KEY: &str = "ec6be78cfbc206a71bfb676bc214e768eae3188709438403dd27ce8c375c916f";
+
+const BASE: &str = "/v1/actualizacion";
+/// Puesto en el proceso relanzado tras actualizar: no volver a comprobar (evita bucles).
+const ENV_UPDATED: &str = "PUENTE_RECIEN_ACTUALIZADO";
+
+/// El host pide comprobar ya (p. ej. un PC1 llegó con una versión más nueva).
+pub static CHECK_NOW: AtomicBool = AtomicBool::new(false);
+
+const fn parse_u32(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut n: u32 = 0;
+    while i < b.len() {
+        if b[i] >= b'0' && b[i] <= b'9' {
+            n = n * 10 + (b[i] - b'0') as u32;
+        }
+        i += 1;
+    }
+    n
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Manifest {
+    pub build: u32,
+    pub sha256: String,
+    pub size: u64,
+}
+
+pub fn version_text() -> String {
+    if BUILD == 0 { format!("v{} (compilación local)", env!("CARGO_PKG_VERSION")) } else { format!("v{}.{BUILD}", env!("CARGO_PKG_VERSION")) }
+}
+
+fn disabled() -> bool {
+    BUILD == 0 || std::env::var_os(ENV_UPDATED).is_some() || std::env::args().any(|a| a == "--sin-actualizar") || exe_dir().is_some_and(|d| d.join("no-actualizar.txt").exists())
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
+// ---------- HTTP mínimo sobre el TLS fijado ----------
+
+/// GET al servidor propio; escribe el cuerpo en `out` (como mucho `max` bytes).
+fn http_get(path: &str, out: &mut dyn Write, max: u64, mut progress: impl FnMut(u64, u64)) -> Result<u64> {
+    use crate::signal_client::{SIGNAL_ADDR, SIGNAL_CERT_SHA256, tls_stream};
+    let mut s = tls_stream(SIGNAL_ADDR, SIGNAL_CERT_SHA256, Duration::from_secs(20))?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: {SIGNAL_ADDR}\r\nConnection: close\r\nUser-Agent: puente\r\n\r\n")?;
+    s.flush()?;
+    // Cabeceras
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if s.read(&mut b)? == 0 {
+            bail!("respuesta cortada");
+        }
+        head.push(b[0]);
+        anyhow::ensure!(head.len() < 16 * 1024, "cabeceras demasiado largas");
+    }
+    let head = String::from_utf8_lossy(&head);
+    let status = head.split_whitespace().nth(1).unwrap_or("");
+    if status == "404" {
+        bail!("no publicado");
+    }
+    anyhow::ensure!(status == "200", "el servidor respondió {status}");
+    let len: Option<u64> = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+    });
+    anyhow::ensure!(!head.to_ascii_lowercase().contains("transfer-encoding: chunked"), "respuesta en trozos no soportada");
+    let total = len.unwrap_or(0);
+    anyhow::ensure!(total <= max, "archivo demasiado grande");
+    let mut got = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            // rustls: el servidor cerró sin close_notify al acabar → vale si ya está todo
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && len.is_some_and(|l| got >= l) => break,
+            Err(e) => return Err(e.into()),
+        };
+        got += n as u64;
+        anyhow::ensure!(got <= max, "archivo demasiado grande");
+        out.write_all(&buf[..n])?;
+        progress(got, total);
+        if len.is_some_and(|l| got >= l) {
+            break;
+        }
+    }
+    if let Some(l) = len {
+        anyhow::ensure!(got == l, "descarga incompleta ({got} de {l} bytes)");
+    }
+    Ok(got)
+}
+
+fn public_key() -> Result<VerifyingKey> {
+    let b = data_encoding::HEXLOWER_PERMISSIVE.decode(UPDATE_PUBLIC_KEY.as_bytes())?;
+    Ok(VerifyingKey::from_bytes(&b.try_into().map_err(|_| anyhow::anyhow!("clave pública inválida"))?)?)
+}
+
+/// Lee y verifica `ultima.txt`.
+fn fetch_manifest() -> Result<Manifest> {
+    let mut body = Vec::new();
+    http_get(&format!("{BASE}/ultima.txt"), &mut body, 4096, |_, _| {})?;
+    let text = String::from_utf8(body).context("ultima.txt no es texto")?;
+    let mut lines = text.lines();
+    let (Some(json), Some(sig)) = (lines.next(), lines.next()) else { bail!("ultima.txt mal formado") };
+    let sig = data_encoding::HEXLOWER_PERMISSIVE.decode(sig.trim().as_bytes()).context("firma ilegible")?;
+    let sig = Signature::from_slice(&sig).context("firma inválida")?;
+    public_key()?.verify(json.as_bytes(), &sig).context("la FIRMA de la actualización no es válida: se ignora")?;
+    Ok(serde_json::from_str(json)?)
+}
+
+/// ¿Hay una versión más nueva? (None si no, o si no se puede saber).
+pub fn available() -> Option<Manifest> {
+    if disabled() {
+        return None;
+    }
+    match fetch_manifest() {
+        Ok(m) if m.build > BUILD => Some(m),
+        Ok(_) => None,
+        Err(e) => {
+            info!("actualizaciones: no se pudo comprobar ({e:#})");
+            None
+        }
+    }
+}
+
+/// Descarga, verifica e instala `m` junto al exe. Los archivos en uso se renombran a `.old`.
+pub fn install(m: &Manifest) -> Result<()> {
+    let dir = exe_dir().context("carpeta del programa")?;
+    let mut zip_bytes = Vec::with_capacity(m.size as usize);
+    let mut last_pct = u64::MAX;
+    http_get(&format!("{BASE}/puente-{}.zip", m.build), &mut zip_bytes, m.size, |got, total| {
+        let total = if total == 0 { m.size } else { total };
+        let pct = got * 100 / total.max(1);
+        if pct / 10 != last_pct / 10 {
+            last_pct = pct;
+            print!("\r  Descargando la actualización… {pct:>3} %");
+            let _ = std::io::stdout().flush();
+        }
+    })?;
+    println!();
+    anyhow::ensure!(zip_bytes.len() as u64 == m.size, "tamaño inesperado");
+    let got = data_encoding::HEXLOWER.encode(&Sha256::digest(&zip_bytes));
+    anyhow::ensure!(got.eq_ignore_ascii_case(&m.sha256), "el paquete descargado no coincide con la firma");
+
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).context("paquete dañado")?;
+    // Primero se extrae todo a una carpeta temporal (si algo falla, no se toca nada).
+    let staging = dir.join(".actualizacion");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).context("no se puede escribir en la carpeta de Puente")?;
+    let mut files = Vec::new();
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        if f.is_dir() {
+            continue;
+        }
+        // Solo nombres planos y seguros (nada de rutas).
+        let Some(name) = f.enclosed_name().and_then(|p| p.file_name().map(|n| n.to_owned())) else { continue };
+        let mut data = Vec::new();
+        f.read_to_end(&mut data)?;
+        std::fs::write(staging.join(&name), &data)?;
+        files.push(name);
+    }
+    anyhow::ensure!(files.iter().any(|n| n.eq_ignore_ascii_case("puente.exe")), "el paquete no trae puente.exe");
+    // Sustituir: lo que está en uso (el exe, las DLL) se puede renombrar aunque no borrar.
+    for name in &files {
+        let dst = dir.join(name);
+        if dst.exists() {
+            let old = dir.join(format!("{}.old", name.to_string_lossy()));
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&dst, &old).with_context(|| format!("no se puede sustituir {}", name.to_string_lossy()))?;
+        }
+        std::fs::rename(staging.join(name), &dst)?;
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    info!("actualizado a la compilación {}", m.build);
+    Ok(())
+}
+
+/// Borra los `.old` de una actualización anterior (los que ya no estén en uso).
+pub fn cleanup() {
+    let Some(dir) = exe_dir() else { return };
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".old") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+fn relaunch() -> std::io::Result<std::process::Child> {
+    let exe = std::env::current_exe()?;
+    std::process::Command::new(exe).args(std::env::args_os().skip(1)).env(ENV_UPDATED, "1").spawn()
+}
+
+/// Al arrancar: si hay versión nueva, se instala y se vuelve a abrir Puente (este proceso espera
+/// al nuevo y sale con su código, así la ventana sigue igual). No vuelve si se actualizó.
+pub fn at_startup() {
+    cleanup();
+    let Some(m) = available() else { return };
+    println!("  Hay una versión nueva de Puente (compilación {}, tienes la {BUILD}). Actualizando…", m.build);
+    match install(&m) {
+        Ok(()) => {
+            println!("  Actualizado. Abriendo la versión nueva…\n");
+            match relaunch() {
+                Ok(mut child) => {
+                    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0);
+                    std::process::exit(code);
+                }
+                Err(e) => {
+                    warn!("no se pudo abrir la versión nueva ({e}); ciérralo y vuelve a abrirlo");
+                    println!("  Cierra Puente y vuelve a abrirlo para usar la versión nueva.");
+                }
+            }
+        }
+        Err(e) => {
+            warn!("actualización fallida: {e:#} (se sigue con esta versión)");
+        }
+    }
+}
+
+/// Host: comprueba cada 15 min (o en cuanto se pida) y, si nadie está jugando, se actualiza y se
+/// reinicia solo. `idle()` dice si no hay sesión; `before_exit` deja todo en orden.
+pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: impl Fn() + Send + 'static) {
+    if disabled() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("actualizaciones".into()).spawn(move || {
+        let mut waited = Duration::ZERO;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            waited += Duration::from_secs(5);
+            let now = CHECK_NOW.swap(false, Ordering::Relaxed);
+            if !now && waited < Duration::from_secs(15 * 60) {
+                continue;
+            }
+            waited = Duration::ZERO;
+            if !idle() {
+                if now {
+                    CHECK_NOW.store(true, Ordering::Relaxed); // en cuanto acabe la sesión
+                }
+                continue;
+            }
+            let Some(m) = available() else { continue };
+            println!("\n  Hay una versión nueva de Puente (compilación {}). Actualizando…", m.build);
+            if let Err(e) = install(&m) {
+                warn!("actualización fallida: {e:#}");
+                continue;
+            }
+            before_exit();
+            match relaunch() {
+                Ok(_) => {
+                    println!("  Actualizado: se abre la versión nueva en esta misma ventana.\n");
+                    std::process::exit(0);
+                }
+                Err(e) => warn!("no se pudo abrir la versión nueva ({e}); reinicia Puente"),
+            }
+        }
+    });
+}
+
+// ---------- Firma (solo la usa GitHub al compilar) ----------
+
+/// `puente --firmar-actualizacion paquete.zip BUILD` con la clave en PUENTE_CLAVE_FIRMA (hex):
+/// escribe `ultima.txt` junto al zip.
+pub fn sign_cli(zip: &str, build: &str) -> Result<()> {
+    let seed = std::env::var("PUENTE_CLAVE_FIRMA").context("falta PUENTE_CLAVE_FIRMA")?;
+    let seed = data_encoding::HEXLOWER_PERMISSIVE.decode(seed.trim().as_bytes())?;
+    let key = SigningKey::from_bytes(&seed.try_into().map_err(|_| anyhow::anyhow!("la clave debe tener 32 bytes"))?);
+    let data = std::fs::read(zip)?;
+    let m = Manifest { build: build.trim().parse()?, sha256: data_encoding::HEXLOWER.encode(&Sha256::digest(&data)), size: data.len() as u64 };
+    let json = serde_json::to_string(&m)?;
+    let sig = data_encoding::HEXLOWER.encode(&key.sign(json.as_bytes()).to_bytes());
+    let out = Path::new(zip).with_file_name("ultima.txt");
+    std::fs::write(&out, format!("{json}\n{sig}\n"))?;
+    println!("firmado: {}", out.display());
+    Ok(())
+}
+
+/// `puente --generar-clave-firma`: clave nueva (privada → secreto de GitHub; pública → este archivo).
+pub fn keygen_cli() {
+    let seed: [u8; 32] = rand::random();
+    let key = SigningKey::from_bytes(&seed);
+    println!("privada: {}", data_encoding::HEXLOWER.encode(&seed));
+    println!("publica: {}", data_encoding::HEXLOWER.encode(key.verifying_key().as_bytes()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numero_de_compilacion() {
+        assert_eq!(parse_u32("123"), 123);
+        assert_eq!(parse_u32(""), 0);
+    }
+
+    #[test]
+    fn la_clave_publica_es_valida() {
+        public_key().unwrap();
+    }
+}
