@@ -357,7 +357,16 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
     }
     let mut clients = ctx.store.clients()?;
     clients.retain(|c| c.noise_public != key);
-    clients.push(PairedClient { name: hello.name.clone(), noise_public: key, password_hash: auth::hash_password(&pw)?, paired_at: store::now_secs() });
+    clients.push(PairedClient {
+        name: hello.name.clone(),
+        noise_public: key,
+        password_hash: auth::hash_password(&pw)?,
+        paired_at: store::now_secs(),
+        alias: None,
+        profile_name: None,
+        denied_games: Vec::new(),
+        desktop: false,
+    });
     ctx.store.save_clients(&clients)?;
     s.send(&sec.seal(&Ctrl::Paired)?);
     info!("«{}» emparejado", hello.name);
@@ -440,7 +449,7 @@ pub fn pair(store: &Store, server: &ServerInfo, host_id: &str, code: &str, passw
     }
     cs.close();
     let host_key = B64.encode(sec.remote_static().context("sin clave del PC2")?);
-    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs() };
+    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs(), alias: None, profile_name: None };
     let mut hosts = store.hosts()?;
     hosts.retain(|h| h.host_id != host_id);
     hosts.push(ph.clone());

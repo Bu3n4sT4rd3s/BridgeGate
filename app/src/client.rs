@@ -639,12 +639,10 @@ impl CoverFetcher {
                 continue;
             }
             // ¿En caché?
-            if let Some(data) = cover_cache(&game.id).and_then(|p| std::fs::read(p).ok()) {
+            // (caché de un día: si en el PC2 cambian la carátula, se acaba viendo)
+            let fresh = |p: &std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(86_400));
+            if let Some(data) = cover_cache(&game.id).filter(fresh).and_then(|p| std::fs::read(p).ok()) {
                 g.covers.insert(game.id.clone(), Some(data));
-                continue;
-            }
-            if !game.id.starts_with("steam:") {
-                g.covers.insert(game.id.clone(), None); // hoy solo Steam guarda carátulas
                 continue;
             }
             self.current = Some((game.id.clone(), now, 1));

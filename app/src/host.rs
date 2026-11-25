@@ -417,7 +417,13 @@ fn print_help() {
 }
 
 /// Sirve el streaming a un PC1 ya autenticado, por la ruta encontrada.
+/// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
+fn peer_cfg(key: &str) -> Option<store::PairedClient> {
+    Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key)
+}
+
 fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> {
+    let c_key = c.peer_key.clone();
     let transport = c.transport.clone();
     let base_key = c.stream_secret;
     let mut session: Option<Session> = None;
@@ -540,6 +546,20 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     failed: None,
                     game_req: 0,
                     game_sent: (Instant::now() - Duration::from_secs(10), Default::default()),
+                    covers: {
+                        let (ctx, crx) = mpsc::channel::<String>();
+                        let (t, tx) = (transport.clone(), tx.clone());
+                        std::thread::Builder::new().name("caratulas".into()).spawn(move || {
+                            while let Ok(id) = crx.recv() {
+                                let data = win::library::cover(&id).unwrap_or_default();
+                                for part in crate::library::split_blob(&id, &data) {
+                                    send(&t, &tx, kind::COVER, &part);
+                                    std::thread::sleep(Duration::from_micros(300)); // sin ráfagas
+                                }
+                            }
+                        })?;
+                        ctx
+                    },
                 });
                 continue;
             }
@@ -590,24 +610,26 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 }
             }
             kind::LIBRARY_REQ => {
-                let (version, games) = win::library::list();
+                let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
+                let (version, games) = win::library::list_for(&denied);
                 for part in crate::library::split(&games, version) {
                     send(&transport, &s.tx, kind::LIBRARY, &part);
                 }
             }
             kind::COVER_REQ if !payload.is_empty() => {
-                let id = String::from_utf8_lossy(payload).into_owned();
-                let data = win::library::cover(&id).unwrap_or_default();
-                for part in crate::library::split_blob(&id, &data) {
-                    send(&transport, &s.tx, kind::COVER, &part);
-                }
+                // (buscarla puede tardar: lo hace el hilo de carátulas)
+                let _ = s.covers.send(String::from_utf8_lossy(payload).into_owned());
             }
             kind::GAME if payload.len() >= 5 => {
                 let req = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 if req > s.game_req {
                     s.game_req = req;
                     let id = String::from_utf8_lossy(&payload[5..]).into_owned();
+                    let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
                     match payload[4] {
+                        crate::library::action::LAUNCH if !win::library::list_for(&denied).1.iter().any(|g| g.id == id) => {
+                            warn!("el PC1 pidió un juego al que no tiene acceso: {id}");
+                        }
                         crate::library::action::LAUNCH => win::library::launch(&id),
                         crate::library::action::CLOSE => win::library::close(),
                         crate::library::action::HIDE => win::library::hide(&id),
@@ -643,6 +665,8 @@ struct Session {
     /// Biblioteca: última orden de juego atendida y último estado enviado.
     game_req: u32,
     game_sent: (Instant, crate::library::GameStatus),
+    /// Peticiones de carátula para su hilo.
+    covers: mpsc::Sender<String>,
 }
 
 impl Session {
