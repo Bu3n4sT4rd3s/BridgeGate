@@ -351,6 +351,14 @@ fn net_loop(
         match k {
             kind::CONFIG => {
                 let cfg: Config = serde_json::from_slice(payload)?;
+                if cfg.version != net::PROTO_VERSION {
+                    let mut cur = stats.host_error.lock().unwrap();
+                    if cur.is_none() {
+                        error!("{} (PC2 v{}, este PC v{})", net::VERSION_MISMATCH, cfg.version, net::PROTO_VERSION);
+                        *cur = Some(net::VERSION_MISMATCH.into());
+                    }
+                    continue;
+                }
                 // Solo un cambio de códec o de codificador obliga a recrear el decodificador; un cambio
                 // de resolución lo resuelve el propio flujo (el nuevo keyframe trae los parámetros).
                 let same_stream = configured.as_ref().is_some_and(|c| c.codec == cfg.codec && c.encoder == cfg.encoder);
