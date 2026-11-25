@@ -3,7 +3,7 @@
 //! Uso (F2, por internet a través del servidor propio):
 //!   PC2:  puente --host [--monitor N]          (muestra su ID; orden «e» = código de emparejamiento)
 //!   PC1:  puente --emparejar <ID_PC2> <CÓDIGO>  (solo la primera vez)
-//!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec h264|hevc] [--relay]
+//!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec auto|h264|hevc] [--relay]
 
 mod auth;
 mod cc;
@@ -28,7 +28,7 @@ const USO: &str = "\
 uso:
   puente --host [--monitor N]
   puente --emparejar <ID_PC2> <CÓDIGO>
-  puente --cliente [ID_PC2] [--res ANCHOxALTO] [--fps N] [--mbps N] [--codec h264|hevc] [--relay]
+  puente --cliente [ID_PC2] [--res ANCHOxALTO] [--fps N] [--mbps N] [--codec auto|h264|hevc] [--relay]
   (o sin opciones, para ver el menú)";
 
 fn init_logging() {
@@ -194,8 +194,8 @@ fn real_main(args: Vec<String>) -> Result<()> {
                     Some((w.parse()?, h.parse()?))
                 }
             };
-            let codec: String = opt(&args, "--codec")?.unwrap_or_else(|| "h264".into());
-            if !matches!(codec.as_str(), "h264" | "hevc" | "av1") {
+            let codec: String = opt(&args, "--codec")?.unwrap_or_else(|| "auto".into());
+            if !matches!(codec.as_str(), "auto" | "h264" | "hevc" | "av1") {
                 bail!("códec no soportado: {codec}");
             }
             win::firewall::ensure_in_background();

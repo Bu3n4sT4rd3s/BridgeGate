@@ -50,8 +50,9 @@ pub struct RateController {
 
 /// Bits por píxel y frame por debajo de los cuales la imagen se emborrona (H.264/HEVC aprox.).
 const BPP_DOWN: f64 = 0.045;
-/// Por encima de esto en el escalón superior, merece la pena subir resolución.
-const BPP_UP: f64 = 0.09;
+/// Por encima de esto en el escalón superior, merece la pena subir resolución. Debe quedar poco por
+/// encima de BPP_DOWN (histéresis justa): con 0,09 un máximo de 8 Mbps nunca volvía a 1080p60.
+const BPP_UP: f64 = 0.056;
 
 impl RateController {
     pub fn new(max_kbps: u32, base: (u32, u32), fps: u32, now: Instant) -> Self {
@@ -137,7 +138,7 @@ impl RateController {
 
     fn adapt_level(&mut self, now: Instant) {
         let since_change = now - self.last_level_change;
-        let calm = self.last_congestion.is_none_or(|t| now - t > Duration::from_secs(5));
+        let calm = self.last_congestion.is_none_or(|t| now - t > Duration::from_secs(4));
         let last = SCALES.len() - 1;
         // Solo se baja resolución si el bitrate está limitado DE VERDAD: por congestión reciente o por
         // el máximo elegido por el usuario (no porque la pantalla esté quieta y se envíe poco).
@@ -151,7 +152,7 @@ impl RateController {
                 self.fps_div = 2; // último recurso
                 self.last_level_change = now;
             }
-        } else if calm && since_change > Duration::from_secs(8) {
+        } else if calm && since_change > Duration::from_secs(6) {
             if self.fps_div == 2 && self.bpp(self.level, 1) > BPP_DOWN * 1.3 {
                 self.fps_div = 1;
                 self.last_level_change = now;
@@ -259,6 +260,26 @@ mod tests {
         }
         assert!(d.kbps <= 7_600, "{d:?}");
         assert_eq!((d.level, d.fps_div), (0, 1), "sin congestión no se baja resolución: {d:?}");
+    }
+
+    #[test]
+    fn con_8_mbps_vuelve_a_1080p() {
+        // Caso real: máximo 8 Mbps, una congestión al cargar un juego baja a 720p; con la red limpia
+        // después debe volver a 1080p (antes se quedaba en 720p toda la sesión).
+        let t0 = Instant::now();
+        let mut c = RateController::new(8_000, (1920, 1080), 60, t0);
+        let mut t = t0;
+        let mut d = c.decision();
+        for _ in 0..80 {
+            t += Duration::from_millis(100);
+            d = c.on_feedback(&fb(300, 60, 2_000.0, 80), d.kbps as f64, t);
+        }
+        assert!(d.level >= 2, "{d:?}");
+        for _ in 0..1200 {
+            t += Duration::from_millis(100);
+            d = c.on_feedback(&fb(700, 2, d.kbps as f64, 2), d.kbps as f64, t);
+        }
+        assert_eq!(d.level, 0, "{d:?}");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use std::{
     collections::HashSet,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -95,6 +95,9 @@ static CAPTURED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN: Mutex<Option<WINDOWPLACEMENT>> = Mutex::new(None);
 /// Modo escritorio: ratón absoluto con el cursor local (el host no dibuja el suyo).
 static DESKTOP_MODE: AtomicBool = AtomicBool::new(false);
+/// Monitor del host que se ve (net::VIEW_*) y modo de estirado (0 auto, 1 estirar, 2 bandas negras).
+static VIEW_MONITOR: AtomicU8 = AtomicU8::new(net::VIEW_DEFAULT);
+static VIEW_STRETCH: AtomicU8 = AtomicU8::new(0);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -201,15 +204,21 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
     register_raw_input(hwnd, false);
 
     let (rtx, rrx) = mpsc::channel::<RenderMsg>();
+    // "auto": HEVC (≈30-40 % más calidad con el mismo bitrate) si esta GPU lo decodifica por hardware.
+    let codecs: Vec<String> = match args.codec.as_str() {
+        "auto" if crate::win::decode::hw_supports("hevc") => vec!["hevc".into(), "h264".into()],
+        "auto" => vec!["h264".into()],
+        c => vec![c.to_string()],
+    };
     let hello = Hello {
         version: net::PROTO_VERSION,
         width: res.0,
         height: res.1,
         fps: args.fps,
         bitrate_kbps: args.mbps * 1000,
-        codecs: vec![args.codec.clone()],
+        codecs: codecs.clone(),
     };
-    info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, args.codec);
+    info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
 
     let net_thread = {
         let (sock, tx, stats, running) = (sock.clone(), tx.clone(), stats.clone(), running.clone());
@@ -271,6 +280,7 @@ fn net_loop(
     let mut best_rtt = u64::MAX;
     let mut best_rtt_at = Instant::now();
     let mut sent_mode: Option<bool> = None;
+    let mut sent_view = (net::VIEW_DEFAULT, 0u8);
     let mut last_mode = Instant::now();
     // Informe de red para el control de congestión del host.
     let mut fb_t = Instant::now();
@@ -321,8 +331,16 @@ fn net_loop(
             (sec_recv, sec_lost, sec_t) = (0, 0, Instant::now());
         }
         let desktop = DESKTOP_MODE.load(Ordering::Relaxed);
+        let view_now = (VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed));
+        if view_now != sent_view {
+            sent_mode = None; // fuerza el envío inmediato
+            sent_view = view_now;
+        }
         if configured.is_some() && (sent_mode != Some(desktop) || last_mode.elapsed() > Duration::from_secs(1)) {
             tx.lock().unwrap().seal(kind::CURSOR, &[!desktop as u8], &mut out);
+            let _ = sock.send(&out);
+            let v = [VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed)];
+            tx.lock().unwrap().seal(kind::VIEW, &v, &mut out);
             let _ = sock.send(&out);
             sent_mode = Some(desktop);
             last_mode = Instant::now();
@@ -673,6 +691,9 @@ const SC_Z: u16 = 0x2c;
 const SC_F: u16 = 0x21;
 const SC_Q: u16 = 0x10;
 const SC_M: u16 = 0x32;
+const SC_S: u16 = 0x1f;
+const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
+const SC_0: u16 = 0x0b;
 
 fn combo_held(st: &InputState) -> bool {
     let any = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
@@ -804,8 +825,19 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let down = flags & RI_KEY_BREAK == 0;
             if down {
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && matches!(sc, SC_Z | SC_F | SC_Q | SC_M) {
+                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
+                        SC_S => {
+                            let m = (VIEW_STRETCH.load(Ordering::SeqCst) + 1) % 3;
+                            VIEW_STRETCH.store(m, Ordering::SeqCst);
+                            info!("estirar: {}", ["auto", "sí", "no"][m as usize]);
+                        }
+                        // 1..9 = monitor 1..9 del host; 0 = todos juntos
+                        _ if (SC_1..=SC_0).contains(&sc) => {
+                            let v = if sc == SC_0 { net::VIEW_ALL } else { (sc - SC_1) as u8 };
+                            VIEW_MONITOR.store(v, Ordering::SeqCst);
+                            info!("monitor: {}", if v == net::VIEW_ALL { "todos".into() } else { (v + 1).to_string() });
+                        }
                         SC_Z => set_captured(hwnd, &mut st, false),
                         SC_M => {
                             let desktop = !DESKTOP_MODE.load(Ordering::SeqCst);
@@ -862,7 +894,7 @@ fn update_title(hwnd: HWND) {
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
-            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {}",
+            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · monitor {} · estirar {} · {}",
             c.width,
             c.height,
             c.encoder,
@@ -875,6 +907,12 @@ fn update_title(hwnd: HWND) {
             s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
             s.fec_recovered.load(Ordering::Relaxed),
             s.lost.load(Ordering::Relaxed),
+            match VIEW_MONITOR.load(Ordering::Relaxed) {
+                net::VIEW_DEFAULT => "inicial".to_string(),
+                net::VIEW_ALL => "todos".to_string(),
+                v => (v + 1).to_string(),
+            },
+            ["auto", "sí", "no"][VIEW_STRETCH.load(Ordering::Relaxed).min(2) as usize],
             match (captured, DESKTOP_MODE.load(Ordering::SeqCst)) {
                 (false, _) => "clic para controlar",
                 (true, false) => "MODO JUEGO · Ctrl+Alt+Mayús+M escritorio · Ctrl+Alt+Mayús+Z soltar",

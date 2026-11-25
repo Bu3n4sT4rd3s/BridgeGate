@@ -29,6 +29,24 @@ unsafe extern "C" fn pick_d3d11(_c: *mut ff::AVCodecContext, fmts: *const ff::AV
     }
 }
 
+/// ¿La GPU de este PC decodifica `codec` por hardware? (Para pedir HEVC solo si sale "gratis".)
+pub fn hw_supports(codec: &str) -> bool {
+    use windows::{
+        Win32::Graphics::Direct3D11::{D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, ID3D11VideoDevice},
+        core::Interface,
+    };
+    let want = match codec {
+        "hevc" => D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+        "h264" => D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+        _ => return false,
+    };
+    let Ok((device, _)) = super::create_device(None) else { return false };
+    let Ok(video) = device.cast::<ID3D11VideoDevice>() else { return false };
+    unsafe {
+        (0..video.GetVideoDecoderProfileCount()).any(|i| video.GetVideoDecoderProfile(i).is_ok_and(|g| g == want))
+    }
+}
+
 impl Decoder {
     pub fn new(hw: &HwDevice, codec: &str) -> Result<Self> {
         let id = match codec {
