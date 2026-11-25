@@ -8,7 +8,7 @@ mkdir -p "$DIR"
 read -r ID NUM < <(gh run list -R "$REPO" -w build -b main -e push -s success -L 1 \
   --json databaseId,number -q '.[0] | "\(.databaseId) \(.number)"')
 [ -n "${NUM:-}" ] || exit 0
-CUR=$(head -1 "$DIR/ultima.txt" 2>/dev/null | sed -n 's/.*"build":\([0-9]*\).*/\1/p')
+CUR=$( { head -1 "$DIR/ultima.txt" 2>/dev/null || true; } | sed -n 's/.*"build":\([0-9]*\).*/\1/p')
 [ "${CUR:-0}" -lt "$NUM" ] || exit 0
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 gh run download "$ID" -R "$REPO" -n puente-actualizacion -D "$TMP" 2>/dev/null || exit 0
