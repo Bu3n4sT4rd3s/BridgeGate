@@ -1449,7 +1449,12 @@ fn stream(
             continue;
         }
         let idr = shared.idr.swap(false, Ordering::SeqCst) || first;
-        let Some(src_tex) = cap.texture() else { continue };
+        // (sin imagen todavía —p. ej. recién abierta la captura de la ventana—: esperar a que llegue
+        // un frame; si no, se quedaría reintentando sin pedirlo nunca)
+        let Some(src_tex) = cap.texture() else {
+            dirty = false;
+            continue;
+        };
         let cap_size = cap.size();
 
         // (Re)crear el conversor si cambió la resolución capturada (p. ej. el juego pasa a 1440x1080).
