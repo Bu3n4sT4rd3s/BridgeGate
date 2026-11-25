@@ -242,6 +242,8 @@ impl App {
     }
 
     fn reload_peers(&mut self) {
+        // (las fotos de los otros PCs pueden haber llegado con su perfil)
+        self.textures.retain(|k, _| !k.starts_with("p:"));
         if let Some(st) = &self.store {
             self.hosts = st.hosts().unwrap_or_default();
             self.clients = st.clients().unwrap_or_default();
@@ -323,6 +325,7 @@ impl App {
             let in_hosts = matches!(self.screen, Screen::Hosts | Screen::AddHost | Screen::Password(_) | Screen::Remote);
             if ui.selectable_label(in_hosts, "Conectarme a un PC").clicked() {
                 self.search.clear();
+                self.reload_peers();
                 self.screen = if matches!(self.conn, Conn::Playing) { Screen::Remote } else { Screen::Hosts };
             }
             let in_clients = matches!(self.screen, Screen::Clients | Screen::AddClient | Screen::ClientCfg(_));
