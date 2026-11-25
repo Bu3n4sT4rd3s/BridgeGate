@@ -131,6 +131,11 @@ async fn main() {
         .route("/v1/ws", get(ws_handler))
         .route("/health", get(|| async { "ok" }))
         .with_state(state);
+    // Actualizaciones de Puente (paquetes firmados por GitHub; el servidor solo los sirve).
+    let app = match std::env::var("PUENTE_UPDATES") {
+        Ok(dir) => app.nest_service("/v1/actualizacion", tower_http::services::ServeDir::new(dir)),
+        Err(_) => app,
+    };
 
     let svc = app.into_make_service_with_connect_info::<SocketAddr>();
     info!("puente-signal v{} escuchando en {bind}", env!("CARGO_PKG_VERSION"));

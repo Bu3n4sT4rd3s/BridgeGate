@@ -153,6 +153,10 @@ pub fn run(args: HostArgs) -> Result<()> {
         force_relay: false,
     });
     {
+        let active = active.clone();
+        crate::update::host_background(move || active.lock().unwrap().is_none(), vdisplay::restore_pending);
+    }
+    {
         let ctx = ctx.clone();
         std::thread::Builder::new().name("señalización".into()).spawn(move || connect::run_host(ctx))?;
     }
@@ -290,6 +294,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 if hello.version != net::PROTO_VERSION {
                     if !version_warned {
                         warn!("{} (PC1 v{}, este PC v{})", net::VERSION_MISMATCH, hello.version, net::PROTO_VERSION);
+                        if hello.version > net::PROTO_VERSION {
+                            crate::update::CHECK_NOW.store(true, Ordering::Relaxed); // el PC1 es más nuevo
+                        }
                         version_warned = true;
                     }
                     transport.set_path(path);

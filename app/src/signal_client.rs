@@ -70,6 +70,23 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// Conexión TLS al servidor propio con el certificado fijado (señalización y actualizaciones).
+pub fn tls_stream(addr: &str, cert_sha256: &str, timeout: Duration) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    let sock_addr: SocketAddr = addr.parse().context("dirección del servidor")?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Pinned { sha256: hex32(cert_sha256)?, provider }))
+        .with_no_client_auth();
+    let tcp = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)).context("no se puede contactar con el servidor")?;
+    tcp.set_nodelay(true)?;
+    tcp.set_read_timeout(Some(timeout))?;
+    let name = ServerName::IpAddress(sock_addr.ip().into());
+    let conn = ClientConnection::new(Arc::new(config), name)?;
+    Ok(StreamOwned::new(conn, tcp))
+}
+
 type Ws = WebSocket<StreamOwned<ClientConnection, TcpStream>>;
 
 pub struct SignalConn {
@@ -85,19 +102,7 @@ fn hex32(s: &str) -> Result<[u8; 32]> {
 
 impl SignalConn {
     pub fn connect(addr: &str, cert_sha256: &str) -> Result<Self> {
-        let sock_addr: SocketAddr = addr.parse().context("dirección del servidor de señalización")?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = ClientConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pinned { sha256: hex32(cert_sha256)?, provider }))
-            .with_no_client_auth();
-        let tcp = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)).context("no se puede contactar con el servidor")?;
-        tcp.set_nodelay(true)?;
-        tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let name = ServerName::IpAddress(sock_addr.ip().into());
-        let conn = ClientConnection::new(Arc::new(config), name)?;
-        let tls = StreamOwned::new(conn, tcp);
+        let tls = tls_stream(addr, cert_sha256, Duration::from_secs(5))?;
         let url = format!("wss://{addr}/v1/ws");
         let (ws, _) = tungstenite::client(url.as_str(), tls).map_err(|e| anyhow::anyhow!("WebSocket: {e}"))?;
         let mut c = Self { ws, nonce: Vec::new() };

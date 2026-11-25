@@ -36,6 +36,8 @@ jobs:
           "FFMPEG_DIR=C:\ffmpeg\$env:FFMPEG_BUILD" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: cargo build --release -p puente
+        env:
+          PUENTE_BUILD: ${{ github.run_number }}   # número de versión para las actualizaciones automáticas
       - name: Empaquetar (exe + DLLs de FFmpeg)
         shell: pwsh
         run: |
@@ -57,3 +59,24 @@ jobs:
           name: puente-windows-${{ github.sha }}
           path: dist/puente
           retention-days: 14
+      # Actualización automática: paquete firmado (la clave solo vive en los secretos de GitHub).
+      # El servidor lo recoge (servidor/publicar-actualizacion.sh) y Puente lo instala solo.
+      - name: Firmar actualización
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        shell: pwsh
+        env:
+          PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
+        run: |
+          if (-not $env:PUENTE_CLAVE_FIRMA) { Write-Host "::warning::sin PUENTE_CLAVE_FIRMA: no se publica actualización"; exit 0 }
+          New-Item -ItemType Directory -Force dist\upd | Out-Null
+          $zip = "dist\upd\puente-${{ github.run_number }}.zip"
+          Compress-Archive -Path dist\puente\* -DestinationPath $zip
+          .\dist\puente\puente.exe --firmar-actualizacion $zip ${{ github.run_number }}
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Content dist\upd\ultima.txt
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
+        with:
+          name: puente-actualizacion
+          path: dist/upd
+          retention-days: 7

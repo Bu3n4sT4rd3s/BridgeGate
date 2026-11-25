@@ -15,6 +15,7 @@ mod signal_client;
 mod store;
 mod stun;
 mod turn;
+mod update;
 #[cfg(windows)]
 mod client;
 #[cfg(windows)]
@@ -77,10 +78,28 @@ fn main() {
         }
         std::process::exit(if r.is_ok() { 0 } else { 1 });
     }
+    // Herramientas de firma de actualizaciones (las usa GitHub al compilar).
+    match std::env::args().nth(1).as_deref() {
+        Some("--firmar-actualizacion") => {
+            let a: Vec<String> = std::env::args().collect();
+            let r = update::sign_cli(a.get(2).map_or("", |s| s), a.get(3).map_or("", |s| s));
+            if let Err(e) = &r {
+                eprintln!("{e:#}");
+            }
+            std::process::exit(if r.is_ok() { 0 } else { 1 });
+        }
+        Some("--generar-clave-firma") => {
+            update::keygen_cli();
+            return;
+        }
+        _ => {}
+    }
     init_logging();
     #[cfg(windows)]
     win::init_ffmpeg_log();
-    tracing::info!("Puente v{} (protocolo {})", env!("CARGO_PKG_VERSION"), net::PROTO_VERSION);
+    tracing::info!("Puente {} (protocolo {})", update::version_text(), net::PROTO_VERSION);
+    // ¿Versión nueva? Se instala y se vuelve a abrir sola con las mismas opciones.
+    update::at_startup();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Abierto con doble clic (sin opciones): menú interactivo, y pausa al final para poder leer.
     let interactive = args.is_empty();
