@@ -72,6 +72,13 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--firewall") {
         std::process::exit(if win::firewall::fix() { 0 } else { 1 });
     }
+    // Ayudante con administrador: arranque con Windows (tarea programada al iniciar sesión, con
+    // privilegios altos para poder controlar también ventanas de administrador, sin avisos de UAC).
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--autoarranque") {
+        let on = std::env::args().nth(2).as_deref() == Some("si");
+        std::process::exit(if win::autostart::set(on) { 0 } else { 1 });
+    }
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--instalar-pantalla") {
         let r = win::vdisplay::install();
@@ -187,7 +194,7 @@ fn ask_password(prompt: &str) -> Result<String> {
 fn real_main(args: Vec<String>) -> Result<()> {
     let server = connect::ServerInfo::default();
     match args.first().map(String::as_str) {
-        Some("--host") => host::run(host::HostArgs { monitor: opt(&args, "--monitor")?.unwrap_or(0) }),
+        Some("--host") => host::run(host::HostArgs { monitor: opt(&args, "--monitor")?.unwrap_or(0), background: args.iter().any(|a| a == "--segundo-plano") }),
         Some("--emparejar") => {
             let id = args.get(1).context("falta el ID del PC2")?;
             let code = args.get(2).context("falta el código de emparejamiento")?;

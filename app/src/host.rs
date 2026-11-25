@@ -38,6 +38,25 @@ use windows::Win32::{
 
 pub struct HostArgs {
     pub monitor: usize,
+    /// Sin consola: icono en la bandeja y avisos en ventanitas (arranque con Windows).
+    pub background: bool,
+}
+
+/// Solo un host a la vez en este PC (si no, los dos se pelearían por el mismo ID en el servidor).
+/// Espera un poco por si es el relevo de una actualización.
+fn single_instance() -> Result<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::{Foundation::{ERROR_ALREADY_EXISTS, GetLastError, CloseHandle}, System::Threading::CreateMutexW};
+    for _ in 0..30 {
+        let h = unsafe { CreateMutexW(None, true, windows::core::w!("Local\\PuenteHost"))? };
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return Ok(h);
+        }
+        unsafe {
+            let _ = CloseHandle(h);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    anyhow::bail!("el modo host ya está abierto en este PC (mira el icono junto al reloj)")
 }
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -69,6 +88,12 @@ struct Active {
 type Approval = (String, String, mpsc::Sender<bool>);
 
 pub fn run(args: HostArgs) -> Result<()> {
+    let _instance = single_instance()?;
+    if args.background {
+        unsafe {
+            let _ = windows::Win32::System::Console::FreeConsole();
+        }
+    }
     win::high_res_timer();
     win::firewall::ensure_in_background();
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
@@ -109,7 +134,16 @@ pub fn run(args: HostArgs) -> Result<()> {
         pairing: Mutex::new(None),
         approver: {
             let approval = approval.clone();
+            let background = args.background;
             Box::new(move |name: &str, huella: &str| {
+                if background {
+                    let ok = win::tray::ask(
+                        "Puente — emparejar",
+                        &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
+                    );
+                    info!("emparejamiento con «{name}» {}", if ok { "aceptado" } else { "rechazado" });
+                    return ok;
+                }
                 let (tx, rx) = mpsc::channel();
                 *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
                 println!();
@@ -172,9 +206,12 @@ pub fn run(args: HostArgs) -> Result<()> {
     println!("  │  Nombre: {:<40}│", identity.name);
     println!("  │  ID de este PC: {:<33}│", host_id);
     println!("  └──────────────────────────────────────────────────┘");
+    if args.background {
+        return tray_loop(ctx, active, &identity.name, &host_id);
+    }
     print_help();
 
-    // Consola de órdenes (la UI gráfica llega en F6).
+    // Consola de órdenes.
     let stdin = std::io::stdin();
     let mut line = String::new();
     loop {
@@ -310,6 +347,66 @@ pub fn run(args: HostArgs) -> Result<()> {
             _ => print_help(),
         }
     }
+}
+
+/// Modo segundo plano: icono en la bandeja con lo esencial.
+fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Option<Active>>>, name: &str, host_id: &str) -> Result<()> {
+    const PAIR: u32 = 1;
+    const DISCONNECT: u32 = 2;
+    const OPEN: u32 = 3;
+    const EXIT: u32 = 4;
+    let (name, host_id) = (name.to_string(), host_id.to_string());
+    let tip = format!("Puente · PC2 «{name}»");
+    let menu = {
+        let active = active.clone();
+        let (name, host_id) = (name.clone(), host_id.clone());
+        move || {
+            let playing = active.lock().unwrap().as_ref().map(|a| a.peer_name.clone());
+            vec![
+                (100, format!("Puente · «{name}» · {host_id}"), false),
+                (101, match &playing { Some(p) => format!("Jugando: «{p}»"), None => "Esperando conexiones".into() }, false),
+                (0, String::new(), false),
+                (PAIR, "Emparejar un PC nuevo…".into(), true),
+                (DISCONNECT, "Desconectar la sesión".into(), playing.is_some()),
+                (OPEN, "Abrir Puente".into(), true),
+                (0, String::new(), false),
+                (EXIT, "Salir (dejar de compartir)".into(), true),
+            ]
+        }
+    };
+    let click = move |id: u32| -> bool {
+        match id {
+            PAIR => {
+                let code = ctx.new_pairing_code();
+                win::tray::notify(
+                    "Puente — emparejar",
+                    &format!("En el otro PC: Puente → Emparejar.\n\nID de este PC:  {host_id}\nCódigo:  {code}\n\n(un solo uso, caduca en 5 minutos)"),
+                );
+            }
+            DISCONNECT => {
+                if let Some(a) = &*active.lock().unwrap() {
+                    a.stop.store(true, Ordering::SeqCst);
+                }
+            }
+            OPEN => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+            }
+            EXIT => {
+                if let Some(a) = &*active.lock().unwrap() {
+                    a.stop.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                vdisplay::restore_pending();
+                return false;
+            }
+            _ => {}
+        }
+        true
+    };
+    win::tray::run(&tip, menu, click)?;
+    std::process::exit(0);
 }
 
 fn print_help() {
