@@ -61,7 +61,19 @@ async fn send(ws: &mut Ws, m: &PeerMsg) {
 
 /// Conecta y devuelve el socket + el nonce del challenge.
 async fn connect(url: &str) -> (Ws, Vec<u8>) {
-    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    // (el servidor del test puede tardar un instante en escuchar)
+    let mut tries = 0;
+    let (mut ws, _) = loop {
+        match tokio_tungstenite::connect_async(url).await {
+            Ok(x) => break x,
+            Err(e) if tries < 50 => {
+                tries += 1;
+                let _ = e;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("no se pudo conectar: {e}"),
+        }
+    };
     match recv(&mut ws).await {
         ServerMsg::Challenge { nonce, version } => {
             assert_eq!(version, SIGNAL_VERSION);
