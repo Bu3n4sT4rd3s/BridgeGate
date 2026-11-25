@@ -116,6 +116,7 @@ struct App {
     saved_rect: Option<Rect>,
     overlay_since: std::time::Instant,
     overlay_rect: Option<(i32, i32, i32, i32)>,
+    overlay_show_pending: u8,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -275,6 +276,7 @@ impl App {
             saved_rect: None,
             overlay_since: std::time::Instant::now(),
             overlay_rect: None,
+            overlay_show_pending: 0,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -360,8 +362,9 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // se enseña cuando ya esté dibujado el overlay (sin parpadeo de la ventana normal)
+            self.overlay_show_pending = 2;
+            ctx.request_repaint();
         } else {
             self.overlay = false;
             self.overlay_rect = None;
@@ -387,8 +390,15 @@ impl App {
         ctx.layer_painter(egui::LayerId::background()).rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         // cerrar: Esc, Ctrl+Mayús+O o clic fuera de los paneles
         // (recién abierto, ignorar la repetición de las teclas que lo abrieron)
-        let fresh = self.overlay_since.elapsed() < Duration::from_millis(600);
-        let close_keys = !fresh && ctx.input(|i| i.key_pressed(egui::Key::Escape) || (i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::O)));
+        let fresh = self.overlay_since.elapsed() < Duration::from_millis(250);
+        // Esc, o una pulsación nueva de la O con Ctrl+Mayús (la repetición de la tecla no cuenta)
+        let close_keys = ctx.input(|i| {
+            i.events.iter().any(|e| match e {
+                egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => true,
+                egui::Event::Key { key: egui::Key::O, pressed: true, repeat: false, modifiers, .. } => modifiers.ctrl && modifiers.shift,
+                _ => false,
+            })
+        });
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
         // Siempre encima de la ventana de vídeo: si se mueve, se sigue; si se minimiza, se cierra.
         match backend::video_window_rect() {
@@ -410,6 +420,7 @@ impl App {
         }).unwrap_or_default();
         let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
         let mut close = close_keys || click_out;
+        let mut close_game = false;
         let to = self.connected_to.clone().unwrap_or_default();
         // Barra superior
         egui::Area::new(egui::Id::new("ov_top")).anchor(egui::Align2::CENTER_TOP, [0.0, 24.0]).show(ctx, |ui| {
@@ -431,6 +442,7 @@ impl App {
                     }
                     if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         self.send(Cmd::Close);
+                        close_game = true;
                     }
                     if ui.add(egui::Button::new(tx!("Desconectar", "Disconnect")).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         if let Some(s) = &self.shared {
@@ -527,10 +539,38 @@ impl App {
                 }
             });
         });
-        if close {
+        if close_game {
+            self.overlay_to_window(ctx);
+        } else if close {
             self.set_overlay(ctx, false);
+        } else if self.overlay_show_pending > 0 {
+            self.overlay_show_pending -= 1;
+            if self.overlay_show_pending == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            }
+            ctx.request_repaint();
         }
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// Del overlay a la ventana normal de Puente (p. ej. al cerrar el juego), sin volver al vídeo.
+    fn overlay_to_window(&mut self, ctx: &egui::Context) {
+        if self.overlay {
+            self.overlay = false;
+            self.overlay_rect = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            if let Some(r) = self.saved_rect.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
+            }
+        }
+        self.screen = Screen::Remote;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     fn reload_peers(&mut self) {
@@ -641,7 +681,7 @@ impl App {
                             };
                             ui.label(RichText::new(text).color(green).strong())
                         }
-                        None => ui.label(RichText::new(tx!("● Compartiendo este PC", "● Sharing this PC")).color(green)),
+                        None => ui.label(RichText::new(tx!("○ Listo para conexiones", "○ Ready for connections")).weak()),
                     },
                     (None, Some(_)) => ui.label(RichText::new(tx!("○ Sin compartir", "○ Not sharing")).weak()),
                     _ => ui.label(""),
@@ -1177,7 +1217,7 @@ impl App {
     fn remote_screen(&mut self, ui: &mut egui::Ui) {
         let in_game = self.shared.as_ref().is_some_and(|s| {
             let g = s.lock().unwrap();
-            g.show_video || matches!(g.status.state.as_str(), "abriendo" | "jugando" | "cerrando")
+            g.show_video || matches!(g.status.state.as_str(), "abriendo" | "jugando")
         });
         if in_game {
             ui.horizontal(|ui| {
@@ -1660,10 +1700,8 @@ impl eframe::App for App {
         if self.overlay {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.state.clone()).unwrap_or_default();
             let video = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video);
-            if !matches!(st.as_str(), "abriendo" | "jugando" | "cerrando") && !video {
-                self.set_overlay(&ctx, false);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if !matches!(st.as_str(), "abriendo" | "jugando") && !video {
+                self.overlay_to_window(&ctx);
             }
         }
         if !self.tray_started {
@@ -1809,6 +1847,7 @@ mod backend {
     }
 
     static SHOW_EVENT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    static OVERLAY_EVENT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
     /// ¿Somos la única ventana? Si no, avisa a la otra para que se muestre.
     pub fn first_instance() -> bool {
@@ -1826,6 +1865,9 @@ mod backend {
                     std::mem::forget(m);
                     if let Ok(ev) = CreateEventW(None, false, false, w!("Local\\PuenteMostrar")) {
                         let _ = SHOW_EVENT.set(ev.0 as usize);
+                    }
+                    if let Ok(ev) = CreateEventW(None, false, false, w!("Local\\PuenteOverlay")) {
+                        let _ = OVERLAY_EVENT.set(ev.0 as usize);
                     }
                     return true;
                 }
@@ -1910,6 +1952,18 @@ mod backend {
     }
 
     pub fn tray(ctx: egui::Context, flags: Arc<TrayFlags>) {
+        // El vídeo pide el overlay: pintar aunque la ventana esté oculta (se enseña ya dibujada).
+        if let Some(&ev) = OVERLAY_EVENT.get() {
+            let ctx = ctx.clone();
+            std::thread::spawn(move || loop {
+                use windows::Win32::{Foundation::{HANDLE, WAIT_OBJECT_0}, System::Threading::{INFINITE, WaitForSingleObject}};
+                if unsafe { WaitForSingleObject(HANDLE(ev as *mut _), INFINITE) } != WAIT_OBJECT_0 {
+                    break;
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                ctx.request_repaint();
+            });
+        }
         // Otra ventana de Puente pide mostrar esta.
         if let Some(&ev) = SHOW_EVENT.get() {
             let (ctx, flags) = (ctx.clone(), flags.clone());
