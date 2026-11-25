@@ -32,7 +32,9 @@ uso:
   (o sin opciones, para ver el menú)";
 
 fn init_logging() {
-    use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt};
+    use tracing_subscriber::{Layer, filter::Targets, fmt, layer::SubscriberExt, util::SubscriberInitExt};
+    // Solo nuestros mensajes (INFO+); de las librerías, solo avisos y errores.
+    let filter = Targets::new().with_default(tracing::Level::WARN).with_target("puente", tracing::Level::INFO);
     let dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -40,7 +42,7 @@ fn init_logging() {
     let file = std::fs::File::create(dir.join("puente.log")).ok();
     let stderr = fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr);
     let file_layer = file.map(|f| fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(f)));
-    tracing_subscriber::registry().with(stderr).with(file_layer).init();
+    tracing_subscriber::registry().with(stderr.and_then(file_layer).with_filter(filter)).init();
 }
 
 fn opt<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>> {
