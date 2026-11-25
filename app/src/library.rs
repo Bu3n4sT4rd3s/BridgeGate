@@ -437,6 +437,29 @@ pub struct UiLink {
     pub shared: Shared,
 }
 
+/// Modo "solo el juego": teclas que sacarían al escritorio (Windows, Alt+Tab, Alt/Ctrl+Esc,
+/// Ctrl+Alt+Supr) no llegan al PC2.
+#[derive(Default)]
+pub struct GameOnlyFilter {
+    alt: bool,
+    ctrl: bool,
+}
+
+impl GameOnlyFilter {
+    pub fn allow_key(&mut self, scancode: u16, down: bool) -> bool {
+        match scancode {
+            0x38 | 0x138 => self.alt = down,
+            0x1D | 0x11D => self.ctrl = down,
+            _ => {}
+        }
+        let blocked = matches!(scancode, 0x15B | 0x15C)
+            || (scancode == 0x0F && self.alt)
+            || (scancode == 0x01 && (self.alt || self.ctrl))
+            || (scancode == 0x153 && self.alt && self.ctrl);
+        !blocked
+    }
+}
+
 /// Orden escrita en la consola del PC1.
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
@@ -696,6 +719,20 @@ mod tests {
         assert_eq!(got.unwrap(), ("steam:730".to_string(), data));
         let p = split_blob("epic:x", &[]);
         assert!(matches!(a.push(&p[0]), Some(Blob::Missing(id)) if id == "epic:x"));
+    }
+
+    #[test]
+    fn solo_el_juego() {
+        let mut f = GameOnlyFilter::default();
+        assert!(!f.allow_key(0x15B, true)); // Windows
+        assert!(f.allow_key(0x0F, true)); // Tab suelto: sí
+        assert!(f.allow_key(0x38, true)); // Alt
+        assert!(!f.allow_key(0x0F, true)); // Alt+Tab: no
+        assert!(f.allow_key(0x38, false));
+        assert!(f.allow_key(0x0F, true));
+        assert!(f.allow_key(0x1D, true));
+        assert!(!f.allow_key(0x01, true)); // Ctrl+Esc
+        assert!(f.allow_key(0x1E, true)); // Ctrl+A
     }
 
     #[test]
