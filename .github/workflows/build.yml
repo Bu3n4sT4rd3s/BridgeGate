@@ -45,6 +45,11 @@ jobs:
           foreach ($d in "avcodec-*.dll", "avutil-*.dll", "swresample-*.dll", "swscale-*.dll") {
             Copy-Item "$env:FFMPEG_DIR\bin\$d" dist\puente\
           }
+          # Mandos: SDL3 (PC1, lee los mandos) e instalador de ViGEmBus (PC2, mandos Xbox virtuales)
+          Invoke-WebRequest https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip -OutFile sdl3.zip
+          Expand-Archive sdl3.zip -DestinationPath sdl3
+          Copy-Item (Get-ChildItem sdl3 -Recurse -Filter SDL3.dll | Select-Object -First 1).FullName dist\puente\
+          Invoke-WebRequest https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe -OutFile dist\puente\ViGEmBus_1.22.0_x64_x86_arm64.exe
           Get-ChildItem dist\puente | Format-Table Name, Length
           Copy-Item LEEME-PRUEBA.txt dist\puente\
       - uses: actions/upload-artifact@v4

@@ -225,8 +225,22 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
     let net_thread = {
         let (sock, tx, stats, running) = (sock.clone(), tx.clone(), stats.clone(), running.clone());
         let player = crate::win::audio::Player::spawn();
+        // Mandos: estado al host; la vibración vuelve por `rumble_tx`.
+        let (rumble_tx, rumble_rx) = mpsc::channel::<[u8; 3]>();
+        {
+            let (sock, tx) = (sock.clone(), tx.clone());
+            crate::win::pads_client::spawn(
+                move |st| {
+                    let mut out = Vec::with_capacity(64);
+                    tx.lock().unwrap().seal(kind::PAD, &st.encode(), &mut out);
+                    let _ = sock.send(&out);
+                },
+                rumble_rx,
+                running.clone(),
+            );
+        }
         std::thread::Builder::new().name("red".into()).spawn(move || {
-            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player) {
+            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx) {
                 error!("red: {e:#}");
             }
         })?
@@ -272,6 +286,7 @@ fn net_loop(
     stats: Arc<Stats>,
     running: Arc<AtomicBool>,
     player: crate::win::audio::Player,
+    rumble_tx: mpsc::Sender<[u8; 3]>,
 ) -> Result<()> {
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
@@ -432,6 +447,9 @@ fn net_loop(
                 }
             }
             kind::AUDIO => player.push(payload),
+            kind::RUMBLE if payload.len() >= 3 => {
+                let _ = rumble_tx.send([payload[0], payload[1], payload[2]]);
+            }
             kind::ERROR => {
                 let msg = String::from_utf8_lossy(payload).into_owned();
                 let mut cur = stats.host_error.lock().unwrap();

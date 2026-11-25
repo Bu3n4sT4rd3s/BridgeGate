@@ -328,10 +328,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                         win::audio::capture_loop(|| shared.stop.load(Ordering::Relaxed), |p| send(&t, &tx, kind::AUDIO, p));
                     })?
                 };
+                let pads = {
+                    let (t, tx) = (transport.clone(), tx.clone());
+                    win::pads_host::Pads::new(move |r| send(&t, &tx, kind::RUMBLE, &r))
+                };
                 session = Some(Session {
                     random,
                     rx,
                     tx,
+                    pads,
                     shared,
                     inputs: InputReceiver::default(),
                     last_rx: Instant::now(),
@@ -360,6 +365,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 let on = payload[0] != 0;
                 if s.shared.draw_cursor.swap(on, Ordering::SeqCst) != on {
                     info!("modo {}", if on { "juego (cursor en el vídeo)" } else { "escritorio (ratón absoluto)" });
+                }
+            }
+            kind::PAD => {
+                if let Some(st) = net::PadState::decode(payload) {
+                    s.pads.update(&st);
                 }
             }
             kind::VIEW if payload.len() >= 2 => {
@@ -397,6 +407,7 @@ struct Session {
     tx: Arc<Mutex<Crypto>>,
     shared: Arc<Shared>,
     inputs: InputReceiver,
+    pads: win::pads_host::Pads,
     last_rx: Instant,
     worker: Option<JoinHandle<Result<()>>>,
     audio: Option<JoinHandle<()>>,
