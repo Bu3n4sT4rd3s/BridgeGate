@@ -157,6 +157,135 @@ pub fn is_blocked<'a>(id: &str, files: impl IntoIterator<Item = &'a str>) -> boo
     files.into_iter().any(|f| BLOCKED.contains(&digest(f)))
 }
 
+// ---------------------------------------------------------------- ayudas para detectar juegos
+
+/// Valor de un atributo XML (`<tag ... attr="valor"`), sin entidades complejas.
+pub fn xml_attr(text: &str, tag: &str, attr: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let key = format!(" {attr}=\"");
+    let mut from = 0;
+    while let Some(pos) = text[from..].find(&open) {
+        let start = from + pos;
+        from = start + open.len();
+        // la etiqueta exacta (no <ExecutableList al buscar <Executable)
+        if !text[from..].starts_with([' ', '\t', '\r', '\n', '/', '>']) {
+            continue;
+        }
+        let rest = &text[start..];
+        let el = &rest[..rest.find('>')?];
+        if let Some(i) = el.find(&key) {
+            let v = &el[i + key.len()..];
+            return Some(v[..v.find('"')?].replace("&amp;", "&").replace("&apos;", "'"));
+        }
+    }
+    None
+}
+
+/// Huella del editor de un paquete de la Microsoft Store (la parte "_8wekyb3d8bbwe" del nombre).
+pub fn publisher_id(publisher: &str) -> String {
+    const ALPHA: &[u8] = b"0123456789abcdefghjkmnpqrstvwxyz";
+    let utf16: Vec<u8> = publisher.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let h = Sha256::digest(&utf16);
+    let bits = u64::from_be_bytes(h[..8].try_into().unwrap()) as u128;
+    let bits = bits << 1; // 65 bits = 13 grupos de 5
+    (0..13).map(|i| ALPHA[((bits >> (60 - 5 * i)) & 31) as usize] as char).collect()
+}
+
+/// Archivos que delatan un juego (motores y SDK de juegos).
+pub const GAME_MARKERS: [&str; 18] = [
+    "unityplayer.dll",
+    "gameassembly.dll",
+    "steam_api.dll",
+    "steam_api64.dll",
+    "eossdk-win64-shipping.dll",
+    "galaxy.dll",
+    "galaxy64.dll",
+    "bink2w64.dll",
+    "binkw64.dll",
+    "binkw32.dll",
+    "fmod.dll",
+    "fmod64.dll",
+    "fmodstudio.dll",
+    "fmodex64.dll",
+    "data.win",
+    "physx3_x64.dll",
+    "physxloader.dll",
+    "xinput1_3.dll",
+];
+
+/// Elige el ejecutable principal de un juego: `exes` = (ruta relativa con '\\', tamaño).
+pub fn choose_exe(exes: &[(String, u64)], name: &str) -> Option<String> {
+    const BAD: [&str; 22] = [
+        "unins", "setup", "install", "crash", "report", "redist", "vcredist", "dxsetup", "directx", "dotnet", "update", "patch", "helper", "config",
+        "server", "editor", "benchmark", "uninst", "cleanup", "touchup", "prereq", "eac",
+    ];
+    let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let want = norm(name);
+    let ok: Vec<&(String, u64)> = exes
+        .iter()
+        .filter(|(p, _)| {
+            let f = p.rsplit('\\').next().unwrap_or(p).to_lowercase();
+            f.ends_with(".exe") && !BAD.iter().any(|b| f.contains(b)) && f != "unitycrashhandler64.exe"
+        })
+        .collect();
+    let depth = |p: &str| p.matches('\\').count();
+    let stem = |p: &str| norm(p.rsplit('\\').next().unwrap_or(p).trim_end_matches(".exe").trim_end_matches(".EXE"));
+    // 1) el que se llama como el juego, lo menos profundo posible
+    if let Some(e) = ok.iter().filter(|(p, _)| !want.is_empty() && (stem(p) == want || stem(p).starts_with(&want) || want.starts_with(&stem(p)) && stem(p).len() >= 4)).min_by_key(|(p, _)| depth(p)) {
+        return Some(e.0.clone());
+    }
+    // 2) el más grande de la carpeta menos profunda
+    let min_depth = ok.iter().map(|(p, _)| depth(p)).min()?;
+    ok.iter().filter(|(p, _)| depth(p) == min_depth).max_by_key(|(_, s)| *s).map(|e| e.0.clone())
+}
+
+/// Código de lanzamiento de Battle.net a partir del `--uid=` de su desinstalador.
+pub fn battlenet_code(uid: &str) -> Option<&'static str> {
+    Some(match uid.to_lowercase().as_str() {
+        "prometheus" => "Pro",
+        "wow" => "WoW",
+        "wow_classic" | "wowclassic" => "WoWC",
+        "diablo3" => "D3",
+        "fenris" => "Fen",
+        "hs_beta" => "WTCG",
+        "heroes" => "Hero",
+        "s2" => "S2",
+        "s1" => "S1",
+        "osi" => "OSI",
+        "w3" => "W3",
+        "rtro" => "RTRO",
+        "wlby" => "WLBY",
+        "anbs" => "ANBS",
+        "lazarus" => "LAZR",
+        "zeus" => "ZEUS",
+        "odin" => "ODIN",
+        "viper" => "VIPR",
+        "auks" => "AUKS",
+        "fore" => "FORE",
+        "aqua" => "AQUA",
+        "gryphon" => "GRY",
+        _ => return None,
+    })
+}
+
+/// Valor de una opción `--clave=valor` (o `-clave valor`) dentro de una línea de órdenes.
+pub fn arg_value(cmd: &str, key: &str) -> Option<String> {
+    let lower = cmd.to_lowercase();
+    let k = key.to_lowercase();
+    if let Some(i) = lower.find(&format!("{k}=")) {
+        let v = &cmd[i + k.len() + 1..];
+        let v = v.trim_start_matches('"');
+        let end = v.find(['"', ' ']).unwrap_or(v.len());
+        return Some(v[..end].to_string()).filter(|s| !s.is_empty());
+    }
+    if let Some(i) = lower.find(&format!("{k} ")) {
+        let v = cmd[i + k.len() + 1..].trim_start().trim_start_matches('"');
+        let end = v.find(['"', ' ']).unwrap_or(v.len());
+        return Some(v[..end].to_string()).filter(|s| !s.is_empty());
+    }
+    None
+}
+
 /// Orden escrita en la consola del PC1.
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
@@ -352,6 +481,31 @@ mod tests {
         c.on_status(&st);
         assert!(c.pending_packet(t0 + std::time::Duration::from_secs(1)).is_none());
         assert_eq!(c.status.state, "abriendo");
+    }
+
+    #[test]
+    fn ayudas_de_deteccion() {
+        assert_eq!(publisher_id("CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"), "8wekyb3d8bbwe");
+        let cfg = r#"<Game><Identity Name="Microsoft.Halo" Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" Version="1.0"/><ShellVisuals DefaultDisplayName="Halo Infinite" /><ExecutableList><Executable Name="HaloInfinite.exe" Id="Game" /></ExecutableList></Game>"#;
+        assert_eq!(xml_attr(cfg, "Identity", "Name").unwrap(), "Microsoft.Halo");
+        assert_eq!(xml_attr(cfg, "Executable", "Id").unwrap(), "Game");
+        assert_eq!(xml_attr(cfg, "ShellVisuals", "DefaultDisplayName").unwrap(), "Halo Infinite");
+        let exes = vec![
+            ("unins000.exe".to_string(), 3_000_000),
+            ("UnityCrashHandler64.exe".to_string(), 1_000_000),
+            ("Hollow Knight.exe".to_string(), 600_000),
+            ("tools\\big.exe".to_string(), 90_000_000),
+        ];
+        assert_eq!(choose_exe(&exes, "Hollow Knight").unwrap(), "Hollow Knight.exe");
+        let exes = vec![("launcher.exe".to_string(), 1_000), ("game.exe".to_string(), 50_000_000), ("bin\\x.exe".to_string(), 90_000_000)];
+        assert_eq!(choose_exe(&exes, "Otro nombre").unwrap(), "game.exe");
+        assert_eq!(battlenet_code("prometheus"), Some("Pro"));
+        let u = r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --lang=esES --uid=prometheus --displayname="Overwatch""#;
+        assert_eq!(arg_value(u, "--uid").unwrap(), "prometheus");
+        let a = r#""C:\Program Files\Amazon Games\App\Amazon Game Remover.exe" -m Game -p 3f2a9c1e-aaaa"#;
+        assert_eq!(arg_value(a, "-p").unwrap(), "3f2a9c1e-aaaa");
+        let r = r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --uninstall-product=valorant --uninstall-patchline=live"#;
+        assert_eq!(arg_value(r, "--uninstall-product").unwrap(), "valorant");
     }
 
     #[test]
