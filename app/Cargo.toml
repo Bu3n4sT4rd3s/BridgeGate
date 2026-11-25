@@ -11,6 +11,8 @@ base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 data-encoding = "2.11.1"
 zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 ed25519-dalek = "3.0.0"
 hmac = "0.13.0"
 if-addrs = "0.15.0"
