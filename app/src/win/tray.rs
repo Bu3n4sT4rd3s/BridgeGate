@@ -7,7 +7,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
+            Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW},
             WindowsAndMessaging::*,
         },
     },
@@ -15,6 +15,28 @@ use windows::{
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
+const WM_BALLOON: u32 = WM_APP + 2;
+
+static TRAY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static BALLOON: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+/// Aviso junto al reloj (si hay icono de Puente en la bandeja).
+pub fn balloon(title: &str, text: &str) {
+    let h = TRAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if h == 0 {
+        return;
+    }
+    *BALLOON.lock().unwrap() = Some((title.to_string(), text.to_string()));
+    unsafe {
+        let _ = PostMessageW(Some(HWND(h as *mut _)), WM_BALLOON, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn copy_w(dst: &mut [u16], s: &str) {
+    for (i, c) in s.encode_utf16().take(dst.len() - 1).enumerate() {
+        dst[i] = c;
+    }
+}
 
 /// Una entrada del menú: (id, texto, activa). id 0 = separador.
 pub type Item = (u32, String, bool);
@@ -35,6 +57,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let ev = (lp.0 & 0xffff) as u32;
             if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
                 show_menu(hwnd);
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_BALLOON {
+            if let Some((t, x)) = BALLOON.lock().unwrap().take() {
+                let mut nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uFlags: NIF_INFO, ..Default::default() };
+                copy_w(&mut nid.szInfoTitle, &t);
+                copy_w(&mut nid.szInfo, &x);
+                nid.dwInfoFlags = NIIF_INFO;
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
             }
             return LRESULT(0);
         }
@@ -95,11 +127,13 @@ pub fn run(tip: &str, menu: impl Fn() -> Vec<Item> + 'static, click: impl Fn(u32
             nid.szTip[i] = c;
         }
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+        TRAY_HWND.store(hwnd.0 as usize, std::sync::atomic::Ordering::SeqCst);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        TRAY_HWND.store(0, std::sync::atomic::Ordering::SeqCst);
         let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
     }
     Ok(())

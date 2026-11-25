@@ -106,6 +106,13 @@ static MIC_ON: AtomicBool = AtomicBool::new(false);
 static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
 /// Juego del PC2 para el título de la ventana.
 static GAME_LINE: Mutex<String> = Mutex::new(String::new());
+/// Última línea de estadísticas (la enseña la ventana de Puente).
+static LAST_TITLE: Mutex<String> = Mutex::new(String::new());
+
+pub fn stats_text() -> String {
+    LAST_TITLE.lock().unwrap().clone()
+}
+
 /// Ventana del vídeo (para cerrarla si la UI lo pide).
 static STREAM_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
@@ -1213,4 +1220,5 @@ fn update_title(hwnd: HWND) {
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
     }
+    *LAST_TITLE.lock().unwrap() = text.trim_start_matches("Puente — ").to_string();
 }
