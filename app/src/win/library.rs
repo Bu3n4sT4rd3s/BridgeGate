@@ -5,7 +5,7 @@
 //! Juegos personalizados: %APPDATA%\Puente\juegos.json (se añaden desde la consola del host con
 //! `a <ruta del exe> [nombre]`).
 
-use crate::library::{GAME_EXTS, GAME_MARKERS, Game, generic_folder, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
+use crate::library::{GAME_EXTS, GAME_MARKERS, Game, generic_folder, is_not_a_game, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -421,6 +421,10 @@ fn loose_folders() -> Vec<Entry> {
                 continue;
             }
             if let Some(exe) = main_exe(&dir, &name) {
+                let name = product_name(&exe).filter(|p| p.len() >= name.len().min(4)).unwrap_or(name);
+                if is_not_a_game(&name) {
+                    continue;
+                }
                 out.push(Entry {
                     game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into() },
                     launch: Launch::Exe { path: exe, args: String::new() },
@@ -432,17 +436,62 @@ fn loose_folders() -> Vec<Entry> {
     out
 }
 
-/// Carpeta principal de un juego a partir de su exe (sube por bin, x64, Binaries\Win64…).
+/// Carpeta principal de un juego a partir de su exe (sube por bin, x64, Binaries\Win64, carpetas
+/// de versión… y por encima del proyecto de Unreal, junto a su carpeta Engine).
 fn game_root(exe: &Path) -> Option<PathBuf> {
-    let mut d = exe.parent()?.to_path_buf();
-    for _ in 0..4 {
-        let name = d.file_name()?.to_string_lossy().into_owned();
-        if !generic_folder(&name) {
-            break;
+    let climb = |mut d: PathBuf| -> Option<PathBuf> {
+        for _ in 0..5 {
+            let name = d.file_name()?.to_string_lossy().into_owned();
+            if !generic_folder(&name) {
+                break;
+            }
+            d = d.parent()?.to_path_buf();
         }
-        d = d.parent()?.to_path_buf();
+        Some(d)
+    };
+    let mut d = climb(exe.parent()?.to_path_buf())?;
+    if let Some(p) = d.parent() {
+        if p.join("Engine").is_dir() && p.parent().is_some() {
+            d = climb(p.to_path_buf())?;
+        }
     }
     Some(d)
+}
+
+/// Nombre del producto según el propio exe (Propiedades → Detalles), si es útil.
+fn product_name(exe: &Path) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    unsafe {
+        let path = HSTRING::from(exe.as_os_str());
+        let size = GetFileVersionInfoSizeW(&path, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr() as *mut _).ok()?;
+        let mut p: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut len = 0u32;
+        let mut langs = vec![(0x0409u16, 0x04b0u16)];
+        if VerQueryValueW(data.as_ptr() as *const _, w!("\\VarFileInfo\\Translation"), &mut p, &mut len).as_bool() && len >= 4 {
+            let t = std::slice::from_raw_parts(p as *const u16, (len / 2) as usize);
+            langs.insert(0, (t[0], t[1]));
+        }
+        for (lang, cp) in langs {
+            for field in ["ProductName", "FileDescription"] {
+                let q = HSTRING::from(format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\{field}"));
+                if VerQueryValueW(data.as_ptr() as *const _, &q, &mut p, &mut len).as_bool() && len > 1 {
+                    let s = String::from_utf16_lossy(std::slice::from_raw_parts(p as *const u16, len as usize));
+                    let s = s.trim_end_matches('\0').trim().to_string();
+                    let l = s.to_lowercase();
+                    let useless = s.len() < 2 || ["unreal", "unity", "bootstrap", "microsoft", "windows", "game", "launcher", "application", "shipping"].iter().any(|b| l == *b || l.starts_with("unreal engine") || l.contains("bootstrap"));
+                    if !useless {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 fn in_system_dir(p: &Path) -> bool {
@@ -455,7 +504,12 @@ fn exe_entry(exe: PathBuf, name: Option<String>) -> Option<Entry> {
         return None;
     }
     let dir = game_root(&exe)?;
-    let name = name.unwrap_or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // Nombre: el del acceso directo; si no, el que trae el exe; si no, el de la carpeta.
+    let name = name.or_else(|| product_name(&exe)).unwrap_or(folder);
+    if is_not_a_game(&name) || is_not_a_game(&exe.file_name()?.to_string_lossy()) {
+        return None;
+    }
     Some(Entry {
         game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into() },
         launch: Launch::Exe { path: exe, args: String::new() },
@@ -546,8 +600,13 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 
 /// Añade los que no estén ya (por id o por carpeta).
 fn add_unique(all: &mut Vec<Entry>, more: Vec<Entry>) {
+    let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     for e in more {
-        let dup = all.iter().any(|x| x.game.id == e.game.id || matches!((&x.dir, &e.dir), (Some(a), Some(b)) if overlaps(a, b)));
+        if e.game.source != "Personalizado" && is_not_a_game(&e.game.name) {
+            continue;
+        }
+        let same_name = e.game.source == "Otros" && all.iter().any(|x| norm(&x.game.name) == norm(&e.game.name));
+        let dup = same_name || all.iter().any(|x| x.game.id == e.game.id || matches!((&x.dir, &e.dir), (Some(a), Some(b)) if overlaps(a, b)));
         if !dup {
             all.push(e);
         }
