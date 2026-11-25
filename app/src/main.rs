@@ -43,7 +43,8 @@ fn init_logging() {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| ".".into());
-    let file = std::fs::File::create(dir.join("puente.log")).ok();
+    let name = std::env::var("PUENTE_LOG_NAME").unwrap_or_else(|_| "puente.log".into());
+    let file = std::fs::File::create(dir.join(name)).ok();
     let stderr = fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr);
     let file_layer = file.map(|f| fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(f)));
     tracing_subscriber::registry().with(stderr.and_then(file_layer).with_filter(filter)).init();
@@ -79,6 +80,38 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--autoarranque") {
         let on = std::env::args().nth(2).as_deref() == Some("si");
         std::process::exit(if win::autostart::set(on) { 0 } else { 1 });
+    }
+    // Servicio de Windows y su agente (entrar con el PC bloqueado o sin sesión iniciada).
+    #[cfg(windows)]
+    match std::env::args().nth(1).as_deref() {
+        Some("--servicio") => {
+            unsafe { std::env::set_var("PUENTE_LOG_NAME", "puente-servicio.log") };
+            init_logging();
+            if let Err(e) = win::service::run() {
+                tracing::error!("servicio: {e:#}");
+            }
+            std::process::exit(0);
+        }
+        Some("--agente") => {
+            unsafe {
+                std::env::set_var("PUENTE_LOG_NAME", "puente-agente.log");
+                std::env::set_var("PUENTE_AGENTE", "1");
+                std::env::set_var("PUENTE_DIR", store::service_dir());
+            }
+            store::MACHINE_SCOPE.store(true, std::sync::atomic::Ordering::SeqCst);
+            init_logging();
+            win::init_ffmpeg_log();
+            tracing::info!("Puente {} — agente del servicio", update::version_text());
+            if let Err(e) = host::run_agent() {
+                tracing::error!("agente: {e:#}");
+            }
+            std::process::exit(1);
+        }
+        Some("--servicio-instalar") => {
+            init_logging();
+            std::process::exit(if win::service::set_installed(std::env::args().nth(2).as_deref() == Some("si")) { 0 } else { 1 });
+        }
+        _ => {}
     }
     #[cfg(windows)]
     match std::env::args().nth(1).as_deref() {

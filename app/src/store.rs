@@ -163,6 +163,24 @@ pub struct Store {
     dir: PathBuf,
 }
 
+/// Cifrado DPAPI del equipo (lo usa el agente del servicio, que corre como SYSTEM).
+pub static MACHINE_SCOPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// Este hilo está escribiendo la copia para el servicio (cifrado del equipo).
+    static EXPORTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Carpeta con la copia para el servicio (la crea el instalador del servicio).
+pub fn service_dir() -> PathBuf {
+    std::env::var_os("PROGRAMDATA").map(PathBuf::from).unwrap_or_else(|| r"C:\ProgramData".into()).join("Puente").join("servicio")
+}
+
+/// ¿Está instalado el servicio (entrar con el PC bloqueado o sin sesión)?
+pub fn service_enabled() -> bool {
+    service_dir().join("activo").exists()
+}
+
 impl Store {
     pub fn open() -> Result<Self> {
         let dir = match std::env::var_os("PUENTE_DIR") {
@@ -216,7 +234,24 @@ impl Store {
     }
 
     pub fn save_clients(&self, c: &[PairedClient]) -> Result<()> {
-        self.write("pc1_autorizados.bin", &c)
+        self.write("pc1_autorizados.bin", &c)?;
+        self.export_for_service();
+        Ok(())
+    }
+
+    /// Copia la identidad y los PC1 autorizados para el servicio (cifrado del equipo).
+    pub fn export_for_service(&self) {
+        if !service_enabled() || MACHINE_SCOPE.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let (Ok(id), Ok(clients)) = (self.identity(), self.clients()) else { return };
+        EXPORTING.with(|e| e.set(true));
+        let svc = Store { dir: service_dir() };
+        let r = svc.write("identidad.bin", &id).and_then(|_| svc.write("pc1_autorizados.bin", &clients));
+        EXPORTING.with(|e| e.set(false));
+        if let Err(e) = r {
+            tracing::warn!("no se pudo copiar los datos para el servicio: {e:#}");
+        }
     }
 
     pub fn hosts(&self) -> Result<Vec<PairedHost>> {
@@ -277,10 +312,16 @@ fn dpapi(data: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
     let mut out = CRYPT_INTEGER_BLOB::default();
     unsafe {
-        if encrypt {
-            CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)?;
+        // El servicio (agente) usa copias cifradas para el equipo, no para un usuario.
+        let flags = if MACHINE_SCOPE.load(std::sync::atomic::Ordering::Relaxed) || EXPORTING.with(|e| e.get()) {
+            CRYPTPROTECT_UI_FORBIDDEN | windows::Win32::Security::Cryptography::CRYPTPROTECT_LOCAL_MACHINE
         } else {
-            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)?;
+            CRYPTPROTECT_UI_FORBIDDEN
+        };
+        if encrypt {
+            CryptProtectData(&input, None, None, None, None, flags, &mut out)?;
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, flags, &mut out)?;
         }
         let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         let _ = LocalFree(Some(HLOCAL(out.pbData as *mut _)));

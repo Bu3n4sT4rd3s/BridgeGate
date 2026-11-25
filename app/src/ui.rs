@@ -121,6 +121,7 @@ struct App {
     last_host: Option<usize>,
     user_quit: bool,
     reconnects: u32,
+    wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -284,6 +285,7 @@ impl App {
             last_host: None,
             user_quit: false,
             reconnects: 0,
+            wake_res: Arc::new(Mutex::new(None)),
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -985,12 +987,19 @@ impl App {
                     }
                     r.context_menu(|ui| {
                         if !h.macs.is_empty() && ui.button(tx!("Encender este PC (Wake-on-LAN)", "Turn on this PC (Wake-on-LAN)")).clicked() {
-                            let n = crate::library::wake(&h.macs);
-                            wake_msg = Some(if n > 0 {
-                                tx!("Señal de encendido enviada a «{}». Solo funciona si está en tu misma red y tiene Wake-on-LAN activado.", "Wake-up signal sent to «{}». It only works on your same network with Wake-on-LAN enabled.", h.shown_name())
-                            } else {
-                                tx!("No se pudo enviar la señal de encendido.", "The wake-up signal couldn't be sent.").to_string()
+                            // en tu red (difusión) y desde fuera (el servidor lo manda a la IP de su casa)
+                            crate::library::wake(&h.macs);
+                            let (id, macs) = (h.host_id.clone(), h.macs.clone());
+                            let res = self.wake_res.clone();
+                            std::thread::spawn(move || {
+                                let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
+                                *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
                             });
+                            wake_msg = Some(tx!(
+                                "Señal de encendido enviada a «{}». Tarda 1-2 min en estar listo. (En tu red basta con Wake-on-LAN activado; desde fuera, el router de su casa debe reenviar el puerto UDP 9 a ese PC.)",
+                                "Wake-up signal sent to «{}». It takes 1-2 min to be ready. (On your network, Wake-on-LAN is enough; from outside, its home router must forward UDP port 9 to that PC.)",
+                                h.shown_name()
+                            ));
                             ui.close();
                         }
                         if ui.button(tx!("Olvidar este PC", "Forget this PC")).clicked() {
@@ -1005,6 +1014,9 @@ impl App {
         });
         if let Some(m) = wake_msg {
             self.msg = m;
+        }
+        if let Some(Err(e)) = self.wake_res.lock().unwrap().take() {
+            self.msg = tx!("Encendido desde fuera: {e}", "Remote wake-up: {e}");
         }
         if add {
             self.pair = Default::default();
@@ -1436,6 +1448,14 @@ impl App {
             let _ = profile::save_profile(&self.prof);
         }
         ui.add_space(6.0);
+        let mut svc = backend::service_enabled();
+        if ui
+            .checkbox(&mut svc, tx!("Poder entrar con este PC bloqueado o recién encendido (servicio de Windows)", "Allow connecting while this PC is locked or just started (Windows service)"))
+            .on_hover_text(tx!("Pide permiso de administrador. Desde el otro PC verás la pantalla de inicio de sesión y podrás escribir tu PIN o contraseña.", "Asks for administrator permission. From the other PC you'll see the sign-in screen and can type your PIN or password."))
+            .changed()
+        {
+            backend::set_service(svc);
+        }
         let mut on = *self.autostart.get_or_insert_with(backend::autostart_enabled);
         if ui.checkbox(&mut on, tx!("Abrir Puente al encender el PC (minimizado junto al reloj) para compartir siempre", "Open Puente when the PC starts (minimized next to the clock) to always share")).changed() {
             backend::set_autostart(on);
@@ -2081,6 +2101,19 @@ mod backend {
         crate::win::autostart::enabled()
     }
 
+    pub fn service_enabled() -> bool {
+        crate::store::service_enabled()
+    }
+
+    pub fn set_service(on: bool) {
+        if crate::win::service::request(on) && on {
+            // copia de la identidad y los PCs autorizados para el servicio
+            if let Ok(st) = Store::open() {
+                st.export_for_service();
+            }
+        }
+    }
+
     pub fn set_autostart(on: bool) -> bool {
         crate::win::autostart::request(on)
     }
@@ -2170,6 +2203,10 @@ mod backend {
     pub fn autostart_enabled() -> bool {
         false
     }
+    pub fn service_enabled() -> bool {
+        false
+    }
+    pub fn set_service(_on: bool) {}
     pub fn set_autostart(_on: bool) -> bool {
         false
     }

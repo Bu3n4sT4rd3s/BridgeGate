@@ -69,6 +69,9 @@ pub struct HostCtx {
     pub on_connected: Box<dyn Fn(Connected) + Send + Sync>,
     /// ¿Se puede conectar este PC1 ahora? (una sola sesión a la vez). Devuelve el motivo si no.
     pub can_connect: Box<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    /// ¿Debe este proceso atender ahora? (el Puente del usuario cede al agente del servicio
+    /// mientras el PC está bloqueado)
+    pub should_serve: Box<dyn Fn() -> bool + Send + Sync>,
     pub force_relay: bool,
 }
 
@@ -88,9 +91,25 @@ enum Event {
 
 /// Mantiene el host registrado en la señalización (reconecta solo) y atiende a los clientes.
 /// No vuelve nunca.
+/// Pide al servidor que encienda un PC2 desde fuera de su red (Wake-on-LAN por su IP pública).
+pub fn wake_remote(server: &ServerInfo, host_id: &str, macs: &[String]) -> Result<()> {
+    let mut sig = SignalConn::connect(&server.addr, &server.cert_sha256)?;
+    sig.send(&PeerMsg::Wake { host_id: host_id.to_string(), macs: macs.to_vec() })?;
+    match sig.recv(Duration::from_secs(5))? {
+        Some(ServerMsg::Pong) => Ok(()),
+        Some(ServerMsg::Error { code: puente_proto::ErrorCode::HostOffline }) => bail!("el servidor aún no conoce la dirección de ese PC (debe haberse conectado alguna vez)"),
+        Some(ServerMsg::Error { code: puente_proto::ErrorCode::RateLimited }) => bail!("demasiados intentos; espera un minuto"),
+        other => bail!("respuesta inesperada: {other:?}"),
+    }
+}
+
 pub fn run_host(ctx: Arc<HostCtx>) -> ! {
     let mut backoff = Duration::from_secs(2);
     loop {
+        if !(ctx.should_serve)() {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         match host_signal_session(&ctx) {
             Ok(()) => backoff = Duration::from_secs(2),
             Err(e) => warn!("señalización: {e:#}; reintento en {} s", backoff.as_secs()),
@@ -115,6 +134,10 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
     let mut last_ping = Instant::now();
     let mut last_cleanup = Instant::now();
     loop {
+        if !(ctx.should_serve)() {
+            info!("cedo el sitio al agente del servicio (PC bloqueado)");
+            return Ok(());
+        }
         while let Ok(m) = out_rx.try_recv() {
             sig.send(&m)?;
         }
@@ -551,6 +574,7 @@ mod tests {
                 let _ = got_tx.send((pkt, c.transport.clone(), c.peer_name.clone()));
             }),
             can_connect: Box::new(move |_| if busy2.load(Ordering::SeqCst) { Some("ocupado".into()) } else { None }),
+            should_serve: Box::new(|| true),
             force_relay,
         });
         let code = ctx.new_pairing_code();

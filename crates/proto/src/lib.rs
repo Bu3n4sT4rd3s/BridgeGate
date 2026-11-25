@@ -33,6 +33,9 @@ pub enum PeerMsg {
     /// Cualquiera de los dos cierra la sesión de señalización.
     Close { session: u64 },
     Ping,
+    /// Encender un host apagado (Wake-on-LAN): el servidor manda el paquete mágico a la última
+    /// IP pública desde la que se registró ese host (el router debe reenviar el puerto UDP 9).
+    Wake { host_id: String, macs: Vec<String> },
 }
 
 /// Mensajes que envía el servidor a un peer.
