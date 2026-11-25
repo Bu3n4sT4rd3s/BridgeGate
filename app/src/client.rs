@@ -454,10 +454,11 @@ fn net_loop(
             last_mode = Instant::now();
         }
 
-        // Biblioteca y órdenes de juego.
-        if configured.is_some() {
+        // Biblioteca, órdenes de juego, perfil y «desconectar»: aunque el vídeo no haya arrancado
+        // (p. ej. si el PC2 no puede capturar), para poder elegir juego o salir.
+        {
             let now = Instant::now();
-            if profile_sent.0 < 2 && (profile_sent.0 == 0 || now - profile_sent.1 > Duration::from_secs(3)) {
+            if profile_sent.0 < 2 && now - profile_sent.1 > Duration::from_secs(if profile_sent.0 == 0 { 1 } else { 3 }) {
                 for p in crate::profile::my_profile_packets() {
                     tx.lock().unwrap().seal(kind::PROFILE, &p, &mut out);
                     let _ = sock.send(&out);
