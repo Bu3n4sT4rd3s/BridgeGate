@@ -82,6 +82,7 @@ struct App {
     pair_rx: Option<mpsc::Receiver<Result<String, String>>>,
     host: Option<backend::Host>,
     host_err: Option<String>,
+    host_rx: Option<mpsc::Receiver<Result<backend::Host, String>>>,
     approval: Approval,
     code: Option<String>,
     tray: Arc<TrayFlags>,
@@ -202,6 +203,7 @@ impl App {
             pair_rx: None,
             host: None,
             host_err: None,
+            host_rx: None,
             approval: Arc::new(Mutex::new(None)),
             code: None,
             tray,
@@ -238,22 +240,35 @@ impl App {
     }
 
     fn start_sharing(&mut self, ctx: egui::Context) {
-        let approval = self.approval.clone();
-        let tray = self.tray.clone();
-        let approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync> = Box::new(move |name: &str, huella: &str| {
-            let (tx, rx) = mpsc::channel();
-            *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
-            tray.show.store(true, Ordering::SeqCst);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.request_repaint();
-            let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
-            *approval.lock().unwrap() = None;
-            ok
+        let (approval, tray) = (self.approval.clone(), self.tray.clone());
+        // (se puede necesitar dos veces si hay que cerrar antes otro Puente)
+        let make_approver = move || -> Box<dyn Fn(&str, &str) -> bool + Send + Sync> {
+            let (approval, tray, ctx) = (approval.clone(), tray.clone(), ctx.clone());
+            Box::new(move |name: &str, huella: &str| {
+                let (tx, rx) = mpsc::channel();
+                *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
+                tray.show.store(true, Ordering::SeqCst);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.request_repaint();
+                let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
+                *approval.lock().unwrap() = None;
+                ok
+            })
+        };
+        // En segundo plano: si hay otro Puente compartiendo (versión antigua), primero se cierra.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = backend::start_host(make_approver()).or_else(|e| {
+                let msg = format!("{e:#}");
+                if msg.contains("ya está abierto") && backend::close_other_instances_quiet() {
+                    std::thread::sleep(Duration::from_millis(800));
+                    return backend::start_host(make_approver()).map_err(|e| format!("{e:#}"));
+                }
+                Err(msg)
+            });
+            let _ = tx.send(r);
         });
-        match backend::start_host(approver) {
-            Ok(h) => self.host = Some(h),
-            Err(e) => self.host_err = Some(format!("{e:#}")),
-        }
+        self.host_rx = Some(rx);
     }
 
     fn reload_peers(&mut self) {
@@ -1048,6 +1063,18 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(rx) = &self.host_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.host_rx = None;
+                match r {
+                    Ok(h) => {
+                        self.host = Some(h);
+                        self.host_err = None;
+                    }
+                    Err(e) => self.host_err = Some(e),
+                }
+            }
+        }
         if !self.tray_started {
             self.tray_started = true;
             backend::tray(ctx.clone(), self.tray.clone());
@@ -1190,6 +1217,41 @@ mod backend {
             std::thread::sleep(Duration::from_millis(500));
         }
         true
+    }
+
+    /// Cierra otros procesos de Puente sin pedir permisos. true si no queda ninguno.
+    pub fn close_other_instances_quiet() -> bool {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::{
+                Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+                Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+            },
+        };
+        let me = std::process::id();
+        let mut all_closed = true;
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+            let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut ok = Process32FirstW(snap, &mut pe).is_ok();
+            while ok {
+                let name = String::from_utf16_lossy(&pe.szExeFile).trim_end_matches('\0').to_lowercase();
+                if name == "puente.exe" && pe.th32ProcessID != me {
+                    match OpenProcess(PROCESS_TERMINATE, false, pe.th32ProcessID) {
+                        Ok(h) => {
+                            if TerminateProcess(h, 0).is_err() {
+                                all_closed = false;
+                            }
+                            let _ = CloseHandle(h);
+                        }
+                        Err(_) => all_closed = false, // con más privilegios: hace falta el botón
+                    }
+                }
+                ok = Process32NextW(snap, &mut pe).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+        all_closed
     }
 
     /// Cierra otros procesos de Puente (p. ej. un modo host antiguo con privilegios).
@@ -1344,6 +1406,9 @@ mod backend {
         true
     }
     pub fn close_other_instances() {}
+    pub fn close_other_instances_quiet() -> bool {
+        false
+    }
     pub fn local_games_all() -> Vec<(Game, GameCfg)> {
         Vec::new()
     }

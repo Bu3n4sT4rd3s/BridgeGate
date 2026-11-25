@@ -202,8 +202,15 @@ pub fn install(m: &Manifest) -> Result<()> {
     for name in &files {
         let dst = dir.join(name);
         if dst.exists() {
-            let old = dir.join(format!("{}.old", name.to_string_lossy()));
+            // (si un .old anterior sigue en uso por otro Puente abierto, se usa otro nombre)
+            let mut old = dir.join(format!("{}.old", name.to_string_lossy()));
             let _ = std::fs::remove_file(&old);
+            let mut k = 1;
+            while old.exists() && k < 20 {
+                old = dir.join(format!("{}.{k}.old", name.to_string_lossy()));
+                let _ = std::fs::remove_file(&old);
+                k += 1;
+            }
             std::fs::rename(&dst, &old).with_context(|| format!("no se puede sustituir {}", name.to_string_lossy()))?;
         }
         std::fs::rename(staging.join(name), &dst)?;
