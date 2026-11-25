@@ -117,6 +117,10 @@ struct App {
     overlay_since: std::time::Instant,
     overlay_rect: Option<(i32, i32, i32, i32)>,
     overlay_show_pending: u8,
+    /// Para reconectar sola si se pierde la conexión: PC2 y reintentos.
+    last_host: Option<usize>,
+    user_quit: bool,
+    reconnects: u32,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -277,6 +281,9 @@ impl App {
             overlay_since: std::time::Instant::now(),
             overlay_rect: None,
             overlay_show_pending: 0,
+            last_host: None,
+            user_quit: false,
+            reconnects: 0,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -448,6 +455,7 @@ impl App {
                         if let Some(s) = &self.shared {
                             s.lock().unwrap().quit = true;
                         }
+                        self.user_quit = true;
                         close = true;
                     }
                 });
@@ -497,6 +505,15 @@ impl App {
                     ui.label(if low { t.color(Color32::LIGHT_RED) } else { t.color(Color32::LIGHT_GRAY) });
                 }
                 ui.separator();
+                ui.horizontal(|ui| {
+                    let fs = backend::video_fullscreen();
+                    if ui.selectable_label(fs, tx!("⛶ Pantalla completa", "⛶ Fullscreen")).clicked() && !fs {
+                        backend::set_video_fullscreen(true);
+                    }
+                    if ui.selectable_label(!fs, tx!("▭ Ventana", "▭ Window")).clicked() && fs {
+                        backend::set_video_fullscreen(false);
+                    }
+                });
                 if let Some(sh) = &self.shared {
                     let mut g = sh.lock().unwrap();
                     ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard"));
@@ -1020,6 +1037,7 @@ impl App {
             self.q_res = h.res;
         }
         self.msg.clear();
+        self.last_host = Some(i);
         self.screen = Screen::Password(i);
     }
 
@@ -1033,6 +1051,7 @@ impl App {
                 Ok(Ok(())) => {
                     self.conn = Conn::Playing;
                     self.msg.clear();
+                    self.reconnects = 0;
                     self.screen = Screen::Remote;
                     return;
                 }
@@ -1117,6 +1136,7 @@ impl App {
     }
 
     fn connect(&mut self, mut host: PairedHost) {
+        self.user_quit = false;
         if let Some(st) = &self.store {
             let _ = st.save_password(&host.host_id, self.remember.then_some(self.pw.as_str()));
             (host.fps, host.mbps, host.codec, host.res) = (Some(self.q_fps), Some(self.mbps), Some(self.q_codec.clone()), self.q_res);
@@ -1681,6 +1701,22 @@ impl eframe::App for App {
         // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
         if matches!(self.conn, Conn::Playing) && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
             self.conn = Conn::Idle;
+            let lost = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().lost);
+            // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
+            if lost && !self.user_quit && self.reconnects < 3 {
+                if let Some(i) = self.last_host {
+                    let saved = self.hosts.get(i).and_then(|h| self.store.as_ref().and_then(|st| st.saved_password(&h.host_id)));
+                    if let (Some(pw), Some(h)) = (saved, self.hosts.get(i).cloned()) {
+                        self.reconnects += 1;
+                        self.pw = pw;
+                        self.remember = true;
+                        self.connect(h);
+                        self.msg = tx!("Se perdió la conexión: reconectando ({}/3)…", "Connection lost: reconnecting ({}/3)…", self.reconnects);
+                        self.screen = Screen::Password(i);
+                        return;
+                    }
+                }
+            }
             let err = self.shared.as_ref().and_then(|s| s.lock().unwrap().error.clone());
             self.msg = match err {
                 Some(e) => tx!("La conexión terminó: {e}", "The connection ended: {e}"),
@@ -1829,6 +1865,14 @@ mod backend {
 
     pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
         crate::client::video_window_rect()
+    }
+
+    pub fn video_fullscreen() -> bool {
+        crate::client::video_fullscreen()
+    }
+
+    pub fn set_video_fullscreen(on: bool) {
+        crate::client::set_video_fullscreen(on)
     }
 
     pub fn focus_video() {
@@ -2088,6 +2132,10 @@ mod backend {
     pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
         None
     }
+    pub fn video_fullscreen() -> bool {
+        false
+    }
+    pub fn set_video_fullscreen(_on: bool) {}
     pub fn focus_video() {}
     pub struct Pad {
         pub player: usize,

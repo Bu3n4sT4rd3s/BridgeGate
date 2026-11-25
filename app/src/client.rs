@@ -524,6 +524,16 @@ fn net_loop(
                 lib.power = if n >= 2 { None } else { Some((a, n + 1)) };
             }
             if let Some(sh) = &shared {
+                // Sin noticias del otro PC en 10 s: conexión perdida (la ventana de Puente reconecta).
+                if win::now_us().saturating_sub(stats.last_rx_us.load(Ordering::Relaxed)) > 10_000_000 && stats.last_rx_us.load(Ordering::Relaxed) > 0 {
+                    let mut g = sh.lock().unwrap();
+                    if !g.quit {
+                        warn!("sin noticias del otro PC en 10 s: conexión perdida");
+                        g.lost = true;
+                        g.error = Some("se perdió la conexión".into());
+                        g.quit = true;
+                    }
+                }
                 if sh.lock().unwrap().quit {
                     let h = STREAM_HWND.load(Ordering::SeqCst);
                     if h != 0 {
@@ -1122,6 +1132,22 @@ const SC_K: u16 = 0x25;
 const SC_O: u16 = 0x18;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
+const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
+
+/// ¿Está el vídeo a pantalla completa?
+pub fn video_fullscreen() -> bool {
+    FULLSCREEN.lock().unwrap().is_some()
+}
+
+/// Pantalla completa (true) o ventana (false) para el vídeo.
+pub fn set_video_fullscreen(on: bool) {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_FULLSCREEN, WPARAM(on as usize), LPARAM(0));
+        }
+    }
+}
 
 /// Ctrl+Mayús+O: abrir/cerrar el menú de Puente (overlay) durante la partida.
 static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
@@ -1260,6 +1286,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 } else {
                     set_captured(hwnd, &mut input.lock().unwrap(), false);
                     let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                LRESULT(0)
+            }
+            WM_APP_FULLSCREEN => {
+                if (wparam.0 == 1) != FULLSCREEN.lock().unwrap().is_some() {
+                    toggle_fullscreen(hwnd);
                 }
                 LRESULT(0)
             }

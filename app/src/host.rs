@@ -193,6 +193,19 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     if let Err(e) = serve(c, monitor, stop) {
                         error!("sesión: {e:#}");
                     }
+                    // Al desconectarse el PC1, su juego se cierra. Si solo se perdió la conexión, se
+                    // espera un minuto por si vuelve (el PC1 reconecta solo).
+                    if SESSION_BYE.swap(false, Ordering::SeqCst) {
+                        win::library::close_remote();
+                    } else {
+                        let active2 = active.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(60));
+                            if active2.lock().unwrap().is_none() {
+                                win::library::close_remote();
+                            }
+                        });
+                    }
                     crate::profile::add_history(crate::profile::SessionRec {
                         key: key.clone(),
                         name: shown,
@@ -568,6 +581,9 @@ fn power_action(a: u8) {
     });
 }
 
+/// La última sesión terminó porque el PC1 se desconectó (no por perderse la conexión).
+static SESSION_BYE: AtomicBool = AtomicBool::new(false);
+
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key)
@@ -936,7 +952,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                         crate::library::action::LAUNCH if !win::library::list_for(&denied).1.iter().any(|g| g.id == id) => {
                             warn!("el PC1 pidió un juego al que no tiene acceso: {id}");
                         }
-                        crate::library::action::LAUNCH => win::library::launch(&id),
+                        crate::library::action::LAUNCH => win::library::launch_from(&id, true),
                         crate::library::action::CLOSE => win::library::close(),
                         crate::library::action::HIDE => win::library::hide(&id),
                         _ => {}
@@ -946,6 +962,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
             }
             kind::BYE => {
                 info!("el PC1 cerró la sesión");
+                SESSION_BYE.store(true, Ordering::SeqCst);
                 s.stop();
                 return Ok(());
             }

@@ -976,6 +976,8 @@ struct Running {
     gone_since: Option<Instant>,
     closing: Option<Instant>,
     focused: bool,
+    /// Abierto desde otro PC (se cierra si esa sesión termina).
+    remote: bool,
 }
 
 struct State {
@@ -1009,6 +1011,11 @@ fn set_status(st: &mut State, state: &str, name: &str, msg: &str) {
 
 /// Abre un juego de la biblioteca.
 pub fn launch(id: &str) {
+    launch_from(id, false);
+}
+
+/// Abre un juego; `remote` = lo pide un PC1 (se cerrará al terminar su sesión).
+pub fn launch_from(id: &str, remote: bool) {
     let (_, all) = entries();
     let mut st = STATE.lock().unwrap();
     let Some(e) = all.into_iter().find(|e| e.game.id == id) else {
@@ -1075,8 +1082,17 @@ pub fn launch(id: &str) {
         }
     }
     crate::profile::mark_played(&e.game.id);
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote });
     set_status(&mut st, "abriendo", &name, "");
+}
+
+/// Cierra el juego si lo abrió un PC1 (su sesión ha terminado).
+pub fn close_remote() {
+    let remote = STATE.lock().unwrap().running.as_ref().is_some_and(|r| r.remote);
+    if remote {
+        info!("la sesión ha terminado: se cierra el juego que abrió el otro PC");
+        close();
+    }
 }
 
 /// Cierra el juego en marcha: primero le pide cerrar; a los 10 s, lo fuerza.
