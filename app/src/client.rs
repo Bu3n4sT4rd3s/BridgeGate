@@ -106,6 +106,8 @@ static MIC_ON: AtomicBool = AtomicBool::new(false);
 static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
 /// Juego del PC2 para el título de la ventana.
 static GAME_LINE: Mutex<String> = Mutex::new(String::new());
+/// Ventana del vídeo (para cerrarla si la UI lo pide).
+static STREAM_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -180,7 +182,7 @@ impl InputState {
     }
 }
 
-pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
+pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>) -> Result<()> {
     win::high_res_timer();
     let res = args.res.unwrap_or_else(|| unsafe {
         (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
@@ -198,6 +200,7 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
     // Wi-Fi en modo "media streaming": menos escaneos en segundo plano = menos picos de latencia.
     let _wifi = crate::win::wlan::StreamingMode::enable();
     let hwnd = create_window(res)?;
+    STREAM_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
     let _ = INPUT.set(Mutex::new(InputState {
         sock: sock.clone(),
         tx: tx.clone(),
@@ -266,28 +269,30 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
                 running.clone(),
             );
         }
-        // Biblioteca: órdenes escritas en esta consola (número = abrir, c = cerrar, l = lista).
-        let (cmd_tx, cmd_rx) = mpsc::channel::<crate::library::Cmd>();
-        std::thread::Builder::new().name("consola".into()).spawn(move || {
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
-                    break;
-                }
-                match crate::library::parse_cmd(&line) {
-                    Some(c) => {
-                        if cmd_tx.send(c).is_err() {
-                            break;
-                        }
-                    }
-                    None => println!("  Escribe el número de un juego, c (cerrar el juego) o l (lista)."),
-                }
+        // Biblioteca: órdenes desde la ventana de Puente (UI) o escritas en esta consola.
+        let (cmd_rx, shared) = match ui {
+            Some(link) => (link.cmds, Some(link.shared)),
+            None => {
+                let (cmd_tx, cmd_rx) = mpsc::channel::<crate::library::Cmd>();
+                spawn_console(cmd_tx)?;
+                (cmd_rx, None)
             }
-        })?;
+        };
         std::thread::Builder::new().name("red".into()).spawn(move || {
-            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx) {
+            let sh = shared.clone();
+            if let Some(s) = &sh {
+                s.lock().unwrap().running = true;
+            }
+            let r = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx, shared);
+            if let Err(e) = &r {
                 error!("red: {e:#}");
+            }
+            if let Some(s) = &sh {
+                let mut g = s.lock().unwrap();
+                g.running = false;
+                if let Err(e) = r {
+                    g.error = Some(format!("{e:#}"));
+                }
             }
         })?
     };
@@ -322,6 +327,28 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Lee órdenes de la biblioteca escritas en la consola (número = abrir, c = cerrar, l = lista).
+fn spawn_console(cmd_tx: mpsc::Sender<crate::library::Cmd>) -> Result<()> {
+    std::thread::Builder::new().name("consola".into()).spawn(move || {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            match crate::library::parse_cmd(&line) {
+                Some(c) => {
+                    if cmd_tx.send(c).is_err() {
+                        break;
+                    }
+                }
+                None => println!("  Escribe el número de un juego, c (cerrar el juego), o N (ocultar) o l (lista)."),
+            }
+        }
+    })?;
+    Ok(())
+}
+
 fn net_loop(
     sock: Arc<Transport>,
     tx: Arc<Mutex<Crypto>>,
@@ -334,8 +361,10 @@ fn net_loop(
     player: crate::win::audio::Player,
     rumble_tx: mpsc::Sender<[u8; 3]>,
     cmd_rx: mpsc::Receiver<crate::library::Cmd>,
+    shared: Option<crate::library::Shared>,
 ) -> Result<()> {
     let mut lib = crate::library::LibClient::default();
+    let mut covers = CoverFetcher::default();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     let mut buf = vec![0u8; 2048];
@@ -430,6 +459,21 @@ fn net_loop(
                 tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
                 let _ = sock.send(&out);
             }
+            if let Some(sh) = &shared {
+                if sh.lock().unwrap().quit {
+                    let h = STREAM_HWND.load(Ordering::SeqCst);
+                    if h != 0 {
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+                // Carátulas: de una en una (cada una son ~100 paquetes).
+                if let Some(id) = covers.next_request(&lib.games, sh, now) {
+                    tx.lock().unwrap().seal(kind::COVER_REQ, id.as_bytes(), &mut out);
+                    let _ = sock.send(&out);
+                }
+            }
         }
 
         let n = match sock.recv(&mut buf, Duration::from_millis(2))? {
@@ -514,9 +558,22 @@ fn net_loop(
                 }
             }
             kind::AUDIO => player.push(payload),
-            kind::LIBRARY => lib.on_library(payload),
+            kind::LIBRARY => {
+                lib.on_library(payload);
+                if let Some(sh) = &shared {
+                    sh.lock().unwrap().games = lib.games.clone();
+                }
+            }
+            kind::COVER => {
+                if let (Some(sh), Some(b)) = (&shared, covers.asm.push(payload)) {
+                    covers.done(b, sh);
+                }
+            }
             kind::GAME_STATUS => {
                 lib.on_status(payload);
+                if let Some(sh) = &shared {
+                    sh.lock().unwrap().status = lib.status.clone();
+                }
                 let st = &lib.status;
                 *GAME_LINE.lock().unwrap() = match st.state.as_str() {
                     "abriendo" | "jugando" | "cerrando" => format!("{}: {}", st.state, st.name),
@@ -542,6 +599,76 @@ fn net_loop(
         }
     }
     Ok(())
+}
+
+/// Pide las carátulas que faltan (de una en una) y las guarda en caché en disco.
+#[derive(Default)]
+struct CoverFetcher {
+    asm: crate::library::BlobAssembler,
+    /// (id, desde cuándo, intentos)
+    current: Option<(String, Instant, u32)>,
+    failed: HashSet<String>,
+}
+
+fn cover_cache(id: &str) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
+    let h = data_encoding::HEXLOWER.encode(&Sha256::digest(id.as_bytes())[..8]);
+    Some(base.join("Puente").join("caratulas").join(format!("{h}.img")))
+}
+
+impl CoverFetcher {
+    fn next_request(&mut self, games: &[crate::library::Game], sh: &crate::library::Shared, now: Instant) -> Option<String> {
+        if let Some((id, t, tries)) = &mut self.current {
+            if now - *t < Duration::from_secs(2) {
+                return None;
+            }
+            if *tries >= 3 {
+                self.failed.insert(id.clone());
+                sh.lock().unwrap().covers.insert(id.clone(), None);
+                self.current = None;
+            } else {
+                *t = now;
+                *tries += 1;
+                return Some(id.clone());
+            }
+        }
+        let mut g = sh.lock().unwrap();
+        for game in games {
+            if g.covers.contains_key(&game.id) || self.failed.contains(&game.id) {
+                continue;
+            }
+            // ¿En caché?
+            if let Some(data) = cover_cache(&game.id).and_then(|p| std::fs::read(p).ok()) {
+                g.covers.insert(game.id.clone(), Some(data));
+                continue;
+            }
+            if !game.id.starts_with("steam:") {
+                g.covers.insert(game.id.clone(), None); // hoy solo Steam guarda carátulas
+                continue;
+            }
+            self.current = Some((game.id.clone(), now, 1));
+            return Some(game.id.clone());
+        }
+        None
+    }
+
+    fn done(&mut self, b: crate::library::Blob, sh: &crate::library::Shared) {
+        let (id, data) = match b {
+            crate::library::Blob::Done(id, d) => (id, Some(d)),
+            crate::library::Blob::Missing(id) => (id, None),
+        };
+        if let (Some(d), Some(p)) = (&data, cover_cache(&id)) {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, d);
+        }
+        if self.current.as_ref().is_some_and(|c| c.0 == id) {
+            self.current = None;
+        }
+        sh.lock().unwrap().covers.insert(id, data);
+    }
 }
 
 /// Retraso de cola: cuánto más tardan ahora los frames que el mínimo de los últimos ~10 s.

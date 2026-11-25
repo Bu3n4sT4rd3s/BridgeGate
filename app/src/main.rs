@@ -16,6 +16,7 @@ mod signal_client;
 mod store;
 mod stun;
 mod turn;
+mod ui;
 mod update;
 #[cfg(windows)]
 mod client;
@@ -102,7 +103,22 @@ fn main() {
     // ¿Versión nueva? Se instala y se vuelve a abrir sola con las mismas opciones.
     update::at_startup();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // Abierto con doble clic (sin opciones): menú interactivo, y pausa al final para poder leer.
+    // Abierto con doble clic (sin opciones): la ventana de Puente. «--consola» = el menú de texto.
+    args.retain(|a| a != "--sin-actualizar");
+    if args.is_empty() {
+        #[cfg(windows)]
+        unsafe {
+            // la consola no hace falta con la ventana (el log va a puente.log)
+            let _ = windows::Win32::System::Console::FreeConsole();
+        }
+        if let Err(e) = ui::run() {
+            tracing::error!("{e:#}");
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--consola") {
+        args.clear();
+    }
     let interactive = args.is_empty();
     if interactive {
         match menu() {
@@ -234,6 +250,7 @@ fn real_main(args: Vec<String>) -> Result<()> {
             client::run(
                 client::ClientArgs { res, fps: opt(&args, "--fps")?.unwrap_or(60), mbps: opt(&args, "--mbps")?.unwrap_or(15), codec },
                 conn,
+                None,
             )
         }
         _ => bail!("modo no indicado (usa --host, --emparejar o --cliente, o ábrelo sin opciones para ver el menú)"),

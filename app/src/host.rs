@@ -498,6 +498,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     send(&transport, &s.tx, kind::LIBRARY, &part);
                 }
             }
+            kind::COVER_REQ if !payload.is_empty() => {
+                let id = String::from_utf8_lossy(payload).into_owned();
+                let data = win::library::cover(&id).unwrap_or_default();
+                for part in crate::library::split_blob(&id, &data) {
+                    send(&transport, &s.tx, kind::COVER, &part);
+                }
+            }
             kind::GAME if payload.len() >= 5 => {
                 let req = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 if req > s.game_req {

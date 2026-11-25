@@ -790,6 +790,22 @@ fn entries() -> (u32, Vec<Entry>) {
     (version, all)
 }
 
+/// Carátula de un juego (de la caché local de su launcher), si la hay. Hoy: Steam.
+pub fn cover(id: &str) -> Option<Vec<u8>> {
+    let appid = id.strip_prefix("steam:")?;
+    let root = PathBuf::from(reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?.replace('/', "\\"));
+    let cache = root.join("appcache").join("librarycache");
+    // Formato antiguo: <appid>_library_600x900.jpg; nuevo: carpeta <appid>\…\library_600x900.jpg
+    let mut candidates = vec![cache.join(format!("{appid}_library_600x900.jpg"))];
+    for (rel, _) in walk(&cache.join(appid), 2) {
+        let l = rel.to_lowercase();
+        if l.ends_with("library_600x900.jpg") || l.ends_with("library_capsule.jpg") {
+            candidates.insert(if l.ends_with("library_600x900.jpg") { 0 } else { candidates.len() }, cache.join(appid).join(rel));
+        }
+    }
+    candidates.into_iter().find_map(|p| std::fs::read(p).ok()).filter(|d| d.len() < 1_500_000)
+}
+
 /// Prepara la biblioteca en segundo plano (el primer escaneo puede tardar unos segundos).
 pub fn warm_up() {
     let _ = std::thread::Builder::new().name("biblioteca".into()).spawn(|| {

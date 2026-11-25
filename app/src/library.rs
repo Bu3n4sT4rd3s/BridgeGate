@@ -345,6 +345,98 @@ pub fn arg_value(cmd: &str, key: &str) -> Option<String> {
     None
 }
 
+// ---------------------------------------------------------------- carátulas
+
+/// Trocea un archivo (carátula) para un juego: [len id u8][id][índice u16][total u16][datos].
+/// Sin datos → un único trozo con total = 0 ("no hay carátula").
+pub fn split_blob(id: &str, data: &[u8]) -> Vec<Vec<u8>> {
+    let idb = &id.as_bytes()[..id.len().min(200)];
+    let head = |i: u16, total: u16| {
+        let mut p = vec![idb.len() as u8];
+        p.extend_from_slice(idb);
+        p.extend_from_slice(&i.to_le_bytes());
+        p.extend_from_slice(&total.to_le_bytes());
+        p
+    };
+    if data.is_empty() {
+        return vec![head(0, 0)];
+    }
+    let chunk = CHUNK - idb.len();
+    let parts: Vec<&[u8]> = data.chunks(chunk).collect();
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let mut p = head(i as u16, parts.len() as u16);
+            p.extend_from_slice(d);
+            p
+        })
+        .collect()
+}
+
+/// Recompone carátulas de varios juegos a la vez.
+#[derive(Default)]
+pub struct BlobAssembler {
+    parts: std::collections::HashMap<String, Vec<Option<Vec<u8>>>>,
+}
+
+pub enum Blob {
+    Done(String, Vec<u8>),
+    Missing(String),
+}
+
+impl BlobAssembler {
+    pub fn push(&mut self, p: &[u8]) -> Option<Blob> {
+        let n = *p.first()? as usize;
+        if p.len() < 1 + n + 4 {
+            return None;
+        }
+        let id = String::from_utf8_lossy(&p[1..1 + n]).into_owned();
+        let idx = u16::from_le_bytes([p[1 + n], p[2 + n]]) as usize;
+        let total = u16::from_le_bytes([p[3 + n], p[4 + n]]) as usize;
+        if total == 0 {
+            self.parts.remove(&id);
+            return Some(Blob::Missing(id));
+        }
+        if idx >= total || total > 2000 {
+            return None;
+        }
+        let v = self.parts.entry(id.clone()).or_insert_with(|| vec![None; total]);
+        if v.len() != total {
+            *v = vec![None; total];
+        }
+        v[idx] = Some(p[5 + n..].to_vec());
+        if v.iter().all(|x| x.is_some()) {
+            let data: Vec<u8> = self.parts.remove(&id)?.into_iter().flatten().flatten().collect();
+            return Some(Blob::Done(id, data));
+        }
+        None
+    }
+}
+
+/// Estado compartido entre la ventana de Puente (UI) y la sesión de juego.
+#[derive(Default)]
+pub struct LibShared {
+    pub games: Vec<Game>,
+    pub status: GameStatus,
+    /// Carátulas ya recibidas (JPEG/PNG) por id de juego; None = no hay.
+    pub covers: std::collections::HashMap<String, Option<Vec<u8>>>,
+    /// La sesión de juego sigue abierta.
+    pub running: bool,
+    /// La UI pide terminar la sesión.
+    pub quit: bool,
+    /// Por qué terminó (error) si terminó mal.
+    pub error: Option<String>,
+}
+
+pub type Shared = std::sync::Arc<std::sync::Mutex<LibShared>>;
+
+/// Canal de la UI hacia la sesión: órdenes y estado compartido.
+pub struct UiLink {
+    pub cmds: std::sync::mpsc::Receiver<Cmd>,
+    pub shared: Shared,
+}
+
 /// Orden escrita en la consola del PC1.
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
@@ -352,6 +444,9 @@ pub enum Cmd {
     Close,
     List,
     Hide(usize),
+    /// Desde la UI: por id (no depende del orden de la lista).
+    LaunchId(String),
+    HideId(String),
 }
 
 pub fn parse_cmd(line: &str) -> Option<Cmd> {
@@ -418,6 +513,8 @@ impl LibClient {
                 return;
             }
             Cmd::Close => (action::CLOSE, String::new()),
+            Cmd::LaunchId(id) => (action::LAUNCH, id),
+            Cmd::HideId(id) => (action::HIDE, id),
             Cmd::Hide(n) => match self.games.get(n - 1) {
                 Some(g) => {
                     println!("  Ocultando «{}» (en el PC2, «v» para ver los ocultos).", g.name);
@@ -582,6 +679,23 @@ mod tests {
         assert_eq!(arg_value(a, "-p").unwrap(), "3f2a9c1e-aaaa");
         let r = r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --uninstall-product=valorant --uninstall-patchline=live"#;
         assert_eq!(arg_value(r, "--uninstall-product").unwrap(), "valorant");
+    }
+
+    #[test]
+    fn caratulas() {
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let mut parts = split_blob("steam:730", &data);
+        parts.reverse();
+        let mut a = BlobAssembler::default();
+        let mut got = None;
+        for p in &parts {
+            if let Some(Blob::Done(id, d)) = a.push(p) {
+                got = Some((id, d));
+            }
+        }
+        assert_eq!(got.unwrap(), ("steam:730".to_string(), data));
+        let p = split_blob("epic:x", &[]);
+        assert!(matches!(a.push(&p[0]), Some(Blob::Missing(id)) if id == "epic:x"));
     }
 
     #[test]
