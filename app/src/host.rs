@@ -434,6 +434,8 @@ fn stream(
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
     // Bytes realmente enviados desde el último informe (para distinguir "red llena" de "nada que enviar").
     let (mut sent_bytes, mut sent_t) = (0u64, Instant::now());
+    let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
+    let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
 
     while !shared.stop.load(Ordering::Relaxed) {
         // ---- Control de congestión con los informes del cliente.
@@ -447,6 +449,8 @@ fn stream(
             k
         };
         for fb in &fbs {
+            net_qd_max = net_qd_max.max(fb.queue_delay_us);
+            (net_recv, net_lost) = (net_recv + fb.received as u64, net_lost + fb.lost as u64);
             let d = rc.on_feedback(fb, sent_kbps, Instant::now());
             if d.level != decision.level {
                 // Cambio de resolución: nuevo codificador (empieza con keyframe) y aviso al cliente.
@@ -542,8 +546,11 @@ fn stream(
         first = false;
 
         // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
-        // Los keyframes (muy grandes) salen al doble de ritmo para no retrasar a los siguientes.
-        let rate = decision.kbps as f64 * 1000.0 * 2.5;
+        // Ritmo de envío: 2,5× lo que de verdad sale del codificador (que a veces se pasa del objetivo)
+        // para que el pacer nunca sea el cuello de botella. Keyframes al doble.
+        let frame_bits: u64 = packets.iter().map(|p| p.data.len() as u64 * 8).sum();
+        out_kbps = out_kbps * 0.9 + 0.1 * (frame_bits as f64 * (fps / decision.fps_div) as f64 / 1000.0);
+        let rate = (decision.kbps as f64).max(out_kbps) * 1000.0 * 2.5;
         for p in packets {
             frame_id = frame_id.wrapping_add(1);
             n_bytes += p.data.len() as u64;
@@ -556,17 +563,20 @@ fn stream(
         if stats_t.elapsed() >= Duration::from_secs(5) {
             let secs = stats_t.elapsed().as_secs_f64();
             info!(
-                "{:.0} fps · {:.1} Mbps · codificación {:.1} ms · objetivo {} kbps · FEC {} % · {}x{}",
+                "{:.0} fps · {:.1} Mbps · codificación {:.1} ms · objetivo {} kbps · FEC {} % · {}x{} · red: retraso máx {} ms, pérdida {:.1} %",
                 n_frames as f64 / secs,
                 n_bytes as f64 * 8.0 / secs / 1e6,
                 enc_us_sum as f64 / n_frames.max(1) as f64 / 1000.0,
                 decision.kbps,
                 decision.fec_pct,
                 out.0,
-                out.1
+                out.1,
+                net_qd_max / 1000,
+                net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64
             );
             stats_t = Instant::now();
             (n_frames, n_bytes, enc_us_sum) = (0, 0, 0);
+            (net_qd_max, net_recv, net_lost) = (0, 0, 0);
         }
     }
     Ok(())

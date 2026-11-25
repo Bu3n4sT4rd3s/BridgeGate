@@ -101,8 +101,9 @@ impl RateController {
 
         self.proven_kbps = (self.proven_kbps * 0.995).max(delivered_kbps);
 
-        let severe = qd_ms > 40.0 || loss > 0.10;
-        let mild = qd_ms > 20.0 || loss > 0.03;
+        // Pérdidas sueltas (típicas de la Wi-Fi) las arregla el FEC: solo cuentan si son muchas.
+        let severe = qd_ms > 40.0 || loss > 0.15;
+        let mild = qd_ms > 20.0 || loss > 0.06;
         if severe && since_dec > Duration::from_millis(300) {
             // Bajada fuerte, sin pasar de lo que realmente está llegando.
             let mut next = self.kbps * 0.7;
@@ -121,7 +122,7 @@ impl RateController {
             // Subida suave (~+6 % por segundo con informes cada 100 ms), pero sin alejarse mucho de lo
             // demostrado: con la pantalla quieta no se sube "a ciegas" (si no, al empezar el movimiento
             // se mandaría de golpe más de lo que aguanta la red → picos de latencia).
-            let limit = (self.proven_kbps * 1.5).max(3_000.0);
+            let limit = (self.proven_kbps * 2.0).max(self.max_kbps as f64 * 0.5);
             if self.kbps < limit {
                 self.kbps = (self.kbps * 1.006 + 20.0).min(limit.max(self.kbps));
             } else if sent_kbps < self.kbps * 0.5 {
@@ -249,14 +250,14 @@ mod tests {
     #[test]
     fn pantalla_quieta_no_sube_a_ciegas() {
         // Se envían solo 1,5 Mbps (escritorio quieto) en red limpia: no debe subir al máximo,
-        // sino quedarse cerca de lo demostrado (×1,5, mínimo 3 Mbps).
+        // sino quedarse cerca de lo demostrado (×2, mínimo la mitad del máximo).
         let t0 = Instant::now();
         let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
         let mut d = c.decision();
         for i in 1..=600 {
             d = c.on_feedback(&fb(100, 0, 1_500.0, 1), 1_500.0, t0 + Duration::from_millis(100 * i));
         }
-        assert!(d.kbps <= 3_100, "{d:?}");
+        assert!(d.kbps <= 7_600, "{d:?}");
         assert_eq!((d.level, d.fps_div), (0, 1), "sin congestión no se baja resolución: {d:?}");
     }
 

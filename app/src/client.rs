@@ -366,7 +366,7 @@ fn net_loop(
             }
             kind::VIDEO if configured.is_some() => match {
                 if let Some((h, _)) = net::FragHeader::read(payload) {
-                    delay.on_packet(h.frame_id, win::now_us(), h.capture_us + h.encode_us as u64);
+                    delay.on_packet(net::mono_us(), h.send_us);
                 }
                 reasm.push(payload)
             } {
@@ -428,17 +428,12 @@ struct QueueDelay {
     window_start: Option<Instant>,
     sum: i64,
     n: i64,
-    last_frame: Option<u32>,
 }
 
 impl QueueDelay {
-    /// Se cuenta solo el primer paquete que llega de cada frame.
-    fn on_packet(&mut self, frame_id: u32, now_client_us: u64, ready_host_us: u64) {
-        if self.last_frame == Some(frame_id) {
-            return;
-        }
-        self.last_frame = Some(frame_id);
-        let rel = now_client_us as i64 - ready_host_us as i64;
+    /// Cada paquete: llegada (reloj del cliente) − salida real (reloj del host). Mide solo la red.
+    fn on_packet(&mut self, now_client_us: u64, sent_host_us: u64) {
+        let rel = now_client_us as i64 - sent_host_us as i64;
         if self.window_start.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.min_prev = self.min_cur;
             self.min_cur = None;
