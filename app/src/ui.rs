@@ -774,6 +774,10 @@ impl App {
                 self.send(Cmd::Close);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(s) = &self.shared {
+                    let mut g = s.lock().unwrap();
+                    ui.checkbox(&mut g.show_video, "Ver el escritorio").on_hover_text("Solo si ese PC te ha dado permiso de escritorio completo; si no, se ve en negro");
+                }
                 if ui.button("Desconectar").clicked() {
                     if let Some(s) = &self.shared {
                         s.lock().unwrap().quit = true;

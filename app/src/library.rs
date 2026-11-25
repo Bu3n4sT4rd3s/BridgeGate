@@ -425,6 +425,8 @@ pub struct LibShared {
     pub running: bool,
     /// La UI pide terminar la sesión.
     pub quit: bool,
+    /// La UI pide ver la ventana de vídeo aunque no haya juego (permiso de escritorio).
+    pub show_video: bool,
     /// Por qué terminó (error) si terminó mal.
     pub error: Option<String>,
 }
