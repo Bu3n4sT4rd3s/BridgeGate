@@ -1,4 +1,4 @@
-//! Arranque con Windows del modo host en segundo plano: tarea programada "Puente" al iniciar
+//! Arranque con Windows de Puente minimizado junto al reloj (compartiendo este PC): tarea programada "Puente" al iniciar
 //! sesión, con privilegios altos (así puede manejar ventanas de administrador sin pedir UAC cada
 //! vez). Crearla/borrarla necesita administrador; consultarla, no.
 
@@ -20,7 +20,7 @@ pub fn enabled() -> bool {
 pub fn set(on: bool) -> bool {
     let ok = if on {
         let Ok(exe) = std::env::current_exe() else { return false };
-        let tr = format!("\"{}\" --host --segundo-plano", exe.display());
+        let tr = format!("\"{}\" --segundo-plano", exe.display());
         Command::new("schtasks")
             .args(["/Create", "/TN", TASK, "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
             .creation_flags(CREATE_NO_WINDOW)

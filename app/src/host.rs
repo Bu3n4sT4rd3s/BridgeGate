@@ -78,22 +78,45 @@ struct Shared {
 }
 
 /// La sesión activa (solo una a la vez).
-struct Active {
-    peer_key: String,
-    peer_name: String,
+pub struct Active {
+    pub peer_key: String,
+    pub peer_name: String,
     stop: Arc<AtomicBool>,
 }
 
 /// Petición de aprobación pendiente de respuesta en la consola.
 type Approval = (String, String, mpsc::Sender<bool>);
 
-pub fn run(args: HostArgs) -> Result<()> {
-    let _instance = single_instance()?;
-    if args.background {
-        unsafe {
-            let _ = windows::Win32::System::Console::FreeConsole();
+/// Lo que necesita quien maneja el host (consola, bandeja o la ventana de Puente).
+pub struct HostHandle {
+    pub ctx: Arc<HostCtx>,
+    pub active: Arc<Mutex<Option<Active>>>,
+    pub name: String,
+    pub host_id: String,
+    _instance: windows::Win32::Foundation::HANDLE,
+}
+
+unsafe impl Send for HostHandle {}
+unsafe impl Sync for HostHandle {}
+
+impl HostHandle {
+    /// Corta la sesión de juego en curso (si la hay).
+    pub fn disconnect(&self) {
+        if let Some(a) = &*self.active.lock().unwrap() {
+            a.stop.store(true, Ordering::SeqCst);
         }
     }
+
+    /// Nombre del PC1 que está jugando ahora.
+    pub fn playing(&self) -> Option<String> {
+        self.active.lock().unwrap().as_ref().map(|a| a.peer_name.clone())
+    }
+}
+
+/// Arranca el host (compartir este PC): registro en el servidor, emparejamientos y sesiones.
+/// `approver(nombre, huella)` decide los emparejamientos.
+pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> Result<HostHandle> {
+    let instance = single_instance()?;
     win::high_res_timer();
     win::firewall::ensure_in_background();
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
@@ -117,14 +140,13 @@ pub fn run(args: HostArgs) -> Result<()> {
     for (i, m) in monitors.iter().enumerate() {
         info!("monitor {}: {} {}x{} (conectado a {})", i + 1, m.name, m.width, m.height, m.gpu);
     }
-    anyhow::ensure!(args.monitor < monitors.len(), "el monitor {} no existe", args.monitor);
+    anyhow::ensure!(monitor < monitors.len(), "el monitor {} no existe", monitor);
     drop(monitors);
 
     let store = Store::open()?;
     let identity = store.identity()?;
     let host_id = identity.host_id()?;
     let active: Arc<Mutex<Option<Active>>> = Arc::new(Mutex::new(None));
-    let approval: Arc<Mutex<Option<Approval>>> = Arc::new(Mutex::new(None));
 
     let ctx = Arc::new(HostCtx {
         store: Store::open()?,
@@ -132,32 +154,9 @@ pub fn run(args: HostArgs) -> Result<()> {
         server: ServerInfo::default(),
         guard: Mutex::new(Guard::default()),
         pairing: Mutex::new(None),
-        approver: {
-            let approval = approval.clone();
-            let background = args.background;
-            Box::new(move |name: &str, huella: &str| {
-                if background {
-                    let ok = win::tray::ask(
-                        "Puente — emparejar",
-                        &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
-                    );
-                    info!("emparejamiento con «{name}» {}", if ok { "aceptado" } else { "rechazado" });
-                    return ok;
-                }
-                let (tx, rx) = mpsc::channel();
-                *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
-                println!();
-                println!("  >>> El PC «{name}» quiere emparejarse (huella {huella}).");
-                println!("  >>> Comprueba que la huella coincide con la que muestra ese PC.");
-                println!("  >>> ¿Aceptar? escribe s (sí) o n (no) y pulsa Enter:");
-                let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
-                *approval.lock().unwrap() = None;
-                println!("  {}", if ok { "Emparejamiento aceptado." } else { "Emparejamiento rechazado." });
-                ok
-            })
-        },
+        approver,
         on_connected: {
-            let (active, monitor) = (active.clone(), args.monitor);
+            let (active, monitor) = (active.clone(), monitor);
             Box::new(move |c: Connected| {
                 let stop = Arc::new(AtomicBool::new(false));
                 {
@@ -200,6 +199,44 @@ pub fn run(args: HostArgs) -> Result<()> {
         std::thread::Builder::new().name("señalización".into()).spawn(move || connect::run_host(ctx))?;
     }
 
+    Ok(HostHandle { ctx, active, name: identity.name.clone(), host_id, _instance: instance })
+}
+
+pub fn run(args: HostArgs) -> Result<()> {
+    if args.background {
+        unsafe {
+            let _ = windows::Win32::System::Console::FreeConsole();
+        }
+    }
+    let approval: Arc<Mutex<Option<Approval>>> = Arc::new(Mutex::new(None));
+    let approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync> = {
+            let approval = approval.clone();
+            let background = args.background;
+            Box::new(move |name: &str, huella: &str| {
+                if background {
+                    let ok = win::tray::ask(
+                        "Puente — emparejar",
+                        &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
+                    );
+                    info!("emparejamiento con «{name}» {}", if ok { "aceptado" } else { "rechazado" });
+                    return ok;
+                }
+                let (tx, rx) = mpsc::channel();
+                *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
+                println!();
+                println!("  >>> El PC «{name}» quiere emparejarse (huella {huella}).");
+                println!("  >>> Comprueba que la huella coincide con la que muestra ese PC.");
+                println!("  >>> ¿Aceptar? escribe s (sí) o n (no) y pulsa Enter:");
+                let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
+                *approval.lock().unwrap() = None;
+                println!("  {}", if ok { "Emparejamiento aceptado." } else { "Emparejamiento rechazado." });
+                ok
+            })
+        };
+    let h = start(args.monitor, approver)?;
+    let (ctx, active, store) = (h.ctx.clone(), h.active.clone(), Store::open()?);
+    let identity = store.identity()?;
+    let host_id = h.host_id.clone();
     println!();
     println!("  ┌──────────────────────────────────────────────────┐");
     println!("  │  PUENTE · modo host (PC2)                         │");
@@ -535,7 +572,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 session = Some(Session {
                     random,
                     rx,
-                    tx,
+                    tx: tx.clone(),
                     pads,
                     mic: None,
                     shared,
