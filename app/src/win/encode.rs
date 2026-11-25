@@ -44,7 +44,7 @@ impl Drop for Surface {
 
 fn candidates(codec: &str) -> &'static [&'static str] {
     match codec {
-        "hevc" => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf", "libx265"],
+        "hevc" => &["hevc_nvenc", "hevc_amf", "hevc_qsv", "hevc_mf"],
         "av1" => &["av1_nvenc", "av1_amf", "av1_qsv", "av1_mf"],
         _ => &["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264"],
     }
@@ -57,9 +57,11 @@ fn is_software(name: &str) -> bool {
 /// Ajustes de mínima latencia por familia de codificador (se ignoran los que no existan).
 fn low_latency_opts(name: &str) -> &'static [(&'static str, &'static str)] {
     if name.ends_with("_nvenc") {
-        &[("preset", "p1"), ("tune", "ull"), ("zerolatency", "1"), ("rc", "cbr"), ("delay", "0"), ("forced-idr", "1"), ("b_ref_mode", "disabled")]
+        &[("preset", "p1"), ("tune", "ull"), ("zerolatency", "1"), ("rc", "cbr"), ("delay", "0"), ("forced-idr", "1"), ("b_ref_mode", "disabled"),
+          // AQ espacial: reparte mejor los bits → menos bloques en zonas oscuras y detalles pequeños.
+          ("spatial-aq", "1"), ("aq-strength", "8")]
     } else if name.ends_with("_amf") {
-        &[("usage", "ultralowlatency"), ("quality", "speed"), ("rc", "cbr"), ("latency", "1"), ("enforce_hrd", "1"), ("header_insertion_mode", "idr"), ("forced_idr", "1")]
+        &[("usage", "ultralowlatency"), ("quality", "speed"), ("rc", "cbr"), ("latency", "1"), ("enforce_hrd", "1"), ("header_insertion_mode", "idr"), ("forced_idr", "1"), ("vbaq", "1")]
     } else if name.ends_with("_qsv") {
         &[("preset", "veryfast"), ("async_depth", "1"), ("low_delay_brc", "1"), ("look_ahead", "0"), ("forced_idr", "1")]
     } else if name.ends_with("_mf") {

@@ -10,8 +10,9 @@ use crate::net::{self, Config, Crypto, Dir, Hello, InputReceiver, kind};
 use crate::store::{self, Store};
 use crate::win::{
     self, HwDevice,
-    capture::{self, Capture},
+    capture,
     cursor::CursorPainter,
+    screens::Screens,
     encode::Encoder,
     inject,
     vproc::{VideoProc, letterbox},
@@ -21,7 +22,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc,
     },
     thread::JoinHandle,
@@ -46,6 +47,9 @@ struct Shared {
     idr: AtomicBool,
     /// Dibujar el cursor del host en el vídeo (modo juego) o no (modo escritorio: el cliente usa el suyo).
     draw_cursor: AtomicBool,
+    /// Lo que pide el cliente: monitor (net::VIEW_*) y estirar (0 auto, 1 sí, 2 no).
+    view_monitor: AtomicU8,
+    view_stretch: AtomicU8,
     config: Mutex<Option<Config>>,
     /// Informes de red del cliente pendientes de procesar (control de congestión).
     feedback: Mutex<Vec<net::Feedback>>,
@@ -293,6 +297,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     stop: AtomicBool::new(false),
                     idr: AtomicBool::new(false),
                     draw_cursor: AtomicBool::new(true),
+                    view_monitor: AtomicU8::new(net::VIEW_DEFAULT),
+                    view_stretch: AtomicU8::new(0),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                 });
@@ -323,6 +329,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 if s.shared.draw_cursor.swap(on, Ordering::SeqCst) != on {
                     info!("modo {}", if on { "juego (cursor en el vídeo)" } else { "escritorio (ratón absoluto)" });
                 }
+            }
+            kind::VIEW if payload.len() >= 2 => {
+                s.shared.view_monitor.store(payload[0], Ordering::SeqCst);
+                s.shared.view_stretch.store(payload[1].min(2), Ordering::SeqCst);
             }
             kind::PING if payload.len() >= 8 => {
                 let mut p = payload[..8].to_vec();
@@ -393,11 +403,14 @@ fn stream(
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
-    let mon = capture::monitors()?.into_iter().nth(monitor).context("monitor desaparecido")?;
-    let (device, ctx) = win::create_device(Some(&mon.adapter))?;
+    let mons = capture::monitors()?;
+    let monitor = monitor.min(mons.len().saturating_sub(1));
+    let (device, ctx) = win::create_device(Some(&mons.get(monitor).context("no hay monitores")?.adapter))?;
     win::raise_gpu_priority(&device);
     let hw = HwDevice::new(&device)?;
-    let mut cap = Capture::new(&device, &ctx, &mon.output)?;
+    let mut cap = Screens::open(&device, &ctx, &mons, Some(monitor), monitor)?;
+    let mut view = (net::VIEW_DEFAULT, 0u8); // última petición atendida (monitor, estirar)
+    let mut picture = RECT::default(); // dónde va la imagen dentro del vídeo
     let mut painter = match CursorPainter::new(&device, &ctx) {
         Ok(p) => Some(p),
         Err(e) => {
@@ -498,6 +511,31 @@ fn stream(
             decision = d;
         }
 
+        // ---- ¿El cliente pide otro monitor / otro modo de estirado?
+        let want = (shared.view_monitor.load(Ordering::Relaxed), shared.view_stretch.load(Ordering::Relaxed));
+        if want != view {
+            if want.0 != view.0 {
+                let sel = match want.0 {
+                    net::VIEW_ALL => None,
+                    net::VIEW_DEFAULT => Some(monitor),
+                    i => Some(i as usize),
+                };
+                let ok_gpu = sel.is_none_or(|i| mons.get(i).is_some_and(|m| windows::core::Interface::as_raw(&m.adapter) == windows::core::Interface::as_raw(&mons[monitor].adapter)));
+                if !ok_gpu {
+                    warn!("el monitor {} no existe o va en otra GPU: se sigue con el actual", want.0);
+                } else {
+                    match Screens::open(&device, &ctx, &mons, sel, monitor) {
+                        Ok(s) => cap = s,
+                        Err(e) => warn!("no se pudo cambiar de monitor: {e:#}"),
+                    }
+                }
+            }
+            view = want;
+            vp = None; // recalcula conversor, zona de imagen y mapa del ratón
+            first = true;
+            dirty = true;
+        }
+
         let since = win::now_us().saturating_sub(last_encode);
         let idr_pending = shared.idr.load(Ordering::Relaxed) || first;
         let ready = since >= min_gap;
@@ -512,14 +550,24 @@ fn stream(
             continue;
         }
         let idr = shared.idr.swap(false, Ordering::SeqCst) || first;
-        let Some(src_tex) = cap.texture.clone() else { continue };
+        let Some(src_tex) = cap.texture() else { continue };
+        let cap_size = cap.size();
 
-        // (Re)crear el conversor si cambió la resolución capturada.
-        if vp.as_ref().is_none_or(|v| v.in_size != cap.size) {
+        // (Re)crear el conversor si cambió la resolución capturada (p. ej. el juego pasa a 1440x1080).
+        if vp.as_ref().is_none_or(|v| v.in_size != cap_size) {
+            let stretch = match view.1 {
+                1 => true,
+                2 => false,
+                _ => cap.host_stretches(),
+            };
+            picture = if stretch { RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 } } else { letterbox(cap_size, out) };
+            if cap_size.0 * out.1 != cap_size.1 * out.0 {
+                info!("imagen {}x{} en vídeo {}x{}: {}", cap_size.0, cap_size.1, out.0, out.1, if stretch { "estirada" } else { "con bandas" });
+            }
             vp = Some(VideoProc::new(
                 &device,
                 &ctx,
-                cap.size,
+                cap_size,
                 out,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
@@ -527,13 +575,13 @@ fn stream(
             in_views.clear();
             out_views.clear();
             *inject::ABS_MAP.lock().unwrap() =
-                Some(inject::AbsMap { desktop: mon.desktop, out, picture: letterbox(cap.size, out) });
+                Some(inject::AbsMap { desktop: cap.desktop, out, picture });
         }
         let v = vp.as_ref().unwrap();
 
         // Cursor del host encima de la imagen (solo en modo juego).
         let src_tex = match painter.as_mut() {
-            Some(p) if shared.draw_cursor.load(Ordering::Relaxed) => p.compose(&src_tex, cap.size, &cap.cursor)?,
+            Some(p) if shared.draw_cursor.load(Ordering::Relaxed) => p.compose(&src_tex, cap_size, cap.cursor())?,
             _ => src_tex,
         };
         let in_key = windows::core::Interface::as_raw(&src_tex) as usize;
@@ -552,8 +600,8 @@ fn stream(
                 out_views.entry(key).or_insert(o)
             }
         };
-        let src = RECT { left: 0, top: 0, right: cap.size.0 as i32, bottom: cap.size.1 as i32 };
-        v.blt(&in_views[&in_key], ov, src, letterbox(cap.size, out))?;
+        let src = RECT { left: 0, top: 0, right: cap_size.0 as i32, bottom: cap_size.1 as i32 };
+        v.blt(&in_views[&in_key], ov, src, picture)?;
         let packets = enc.encode(surface, idr)?;
         let enc_us = (win::now_us() - t0) as u32;
         let capture_us = if dirty { captured_at } else { t0 };

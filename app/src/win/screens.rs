@@ -1,0 +1,205 @@
+//! Qué se captura: un monitor concreto o TODOS juntos (como el escritorio extendido del host).
+//! Con "todos", cada monitor se captura por separado y se copia en un lienzo común según su
+//! posición en el escritorio de Windows (deben ir en la misma GPU; si no, se omiten los demás).
+//!
+//! También dice si el host muestra una resolución de otra proporción ESTIRADA (p. ej. 1440x1080 a
+//! pantalla completa en un monitor 16:9): así PC1 la estira igual en vez de poner bandas negras.
+
+use super::capture::{Capture, CursorState, Monitor};
+use anyhow::{Context, Result};
+use tracing::{info, warn};
+use windows::{
+    Win32::{
+        Devices::Display::*,
+        Foundation::{ERROR_SUCCESS, RECT},
+        Graphics::{Direct3D11::*, Dxgi::Common::*},
+    },
+    core::Interface,
+};
+
+pub struct Screens {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    caps: Vec<(Capture, (i32, i32), String)>,
+    canvas: Option<ID3D11Texture2D>,
+    canvas_size: (u32, u32),
+    /// Zona del escritorio virtual de Windows que se ve en el vídeo.
+    pub desktop: RECT,
+    /// Cursor en coordenadas del lienzo (solo con varios monitores).
+    multi_cursor: CursorState,
+    cursor_src: Option<(usize, u64)>,
+    rr: usize,
+}
+
+impl Screens {
+    /// `selection`: índice de monitor (se corrige si no existe) o None para todos.
+    pub fn open(device: &ID3D11Device, ctx: &ID3D11DeviceContext, mons: &[Monitor], selection: Option<usize>, adapter_of: usize) -> Result<Self> {
+        anyhow::ensure!(!mons.is_empty(), "no hay monitores");
+        let selection = selection.map(|i| if i < mons.len() { i } else { adapter_of.min(mons.len() - 1) });
+        let same_gpu = |m: &Monitor| m.adapter.as_raw() == mons[adapter_of].adapter.as_raw();
+        let chosen: Vec<&Monitor> = match selection {
+            Some(i) => vec![&mons[i]],
+            None => {
+                let v: Vec<&Monitor> = mons.iter().filter(|m| same_gpu(m)).collect();
+                if v.len() < mons.len() {
+                    warn!("hay monitores en otra GPU: «todos» solo incluye los de {}", mons[adapter_of].gpu);
+                }
+                v
+            }
+        };
+        let left = chosen.iter().map(|m| m.desktop.left).min().unwrap();
+        let top = chosen.iter().map(|m| m.desktop.top).min().unwrap();
+        let right = chosen.iter().map(|m| m.desktop.right).max().unwrap();
+        let bottom = chosen.iter().map(|m| m.desktop.bottom).max().unwrap();
+        let mut caps = Vec::new();
+        for m in &chosen {
+            caps.push((Capture::new(device, ctx, &m.output)?, (m.desktop.left - left, m.desktop.top - top), m.name.clone()));
+        }
+        let mut s = Self {
+            device: device.clone(),
+            ctx: ctx.clone(),
+            caps,
+            canvas: None,
+            canvas_size: ((right - left) as u32, (bottom - top) as u32),
+            desktop: RECT { left, top, right, bottom },
+            multi_cursor: CursorState::default(),
+            cursor_src: None,
+            rr: 0,
+        };
+        if s.caps.len() > 1 {
+            s.make_canvas()?;
+        }
+        match selection {
+            Some(i) => info!("capturando el monitor {i} ({})", mons[i].name),
+            None => info!("capturando todos los monitores ({}x{})", s.canvas_size.0, s.canvas_size.1),
+        }
+        Ok(s)
+    }
+
+    fn make_canvas(&mut self) -> Result<()> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: self.canvas_size.0,
+            Height: self.canvas_size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.context("lienzo multimonitor")?;
+        // Empieza en negro (huecos entre monitores de distinto tamaño).
+        if let Some(t) = &tex {
+            let mut rtv = None;
+            unsafe {
+                self.device.CreateRenderTargetView(t, None, Some(&mut rtv))?;
+                if let Some(r) = rtv {
+                    self.ctx.ClearRenderTargetView(&r, &[0.0, 0.0, 0.0, 1.0]);
+                }
+            }
+        }
+        self.canvas = tex;
+        Ok(())
+    }
+
+    pub fn is_multi(&self) -> bool {
+        self.caps.len() > 1
+    }
+
+    /// Espera un frame nuevo de cualquiera de los monitores (como mucho `timeout_ms`).
+    pub fn acquire(&mut self, timeout_ms: u32) -> Result<bool> {
+        if !self.is_multi() {
+            return self.caps[0].0.acquire(timeout_ms);
+        }
+        // Se espera en uno (por turnos) y se sondean los demás sin esperar.
+        let n = self.caps.len();
+        self.rr = (self.rr + 1) % n;
+        let mut any = false;
+        for k in 0..n {
+            let i = (self.rr + k) % n;
+            let (cap, off, _) = &mut self.caps[i];
+            if cap.acquire(if k == 0 { timeout_ms } else { 0 })? {
+                any = true;
+                if let (Some(src), Some(dst)) = (&cap.texture, &self.canvas) {
+                    let w = cap.size.0.min(self.canvas_size.0.saturating_sub(off.0 as u32));
+                    let h = cap.size.1.min(self.canvas_size.1.saturating_sub(off.1 as u32));
+                    let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+                    unsafe { self.ctx.CopySubresourceRegion(dst, 0, off.0 as u32, off.1 as u32, 0, src, 0, Some(&bx)) };
+                }
+            }
+        }
+        // Cursor: el del monitor donde está visible, desplazado a su sitio en el lienzo.
+        if let Some((i, (cap, off, _))) = self.caps.iter().enumerate().find(|(_, (c, _, _))| c.cursor.visible) {
+            let src = (i, cap.cursor.shape_version);
+            if self.cursor_src != Some(src) {
+                self.multi_cursor.shape = cap.cursor.shape.clone();
+                self.multi_cursor.shape_version = self.multi_cursor.shape_version.wrapping_add(1);
+                self.cursor_src = Some(src);
+            }
+            self.multi_cursor.visible = true;
+            self.multi_cursor.x = cap.cursor.x + off.0;
+            self.multi_cursor.y = cap.cursor.y + off.1;
+        } else {
+            self.multi_cursor.visible = false;
+        }
+        Ok(any)
+    }
+
+    pub fn texture(&self) -> Option<ID3D11Texture2D> {
+        if self.is_multi() { self.canvas.clone() } else { self.caps[0].0.texture.clone() }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        if self.is_multi() { self.canvas_size } else { self.caps[0].0.size }
+    }
+
+    pub fn cursor(&self) -> &CursorState {
+        if self.is_multi() { &self.multi_cursor } else { &self.caps[0].0.cursor }
+    }
+
+    /// ¿Windows muestra este monitor estirado? (solo un monitor; con varios, nunca).
+    pub fn host_stretches(&self) -> bool {
+        if self.is_multi() {
+            return false;
+        }
+        match display_scaling(&self.caps[0].2) {
+            // Centrado o "mantener proporción" → bandas negras; todo lo demás (estirar, o que lo
+            // escale el propio monitor, que casi siempre estira) → estirar.
+            Some(s) => s != DISPLAYCONFIG_SCALING_CENTERED && s != DISPLAYCONFIG_SCALING_ASPECTRATIOCENTEREDMAX,
+            None => false,
+        }
+    }
+}
+
+/// Escalado activo de un monitor según Windows (lo que se elige en el panel de NVIDIA/AMD/Intel).
+fn display_scaling(gdi_name: &str) -> Option<DISPLAYCONFIG_SCALING> {
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None) != ERROR_SUCCESS {
+            return None;
+        }
+        for p in &paths[..np as usize] {
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            src.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            src.header.adapterId = p.sourceInfo.adapterId;
+            src.header.id = p.sourceInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&src.viewGdiDeviceName);
+            if name.trim_end_matches('\0').eq_ignore_ascii_case(gdi_name) {
+                return Some(p.targetInfo.scaling);
+            }
+        }
+        None
+    }
+}
