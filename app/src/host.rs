@@ -72,6 +72,8 @@ struct Shared {
     view_stretch: AtomicU8,
     /// 1 = jugar en la pantalla virtual (por defecto), 0 = en los monitores físicos.
     view_virtual: AtomicU8,
+    /// Solo se ve y se controla el juego (el PC1 no tiene permiso de escritorio completo).
+    game_only: AtomicBool,
     config: Mutex<Option<Config>>,
     /// Informes de red del cliente pendientes de procesar (control de congestión).
     feedback: Mutex<Vec<net::Feedback>>,
@@ -551,6 +553,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     view_monitor: AtomicU8::new(net::VIEW_DEFAULT),
                     view_stretch: AtomicU8::new(0),
                     view_virtual: AtomicU8::new(0),
+                    game_only: AtomicBool::new(!peer_cfg(&c_key).is_some_and(|p| p.desktop)),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                 });
@@ -583,6 +586,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     failed: None,
                     game_req: 0,
                     game_sent: (Instant::now() - Duration::from_secs(10), Default::default()),
+                    keys: Default::default(),
                     covers: {
                         let (ctx, crx) = mpsc::channel::<String>();
                         let (t, tx) = (transport.clone(), tx.clone());
@@ -608,7 +612,18 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
         transport.set_path(path);
         s.last_rx = Instant::now();
         match k {
-            kind::INPUT => s.inputs.receive(payload, inject::apply),
+            kind::INPUT => {
+                let game_only = s.shared.game_only.load(Ordering::Relaxed);
+                let keys = &mut s.keys;
+                s.inputs.receive(payload, |e| {
+                    if let (true, net::InputEvent::Key { scancode, down }) = (game_only, &e) {
+                        if !keys.allow_key(*scancode, *down) {
+                            return;
+                        }
+                    }
+                    inject::apply(e)
+                })
+            }
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
             kind::FEEDBACK => {
                 if let Some(fb) = net::Feedback::decode(payload) {
@@ -704,6 +719,7 @@ struct Session {
     game_sent: (Instant, crate::library::GameStatus),
     /// Peticiones de carátula para su hilo.
     covers: mpsc::Sender<String>,
+    keys: crate::library::GameOnlyFilter,
 }
 
 impl Session {
@@ -798,6 +814,34 @@ fn start_virtual(size: (u32, u32), fps: u32, gpu: &str, mons: &mut Vec<capture::
     None // al soltarla se restauran las pantallas
 }
 
+/// "Solo el juego": la ventana del juego abierto desde Puente o, si no hay, imagen negra.
+fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, size: (u32, u32), cursor: bool) -> Result<Screens> {
+    if let Some(h) = win::library::game_window() {
+        match Screens::window(device, ctx, h, cursor) {
+            Ok(s) => return Ok(s),
+            Err(e) => warn!("no se pudo capturar la ventana del juego: {e:#}"),
+        }
+    }
+    Screens::blank(device, ctx, size)
+}
+
+/// Encierra el ratón del PC2 en un rectángulo (None = libre).
+fn clip_cursor(r: Option<windows::Win32::Foundation::RECT>) {
+    use windows::Win32::UI::WindowsAndMessaging::ClipCursor;
+    unsafe {
+        let _ = ClipCursor(r.as_ref().map(|r| r as *const _));
+    }
+}
+
+/// Al terminar el streaming, el ratón vuelve a quedar libre.
+struct Unclip;
+
+impl Drop for Unclip {
+    fn drop(&mut self) {
+        clip_cursor(None);
+    }
+}
+
 /// Abre la captura pedida, solo con monitores de la GPU donde trabaja el codificador.
 fn open_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, mons: &[capture::Monitor], sel: Option<usize>, dev_luid: (u32, i32)) -> Result<Screens> {
     let adapter_of = mons.iter().position(|m| luid(&m.adapter) == dev_luid).context("no queda ningún monitor en la GPU de captura")?;
@@ -830,7 +874,8 @@ fn stream(
     // Pantalla virtual (por defecto): resolución y Hz exactos del PC1, como pantalla principal.
     let gpu_name = mons.get(monitor).or(mons.first()).map(|m| m.gpu.clone()).unwrap_or_default();
     let mut vdisp: Option<VirtualDisplay> = None;
-    if shared.view_virtual.load(Ordering::SeqCst) == 1 {
+    let game_only = shared.game_only.load(Ordering::SeqCst);
+    if !game_only && shared.view_virtual.load(Ordering::SeqCst) == 1 {
         vdisp = start_virtual(base_out, fps, &gpu_name, &mut mons);
     }
     // Si no: se sigue al juego (monitor de la ventana activa; si no, el elegido al arrancar).
@@ -845,7 +890,10 @@ fn stream(
     }
     win::raise_gpu_priority(&device);
     let hw = HwDevice::new(&device)?;
-    let mut cap = open_view(&device, &ctx, &mons, Some(monitor), dev_luid)?;
+    let mut cursor_on = shared.draw_cursor.load(Ordering::Relaxed);
+    let mut cap = if game_only { game_view(&device, &ctx, base_out, cursor_on)? } else { open_view(&device, &ctx, &mons, Some(monitor), dev_luid)? };
+    let _unclip = Unclip;
+    let mut last_game_check = Instant::now();
     let mut last_follow = Instant::now();
     // Seguimiento con calma: el otro monitor debe tener la ventana activa 1,5 s seguidos y no se
     // cambia más de una vez cada 5 s (si no, con ventanas en los dos monitores salta sin parar).
@@ -953,6 +1001,34 @@ fn stream(
             decision = d;
         }
 
+        // ---- Modo "solo el juego": se captura la ventana del juego (o negro si no hay) y el ratón
+        // no puede salir de ella. Sin cambios de monitor ni escritorio.
+        if game_only {
+            if last_game_check.elapsed() > Duration::from_millis(500) {
+                last_game_check = Instant::now();
+                let target = win::library::game_window();
+                let switch = match (target, cap.is_window()) {
+                    (Some(h), Some(cur)) => h != cur || !cap.available(),
+                    (Some(_), None) => true,
+                    (None, _) => !cap.is_blank(),
+                };
+                if switch {
+                    match game_view(&device, &ctx, base_out, cursor_on) {
+                        Ok(s) => {
+                            cap = s;
+                            (vp, first, dirty) = (None, true, true);
+                        }
+                        Err(e) => warn!("solo el juego: {e:#}"),
+                    }
+                }
+                clip_cursor(cap.is_window().map(|_| cap.desktop));
+                let want_cursor = shared.draw_cursor.load(Ordering::Relaxed);
+                if want_cursor != cursor_on {
+                    cursor_on = want_cursor;
+                    cap.set_window_cursor(cursor_on);
+                }
+            }
+        } else {
         // ---- ¿El cliente pide otro monitor / otro modo de estirado?
         let want = (
             shared.view_monitor.load(Ordering::Relaxed),
@@ -1054,6 +1130,7 @@ fn stream(
             }
         }
 
+        }
         let since = win::now_us().saturating_sub(last_encode);
         let idr_pending = shared.idr.load(Ordering::Relaxed) || first;
         let ready = since >= min_gap;

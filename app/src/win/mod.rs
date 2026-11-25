@@ -18,6 +18,7 @@ pub mod screens;
 pub mod tray;
 pub mod vdisplay;
 pub mod vproc;
+pub mod wgc;
 pub mod wlan;
 
 use anyhow::{Context, Result, bail};

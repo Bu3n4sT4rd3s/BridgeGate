@@ -29,6 +29,10 @@ pub struct Screens {
     multi_cursor: CursorState,
     cursor_src: Option<(usize, u64)>,
     rr: usize,
+    /// Solo la ventana del juego (Windows.Graphics.Capture).
+    window: Option<super::wgc::WindowCapture>,
+    /// Imagen negra (modo "solo el juego" sin juego abierto: no se enseña el escritorio).
+    blank: Option<(ID3D11Texture2D, std::time::Instant)>,
 }
 
 impl Screens {
@@ -65,6 +69,8 @@ impl Screens {
             multi_cursor: CursorState::default(),
             cursor_src: None,
             rr: 0,
+            window: None,
+            blank: None,
         };
         if s.caps.len() > 1 {
             s.make_canvas()?;
@@ -74,6 +80,60 @@ impl Screens {
             None => info!("capturando todos los monitores ({}x{})", s.canvas_size.0, s.canvas_size.1),
         }
         Ok(s)
+    }
+
+    /// Captura solo una ventana (la del juego).
+    pub fn window(device: &ID3D11Device, ctx: &ID3D11DeviceContext, hwnd: windows::Win32::Foundation::HWND, draw_cursor: bool) -> Result<Self> {
+        let w = super::wgc::WindowCapture::new(device, ctx, hwnd, draw_cursor)?;
+        info!("capturando solo la ventana del juego");
+        Ok(Self {
+            device: device.clone(),
+            ctx: ctx.clone(),
+            caps: Vec::new(),
+            canvas: None,
+            canvas_size: (0, 0),
+            desktop: w.desktop(),
+            multi_cursor: CursorState::default(),
+            cursor_src: None,
+            rr: 0,
+            window: Some(w),
+            blank: None,
+        })
+    }
+
+    /// Imagen negra de `size` (nada que enseñar todavía).
+    pub fn blank(device: &ID3D11Device, ctx: &ID3D11DeviceContext, size: (u32, u32)) -> Result<Self> {
+        let mut s = Self {
+            device: device.clone(),
+            ctx: ctx.clone(),
+            caps: Vec::new(),
+            canvas: None,
+            canvas_size: size,
+            desktop: RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 },
+            multi_cursor: CursorState::default(),
+            cursor_src: None,
+            rr: 0,
+            window: None,
+            blank: None,
+        };
+        s.make_canvas()?;
+        s.blank = Some((s.canvas.clone().context("lienzo")?, std::time::Instant::now() - std::time::Duration::from_secs(1)));
+        info!("modo solo el juego: esperando a que se abra un juego");
+        Ok(s)
+    }
+
+    pub fn is_window(&self) -> Option<windows::Win32::Foundation::HWND> {
+        self.window.as_ref().map(|w| w.hwnd)
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.blank.is_some()
+    }
+
+    pub fn set_window_cursor(&self, on: bool) {
+        if let Some(w) = &self.window {
+            w.set_cursor(on);
+        }
     }
 
     fn make_canvas(&mut self) -> Result<()> {
@@ -106,12 +166,15 @@ impl Screens {
     }
 
     pub fn available(&self) -> bool {
-        self.caps.iter().all(|(c, _, _)| c.available())
+        if let Some(w) = &self.window {
+            return w.available();
+        }
+        self.blank.is_some() || self.caps.iter().all(|(c, _, _)| c.available())
     }
 
     /// Nombre del monitor capturado (None si son varios).
     pub fn name(&self) -> Option<&str> {
-        if self.is_multi() { None } else { Some(&self.caps[0].2) }
+        if self.window.is_some() || self.blank.is_some() || self.is_multi() { None } else { Some(&self.caps[0].2) }
     }
 
     pub fn is_multi(&self) -> bool {
@@ -120,6 +183,22 @@ impl Screens {
 
     /// Espera un frame nuevo de cualquiera de los monitores (como mucho `timeout_ms`).
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<bool> {
+        if let Some(w) = &mut self.window {
+            let got = w.acquire(timeout_ms)?;
+            if got {
+                self.desktop = w.desktop();
+            }
+            return Ok(got);
+        }
+        if let Some((_, last)) = &mut self.blank {
+            // un frame negro cada medio segundo basta
+            if last.elapsed() >= std::time::Duration::from_millis(500) {
+                *last = std::time::Instant::now();
+                return Ok(true);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(timeout_ms.min(20) as u64));
+            return Ok(false);
+        }
         if !self.is_multi() {
             return self.caps[0].0.acquire(timeout_ms);
         }
@@ -158,20 +237,38 @@ impl Screens {
     }
 
     pub fn texture(&self) -> Option<ID3D11Texture2D> {
+        if let Some(w) = &self.window {
+            return w.texture.clone();
+        }
+        if let Some((t, _)) = &self.blank {
+            return Some(t.clone());
+        }
         if self.is_multi() { self.canvas.clone() } else { self.caps[0].0.texture.clone() }
     }
 
     pub fn size(&self) -> (u32, u32) {
+        if let Some(w) = &self.window {
+            return w.size;
+        }
+        if self.blank.is_some() {
+            return self.canvas_size;
+        }
         if self.is_multi() { self.canvas_size } else { self.caps[0].0.size }
     }
 
     pub fn cursor(&self) -> &CursorState {
+        if let Some(w) = &self.window {
+            return &w.cursor;
+        }
+        if self.blank.is_some() {
+            return &self.multi_cursor;
+        }
         if self.is_multi() { &self.multi_cursor } else { &self.caps[0].0.cursor }
     }
 
     /// ¿Windows muestra este monitor estirado? (solo un monitor; con varios, nunca).
     pub fn host_stretches(&self) -> bool {
-        if self.is_multi() {
+        if self.window.is_some() || self.blank.is_some() || self.is_multi() {
             return false;
         }
         match display_scaling(&self.caps[0].2) {
