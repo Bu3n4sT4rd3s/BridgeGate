@@ -70,7 +70,7 @@ impl Screens {
             s.make_canvas()?;
         }
         match selection {
-            Some(i) => info!("capturando el monitor {i} ({})", mons[i].name),
+            Some(i) => info!("capturando el monitor {} ({})", i + 1, mons[i].name),
             None => info!("capturando todos los monitores ({}x{})", s.canvas_size.0, s.canvas_size.1),
         }
         Ok(s)
@@ -103,6 +103,15 @@ impl Screens {
         }
         self.canvas = tex;
         Ok(())
+    }
+
+    pub fn available(&self) -> bool {
+        self.caps.iter().all(|(c, _, _)| c.available())
+    }
+
+    /// Nombre del monitor capturado (None si son varios).
+    pub fn name(&self) -> Option<&str> {
+        if self.is_multi() { None } else { Some(&self.caps[0].2) }
     }
 
     pub fn is_multi(&self) -> bool {
@@ -201,5 +210,29 @@ fn display_scaling(gdi_name: &str) -> Option<DISPLAYCONFIG_SCALING> {
             }
         }
         None
+    }
+}
+
+/// Monitor donde está la ventana activa (el juego), por nombre de Windows (\\.\DISPLAYn).
+pub fn foreground_monitor() -> Option<String> {
+    use windows::Win32::{
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow},
+        UI::WindowsAndMessaging::GetForegroundWindow,
+    };
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let hm = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if hm.0.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(hm, &mut info as *mut _ as *mut MONITORINFO).as_bool() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&info.szDevice).trim_end_matches('\0').to_string())
     }
 }
