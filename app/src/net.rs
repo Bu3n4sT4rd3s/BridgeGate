@@ -36,6 +36,7 @@ pub mod kind {
     pub const BYE: u8 = 8; // cualquiera
     pub const ERROR: u8 = 9; // host → cliente: texto del error que impide el streaming
     pub const FEEDBACK: u8 = 11; // cliente → host: informe de red cada ~100 ms
+    pub const AUDIO: u8 = 13; // host → cliente: [seq u32][len u16][opus][opus anterior]
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }

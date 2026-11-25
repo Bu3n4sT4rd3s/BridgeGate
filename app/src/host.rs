@@ -321,7 +321,24 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
                     std::thread::Builder::new().name("captura".into()).spawn(move || stream(t, tx, shared, monitor, hello))?
                 };
-                session = Some(Session { random, rx, tx, shared, inputs: InputReceiver::default(), last_rx: Instant::now(), worker: Some(worker), failed: None });
+                // Sonido del PC2 → PC1, en su propio hilo (termina con la sesión).
+                let audio = {
+                    let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
+                    std::thread::Builder::new().name("audio".into()).spawn(move || {
+                        win::audio::capture_loop(|| shared.stop.load(Ordering::Relaxed), |p| send(&t, &tx, kind::AUDIO, p));
+                    })?
+                };
+                session = Some(Session {
+                    random,
+                    rx,
+                    tx,
+                    shared,
+                    inputs: InputReceiver::default(),
+                    last_rx: Instant::now(),
+                    worker: Some(worker),
+                    audio: Some(audio),
+                    failed: None,
+                });
                 continue;
             }
         }
@@ -382,6 +399,7 @@ struct Session {
     inputs: InputReceiver,
     last_rx: Instant,
     worker: Option<JoinHandle<Result<()>>>,
+    audio: Option<JoinHandle<()>>,
     /// Error que paró el streaming: se le repite al cliente en cada HELLO.
     failed: Option<String>,
 }
@@ -391,6 +409,9 @@ impl Session {
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(w) = self.worker.take() {
             let _ = w.join();
+        }
+        if let Some(a) = self.audio.take() {
+            let _ = a.join();
         }
     }
 }
