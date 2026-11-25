@@ -541,11 +541,7 @@ fn net_loop(
                     let h = STREAM_HWND.load(Ordering::SeqCst);
                     if h != 0 {
                         unsafe {
-                            let hwnd = HWND(h as *mut _);
-                            let _ = ShowWindow(hwnd, if want { SW_SHOW } else { SW_HIDE });
-                            if want {
-                                let _ = SetForegroundWindow(hwnd);
-                            }
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_VIDEO, WPARAM(want as usize), LPARAM(0));
                         }
                     }
                 }
@@ -1118,6 +1114,26 @@ const SC_A: u16 = 0x1e;
 const SC_V: u16 = 0x2f;
 const SC_N: u16 = 0x31;
 const SC_K: u16 = 0x25;
+const SC_O: u16 = 0x18;
+const WM_APP_VIDEO: u32 = WM_APP + 10;
+const WM_APP_FOCUS: u32 = WM_APP + 12;
+
+/// Ctrl+Mayús+O: abrir/cerrar el menú de Puente (overlay) durante la partida.
+static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
+
+pub fn take_overlay_request() -> bool {
+    OVERLAY_REQ.swap(false, Ordering::SeqCst)
+}
+
+/// Volver al juego: la ventana de vídeo al frente y con el control.
+pub fn focus_video() {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_FOCUS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
 const SC_0: u16 = 0x0b;
 
@@ -1174,6 +1190,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_SYSCHAR => LRESULT(0),
             WM_TIMER => {
                 update_title(hwnd);
+                LRESULT(0)
+            }
+            // Mostrar/ocultar el vídeo (la sesión lo pide al abrir/cerrar un juego): a pantalla completa.
+            WM_APP_VIDEO => {
+                if wparam.0 == 1 {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    if FULLSCREEN.lock().unwrap().is_none() {
+                        toggle_fullscreen(hwnd);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                } else {
+                    set_captured(hwnd, &mut input.lock().unwrap(), false);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                LRESULT(0)
+            }
+            WM_APP_FOCUS => {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+                set_captured(hwnd, &mut input.lock().unwrap(), true);
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
@@ -1250,6 +1286,22 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let sc = k.MakeCode | if flags & RI_KEY_E0 != 0 { 0x100 } else { 0 };
             let down = flags & RI_KEY_BREAK == 0;
             if down {
+                // Menú de Puente (overlay): Ctrl+Mayús+O (o Ctrl+Alt+Mayús+O).
+                let held = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
+                if sc == SC_O && held(SC_CTRL) && held(SC_SHIFT) {
+                    set_captured(hwnd, &mut st, false);
+                    OVERLAY_REQ.store(true, Ordering::SeqCst);
+                    // despierta la ventana de Puente aunque esté oculta junto al reloj
+                    use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+                    #[allow(unused_unsafe)]
+                    unsafe {
+                        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\PuenteMostrar")) {
+                            let _ = SetEvent(ev);
+                            let _ = CloseHandle(ev);
+                        }
+                    }
+                    return;
+                }
                 // Atajos locales (no llegan al host).
                 if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V | SC_N | SC_K) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
