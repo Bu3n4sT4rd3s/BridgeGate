@@ -69,6 +69,14 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--firewall") {
         std::process::exit(if win::firewall::fix() { 0 } else { 1 });
     }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--instalar-pantalla") {
+        let r = win::vdisplay::install();
+        if let Err(e) = &r {
+            eprintln!("No se pudo instalar la pantalla virtual: {e:#}");
+        }
+        std::process::exit(if r.is_ok() { 0 } else { 1 });
+    }
     init_logging();
     #[cfg(windows)]
     win::init_ffmpeg_log();

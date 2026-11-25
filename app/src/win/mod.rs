@@ -9,6 +9,7 @@ pub mod firewall;
 pub mod inject;
 pub mod render;
 pub mod screens;
+pub mod vdisplay;
 pub mod vproc;
 pub mod wlan;
 

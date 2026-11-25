@@ -98,6 +98,8 @@ static DESKTOP_MODE: AtomicBool = AtomicBool::new(false);
 /// Monitor del host que se ve (net::VIEW_*) y modo de estirado (0 auto, 1 estirar, 2 bandas negras).
 static VIEW_MONITOR: AtomicU8 = AtomicU8::new(net::VIEW_DEFAULT);
 static VIEW_STRETCH: AtomicU8 = AtomicU8::new(0);
+/// 1 = jugar en la pantalla virtual del PC2 (por defecto), 0 = en sus monitores físicos.
+static VIEW_VIRTUAL: AtomicU8 = AtomicU8::new(1);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -280,7 +282,7 @@ fn net_loop(
     let mut best_rtt = u64::MAX;
     let mut best_rtt_at = Instant::now();
     let mut sent_mode: Option<bool> = None;
-    let mut sent_view = (net::VIEW_DEFAULT, 0u8);
+    let mut sent_view = (net::VIEW_DEFAULT, 0u8, 1u8);
     let mut last_mode = Instant::now();
     // Informe de red para el control de congestión del host.
     let mut fb_t = Instant::now();
@@ -331,7 +333,7 @@ fn net_loop(
             (sec_recv, sec_lost, sec_t) = (0, 0, Instant::now());
         }
         let desktop = DESKTOP_MODE.load(Ordering::Relaxed);
-        let view_now = (VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed));
+        let view_now = (VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed), VIEW_VIRTUAL.load(Ordering::Relaxed));
         if view_now != sent_view {
             sent_mode = None; // fuerza el envío inmediato
             sent_view = view_now;
@@ -339,7 +341,7 @@ fn net_loop(
         if configured.is_some() && (sent_mode != Some(desktop) || last_mode.elapsed() > Duration::from_secs(1)) {
             tx.lock().unwrap().seal(kind::CURSOR, &[!desktop as u8], &mut out);
             let _ = sock.send(&out);
-            let v = [VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed)];
+            let v = [VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed), VIEW_VIRTUAL.load(Ordering::Relaxed)];
             tx.lock().unwrap().seal(kind::VIEW, &v, &mut out);
             let _ = sock.send(&out);
             sent_mode = Some(desktop);
@@ -693,6 +695,7 @@ const SC_Q: u16 = 0x10;
 const SC_M: u16 = 0x32;
 const SC_S: u16 = 0x1f;
 const SC_A: u16 = 0x1e;
+const SC_V: u16 = 0x2f;
 const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
 const SC_0: u16 = 0x0b;
 
@@ -826,8 +829,13 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let down = flags & RI_KEY_BREAK == 0;
             if down {
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A) || (SC_1..=SC_0).contains(&sc)) {
+                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
+                        SC_V => {
+                            let v = 1 - VIEW_VIRTUAL.load(Ordering::SeqCst).min(1);
+                            VIEW_VIRTUAL.store(v, Ordering::SeqCst);
+                            info!("pantalla virtual: {}", if v == 1 { "sí" } else { "no (monitores físicos)" });
+                        }
                         SC_A => {
                             VIEW_MONITOR.store(net::VIEW_DEFAULT, Ordering::SeqCst);
                             info!("monitor: automático (sigue al juego)");
@@ -899,7 +907,7 @@ fn update_title(hwnd: HWND) {
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
-            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · monitor {} · estirar {} · {}",
+            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {} · estirar {} · {}",
             c.width,
             c.height,
             c.encoder,
@@ -913,9 +921,10 @@ fn update_title(hwnd: HWND) {
             s.fec_recovered.load(Ordering::Relaxed),
             s.lost.load(Ordering::Relaxed),
             match VIEW_MONITOR.load(Ordering::Relaxed) {
-                net::VIEW_DEFAULT => "auto".to_string(),
-                net::VIEW_ALL => "todos".to_string(),
-                v => (v + 1).to_string(),
+                net::VIEW_DEFAULT if VIEW_VIRTUAL.load(Ordering::Relaxed) == 1 => "pantalla virtual".to_string(),
+                net::VIEW_DEFAULT => "monitor auto".to_string(),
+                net::VIEW_ALL => "todos los monitores".to_string(),
+                v => format!("monitor {}", v + 1),
             },
             ["auto", "sí", "no"][VIEW_STRETCH.load(Ordering::Relaxed).min(2) as usize],
             match (captured, DESKTOP_MODE.load(Ordering::SeqCst)) {
