@@ -111,6 +111,11 @@ pub fn notify(title: &str, text: &str) {
     std::thread::spawn(move || message_box(&t, &x, MB_OK | MB_ICONINFORMATION));
 }
 
+/// Aviso que espera a que se cierre.
+pub fn tell(title: &str, text: &str) {
+    message_box(title, text, MB_OK | MB_ICONINFORMATION);
+}
+
 /// Pregunta sí/no (bloquea hasta que se conteste).
 pub fn ask(title: &str, text: &str) -> bool {
     message_box(title, text, MB_YESNO | MB_ICONQUESTION) == IDYES

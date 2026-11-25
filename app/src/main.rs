@@ -80,6 +80,35 @@ fn main() {
         std::process::exit(if win::autostart::set(on) { 0 } else { 1 });
     }
     #[cfg(windows)]
+    match std::env::args().nth(1).as_deref() {
+        Some("--instalar-admin") => std::process::exit(if win::install::install_admin(std::env::args().nth(2).as_deref() == Some("si")) { 0 } else { 1 }),
+        Some("--desinstalar-admin") => {
+            win::install::uninstall_admin();
+            std::process::exit(0);
+        }
+        Some("--desinstalar") => {
+            init_logging();
+            if let Err(e) = win::install::uninstall() {
+                win::tray::tell("Puente", &format!("No se pudo desinstalar: {e:#}"));
+            }
+            std::process::exit(0);
+        }
+        Some("--instalar") => {
+            init_logging();
+            match win::install::install() {
+                Ok(exe) => {
+                    let _ = std::process::Command::new(exe).spawn();
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    win::tray::tell("Puente", &format!("No se pudo instalar: {e:#}"));
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => {}
+    }
+    #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--instalar-pantalla") {
         let r = win::vdisplay::install();
         if let Err(e) = &r {

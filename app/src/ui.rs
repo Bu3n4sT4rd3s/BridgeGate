@@ -377,6 +377,19 @@ impl eframe::App for App {
                 });
             });
         });
+        if backend::offer_install() {
+            egui::Panel::top("instalar").show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Puente no está instalado en este PC (se ejecuta desde esta carpeta).");
+                    if ui.button("Instalar").on_hover_text("Menú Inicio, escritorio, desinstalador y exclusión de Defender").clicked() {
+                        match backend::install() {
+                            Ok(()) => std::process::exit(0),
+                            Err(e) => self.msg = format!("No se pudo instalar: {e:#}"),
+                        }
+                    }
+                });
+            });
+        }
         egui::CentralPanel::default_margins().show(ui, |ui| match self.tab {
             Tab::Play => self.play_tab(ui),
             Tab::Pair => self.pair_tab(ui),
@@ -445,6 +458,17 @@ mod backend {
         crate::win::autostart::enabled()
     }
 
+    pub fn offer_install() -> bool {
+        !crate::win::install::running_installed()
+    }
+
+    /// Instala y abre la copia instalada (la UI se cierra después).
+    pub fn install() -> anyhow::Result<()> {
+        let exe = crate::win::install::install()?;
+        std::process::Command::new(exe).spawn()?;
+        Ok(())
+    }
+
     pub fn set_autostart(on: bool) -> bool {
         crate::win::autostart::request(on)
     }
@@ -464,6 +488,14 @@ mod backend {
 
     pub fn autostart_enabled() -> bool {
         false
+    }
+
+    pub fn offer_install() -> bool {
+        false
+    }
+
+    pub fn install() -> anyhow::Result<()> {
+        anyhow::bail!("solo funciona en Windows")
     }
 
     pub fn set_autostart(_on: bool) -> bool {
