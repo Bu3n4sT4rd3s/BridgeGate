@@ -1126,6 +1126,22 @@ pub fn take_overlay_request() -> bool {
     OVERLAY_REQ.swap(false, Ordering::SeqCst)
 }
 
+/// Monitor donde está la ventana de vídeo: (x, y, ancho, alto) en píxeles.
+pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(HWND(h as *mut _), MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return None;
+        }
+        let r = mi.rcMonitor;
+        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+}
+
 /// Volver al juego: la ventana de vídeo al frente y con el control.
 pub fn focus_video() {
     let h = STREAM_HWND.load(Ordering::SeqCst);
