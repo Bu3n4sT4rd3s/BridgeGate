@@ -74,7 +74,6 @@ pub fn run(args: HostArgs) -> Result<()> {
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
     // cierra esta ventana, también.
     vdisplay::restore_pending();
-    vdisplay::ensure_in_background();
     unsafe {
         unsafe extern "system" fn on_close(_: u32) -> windows::core::BOOL {
             vdisplay::restore_pending();
@@ -320,7 +319,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     draw_cursor: AtomicBool::new(true),
                     view_monitor: AtomicU8::new(net::VIEW_DEFAULT),
                     view_stretch: AtomicU8::new(0),
-                    view_virtual: AtomicU8::new(1),
+                    view_virtual: AtomicU8::new(0),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                 });
@@ -479,6 +478,9 @@ fn cap_index(cap: &Screens, mons: &[capture::Monitor]) -> Option<usize> {
 /// Enciende la pantalla virtual y espera a que la captura la vea (actualiza `mons`).
 fn start_virtual(size: (u32, u32), fps: u32, gpu: &str, mons: &mut Vec<capture::Monitor>) -> Option<VirtualDisplay> {
     if !vdisplay::present() {
+        // Solo se instala si el PC1 la pide (Ctrl+Alt+Mayús+V): pide permiso en el PC2.
+        vdisplay::ensure_in_background();
+        warn!("la pantalla virtual no está instalada: se pide permiso en el PC2 para instalarla");
         return None;
     }
     let v = match VirtualDisplay::start(size.0, size.1, fps, gpu) {
@@ -491,7 +493,8 @@ fn start_virtual(size: (u32, u32), fps: u32, gpu: &str, mons: &mut Vec<capture::
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(4) {
         if let Ok(m) = capture::monitors() {
-            if m.iter().any(|x| x.name.eq_ignore_ascii_case(&v.name)) {
+            // (esperar también a que Windows la haya colocado: si no, el ratón iría a otro sitio)
+            if m.iter().any(|x| x.name.eq_ignore_ascii_case(&v.name) && x.desktop.left == 0 && x.desktop.top == 0) {
                 *mons = m;
                 return Some(v);
             }
