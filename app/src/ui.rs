@@ -92,6 +92,11 @@ struct App {
     applied_theme: Option<String>,
     guest_hours: u32,
     power_confirm: Option<u8>,
+    q_fps: u32,
+    q_codec: String,
+    q_res: Option<(u32, u32)>,
+    sort_by: u8,
+    open_opts: Option<String>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -138,6 +143,29 @@ fn card(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, size: 
         p.rect_stroke(rect, r, egui::Stroke::new(2.0, Color32::from_rgb(90, 170, 255)), egui::StrokeKind::Inside);
     }
     resp
+}
+
+/// Estrella de favorito en la esquina de una tarjeta.
+fn star(ui: &egui::Ui, rect: Rect) {
+    ui.painter().text(rect.right_top() + Vec2::new(-8.0, 6.0), egui::Align2::RIGHT_TOP, "★", FontId::proportional(20.0), Color32::from_rgb(255, 205, 60));
+}
+
+fn game_tip(g: &Game) -> String {
+    let mut t = format!("{} ({})", g.name, g.source);
+    if g.played > 0 {
+        t += &format!("\nJugado: {}", profile::duration_text(g.played));
+    }
+    if g.last > 0 {
+        t += &format!(" · última vez {}", profile::ago(g.last));
+    }
+    t
+}
+
+fn sort_picker(ui: &mut egui::Ui, by: &mut u8) {
+    ui.label("Orden:");
+    ui.selectable_value(by, 0, "A-Z");
+    ui.selectable_value(by, 1, "Recientes");
+    ui.selectable_value(by, 2, "Más jugados");
 }
 
 fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, d: f32) -> egui::Response {
@@ -219,6 +247,11 @@ impl App {
             applied_theme: None,
             guest_hours: 0,
             power_confirm: None,
+            q_fps: 60,
+            q_codec: "auto".into(),
+            q_res: None,
+            sort_by: 0,
+            open_opts: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -418,11 +451,14 @@ impl App {
             if ui.button("Actualizar").clicked() {
                 self.reload_local();
             }
+            sort_picker(ui, &mut self.sort_by);
             ui.label(RichText::new(format!("{} juegos · clic = jugar aquí · clic derecho = opciones", self.local.len())).weak());
         });
         ui.add_space(6.0);
         let filter = self.search.to_lowercase();
-        let games: Vec<Game> = self.local.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).cloned().collect();
+        let mut games: Vec<Game> = self.local.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).cloned().collect();
+        crate::library::sort_games(&mut games, self.sort_by);
+        let mut fav: Option<String> = None;
         let ctx = ui.ctx().clone();
         let mut hide: Option<String> = None;
         let mut edit: Option<String> = None;
@@ -433,13 +469,21 @@ impl App {
                     let tex = self.local_tex(&ctx, &g.id);
                     ui.vertical(|ui| {
                         ui.set_width(CARD.x);
-                        let r = card(ui, &g.name, tex.as_ref(), CARD).on_hover_text(format!("{} ({})", g.name, g.source));
+                        let r = card(ui, &g.name, tex.as_ref(), CARD);
+                        if g.fav {
+                            star(ui, r.rect);
+                        }
+                        let r = r.on_hover_text(game_tip(g));
                         if r.clicked() {
                             backend::launch_local(&g.id);
                         }
                         r.context_menu(|ui| {
                             if ui.button("Jugar").clicked() {
                                 backend::launch_local(&g.id);
+                                ui.close();
+                            }
+                            if ui.button(if g.fav { "Quitar de favoritos" } else { "★ Favorito" }).clicked() {
+                                fav = Some(g.id.clone());
                                 ui.close();
                             }
                             if ui.button("Editar (nombre, carátula)…").clicked() {
@@ -459,6 +503,12 @@ impl App {
         if let Some(id) = hide {
             let mut c = profile::games_cfg().remove(&id).unwrap_or_default();
             c.hidden = true;
+            let _ = profile::set_game_cfg(&id, c);
+            self.reload_local();
+        }
+        if let Some(id) = fav {
+            let mut c = profile::games_cfg().remove(&id).unwrap_or_default();
+            c.favorite = !c.favorite;
             let _ = profile::set_game_cfg(&id, c);
             self.reload_local();
         }
@@ -577,7 +627,31 @@ impl App {
                                 changed = Some((g.id.clone(), nc));
                                 reload = true;
                             }
+                            let mut favorite = c.favorite;
+                            if ui.checkbox(&mut favorite, "★ Favorito").changed() {
+                                let mut nc = c.clone();
+                                nc.favorite = favorite;
+                                changed = Some((g.id.clone(), nc));
+                                reload = true;
+                            }
+                            let open = self.open_opts.as_deref() == Some(g.id.as_str());
+                            if ui.selectable_label(open, "Más opciones…").clicked() {
+                                self.open_opts = if open { None } else { Some(g.id.clone()) };
+                            }
                         });
+                        if self.open_opts.as_deref() == Some(g.id.as_str()) {
+                            let mut nc = c.clone();
+                            let mut any = false;
+                            ui.horizontal(|ui| {
+                                ui.label("Argumentos:");
+                                any |= ui.add(egui::TextEdit::singleline(&mut nc.args).hint_text("p. ej. -windowed -dx11").desired_width(220.0)).changed();
+                            });
+                            any |= ui.checkbox(&mut nc.admin, "Abrir como administrador").changed();
+                            any |= ui.checkbox(&mut nc.virtual_display, "Abrir en una pantalla virtual con la resolución del otro PC (para jugar con los monitores de este PC apagados)").changed();
+                            if any {
+                                changed = Some((g.id.clone(), nc));
+                            }
+                        }
                     });
                 });
                 ui.separator();
@@ -658,6 +732,10 @@ impl App {
                 self.pw = p;
                 self.remember = true;
             }
+            self.q_fps = h.fps.unwrap_or(60);
+            self.mbps = h.mbps.unwrap_or(15);
+            self.q_codec = h.codec.clone().unwrap_or_else(|| "auto".into());
+            self.q_res = h.res;
         }
         self.msg.clear();
         self.screen = Screen::Password(i);
@@ -706,11 +784,41 @@ impl App {
             }
         });
         ui.checkbox(&mut self.remember, "Recordar en este PC");
-        egui::CollapsingHeader::new("Avanzado").show(ui, |ui| {
+        egui::CollapsingHeader::new("Calidad (se recuerda para este PC)").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Modo:");
+                if ui.button("Wi-Fi").clicked() {
+                    (self.q_fps, self.mbps, self.q_codec, self.q_res) = (60, 10, "auto".into(), None);
+                }
+                if ui.button("Cable").clicked() {
+                    (self.q_fps, self.mbps, self.q_codec, self.q_res) = (60, 30, "auto".into(), None);
+                }
+                if ui.button("Datos móviles").clicked() {
+                    (self.q_fps, self.mbps, self.q_codec, self.q_res) = (30, 4, "auto".into(), Some((1280, 720)));
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label("Mbps máximos:");
-                ui.add(egui::Slider::new(&mut self.mbps, 3..=50));
-                ui.label(RichText::new("(con Wi-Fi floja, 8)").weak());
+                ui.add(egui::Slider::new(&mut self.mbps, 2..=80));
+            });
+            ui.horizontal(|ui| {
+                ui.label("FPS:");
+                for f in [30, 60, 120, 144] {
+                    ui.selectable_value(&mut self.q_fps, f, f.to_string());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Resolución:");
+                ui.selectable_value(&mut self.q_res, None, "La de esta pantalla");
+                for r in [(1920, 1080), (1600, 900), (1280, 720)] {
+                    ui.selectable_value(&mut self.q_res, Some(r), format!("{}x{}", r.0, r.1));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Códec:");
+                for (c, l) in [("auto", "Automático"), ("hevc", "HEVC"), ("h264", "H.264"), ("av1", "AV1")] {
+                    ui.selectable_value(&mut self.q_codec, c.to_string(), l);
+                }
             });
         });
         ui.add_space(8.0);
@@ -726,9 +834,15 @@ impl App {
         }
     }
 
-    fn connect(&mut self, host: PairedHost) {
+    fn connect(&mut self, mut host: PairedHost) {
         if let Some(st) = &self.store {
             let _ = st.save_password(&host.host_id, self.remember.then_some(self.pw.as_str()));
+            (host.fps, host.mbps, host.codec, host.res) = (Some(self.q_fps), Some(self.mbps), Some(self.q_codec.clone()), self.q_res);
+            let mut hs = st.hosts().unwrap_or_default();
+            if let Some(h) = hs.iter_mut().find(|h| h.host_id == host.host_id) {
+                (h.fps, h.mbps, h.codec, h.res) = (host.fps, host.mbps, host.codec.clone(), host.res);
+                let _ = st.save_hosts(&hs);
+            }
         }
         let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -888,8 +1002,11 @@ impl App {
             });
         }
         ui.add_space(6.0);
+        ui.horizontal(|ui| sort_picker(ui, &mut self.sort_by));
         let filter = self.search.to_lowercase();
         let ctx = ui.ctx().clone();
+        let mut games = games;
+        crate::library::sort_games(&mut games, self.sort_by);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
@@ -897,7 +1014,11 @@ impl App {
                     let tex = self.remote_texture(&ctx, &g.id);
                     ui.vertical(|ui| {
                         ui.set_width(CARD.x);
-                        let r = card(ui, &g.name, tex.as_ref(), CARD).on_hover_text(format!("{} ({})", g.name, g.source));
+                        let r = card(ui, &g.name, tex.as_ref(), CARD);
+                        if g.fav {
+                            star(ui, r.rect);
+                        }
+                        let r = r.on_hover_text(game_tip(g));
                         if r.clicked() {
                             self.send(Cmd::LaunchId(g.id.clone()));
                         }
@@ -1491,7 +1612,7 @@ mod backend {
         };
         shared.lock().unwrap().running = true;
         let _ = res.send(Ok(()));
-        let args = crate::client::ClientArgs { res: None, fps: 60, mbps, codec: "auto".into() };
+        let args = crate::client::ClientArgs { res: host.res, fps: host.fps.unwrap_or(60), mbps, codec: host.codec.clone().unwrap_or_else(|| "auto".into()) };
         if let Err(e) = crate::client::run(args, conn, Some(link)) {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
         }

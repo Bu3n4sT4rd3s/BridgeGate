@@ -119,7 +119,7 @@ fn steam() -> Vec<Entry> {
                 continue;
             }
             out.push(Entry {
-                game: Game { id: format!("steam:{appid}"), name: title, source: "Steam".into() },
+                game: Game { id: format!("steam:{appid}"), name: title, source: "Steam".into(), ..Default::default() },
                 launch: Launch::Url(format!("steam://rungameid/{appid}")),
                 dir: Some(lib.join("common").join(dir)),
             });
@@ -157,7 +157,7 @@ fn epic() -> Vec<Entry> {
         }
         let url = format!("com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true", it.catalog_namespace, it.catalog_item_id, it.app_name);
         out.push(Entry {
-            game: Game { id: format!("epic:{}", it.app_name), name: it.display_name, source: "Epic".into() },
+            game: Game { id: format!("epic:{}", it.app_name), name: it.display_name, source: "Epic".into(), ..Default::default() },
             launch: Launch::Url(url),
             dir: Some(PathBuf::from(it.install_location)),
         });
@@ -173,7 +173,7 @@ fn gog() -> Vec<Entry> {
         let (Some(name), Some(exe)) = (reg_str(HKEY_LOCAL_MACHINE, &k, "gameName"), reg_str(HKEY_LOCAL_MACHINE, &k, "exe")) else { continue };
         let dir = reg_str(HKEY_LOCAL_MACHINE, &k, "path").map(PathBuf::from);
         let args = reg_str(HKEY_LOCAL_MACHINE, &k, "launchParam").unwrap_or_default();
-        out.push(Entry { game: Game { id: format!("gog:{id}"), name, source: "GOG".into() }, launch: Launch::Exe { path: exe.into(), args }, dir });
+        out.push(Entry { game: Game { id: format!("gog:{id}"), name, source: "GOG".into(), ..Default::default() }, launch: Launch::Exe { path: exe.into(), args }, dir });
     }
     out
 }
@@ -186,7 +186,7 @@ fn ubisoft() -> Vec<Entry> {
         let dir = PathBuf::from(dir.replace('/', "\\"));
         let Some(name) = dir.components().next_back().map(|c| c.as_os_str().to_string_lossy().into_owned()) else { continue };
         out.push(Entry {
-            game: Game { id: format!("ubi:{id}"), name, source: "Ubisoft".into() },
+            game: Game { id: format!("ubi:{id}"), name, source: "Ubisoft".into(), ..Default::default() },
             launch: Launch::Url(format!("uplay://launch/{id}/0")),
             dir: Some(dir),
         });
@@ -291,7 +291,7 @@ fn xbox() -> Vec<Entry> {
             let name = xml_attr(&cfg, "ShellVisuals", "DefaultDisplayName").filter(|n| !n.starts_with("ms-resource")).unwrap_or_else(|| g.file_name().to_string_lossy().into_owned());
             let pfn = format!("{ident}_{}", publisher_id(&publisher));
             out.push(Entry {
-                game: Game { id: format!("xbox:{pfn}"), name, source: "Xbox".into() },
+                game: Game { id: format!("xbox:{pfn}"), name, source: "Xbox".into(), ..Default::default() },
                 launch: Launch::Exe { path: "explorer.exe".into(), args: format!("shell:AppsFolder\\{pfn}!{app}") },
                 dir: Some(content),
             });
@@ -368,7 +368,7 @@ fn uninstall() -> Vec<Entry> {
                 main_exe(d, &name).map(|e| (format!("{}:{}", source.to_lowercase(), short_hash(&d.to_string_lossy())), source, Launch::Exe { path: e, args: String::new() }))
             };
             if let Some((id, source, launch)) = entry {
-                out.push(Entry { game: Game { id, name, source: source.into() }, launch, dir });
+                out.push(Entry { game: Game { id, name, source: source.into(), ..Default::default() }, launch, dir });
             }
         }
     }
@@ -432,7 +432,7 @@ fn scan_tree(dir: &Path, depth: usize, games_mode: bool, budget: &mut usize, out
                 let name = product_name(&exe).unwrap_or_else(|| clean_folder_name(&name));
                 if !is_not_a_game(&name) {
                     out.push(Entry {
-                        game: Game { id: format!("otros:{}", short_hash(&path.to_string_lossy())), name, source: "Otros".into() },
+                        game: Game { id: format!("otros:{}", short_hash(&path.to_string_lossy())), name, source: "Otros".into(), ..Default::default() },
                         launch: Launch::Exe { path: exe, args: String::new() },
                         dir: Some(path),
                     });
@@ -556,7 +556,7 @@ fn exe_entry(exe: PathBuf, name: Option<String>) -> Option<Entry> {
         return None;
     }
     Some(Entry {
-        game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into() },
+        game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into(), ..Default::default() },
         launch: Launch::Exe { path: exe, args: String::new() },
         dir: Some(dir),
     })
@@ -720,7 +720,7 @@ fn custom() -> Vec<Entry> {
         .map(|c| {
             let path = PathBuf::from(&c.exe);
             Entry {
-                game: Game { id: custom_id(&c.exe), name: c.name, source: "Personalizado".into() },
+                game: Game { id: custom_id(&c.exe), name: c.name, source: "Personalizado".into(), ..Default::default() },
                 dir: path.parent().map(Path::to_path_buf),
                 launch: Launch::Exe { path, args: c.args },
             }
@@ -858,13 +858,16 @@ pub fn list_for(denied: &[String]) -> (u32, Vec<Game>) {
             if let Some(n) = c.name.filter(|n| !n.trim().is_empty()) {
                 g.name = n;
             }
+            g.fav = c.favorite;
+            let (played, last) = crate::profile::playtime(&g.id);
+            (g.played, g.last) = (played, last);
             g
         })
         .collect();
-    games.sort_by_key(|g| g.name.to_lowercase());
+    crate::library::sort_games(&mut games, 0);
     let version = {
         use sha2::{Digest, Sha256};
-        let ids: String = games.iter().map(|g| format!("{}|{};", g.id, g.name)).collect();
+        let ids: String = games.iter().map(|g| format!("{}|{}|{}|{};", g.id, g.name, g.fav, g.played / 60)).collect();
         u32::from_le_bytes(Sha256::digest(ids.as_bytes())[..4].try_into().unwrap())
     };
     (version, games)
@@ -966,6 +969,8 @@ fn windows_of(pids: &[u32]) -> Vec<HWND> {
 struct Running {
     game: Game,
     dir: Option<PathBuf>,
+    /// Pantalla virtual abierta para este juego (se quita al cerrarlo).
+    _vdisp: Option<super::vdisplay::VirtualDisplay>,
     started: Instant,
     seen: bool,
     gone_since: Option<Instant>,
@@ -976,6 +981,13 @@ struct Running {
 struct State {
     running: Option<Running>,
     status: GameStatus,
+}
+
+/// Resolución y Hz del PC1 conectado (para abrir juegos en una pantalla virtual igual).
+static DISPLAY_HINT: Mutex<(u32, u32, u32)> = Mutex::new((1920, 1080, 60));
+
+pub fn set_display_hint(w: u32, h: u32, fps: u32) {
+    *DISPLAY_HINT.lock().unwrap() = (w, h, fps);
 }
 
 /// Juegos abiertos durante la sesión en curso (para el historial).
@@ -1020,13 +1032,34 @@ pub fn launch(id: &str) {
         set_status(&mut st, "bloqueado", &e.game.name, "este juego no se puede abrir desde Puente");
         return;
     }
+    // Opciones del juego (perfil): argumentos, administrador, pantalla virtual.
+    let cfg = crate::profile::games_cfg().remove(&e.game.id).unwrap_or_default();
+    let vdisp = if cfg.virtual_display {
+        let (w, h, fps) = *DISPLAY_HINT.lock().unwrap();
+        if !super::vdisplay::present() {
+            super::vdisplay::ensure_in_background();
+            None
+        } else {
+            match super::vdisplay::VirtualDisplay::start(w, h, fps, "") {
+                Ok(v) => Some(v),
+                Err(err) => {
+                    warn!("pantalla virtual para {}: {err:#}", e.game.name);
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
+    let verb = if cfg.admin { w!("runas") } else { w!("open") };
     let r = unsafe {
         match &e.launch {
             Launch::Url(u) => ShellExecuteW(None, w!("open"), &HSTRING::from(u.as_str()), None, None, SW_SHOWNORMAL),
             Launch::Exe { path, args } => {
+                let args = if cfg.args.trim().is_empty() { args.clone() } else { cfg.args.clone() };
                 let cwd = path.parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default();
                 let a = HSTRING::from(args.as_str());
-                ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) }, PCWSTR(cwd.as_ptr()), SW_SHOWNORMAL)
+                ShellExecuteW(None, verb, &HSTRING::from(path.as_os_str()), if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) }, PCWSTR(cwd.as_ptr()), SW_SHOWNORMAL)
             }
         }
     };
@@ -1041,7 +1074,8 @@ pub fn launch(id: &str) {
             sg.push(name.clone());
         }
     }
-    st.running = Some(Running { game: e.game, dir: e.dir, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false });
+    crate::profile::mark_played(&e.game.id);
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false });
     set_status(&mut st, "abriendo", &name, "");
 }
 
@@ -1114,6 +1148,7 @@ pub fn tick() -> GameStatus {
     } else if r.seen || r.closing.is_some() {
         // Sin procesos 5 s seguidos: cerrado (algunos juegos se relanzan a sí mismos).
         if r.gone_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) || r.closing.is_some() {
+            crate::profile::add_playtime(&r.game.id, r.started.elapsed().as_secs().saturating_sub(5));
             st.running = None;
             set_status(&mut st, "cerrado", &name, "");
         }

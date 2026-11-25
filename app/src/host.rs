@@ -126,6 +126,11 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     // cierra esta ventana, también.
     vdisplay::restore_pending();
     win::library::warm_up();
+    // Vigila el juego abierto (también los abiertos aquí mismo, sin nadie conectado): tiempo jugado.
+    std::thread::Builder::new().name("juegos".into()).spawn(|| loop {
+        let _ = win::library::tick();
+        std::thread::sleep(Duration::from_secs(2));
+    })?;
     // Prioridad alta en la CPU: el juego no debe frenar el envío del vídeo.
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, HIGH_PRIORITY_CLASS, SetPriorityClass};
@@ -676,6 +681,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     old.stop();
                 }
                 info!("PC1 pide {}x{} {} fps {} kbps {:?}", hello.width, hello.height, hello.fps, hello.bitrate_kbps, hello.codecs);
+                win::library::set_display_hint(hello.width, hello.height, hello.fps);
                 let tx = Arc::new(Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient)));
                 let shared = Arc::new(Shared {
                     stop: AtomicBool::new(false),

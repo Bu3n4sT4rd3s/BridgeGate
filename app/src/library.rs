@@ -5,13 +5,33 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Game {
     /// "steam:730", "epic:Fortnite", "gog:1207658924", "ubi:4", "custom:ab12…"
     pub id: String,
     pub name: String,
     /// Steam, Epic, GOG, Ubisoft, Personalizado
     pub source: String,
+    /// Favorito del dueño.
+    #[serde(default)]
+    pub fav: bool,
+    /// Segundos jugados y última vez (Unix), si se sabe.
+    #[serde(default)]
+    pub played: u64,
+    #[serde(default)]
+    pub last: u64,
+}
+
+/// Orden de la biblioteca: favoritos primero y luego por nombre, recientes o más jugados.
+pub fn sort_games(games: &mut [Game], by: u8) {
+    games.sort_by(|a, b| {
+        b.fav.cmp(&a.fav).then_with(|| match by {
+            1 => b.last.cmp(&a.last),
+            2 => b.played.cmp(&a.played),
+            _ => std::cmp::Ordering::Equal,
+        })
+        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
 }
 
 /// Estado del juego en el PC2 (host → cliente).
@@ -630,7 +650,7 @@ mod tests {
     use super::*;
 
     fn g(i: usize) -> Game {
-        Game { id: format!("steam:{i}"), name: format!("Juego con un nombre bastante largo número {i}"), source: "Steam".into() }
+        Game { id: format!("steam:{i}"), name: format!("Juego con un nombre bastante largo número {i}"), source: "Steam".into(), ..Default::default() }
     }
 
     #[test]
