@@ -5,7 +5,7 @@
 //! Juegos personalizados: %APPDATA%\Puente\juegos.json (se añaden desde la consola del host con
 //! `a <ruta del exe> [nombre]`).
 
-use crate::library::{GAME_EXTS, GAME_MARKERS, Game, generic_folder, is_not_a_game, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
+use crate::library::{GAME_EXTS, GAME_MARKERS, Game, clean_folder_name, generic_folder, is_games_folder, is_not_a_game, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -375,63 +375,108 @@ fn uninstall() -> Vec<Entry> {
     out
 }
 
-/// Juegos sueltos: carpetas típicas (C:\Games, D:\Juegos, Archivos de programa, la raíz de cada
-/// disco, itch.io…) cuyo contenido delata un juego.
-fn loose_folders() -> Vec<Entry> {
-    const CONTAINERS: [&str; 14] = [
-        "games", "juegos", "program files", "program files (x86)", "ea games", "origin games", "epic games", "gog games", "rockstar games", "riot games", "amazon games",
-        "library", "apps", "my games",
-    ];
-    const SKIP: [&str; 24] = [
-        "windows", "users", "programdata", "$recycle.bin", "system volume information", "recovery", "perflogs", "windowsapps", "modifiablewindowsapps", "steam",
-        "steamlibrary", "xboxgames", "common files", "internet explorer", "windows defender", "windows nt", "msbuild", "reference assemblies", "nvidia corporation",
-        "amd", "intel", "microsoft", "dotnet", "puente",
-    ];
-    let mut roots: Vec<(PathBuf, usize)> = fixed_drives().into_iter().map(|d| (d, 0)).collect();
-    if let Some(a) = std::env::var_os("APPDATA") {
-        roots.push((PathBuf::from(a).join("itch").join("apps"), 1));
+/// Marcadores de juego mirando solo la carpeta y su primer nivel (rápido, para recorrer árboles).
+fn quick_markers(dir: &Path) -> bool {
+    if dir.join("Engine").join("Binaries").is_dir() {
+        return true;
     }
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    while let Some((root, lvl)) = roots.pop() {
-        if !seen.insert(root.to_string_lossy().to_lowercase()) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    for e in rd.flatten().take(500) {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            if (n.ends_with("_data") && (e.path().join("globalgamemanagers").exists() || e.path().join("Managed").is_dir())) || n == "renpy" {
+                return true;
+            }
+            if generic_folder(&n) {
+                if let Ok(sub) = std::fs::read_dir(e.path()) {
+                    if sub.flatten().take(500).any(|f| GAME_MARKERS.contains(&f.file_name().to_string_lossy().to_lowercase().as_str())) {
+                        return true;
+                    }
+                }
+            }
+        } else if GAME_MARKERS.contains(&n.as_str()) || GAME_EXTS.iter().any(|x| n.ends_with(x)) {
+            return true;
+        }
+    }
+    false
+}
+
+const SKIP_DIRS: [&str; 26] = [
+    "windows", "users", "programdata", "$recycle.bin", "system volume information", "recovery", "perflogs", "windowsapps", "modifiablewindowsapps", "steam",
+    "steamlibrary", "xboxgames", "common files", "internet explorer", "windows defender", "windows nt", "msbuild", "reference assemblies", "nvidia corporation",
+    "amd", "intel", "microsoft", "dotnet", "puente", "node_modules", "appdata",
+];
+
+/// Recorre un árbol buscando juegos: carpetas con marcadores de motor, o (dentro de una carpeta
+/// "Juegos"/"Games") cualquier carpeta con un .exe de juego.
+fn scan_tree(dir: &Path, depth: usize, games_mode: bool, budget: &mut usize, out: &mut Vec<Entry>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for c in rd.flatten() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        if !c.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
-        let Ok(rd) = std::fs::read_dir(&root) else { continue };
-        for c in rd.flatten() {
-            if !c.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            let name = c.file_name().to_string_lossy().into_owned();
-            let low = name.to_lowercase();
-            if SKIP.contains(&low.as_str()) || low.starts_with('.') || low.starts_with('$') || low.starts_with("windows") || low.starts_with("microsoft") {
-                continue;
-            }
-            if CONTAINERS.contains(&low.as_str()) {
-                if lvl < 3 {
-                    roots.push((c.path(), lvl + 1));
+        let name = c.file_name().to_string_lossy().into_owned();
+        let low = name.to_lowercase();
+        if SKIP_DIRS.contains(&low.as_str()) || low.starts_with('.') || low.starts_with('$') || low.starts_with("windows") || low.starts_with("microsoft") {
+            continue;
+        }
+        let path = c.path();
+        let exe = if quick_markers(&path) || games_mode { main_exe_shallow(&path, &name) } else { None };
+        match exe {
+            Some(exe) => {
+                let name = product_name(&exe).unwrap_or_else(|| clean_folder_name(&name));
+                if !is_not_a_game(&name) {
+                    out.push(Entry {
+                        game: Game { id: format!("otros:{}", short_hash(&path.to_string_lossy())), name, source: "Otros".into() },
+                        launch: Launch::Exe { path: exe, args: String::new() },
+                        dir: Some(path),
+                    });
                 }
-                continue;
             }
-            if lvl == 0 && !has_markers(&c.path()) {
-                continue; // raíz del disco: solo si es claramente un juego
-            }
-            let dir = c.path();
-            if lvl > 0 && !has_markers(&dir) {
-                continue;
-            }
-            if let Some(exe) = main_exe(&dir, &name) {
-                let name = product_name(&exe).filter(|p| p.len() >= name.len().min(4)).unwrap_or(name);
-                if is_not_a_game(&name) {
-                    continue;
-                }
-                out.push(Entry {
-                    game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into() },
-                    launch: Launch::Exe { path: exe, args: String::new() },
-                    dir: Some(dir),
-                });
+            None if depth > 0 => scan_tree(&path, depth - 1, games_mode || is_games_folder(&name), budget, out),
+            None => {}
+        }
+    }
+}
+
+/// Exe principal mirando la carpeta y sus subcarpetas genéricas (bin, x64…) y, si no, un nivel más.
+fn main_exe_shallow(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exes: Vec<(String, u64)> = walk(dir, 1)
+        .into_iter()
+        .filter(|(p, _)| p.to_lowercase().ends_with(".exe") && (!p.contains('\\') || generic_folder(p.split('\\').next().unwrap_or(""))))
+        .collect();
+    choose_exe(&exes, name).map(|r| dir.join(r)).or_else(|| if dir.join("Engine").is_dir() { main_exe(dir, name) } else { None })
+}
+
+/// Juegos sueltos: discos (Archivos de programa, C:\Games, D:\Juegos…), las carpetas del usuario
+/// (escritorio, descargas, documentos) e itch.io.
+fn loose_folders() -> Vec<Entry> {
+    let mut out = Vec::new();
+    for d in fixed_drives() {
+        let mut budget = 6000;
+        scan_tree(&d, 3, false, &mut budget, &mut out);
+    }
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let mut user_roots = Vec::new();
+    for k in ["USERPROFILE", "OneDrive"] {
+        if let Some(p) = env(k) {
+            for sub in ["Desktop", "Escritorio", "Downloads", "Descargas", "Documents", "Documentos", "Games", "Juegos"] {
+                user_roots.push(p.join(sub));
             }
         }
+    }
+    if let Some(a) = env("APPDATA") {
+        user_roots.push(a.join("itch").join("apps"));
+    }
+    for r in user_roots {
+        let mut budget = 4000;
+        let games = r.file_name().is_some_and(|n| is_games_folder(&n.to_string_lossy()) || n.to_string_lossy().eq_ignore_ascii_case("apps"));
+        scan_tree(&r, 5, games, &mut budget, &mut out);
     }
     out
 }
