@@ -100,6 +100,8 @@ static VIEW_MONITOR: AtomicU8 = AtomicU8::new(net::VIEW_DEFAULT);
 static VIEW_STRETCH: AtomicU8 = AtomicU8::new(0);
 /// 1 = jugar en la pantalla virtual del PC2 (por defecto), 0 = en sus monitores físicos.
 static VIEW_VIRTUAL: AtomicU8 = AtomicU8::new(1);
+/// Enviar el micrófono al PC2 (apagado por defecto: privacidad).
+static MIC_ON: AtomicBool = AtomicBool::new(false);
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -224,7 +226,28 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
 
     let net_thread = {
         let (sock, tx, stats, running) = (sock.clone(), tx.clone(), stats.clone(), running.clone());
-        let player = crate::win::audio::Player::spawn();
+        let player = crate::win::audio::Player::spawn(crate::win::audio::Target::Speakers);
+        // Micrófono → PC2 (solo mientras esté activado: Ctrl+Alt+Mayús+N).
+        {
+            let (sock, tx, running) = (sock.clone(), tx.clone(), running.clone());
+            std::thread::Builder::new().name("micro".into()).spawn(move || {
+                while running.load(Ordering::Relaxed) {
+                    if !MIC_ON.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    crate::win::audio::capture_loop(
+                        crate::win::audio::Source::Microphone,
+                        || !MIC_ON.load(Ordering::Relaxed) || !running.load(Ordering::Relaxed),
+                        |p| {
+                            let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+                            tx.lock().unwrap().seal(kind::MIC, p, &mut out);
+                            let _ = sock.send(&out);
+                        },
+                    );
+                }
+            })?;
+        }
         // Mandos: estado al host; la vibración vuelve por `rumble_tx`.
         let (rumble_tx, rumble_rx) = mpsc::channel::<[u8; 3]>();
         {
@@ -717,6 +740,7 @@ const SC_M: u16 = 0x32;
 const SC_S: u16 = 0x1f;
 const SC_A: u16 = 0x1e;
 const SC_V: u16 = 0x2f;
+const SC_N: u16 = 0x31;
 const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
 const SC_0: u16 = 0x0b;
 
@@ -850,8 +874,13 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let down = flags & RI_KEY_BREAK == 0;
             if down {
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V) || (SC_1..=SC_0).contains(&sc)) {
+                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V | SC_N) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
+                        SC_N => {
+                            let on = !MIC_ON.load(Ordering::SeqCst);
+                            MIC_ON.store(on, Ordering::SeqCst);
+                            info!("micrófono: {}", if on { "activado" } else { "desactivado" });
+                        }
                         SC_V => {
                             let v = 1 - VIEW_VIRTUAL.load(Ordering::SeqCst).min(1);
                             VIEW_VIRTUAL.store(v, Ordering::SeqCst);
@@ -928,7 +957,7 @@ fn update_title(hwnd: HWND) {
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
-            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {} · estirar {} · {}",
+            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {} · estirar {} · micro {} · {}",
             c.width,
             c.height,
             c.encoder,
@@ -948,6 +977,7 @@ fn update_title(hwnd: HWND) {
                 v => format!("monitor {}", v + 1),
             },
             ["auto", "sí", "no"][VIEW_STRETCH.load(Ordering::Relaxed).min(2) as usize],
+            if MIC_ON.load(Ordering::Relaxed) { "ON" } else { "off (Ctrl+Alt+Mayús+N)" },
             match (captured, DESKTOP_MODE.load(Ordering::SeqCst)) {
                 (false, _) => "clic para controlar",
                 (true, false) => "MODO JUEGO · Ctrl+Alt+Mayús+M escritorio · Ctrl+Alt+Mayús+Z soltar",

@@ -1,6 +1,8 @@
-//! Sonido del PC2 → PC1: captura de lo que suena en el PC2 (WASAPI "loopback" del altavoz por
-//! defecto), Opus a 128 kbps en trozos de 10 ms (libopus de FFmpeg) y reproducción en el PC1 con
-//! un colchón mínimo (~20-30 ms) que nunca deja crecer el retraso.
+//! Sonido entre PCs con Opus en trozos de 10 ms (libopus de FFmpeg) y reproducción con un colchón
+//! mínimo (~20-30 ms) que nunca deja crecer el retraso:
+//! - PC2 → PC1: lo que suena en el PC2 (WASAPI "loopback" del altavoz por defecto), 128 kbps.
+//! - PC1 → PC2: el micrófono del PC1, 64 kbps, que en el PC2 se reproduce en un micrófono virtual
+//!   (VB-CABLE o el de Steam): los juegos y Discord lo ven como un micrófono normal.
 //!
 //! Formato fijo 48 kHz estéreo float: Windows convierte desde/hacia el formato del dispositivo
 //! (AUTOCONVERTPCM), así no hace falta remuestrear a mano.
@@ -38,12 +40,64 @@ fn wave_format() -> WAVEFORMATEX {
     }
 }
 
-fn default_endpoint() -> Result<IMMDevice> {
+fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).context("MMDeviceEnumerator")?;
-        en.GetDefaultAudioEndpoint(eRender, eConsole).context("no hay dispositivo de sonido")
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).context("MMDeviceEnumerator")
     }
+}
+
+fn default_endpoint(flow: EDataFlow) -> Result<IMMDevice> {
+    unsafe { enumerator()?.GetDefaultAudioEndpoint(flow, eConsole) }.context(if flow == eCapture { "no hay micrófono" } else { "no hay dispositivo de sonido" })
+}
+
+fn device_name(dev: &IMMDevice) -> String {
+    use windows::Win32::{Devices::FunctionDiscovery::PKEY_Device_FriendlyName, System::Com::{CoTaskMemFree, STGM_READ, StructuredStorage::PropVariantToStringAlloc}};
+    unsafe {
+        let Ok(store) = dev.OpenPropertyStore(STGM_READ) else { return String::new() };
+        let Ok(v) = store.GetValue(&PKEY_Device_FriendlyName) else { return String::new() };
+        let Ok(p) = PropVariantToStringAlloc(&v) else { return String::new() };
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// Altavoces "falsos" cuyo sonido sale por un micrófono virtual (lo que se reproduce en ellos lo
+/// "oye" quien use ese micrófono).
+const VIRTUAL_MICS: [&str; 3] = ["CABLE Input", "Steam Streaming Microphone", "VB-Audio"];
+
+fn virtual_mic_endpoint() -> Result<IMMDevice> {
+    unsafe {
+        let all = enumerator()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..all.GetCount()? {
+            let d = all.Item(i)?;
+            let name = device_name(&d);
+            if VIRTUAL_MICS.iter().any(|v| name.to_ascii_lowercase().contains(&v.to_ascii_lowercase())) {
+                info!("micrófono del PC1 → «{name}» (elige su micrófono en el juego / Discord)");
+                return Ok(d);
+            }
+        }
+    }
+    bail!("no hay micrófono virtual en el PC2: instala VB-CABLE (gratis): https://vb-audio.com/Cable/")
+}
+
+/// Qué se captura.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    /// Lo que suena en este PC.
+    Loopback,
+    /// El micrófono por defecto.
+    Microphone,
+}
+
+/// Dónde se reproduce.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Target {
+    /// Altavoz por defecto.
+    Speakers,
+    /// Micrófono virtual (VB-CABLE / Steam).
+    VirtualMic,
 }
 
 // ---------------------------------------------------------------- Opus (FFmpeg)
@@ -203,10 +257,10 @@ impl Drop for OpusDec {
 // ---------------------------------------------------------------- PC2: captura
 
 /// Captura y envía hasta que `stop()` diga que pare. Si el dispositivo cambia o falla, reintenta.
-pub fn capture_loop(stop: impl Fn() -> bool, mut send: impl FnMut(&[u8])) {
+pub fn capture_loop(source: Source, stop: impl Fn() -> bool, mut send: impl FnMut(&[u8])) {
     let mut warned = false;
     while !stop() {
-        match capture_session(&stop, &mut send) {
+        match capture_session(source, &stop, &mut send) {
             Ok(()) => return,
             Err(e) => {
                 if !warned {
@@ -219,15 +273,17 @@ pub fn capture_loop(stop: impl Fn() -> bool, mut send: impl FnMut(&[u8])) {
     }
 }
 
-fn capture_session(stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Result<()> {
-    let dev = default_endpoint()?;
+fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Result<()> {
+    let dev = default_endpoint(if source == Source::Loopback { eRender } else { eCapture })?;
     unsafe {
         let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;
         let fmt = wave_format();
         client
             .Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
-                AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                if source == Source::Loopback { AUDCLNT_STREAMFLAGS_LOOPBACK } else { 0 }
+                    | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                    | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                 1_000_000, // 100 ms de margen en Windows (no añade retraso: se lee cada 5 ms)
                 0,
                 &fmt,
@@ -235,9 +291,12 @@ fn capture_session(stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Re
             )
             .context("iniciar captura de sonido")?;
         let cap: IAudioCaptureClient = client.GetService().context("IAudioCaptureClient")?;
-        let mut enc = OpusEnc::new(128)?;
+        let mut enc = OpusEnc::new(if source == Source::Loopback { 128 } else { 64 })?;
         client.Start()?;
-        info!("audio: capturando el sonido del PC2 (Opus 128 kbps, 10 ms)");
+        match source {
+            Source::Loopback => info!("audio: capturando el sonido del PC2 (Opus 128 kbps, 10 ms)"),
+            Source::Microphone => info!("micrófono activado: «{}»", device_name(&dev)),
+        }
         let mut acc: Vec<f32> = Vec::with_capacity(FRAME * CH * 8);
         let mut pkts = Vec::new();
         let mut prev: Vec<u8> = Vec::new();
@@ -289,14 +348,14 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn spawn() -> Self {
+    pub fn spawn(target: Target) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
         std::thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
                 let mut warned = false;
                 loop {
-                    match play_session(&rx) {
+                    match play_session(target, &rx) {
                         Ok(()) => return, // canal cerrado: fin de la sesión
                         Err(e) => {
                             if !warned {
@@ -344,8 +403,20 @@ impl Depacketizer {
     }
 }
 
-fn play_session(rx: &mpsc::Receiver<Vec<u8>>) -> Result<()> {
-    let dev = default_endpoint()?;
+fn play_session(target: Target, rx: &mpsc::Receiver<Vec<u8>>) -> Result<()> {
+    let dev = match target {
+        Target::Speakers => default_endpoint(eRender)?,
+        Target::VirtualMic => {
+            // sin micrófono virtual: se descartan los paquetes (sin acumular) y se reintenta luego
+            match virtual_mic_endpoint() {
+                Ok(d) => d,
+                Err(e) => {
+                    while rx.try_recv().is_ok() {}
+                    return Err(e);
+                }
+            }
+        }
+    };
     let mut dec = OpusDec::new()?;
     unsafe {
         let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;

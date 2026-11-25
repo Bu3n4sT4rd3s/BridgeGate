@@ -325,7 +325,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 let audio = {
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
                     std::thread::Builder::new().name("audio".into()).spawn(move || {
-                        win::audio::capture_loop(|| shared.stop.load(Ordering::Relaxed), |p| send(&t, &tx, kind::AUDIO, p));
+                        win::audio::capture_loop(win::audio::Source::Loopback, || shared.stop.load(Ordering::Relaxed), |p| send(&t, &tx, kind::AUDIO, p));
                     })?
                 };
                 let pads = {
@@ -337,6 +337,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     rx,
                     tx,
                     pads,
+                    mic: None,
                     shared,
                     inputs: InputReceiver::default(),
                     last_rx: Instant::now(),
@@ -367,6 +368,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     info!("modo {}", if on { "juego (cursor en el vídeo)" } else { "escritorio (ratón absoluto)" });
                 }
             }
+            kind::MIC => s.mic.get_or_insert_with(|| win::audio::Player::spawn(win::audio::Target::VirtualMic)).push(payload),
             kind::PAD => {
                 if let Some(st) = net::PadState::decode(payload) {
                     s.pads.update(&st);
@@ -408,6 +410,8 @@ struct Session {
     shared: Arc<Shared>,
     inputs: InputReceiver,
     pads: win::pads_host::Pads,
+    /// Micrófono del PC1 → micrófono virtual del PC2 (se crea con el primer paquete).
+    mic: Option<win::audio::Player>,
     last_rx: Instant,
     worker: Option<JoinHandle<Result<()>>>,
     audio: Option<JoinHandle<()>>,
