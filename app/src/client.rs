@@ -201,6 +201,12 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     // Wi-Fi en modo "media streaming": menos escaneos en segundo plano = menos picos de latencia.
     let _wifi = crate::win::wlan::StreamingMode::enable();
     let hwnd = create_window(res)?;
+    // Con la ventana de Puente, el vídeo solo se enseña mientras hay un juego abierto.
+    if ui.is_some() {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
     STREAM_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
     let _ = INPUT.set(Mutex::new(InputState {
         sock: sock.clone(),
@@ -370,6 +376,7 @@ fn net_loop(
     let mut profile_sent: (u8, Instant) = (0, Instant::now());
     let mut profile_asm = crate::library::BlobAssembler::default();
     let mut covers = CoverFetcher::default();
+    let mut video_shown = shared.is_none();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     let mut buf = vec![0u8; 2048];
@@ -477,6 +484,24 @@ fn net_loop(
                     if h != 0 {
                         unsafe {
                             let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+                // Ventana de vídeo visible solo con un juego abierto (o si la UI lo pide).
+                let want = {
+                    let g = sh.lock().unwrap();
+                    g.show_video || matches!(lib.status.state.as_str(), "abriendo" | "jugando" | "cerrando")
+                };
+                if want != video_shown {
+                    video_shown = want;
+                    let h = STREAM_HWND.load(Ordering::SeqCst);
+                    if h != 0 {
+                        unsafe {
+                            let hwnd = HWND(h as *mut _);
+                            let _ = ShowWindow(hwnd, if want { SW_SHOW } else { SW_HIDE });
+                            if want {
+                                let _ = SetForegroundWindow(hwnd);
+                            }
                         }
                     }
                 }
