@@ -142,7 +142,8 @@ fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Abierto con doble clic (sin opciones): la ventana de Puente. «--consola» = el menú de texto.
     args.retain(|a| a != "--sin-actualizar");
-    let hidden = args.len() == 1 && args[0] == "--segundo-plano";
+    // (`--host --segundo-plano` = arranque con Windows de versiones anteriores: ahora es la ventana)
+    let hidden = args == ["--segundo-plano"] || args == ["--host", "--segundo-plano"];
     if args.is_empty() || hidden {
         #[cfg(windows)]
         unsafe {

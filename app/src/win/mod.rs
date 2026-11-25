@@ -8,6 +8,7 @@ pub mod cursor;
 pub mod decode;
 pub mod encode;
 pub mod firewall;
+pub mod icon;
 pub mod inject;
 pub mod install;
 pub mod library;

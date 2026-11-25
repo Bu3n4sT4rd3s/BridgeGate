@@ -494,6 +494,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
             }
+            // Permiso de escritorio: se aplica al momento si el dueño lo cambia.
+            if s.perm_at.elapsed() > Duration::from_secs(2) {
+                s.perm_at = Instant::now();
+                s.shared.game_only.store(!peer_cfg(&c_key).is_some_and(|p| p.desktop), Ordering::SeqCst);
+            }
             // Mi perfil al PC1 (al empezar y a los 3 s).
             if s.profile_sent.0 < 2 && (s.profile_sent.0 == 0 || s.profile_sent.1.elapsed() > Duration::from_secs(3)) {
                 for p in crate::profile::my_profile_packets() {
@@ -596,6 +601,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     keys: Default::default(),
                     profile_asm: Default::default(),
                     profile_sent: (0, Instant::now()),
+                    perm_at: Instant::now(),
                     covers: {
                         let (ctx, crx) = mpsc::channel::<String>();
                         let (t, tx) = (transport.clone(), tx.clone());
@@ -736,6 +742,7 @@ struct Session {
     keys: crate::library::GameOnlyFilter,
     profile_asm: crate::library::BlobAssembler,
     profile_sent: (u8, Instant),
+    perm_at: Instant,
 }
 
 impl Session {
@@ -890,7 +897,7 @@ fn stream(
     // Pantalla virtual (por defecto): resolución y Hz exactos del PC1, como pantalla principal.
     let gpu_name = mons.get(monitor).or(mons.first()).map(|m| m.gpu.clone()).unwrap_or_default();
     let mut vdisp: Option<VirtualDisplay> = None;
-    let game_only = shared.game_only.load(Ordering::SeqCst);
+    let mut game_only = shared.game_only.load(Ordering::SeqCst);
     if !game_only && shared.view_virtual.load(Ordering::SeqCst) == 1 {
         vdisp = start_virtual(base_out, fps, &gpu_name, &mut mons);
     }
@@ -1019,6 +1026,17 @@ fn stream(
 
         // ---- Modo "solo el juego": se captura la ventana del juego (o negro si no hay) y el ratón
         // no puede salir de ella. Sin cambios de monitor ni escritorio.
+        // (el permiso puede cambiar durante la sesión)
+        let now_game_only = shared.game_only.load(Ordering::Relaxed);
+        if now_game_only != game_only {
+            game_only = now_game_only;
+            info!("permiso de escritorio cambiado: {}", if game_only { "solo el juego" } else { "escritorio completo" });
+            let next = if game_only { game_view(&device, &ctx, base_out, cursor_on) } else { clip_cursor(None); open_view(&device, &ctx, &mons, Some(monitor.min(mons.len().saturating_sub(1))), dev_luid) };
+            if let Ok(s) = next {
+                cap = s;
+                (vp, first, dirty) = (None, true, true);
+            }
+        }
         if game_only {
             if last_game_check.elapsed() > Duration::from_millis(500) {
                 last_game_check = Instant::now();
