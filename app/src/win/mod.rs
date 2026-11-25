@@ -2,6 +2,7 @@
 //! decodificación, renderizado e inyección de entradas.
 
 pub mod audio;
+pub mod autostart;
 pub mod capture;
 pub mod cursor;
 pub mod decode;
@@ -13,6 +14,7 @@ pub mod pads_client;
 pub mod pads_host;
 pub mod render;
 pub mod screens;
+pub mod tray;
 pub mod vdisplay;
 pub mod vproc;
 pub mod wlan;
