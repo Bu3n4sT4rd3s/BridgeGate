@@ -256,9 +256,20 @@ pub struct FragHeader {
     pub capture_us: u64,
     /// Lo que tardó la conversión + codificación (µs).
     pub encode_us: u32,
+    /// Momento en que este paquete salió de verdad (reloj del host, µs). Lo pone el pacer al enviar:
+    /// así el receptor mide solo el retraso de la RED, sin la espera en el host.
+    pub send_us: u64,
 }
 
-pub const FRAG_HEADER: usize = 4 + 2 + 2 + 2 + 1 + 4 + 8 + 4;
+/// Posición de `send_us` dentro de la cabecera (el pacer la rellena justo antes de enviar).
+pub const SEND_US_OFFSET: usize = 27;
+pub const FRAG_HEADER: usize = 4 + 2 + 2 + 2 + 1 + 4 + 8 + 4 + 8;
+
+/// Reloj monótono en µs (cada PC el suyo; solo se comparan diferencias).
+pub fn mono_us() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
 /// Tamaño de cada trozo (Reed-Solomon exige un tamaño par e igual para todos).
 pub const SHARD: usize = (MAX_PAYLOAD - FRAG_HEADER) & !1;
 pub const FLAG_KEY: u8 = 1;
@@ -273,6 +284,7 @@ impl FragHeader {
         out.extend_from_slice(&self.frame_len.to_le_bytes());
         out.extend_from_slice(&self.capture_us.to_le_bytes());
         out.extend_from_slice(&self.encode_us.to_le_bytes());
+        out.extend_from_slice(&self.send_us.to_le_bytes());
     }
 
     pub fn read(b: &[u8]) -> Option<(Self, &[u8])> {
@@ -289,6 +301,7 @@ impl FragHeader {
             frame_len: u32::from_le_bytes(b[11..15].try_into().unwrap()),
             capture_us: u64::from_le_bytes(b[15..23].try_into().unwrap()),
             encode_us: u32::from_le_bytes(b[23..27].try_into().unwrap()),
+            send_us: u64::from_le_bytes(b[27..35].try_into().unwrap()),
         };
         let total = h.data_shards as usize + h.parity_shards as usize;
         if h.data_shards == 0 || h.index as usize >= total || h.frame_len as usize > h.data_shards as usize * SHARD {
@@ -337,6 +350,7 @@ pub fn fragment(frame_id: u32, key: bool, capture_us: u64, encode_us: u32, data:
                 frame_len: data.len() as u32,
                 capture_us,
                 encode_us,
+                send_us: 0,
             }
             .write(&mut p);
             p.extend_from_slice(&shard);

@@ -51,7 +51,10 @@ impl Pacer {
                                 std::thread::yield_now();
                             }
                         }
-                        let frag = &batch.frags[i];
+                        let frag = &mut batch.frags[i];
+                        if frag.len() >= net::FRAG_HEADER {
+                            frag[net::SEND_US_OFFSET..net::SEND_US_OFFSET + 8].copy_from_slice(&net::mono_us().to_le_bytes());
+                        }
                         crypto.lock().unwrap().seal(kind::VIDEO, frag, &mut out);
                         transport.send(&out);
                         next = next.max(now) + Duration::from_secs_f64(out.len() as f64 * 8.0 / rate);
