@@ -57,6 +57,24 @@ pub struct PairedClient {
     /// Hash Argon2id (formato PHC) de la contraseña elegida por ese PC1.
     pub password_hash: String,
     pub paired_at: u64,
+    /// Nombre que le da el dueño de este PC (si lo ha cambiado).
+    #[serde(default)]
+    pub alias: Option<String>,
+    /// Nombre de perfil que envía ese PC1.
+    #[serde(default)]
+    pub profile_name: Option<String>,
+    /// Juegos a los que NO puede acceder (por defecto, a todos los visibles).
+    #[serde(default)]
+    pub denied_games: Vec<String>,
+    /// Puede ver y controlar el escritorio completo (si no, solo el juego).
+    #[serde(default)]
+    pub desktop: bool,
+}
+
+impl PairedClient {
+    pub fn shown_name(&self) -> &str {
+        self.alias.as_deref().or(self.profile_name.as_deref()).unwrap_or(&self.name)
+    }
 }
 
 /// Un PC2 al que este PC1 puede conectarse.
@@ -66,6 +84,16 @@ pub struct PairedHost {
     pub host_id: String,
     pub noise_public: String,
     pub paired_at: u64,
+    #[serde(default)]
+    pub alias: Option<String>,
+    #[serde(default)]
+    pub profile_name: Option<String>,
+}
+
+impl PairedHost {
+    pub fn shown_name(&self) -> &str {
+        self.alias.as_deref().or(self.profile_name.as_deref()).unwrap_or(&self.name)
+    }
 }
 
 pub fn now_secs() -> u64 {
@@ -156,6 +184,10 @@ impl Store {
     pub fn saved_password(&self, host_id: &str) -> Option<String> {
         let m: std::collections::HashMap<String, String> = self.read("contrasenas.bin").ok()??;
         m.get(host_id).cloned()
+    }
+
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
     }
 
     pub fn save_password(&self, host_id: &str, pw: Option<&str>) -> Result<()> {

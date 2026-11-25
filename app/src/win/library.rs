@@ -670,45 +670,27 @@ fn custom_file() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into()).join("Puente").join("juegos.json")
 }
 
-fn hidden_file() -> PathBuf {
-    custom_file().with_file_name("ocultos.json")
+/// Oculta un juego de la biblioteca (por id).
+pub fn hide(id: &str) {
+    let mut c = crate::profile::games_cfg().remove(id).unwrap_or_default();
+    c.hidden = true;
+    if crate::profile::set_game_cfg(id, c).is_ok() {
+        info!("biblioteca: ocultado {id}");
+    }
 }
 
 /// Juegos ocultos: (id, nombre).
 pub fn hidden() -> Vec<(String, String)> {
-    std::fs::read(hidden_file()).ok().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default()
-}
-
-fn save_hidden(h: &[(String, String)]) -> anyhow::Result<()> {
-    let f = hidden_file();
-    if let Some(d) = f.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(f, serde_json::to_vec_pretty(h)?)?;
-    invalidate();
-    Ok(())
-}
-
-/// Oculta un juego de la biblioteca (por id).
-pub fn hide(id: &str) {
-    let name = entries().1.into_iter().find(|e| e.game.id == id).map(|e| e.game.name).unwrap_or_default();
-    let mut h = hidden();
-    if !h.iter().any(|(i, _)| i == id) {
-        h.push((id.to_string(), name.clone()));
-        if save_hidden(&h).is_ok() {
-            info!("biblioteca: ocultado «{name}»");
-        }
-    }
+    let cfg = crate::profile::games_cfg();
+    entries().1.into_iter().filter(|e| cfg.get(&e.game.id).is_some_and(|c| c.hidden)).map(|e| (e.game.id, e.game.name)).collect()
 }
 
 /// Vuelve a mostrar el oculto número `n` (1..).
 pub fn unhide(n: usize) -> Option<String> {
-    let mut h = hidden();
-    if n == 0 || n > h.len() {
-        return None;
-    }
-    let (_, name) = h.remove(n - 1);
-    save_hidden(&h).ok()?;
+    let (id, name) = hidden().into_iter().nth(n.checked_sub(1)?)?;
+    let mut c = crate::profile::games_cfg().remove(&id).unwrap_or_default();
+    c.hidden = false;
+    crate::profile::set_game_cfg(&id, c).ok()?;
     Some(name)
 }
 
@@ -773,8 +755,6 @@ fn entries() -> (u32, Vec<Entry>) {
         let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists())).collect();
         add_unique(&mut all, part);
     }
-    let hid = hidden();
-    all.retain(|e| !hid.iter().any(|(i, _)| *i == e.game.id));
     tracing::debug!("biblioteca escaneada en {} ms", t.elapsed().as_millis());
     all.sort_by_key(|e| e.game.name.to_lowercase());
     all.dedup_by(|a, b| a.game.id == b.game.id);
@@ -790,8 +770,20 @@ fn entries() -> (u32, Vec<Entry>) {
     (version, all)
 }
 
-/// Carátula de un juego (de la caché local de su launcher), si la hay. Hoy: Steam.
+/// Carátula de un juego: la elegida por el usuario, la de la caché de Steam o, si no, la de la
+/// tienda de Steam buscando por el nombre (puede tardar: llamar fuera del hilo de red).
 pub fn cover(id: &str) -> Option<Vec<u8>> {
+    if let Some(c) = crate::profile::own_cover(id) {
+        return Some(c);
+    }
+    if let Some(c) = steam_cache_cover(id) {
+        return Some(c);
+    }
+    let name = entries().1.into_iter().find(|e| e.game.id == id).map(|e| e.game.name)?;
+    crate::profile::store_cover(&name)
+}
+
+fn steam_cache_cover(id: &str) -> Option<Vec<u8>> {
     let appid = id.strip_prefix("steam:")?;
     let root = PathBuf::from(reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?.replace('/', "\\"));
     let cache = root.join("appcache").join("librarycache");
@@ -813,10 +805,39 @@ pub fn warm_up() {
     });
 }
 
-/// (versión, juegos) para enviar al PC1.
+/// Todos los juegos (también los ocultos) con sus ajustes y su nombre ORIGINAL (para configurarlos).
+pub fn list_all() -> Vec<(Game, crate::profile::GameCfg)> {
+    let cfg = crate::profile::games_cfg();
+    entries().1.into_iter().map(|e| {
+        let c = cfg.get(&e.game.id).cloned().unwrap_or_default();
+        (e.game, c)
+    }).collect()
+}
+
+/// Juegos visibles (con los nombres elegidos), sin los de `denied`. Devuelve (versión, juegos).
+pub fn list_for(denied: &[String]) -> (u32, Vec<Game>) {
+    let mut games: Vec<Game> = list_all()
+        .into_iter()
+        .filter(|(g, c)| !c.hidden && !denied.contains(&g.id))
+        .map(|(mut g, c)| {
+            if let Some(n) = c.name.filter(|n| !n.trim().is_empty()) {
+                g.name = n;
+            }
+            g
+        })
+        .collect();
+    games.sort_by_key(|g| g.name.to_lowercase());
+    let version = {
+        use sha2::{Digest, Sha256};
+        let ids: String = games.iter().map(|g| format!("{}|{};", g.id, g.name)).collect();
+        u32::from_le_bytes(Sha256::digest(ids.as_bytes())[..4].try_into().unwrap())
+    };
+    (version, games)
+}
+
+/// Juegos visibles para el dueño de este PC.
 pub fn list() -> (u32, Vec<Game>) {
-    let (v, e) = entries();
-    (v, e.into_iter().map(|e| e.game).collect())
+    list_for(&[])
 }
 
 /// Nombres de archivo de la carpeta del juego (dos niveles), para la lista de bloqueos.
