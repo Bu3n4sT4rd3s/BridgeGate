@@ -698,7 +698,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 if let Some(mut old) = session.take() {
                     old.stop();
                 }
-                info!("PC1 pide {}x{} {} fps {} kbps {:?}", hello.width, hello.height, hello.fps, hello.bitrate_kbps, hello.codecs);
+                info!("PC1 (compilación {}) pide {}x{} {} fps {} kbps {:?}; este PC: {}", hello.build, hello.width, hello.height, hello.fps, hello.bitrate_kbps, hello.codecs, crate::update::version_text());
+                if hello.build > crate::update::BUILD && crate::update::BUILD > 0 {
+                    warn!("el PC1 tiene una versión más nueva: este PC se actualizará al terminar la sesión");
+                    crate::update::CHECK_NOW.store(true, Ordering::Relaxed);
+                }
                 win::library::set_display_hint(hello.width, hello.height, hello.fps);
                 let tx = Arc::new(Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient)));
                 let shared = Arc::new(Shared {
@@ -1303,9 +1307,12 @@ fn stream(
                 if !switch && cap.window_stalled() {
                     if let (Some(h), Ok(m)) = (target, capture::monitors()) {
                         warn!("la captura de la ventana del juego no da imagen: se recorta del monitor");
-                        if let Ok(s) = Screens::window_crop(&device, &ctx, &m, h) {
-                            cap = s;
-                            (vp, first, dirty) = (None, true, true);
+                        match Screens::window_crop(&device, &ctx, &m, h) {
+                            Ok(s) => {
+                                cap = s;
+                                (vp, first, dirty) = (None, true, true);
+                            }
+                            Err(e) => warn!("no se pudo recortar el monitor: {e:#}"),
                         }
                     }
                 }
