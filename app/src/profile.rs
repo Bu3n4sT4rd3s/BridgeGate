@@ -201,11 +201,16 @@ pub fn add_history(r: SessionRec) {
 pub fn ago(secs: u64) -> String {
     let now = crate::store::now_secs();
     let d = now.saturating_sub(secs);
-    match d {
-        0..=59 => "hace un momento".into(),
-        60..=3599 => format!("hace {} min", d / 60),
-        3600..=86_399 => format!("hace {} h", d / 3600),
-        _ => format!("hace {} días", d / 86_400),
+    let en = crate::ui::en();
+    match (d, en) {
+        (0..=59, false) => "hace un momento".into(),
+        (0..=59, true) => "just now".into(),
+        (60..=3599, false) => format!("hace {} min", d / 60),
+        (60..=3599, true) => format!("{} min ago", d / 60),
+        (3600..=86_399, false) => format!("hace {} h", d / 3600),
+        (3600..=86_399, true) => format!("{} h ago", d / 3600),
+        (_, false) => format!("hace {} días", d / 86_400),
+        (_, true) => format!("{} days ago", d / 86_400),
     }
 }
 
