@@ -549,6 +549,10 @@ fn stream(
     let hw = HwDevice::new(&device)?;
     let mut cap = open_view(&device, &ctx, &mons, Some(monitor), dev_luid)?;
     let mut last_follow = Instant::now();
+    // Seguimiento con calma: el otro monitor debe tener la ventana activa 1,5 s seguidos y no se
+    // cambia más de una vez cada 5 s (si no, con ventanas en los dos monitores salta sin parar).
+    let mut follow_cand: Option<(usize, Instant)> = None;
+    let mut last_switch = Instant::now();
     let mut lost_since: Option<Instant> = None;
     let mut last_rescan = Instant::now();
     // última petición atendida (monitor, estirar, pantalla virtual)
@@ -699,8 +703,25 @@ fn stream(
         // ---- Modo automático: si el juego (ventana activa) pasa a otro monitor, se le sigue.
         if view.0 == net::VIEW_DEFAULT && vdisp.is_none() && last_follow.elapsed() > Duration::from_millis(500) {
             last_follow = Instant::now();
-            if let (Some(i), Some(cur)) = (follow_target(&mons), cap.name()) {
-                if !mons[i].name.eq_ignore_ascii_case(cur) && luid(&mons[i].adapter) == dev_luid {
+            let want = match (follow_target(&mons), cap.name()) {
+                (Some(i), Some(cur)) if !mons[i].name.eq_ignore_ascii_case(cur) && luid(&mons[i].adapter) == dev_luid => Some(i),
+                _ => None,
+            };
+            let stable = match (want, follow_cand) {
+                (Some(i), Some((c, since))) if c == i => since.elapsed() >= Duration::from_millis(1500),
+                (Some(i), _) => {
+                    follow_cand = Some((i, Instant::now()));
+                    false
+                }
+                (None, _) => {
+                    follow_cand = None;
+                    false
+                }
+            };
+            if let Some(i) = want.filter(|_| stable && last_switch.elapsed() > Duration::from_secs(5)) {
+                {
+                    follow_cand = None;
+                    last_switch = Instant::now();
                     info!("el juego está en {}: se cambia de monitor", mons[i].name);
                     if let Ok(s) = open_view(&device, &ctx, &mons, Some(i), dev_luid) {
                         cap = s;
