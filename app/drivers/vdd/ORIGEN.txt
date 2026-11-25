@@ -1,0 +1,3 @@
+Virtual Display Driver (MttVDD) — https://github.com/VirtualDrivers/Virtual-Display-Driver
+Release 25.7.23, archivo "VirtualDisplayDriver-x86.Driver.Only.zip" (driver x64 firmado por SignPath Foundation,
+DriverVer 12/24/2024 11.30.4.434). Licencia MIT (ver LICENSE). Sin modificar: Puente lo incrusta y lo instala.

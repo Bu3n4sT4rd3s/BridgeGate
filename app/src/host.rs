@@ -13,6 +13,7 @@ use crate::win::{
     capture,
     cursor::CursorPainter,
     screens::{self, Screens},
+    vdisplay::{self, VirtualDisplay},
     encode::Encoder,
     inject,
     vproc::{VideoProc, letterbox},
@@ -50,6 +51,8 @@ struct Shared {
     /// Lo que pide el cliente: monitor (net::VIEW_*) y estirar (0 auto, 1 sí, 2 no).
     view_monitor: AtomicU8,
     view_stretch: AtomicU8,
+    /// 1 = jugar en la pantalla virtual (por defecto), 0 = en los monitores físicos.
+    view_virtual: AtomicU8,
     config: Mutex<Option<Config>>,
     /// Informes de red del cliente pendientes de procesar (control de congestión).
     feedback: Mutex<Vec<net::Feedback>>,
@@ -68,6 +71,17 @@ type Approval = (String, String, mpsc::Sender<bool>);
 pub fn run(args: HostArgs) -> Result<()> {
     win::high_res_timer();
     win::firewall::ensure_in_background();
+    // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
+    // cierra esta ventana, también.
+    vdisplay::restore_pending();
+    vdisplay::ensure_in_background();
+    unsafe {
+        unsafe extern "system" fn on_close(_: u32) -> windows::core::BOOL {
+            vdisplay::restore_pending();
+            windows::core::BOOL(0)
+        }
+        let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(Some(on_close), true);
+    }
     let monitors = capture::monitors()?;
     anyhow::ensure!(!monitors.is_empty(), "no hay ningún monitor activo que capturar");
     for (i, m) in monitors.iter().enumerate() {
@@ -299,6 +313,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     draw_cursor: AtomicBool::new(true),
                     view_monitor: AtomicU8::new(net::VIEW_DEFAULT),
                     view_stretch: AtomicU8::new(0),
+                    view_virtual: AtomicU8::new(1),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                 });
@@ -333,6 +348,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
             kind::VIEW if payload.len() >= 2 => {
                 s.shared.view_monitor.store(payload[0], Ordering::SeqCst);
                 s.shared.view_stretch.store(payload[1].min(2), Ordering::SeqCst);
+                if payload.len() >= 3 {
+                    s.shared.view_virtual.store(payload[2].min(1), Ordering::SeqCst);
+                }
             }
             kind::PING if payload.len() >= 8 => {
                 let mut p = payload[..8].to_vec();
@@ -403,6 +421,44 @@ fn follow_target(mons: &[capture::Monitor]) -> Option<usize> {
     mons.iter().position(|m| m.name.eq_ignore_ascii_case(&fg))
 }
 
+/// Monitor por defecto: la pantalla virtual si está activa; si no, el del juego.
+fn default_target(mons: &[capture::Monitor], vdisp: &Option<VirtualDisplay>) -> Option<usize> {
+    match vdisp {
+        Some(v) => mons.iter().position(|m| m.name.eq_ignore_ascii_case(&v.name)),
+        None => follow_target(mons),
+    }
+}
+
+fn cap_index(cap: &Screens, mons: &[capture::Monitor]) -> Option<usize> {
+    cap.name().and_then(|n| mons.iter().position(|m| m.name.eq_ignore_ascii_case(n)))
+}
+
+/// Enciende la pantalla virtual y espera a que la captura la vea (actualiza `mons`).
+fn start_virtual(size: (u32, u32), fps: u32, gpu: &str, mons: &mut Vec<capture::Monitor>) -> Option<VirtualDisplay> {
+    if !vdisplay::present() {
+        return None;
+    }
+    let v = match VirtualDisplay::start(size.0, size.1, fps, gpu) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("pantalla virtual no disponible: {e:#}; se usan los monitores físicos");
+            return None;
+        }
+    };
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(4) {
+        if let Ok(m) = capture::monitors() {
+            if m.iter().any(|x| x.name.eq_ignore_ascii_case(&v.name)) {
+                *mons = m;
+                return Some(v);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    warn!("la captura no ve la pantalla virtual {}: se usan los monitores físicos", v.name);
+    None // al soltarla se restauran las pantallas
+}
+
 /// Abre la captura pedida, solo con monitores de la GPU donde trabaja el codificador.
 fn open_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, mons: &[capture::Monitor], sel: Option<usize>, dev_luid: (u32, i32)) -> Result<Screens> {
     let adapter_of = mons.iter().position(|m| luid(&m.adapter) == dev_luid).context("no queda ningún monitor en la GPU de captura")?;
@@ -427,12 +483,19 @@ fn stream(
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
+    let fps = hello.fps.clamp(10, 240);
+    let max_kbps = hello.bitrate_kbps.clamp(500, 150_000);
+    let base_out = (hello.width.clamp(320, 7680) & !1, hello.height.clamp(240, 4320) & !1);
+
     let mut mons = capture::monitors()?;
-    // Por defecto se sigue al juego: el monitor de la ventana activa (si no, el elegido al arrancar).
-    let monitor = screens::foreground_monitor()
-        .and_then(|fg| mons.iter().position(|m| m.name.eq_ignore_ascii_case(&fg)))
-        .unwrap_or(monitor)
-        .min(mons.len().saturating_sub(1));
+    // Pantalla virtual (por defecto): resolución y Hz exactos del PC1, como pantalla principal.
+    let gpu_name = mons.get(monitor).or(mons.first()).map(|m| m.gpu.clone()).unwrap_or_default();
+    let mut vdisp: Option<VirtualDisplay> = None;
+    if shared.view_virtual.load(Ordering::SeqCst) == 1 {
+        vdisp = start_virtual(base_out, fps, &gpu_name, &mut mons);
+    }
+    // Si no: se sigue al juego (monitor de la ventana activa; si no, el elegido al arrancar).
+    let monitor = default_target(&mons, &vdisp).unwrap_or(monitor).min(mons.len().saturating_sub(1));
     let adapter = mons.get(monitor).context("no hay monitores")?.adapter.clone();
     let dev_luid = luid(&adapter);
     let (device, ctx) = win::create_device(Some(&adapter))?;
@@ -442,7 +505,8 @@ fn stream(
     let mut last_follow = Instant::now();
     let mut lost_since: Option<Instant> = None;
     let mut last_rescan = Instant::now();
-    let mut view = (net::VIEW_DEFAULT, 0u8); // última petición atendida (monitor, estirar)
+    // última petición atendida (monitor, estirar, pantalla virtual)
+    let mut view = (net::VIEW_DEFAULT, 0u8, vdisp.is_some() as u8);
     let mut picture = RECT::default(); // dónde va la imagen dentro del vídeo
     let mut painter = match CursorPainter::new(&device, &ctx) {
         Ok(p) => Some(p),
@@ -452,9 +516,6 @@ fn stream(
         }
     };
 
-    let fps = hello.fps.clamp(10, 240);
-    let max_kbps = hello.bitrate_kbps.clamp(500, 150_000);
-    let base_out = (hello.width.clamp(320, 7680) & !1, hello.height.clamp(240, 4320) & !1);
     let mut rc = RateController::new(max_kbps, base_out, fps, Instant::now());
     let mut decision = rc.decision();
     let kbps = decision.kbps;
@@ -545,12 +606,33 @@ fn stream(
         }
 
         // ---- ¿El cliente pide otro monitor / otro modo de estirado?
-        let want = (shared.view_monitor.load(Ordering::Relaxed), shared.view_stretch.load(Ordering::Relaxed));
+        let want = (
+            shared.view_monitor.load(Ordering::Relaxed),
+            shared.view_stretch.load(Ordering::Relaxed),
+            shared.view_virtual.load(Ordering::Relaxed),
+        );
         if want != view {
+            if want.2 != view.2 {
+                if want.2 == 1 {
+                    vdisp = start_virtual(base_out, fps, &gpu_name, &mut mons);
+                } else if vdisp.take().is_some() {
+                    std::thread::sleep(Duration::from_millis(800)); // que Windows recoloque las pantallas
+                    if let Ok(m) = capture::monitors() {
+                        mons = m;
+                    }
+                }
+                if want.0 == view.0 {
+                    let sel = if want.0 == net::VIEW_DEFAULT { default_target(&mons, &vdisp) } else { cap_index(&cap, &mons) };
+                    match open_view(&device, &ctx, &mons, sel, dev_luid) {
+                        Ok(s) => cap = s,
+                        Err(e) => warn!("no se pudo cambiar de pantalla: {e:#}"),
+                    }
+                }
+            }
             if want.0 != view.0 {
                 let sel = match want.0 {
                     net::VIEW_ALL => None,
-                    net::VIEW_DEFAULT => follow_target(&mons),
+                    net::VIEW_DEFAULT => default_target(&mons, &vdisp),
                     i if (i as usize) < mons.len() => Some(i as usize),
                     i => {
                         warn!("el PC2 no tiene monitor {}", i as usize + 1);
@@ -569,7 +651,7 @@ fn stream(
         }
 
         // ---- Modo automático: si el juego (ventana activa) pasa a otro monitor, se le sigue.
-        if view.0 == net::VIEW_DEFAULT && last_follow.elapsed() > Duration::from_millis(500) {
+        if view.0 == net::VIEW_DEFAULT && vdisp.is_none() && last_follow.elapsed() > Duration::from_millis(500) {
             last_follow = Instant::now();
             if let (Some(i), Some(cur)) = (follow_target(&mons), cap.name()) {
                 if !mons[i].name.eq_ignore_ascii_case(cur) && luid(&mons[i].adapter) == dev_luid {
@@ -593,7 +675,7 @@ fn stream(
                 mons = m;
                 let sel = match view.0 {
                     net::VIEW_ALL => None,
-                    net::VIEW_DEFAULT => follow_target(&mons),
+                    net::VIEW_DEFAULT => default_target(&mons, &vdisp),
                     i => Some((i as usize).min(mons.len().saturating_sub(1))),
                 };
                 match open_view(&device, &ctx, &mons, sel, dev_luid) {
