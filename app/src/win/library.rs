@@ -670,6 +670,48 @@ fn custom_file() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into()).join("Puente").join("juegos.json")
 }
 
+fn hidden_file() -> PathBuf {
+    custom_file().with_file_name("ocultos.json")
+}
+
+/// Juegos ocultos: (id, nombre).
+pub fn hidden() -> Vec<(String, String)> {
+    std::fs::read(hidden_file()).ok().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default()
+}
+
+fn save_hidden(h: &[(String, String)]) -> anyhow::Result<()> {
+    let f = hidden_file();
+    if let Some(d) = f.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(f, serde_json::to_vec_pretty(h)?)?;
+    invalidate();
+    Ok(())
+}
+
+/// Oculta un juego de la biblioteca (por id).
+pub fn hide(id: &str) {
+    let name = entries().1.into_iter().find(|e| e.game.id == id).map(|e| e.game.name).unwrap_or_default();
+    let mut h = hidden();
+    if !h.iter().any(|(i, _)| i == id) {
+        h.push((id.to_string(), name.clone()));
+        if save_hidden(&h).is_ok() {
+            info!("biblioteca: ocultado «{name}»");
+        }
+    }
+}
+
+/// Vuelve a mostrar el oculto número `n` (1..).
+pub fn unhide(n: usize) -> Option<String> {
+    let mut h = hidden();
+    if n == 0 || n > h.len() {
+        return None;
+    }
+    let (_, name) = h.remove(n - 1);
+    save_hidden(&h).ok()?;
+    Some(name)
+}
+
 pub fn customs() -> Vec<Custom> {
     std::fs::read(custom_file()).ok().and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default()
 }
@@ -731,6 +773,8 @@ fn entries() -> (u32, Vec<Entry>) {
         let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists())).collect();
         add_unique(&mut all, part);
     }
+    let hid = hidden();
+    all.retain(|e| !hid.iter().any(|(i, _)| *i == e.game.id));
     tracing::debug!("biblioteca escaneada en {} ms", t.elapsed().as_millis());
     all.sort_by_key(|e| e.game.name.to_lowercase());
     all.dedup_by(|a, b| a.game.id == b.game.id);
