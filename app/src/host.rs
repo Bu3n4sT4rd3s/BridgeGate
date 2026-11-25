@@ -1435,6 +1435,15 @@ fn stream(
         }
 
         }
+        // Sin imagen todavía (recién abierta la captura de la ventana o el recorte): primero hay que
+        // recibir un frame. (Antes el keyframe pendiente saltaba la espera y nunca se pedía.)
+        if cap.texture().is_none() {
+            if cap.acquire(20)? {
+                dirty = true;
+                captured_at = win::now_us();
+            }
+            continue;
+        }
         let since = win::now_us().saturating_sub(last_encode);
         let idr_pending = shared.idr.load(Ordering::Relaxed) || first;
         let ready = since >= min_gap;

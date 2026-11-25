@@ -365,14 +365,19 @@ impl App {
         } else {
             self.overlay = false;
             self.overlay_rect = None;
+            // Puente se aparta (oculta; vuelve al cerrar el juego o con el icono del reloj), recupera
+            // su forma de ventana normal y, después, el juego toma el control.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
             if let Some(r) = self.saved_rect.take() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
             }
-            // el juego vuelve al frente (por encima de Puente) y con el control
-            backend::focus_video();
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                backend::focus_video();
+            });
         }
     }
 
