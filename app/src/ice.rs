@@ -330,13 +330,17 @@ impl Transport {
     /// Abre permisos TURN para los candidatos del otro PC.
     pub fn permit_remote(&self, remote: &[Candidate]) {
         if let Some(t) = &self.turn {
-            // Solo IPs públicas: el relay nunca enviará a redes privadas (coturn lo prohíbe).
+            // Solo IPs públicas: el relay nunca enviará a redes privadas ni a sí mismo (coturn lo
+            // prohíbe, y un solo destino prohibido hace que rechace TODA la petición con 403).
+            let mut t = t.lock().unwrap();
+            let server_ip = t.server.ip();
             let ips: Vec<SocketAddr> = remote
                 .iter()
+                .filter(|c| c.kind != CandKind::Relay && c.addr.ip() != server_ip)
                 .filter(|c| matches!(c.addr.ip(), IpAddr::V4(v4) if !v4.is_private() && !v4.is_loopback() && !v4.is_link_local()))
                 .map(|c| c.addr)
                 .collect();
-            t.lock().unwrap().permit(&self.sock, &ips);
+            t.permit(&self.sock, &ips);
         }
     }
 
