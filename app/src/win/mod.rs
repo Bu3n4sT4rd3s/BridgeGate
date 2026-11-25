@@ -5,6 +5,7 @@ pub mod capture;
 pub mod cursor;
 pub mod decode;
 pub mod encode;
+pub mod firewall;
 pub mod inject;
 pub mod render;
 pub mod vproc;

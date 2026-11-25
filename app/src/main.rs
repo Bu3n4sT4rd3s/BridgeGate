@@ -63,6 +63,12 @@ fn main() {
         use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    // Ayudante con permisos de administrador (lo lanza el propio Puente): solo crea la regla del
+    // firewall y sale, sin tocar el log del proceso principal.
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--firewall") {
+        std::process::exit(if win::firewall::fix() { 0 } else { 1 });
+    }
     init_logging();
     #[cfg(windows)]
     win::init_ffmpeg_log();
@@ -192,6 +198,7 @@ fn real_main(args: Vec<String>) -> Result<()> {
             if !matches!(codec.as_str(), "h264" | "hevc" | "av1") {
                 bail!("códec no soportado: {codec}");
             }
+            win::firewall::ensure_in_background();
             let pw = ask_password(&format!("  Contraseña para «{}»: ", host.name))?;
             println!("  Conectando con «{}»…", host.name);
             let conn = connect::connect(&st, &server, &host, &pw, args.iter().any(|a| a == "--relay"))?;

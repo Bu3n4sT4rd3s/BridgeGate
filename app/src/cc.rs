@@ -39,6 +39,8 @@ pub struct RateController {
     fps: u32,
     kbps: f64,
     loss_ewma: f64,
+    /// Máximo entregado recientemente (decae): lo que la red ha DEMOSTRADO aguantar.
+    proven_kbps: f64,
     level: usize,
     fps_div: u32,
     last_decrease: Option<Instant>,
@@ -61,6 +63,7 @@ impl RateController {
             // Arranque prudente: 70 % del máximo; sube solo si la red lo permite.
             kbps: max_kbps as f64 * 0.7,
             loss_ewma: 0.0,
+            proven_kbps: 0.0,
             level: 0,
             fps_div: 1,
             last_decrease: None,
@@ -96,6 +99,8 @@ impl RateController {
         // Lo que llega de verdad (para no pedir más de lo que la red está entregando).
         let delivered_kbps = if fb.interval_ms > 0 { fb.bytes as f64 * 8.0 / fb.interval_ms as f64 } else { 0.0 };
 
+        self.proven_kbps = (self.proven_kbps * 0.995).max(delivered_kbps);
+
         let severe = qd_ms > 40.0 || loss > 0.10;
         let mild = qd_ms > 20.0 || loss > 0.03;
         if severe && since_dec > Duration::from_millis(300) {
@@ -113,8 +118,15 @@ impl RateController {
             self.last_decrease = Some(now);
             self.last_congestion = Some(now);
         } else if !mild && since_dec > Duration::from_secs(1) {
-            // Subida aditiva-multiplicativa suave (~+6 % por segundo con informes cada 100 ms).
-            self.kbps = self.kbps * 1.006 + 20.0;
+            // Subida suave (~+6 % por segundo con informes cada 100 ms), pero sin alejarse mucho de lo
+            // demostrado: con la pantalla quieta no se sube "a ciegas" (si no, al empezar el movimiento
+            // se mandaría de golpe más de lo que aguanta la red → picos de latencia).
+            let limit = (self.proven_kbps * 1.5).max(3_000.0);
+            if self.kbps < limit {
+                self.kbps = (self.kbps * 1.006 + 20.0).min(limit.max(self.kbps));
+            } else if sent_kbps < self.kbps * 0.5 {
+                self.kbps = (self.kbps * 0.995).max(limit); // poco a poco hacia lo demostrado
+            }
         }
         self.kbps = self.kbps.clamp(self.min_kbps as f64, self.max_kbps as f64);
 
@@ -126,7 +138,11 @@ impl RateController {
         let since_change = now - self.last_level_change;
         let calm = self.last_congestion.is_none_or(|t| now - t > Duration::from_secs(5));
         let last = SCALES.len() - 1;
-        if self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
+        // Solo se baja resolución si el bitrate está limitado DE VERDAD: por congestión reciente o por
+        // el máximo elegido por el usuario (no porque la pantalla esté quieta y se envíe poco).
+        let congested = self.last_congestion.is_some_and(|t| now - t < Duration::from_secs(10));
+        let at_max = self.kbps >= self.max_kbps as f64 * 0.95;
+        if (congested || at_max) && self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
             if self.level < last {
                 self.level += 1;
                 self.last_level_change = now;
@@ -228,6 +244,20 @@ mod tests {
         let d = c.on_feedback(&fb(20, 0, 300.0, 60), 300.0, t0 + Duration::from_millis(100));
         assert!(d.kbps as f64 >= start * 0.69, "{d:?}");
         assert_eq!(d.level, 0);
+    }
+
+    #[test]
+    fn pantalla_quieta_no_sube_a_ciegas() {
+        // Se envían solo 1,5 Mbps (escritorio quieto) en red limpia: no debe subir al máximo,
+        // sino quedarse cerca de lo demostrado (×1,5, mínimo 3 Mbps).
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let mut d = c.decision();
+        for i in 1..=600 {
+            d = c.on_feedback(&fb(100, 0, 1_500.0, 1), 1_500.0, t0 + Duration::from_millis(100 * i));
+        }
+        assert!(d.kbps <= 3_100, "{d:?}");
+        assert_eq!((d.level, d.fps_div), (0, 1), "sin congestión no se baja resolución: {d:?}");
     }
 
     #[test]

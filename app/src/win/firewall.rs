@@ -1,0 +1,90 @@
+//! Firewall de Windows: Puente necesita recibir UDP de la red local (sobre todo cuando el otro PC
+//! está detrás de otro router de la casa, p. ej. un repetidor/mesh). Si Windows lo bloquea, la
+//! conexión acaba pasando por el relay de internet aunque los dos PCs estén en la misma casa.
+//!
+//! Al arrancar se comprueba (sin permisos especiales). Si falta el permiso o hay una regla de
+//! bloqueo (las que crea Windows si en su aviso se pulsa "Cancelar"), se relanza Puente con
+//! `--firewall` pidiendo permiso de administrador una vez: borra las reglas viejas de este .exe
+//! y crea una que permite UDP entrante en todas las redes.
+
+use std::os::windows::process::CommandExt;
+use std::process::Command;
+use tracing::{info, warn};
+use windows::{
+    Win32::UI::{Shell::{IsUserAnAdmin, ShellExecuteW}, WindowsAndMessaging::SW_HIDE},
+    core::{HSTRING, w},
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RULE_NAME: &str = "Puente";
+
+fn exe() -> Option<String> {
+    std::env::current_exe().ok().map(|p| p.display().to_string())
+}
+
+/// ¿Hay una regla de entrada que permita este .exe y ninguna que lo bloquee?
+fn allowed(exe: &str) -> Option<bool> {
+    // Los nombres de los enums (Inbound/Allow/Block/True) no se traducen: se pueden comparar.
+    let script = format!(
+        "Get-NetFirewallApplicationFilter -Program '{}' -ErrorAction SilentlyContinue | Get-NetFirewallRule | \
+         ForEach-Object {{ \"$($_.Direction)|$($_.Action)|$($_.Enabled)\" }}",
+        exe.replace('\'', "''")
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rules: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with("Inbound|") && l.ends_with("|True")).collect();
+    let allow = rules.iter().any(|r| r.contains("|Allow|"));
+    let block = rules.iter().any(|r| r.contains("|Block|"));
+    Some(allow && !block)
+}
+
+/// Crea la regla (necesita administrador). Devuelve si ha ido bien.
+pub fn fix() -> bool {
+    let Some(exe) = exe() else { return false };
+    let netsh = |args: &[&str]| {
+        Command::new("netsh").args(args).creation_flags(CREATE_NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false)
+    };
+    let program = format!("program={exe}");
+    // Fuera las reglas anteriores de ESTE .exe (incluidas las de bloqueo) y las nuestras viejas.
+    netsh(&["advfirewall", "firewall", "delete", "rule", "name=all", &program]);
+    netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={RULE_NAME}")]);
+    netsh(&[
+        "advfirewall", "firewall", "add", "rule", &format!("name={RULE_NAME}"), "dir=in", "action=allow",
+        &program, "protocol=udp", "profile=any", "enable=yes",
+    ])
+}
+
+/// Comprueba en segundo plano y, si hace falta, pide permiso de administrador para arreglarlo.
+pub fn ensure_in_background() {
+    std::thread::spawn(|| {
+        let Some(exe) = exe() else { return };
+        match allowed(&exe) {
+            Some(true) => info!("firewall de Windows: Puente tiene permiso"),
+            None => warn!("firewall de Windows: no se pudo comprobar"),
+            Some(false) => {
+                if unsafe { IsUserAnAdmin() }.as_bool() {
+                    let ok = fix();
+                    info!("firewall de Windows: regla creada ({})", if ok { "bien" } else { "falló" });
+                    return;
+                }
+                println!("  El Firewall de Windows bloquea a Puente en tu red local: Windows te pedirá permiso para arreglarlo (solo esta vez).");
+                warn!("firewall de Windows: falta el permiso; pidiendo administrador");
+                let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_str()), w!("--firewall"), None, SW_HIDE) };
+                // ShellExecute devuelve > 32 si se lanzó (aunque el usuario aún pueda cancelar el aviso).
+                if r.0 as isize <= 32 {
+                    warn!("firewall de Windows: permiso denegado; la conexión en red local puede ir por internet");
+                } else {
+                    std::thread::sleep(std::time::Duration::from_secs(8));
+                    if allowed(&exe) == Some(true) {
+                        info!("firewall de Windows: arreglado");
+                        println!("  Firewall arreglado.");
+                    }
+                }
+            }
+        }
+    });
+}

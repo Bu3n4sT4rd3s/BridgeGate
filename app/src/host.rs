@@ -63,6 +63,7 @@ type Approval = (String, String, mpsc::Sender<bool>);
 
 pub fn run(args: HostArgs) -> Result<()> {
     win::high_res_timer();
+    win::firewall::ensure_in_background();
     let monitors = capture::monitors()?;
     anyhow::ensure!(!monitors.is_empty(), "no hay ningún monitor activo que capturar");
     for (i, m) in monitors.iter().enumerate() {
