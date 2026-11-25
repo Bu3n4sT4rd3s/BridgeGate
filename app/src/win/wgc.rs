@@ -40,6 +40,7 @@ pub struct WindowCapture {
     pub size: (u32, u32),
     /// El cursor lo dibuja la propia captura de Windows: este queda siempre invisible.
     pub cursor: CursorState,
+    got_first: bool,
 }
 
 unsafe impl Send for WindowCapture {}
@@ -71,6 +72,7 @@ impl WindowCapture {
                 texture: None,
                 size: (0, 0),
                 cursor: CursorState::default(),
+                got_first: false,
             })
         }
     }
@@ -131,6 +133,10 @@ impl WindowCapture {
                     unsafe { self.ctx.CopySubresourceRegion(dst, 0, 0, 0, 0, &src, 0, Some(&bx)) };
                 }
                 let _ = frame.Close();
+                if !self.got_first {
+                    self.got_first = true;
+                    tracing::info!("captura de la ventana: primer frame {}x{}", w, h);
+                }
                 return Ok(true);
             }
             if t.elapsed().as_millis() as u32 >= timeout_ms {

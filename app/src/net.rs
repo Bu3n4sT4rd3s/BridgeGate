@@ -243,6 +243,9 @@ pub struct Hello {
     pub bitrate_kbps: u32,
     /// Códecs que el cliente decodifica por hardware, por preferencia: "hevc", "h264".
     pub codecs: Vec<String>,
+    /// Compilación de Puente del PC1 (si es más nueva, el PC2 se actualiza en cuanto pueda).
+    #[serde(default)]
+    pub build: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

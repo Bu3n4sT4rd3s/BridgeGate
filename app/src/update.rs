@@ -263,7 +263,7 @@ pub fn at_startup() {
     }
 }
 
-/// Host: comprueba cada 15 min (o en cuanto se pida) y, si nadie está jugando, se actualiza y se
+/// Host: comprueba cada 3 min (o en cuanto se pida) y, si nadie está jugando, se actualiza y se
 /// reinicia solo. `idle()` dice si no hay sesión; `before_exit` deja todo en orden.
 pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: impl Fn() + Send + 'static) {
     if disabled() {
@@ -275,7 +275,7 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
             std::thread::sleep(Duration::from_secs(5));
             waited += Duration::from_secs(5);
             let now = CHECK_NOW.swap(false, Ordering::Relaxed);
-            if !now && waited < Duration::from_secs(15 * 60) {
+            if !now && waited < Duration::from_secs(3 * 60) {
                 continue;
             }
             waited = Duration::ZERO;
