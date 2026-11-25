@@ -113,6 +113,7 @@ struct App {
     open_opts: Option<String>,
     /// Menú de Puente abierto encima del juego (Ctrl+Mayús+O).
     overlay: bool,
+    saved_rect: Option<Rect>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -269,6 +270,7 @@ impl App {
             sort_by: 0,
             open_opts: None,
             overlay: false,
+            saved_rect: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -330,21 +332,169 @@ impl App {
         self.host_rx = Some(rx);
     }
 
-    /// Abre (encima del juego) o cierra el menú de Puente.
+    /// Abre o cierra el overlay: la ventana de Puente pasa a ser una capa transparente encima del
+    /// juego (estilo Steam/Discord) y luego vuelve a ser la de siempre.
     fn set_overlay(&mut self, ctx: &egui::Context, on: bool) {
         if on == self.overlay {
             return;
         }
         self.overlay = on;
         if on {
-            self.screen = Screen::Remote;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            let ppp = ctx.pixels_per_point();
+            self.saved_rect = ctx.input(|i| i.viewport().outer_rect);
+            let (x, y, w, h) = backend::video_monitor_rect().unwrap_or((0, 0, 1920, 1080));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            if let Some(r) = self.saved_rect.take() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
+            }
+            // el juego vuelve al frente (por encima de Puente) y con el control
             backend::focus_video();
         }
+    }
+
+    /// El overlay: el juego se sigue viendo detrás (oscurecido) y encima van los paneles.
+    fn overlay_ui(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        // cerrar: Esc, Ctrl+Mayús+O o clic fuera de los paneles
+        let close_keys = ctx.input(|i| i.key_pressed(egui::Key::Escape) || (i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::O)));
+        let click_out = ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
+        let (games, status) = self.shared.as_ref().map(|s| {
+            let g = s.lock().unwrap();
+            (g.games.clone(), g.status.clone())
+        }).unwrap_or_default();
+        let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
+        let mut close = close_keys || click_out;
+        let to = self.connected_to.clone().unwrap_or_default();
+        // Barra superior
+        egui::Area::new(egui::Id::new("ov_top")).anchor(egui::Align2::CENTER_TOP, [0.0, 24.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let tex = self.avatar_tex(ctx);
+                    avatar_circle(ui, &self.prof.name, tex.as_ref(), 36.0);
+                    ui.vertical(|ui| {
+                        let title = match status.state.as_str() {
+                            "abriendo" | "jugando" => tx!("Jugando a «{}»", "Playing «{}»", status.name),
+                            _ => tx!("Conectado", "Connected"),
+                        };
+                        ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(tx!("en «{to}» · Esc para volver", "on «{to}» · Esc to go back")).small().color(Color32::GRAY));
+                    });
+                    ui.add_space(24.0);
+                    if ui.add(egui::Button::new(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).size(16.0).strong()).min_size(Vec2::new(170.0, 34.0))).clicked() {
+                        close = true;
+                    }
+                    if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                        self.send(Cmd::Close);
+                    }
+                    if ui.add(egui::Button::new(tx!("Desconectar", "Disconnect")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                        if let Some(s) = &self.shared {
+                            s.lock().unwrap().quit = true;
+                        }
+                        close = true;
+                    }
+                });
+            });
+        });
+        // Izquierda: cambiar de juego
+        egui::Area::new(egui::Id::new("ov_games")).anchor(egui::Align2::LEFT_CENTER, [24.0, 20.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.set_width(330.0);
+                ui.label(RichText::new(tx!("Juegos", "Games")).size(16.0).strong().color(Color32::WHITE));
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(300.0));
+                let filter = self.search.to_lowercase();
+                let mut games = games.clone();
+                crate::library::sort_games(&mut games, 1);
+                egui::ScrollArea::vertical().max_height(screen.height() * 0.55).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).take(60) {
+                            let tex = self.remote_texture(ctx, &g.id);
+                            let r = card(ui, &g.name, tex.as_ref(), Vec2::new(90.0, 135.0)).on_hover_text(game_tip(g));
+                            if r.clicked() {
+                                self.send(Cmd::LaunchId(g.id.clone()));
+                            }
+                        }
+                    });
+                });
+            });
+        });
+        // Derecha: la partida
+        egui::Area::new(egui::Id::new("ov_side")).anchor(egui::Align2::RIGHT_CENTER, [-24.0, 20.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.set_width(320.0);
+                ui.label(RichText::new(tx!("Partida", "Session")).size(16.0).strong().color(Color32::WHITE));
+                let stats = backend::stats_text();
+                for part in stats.split(" · ").take(6) {
+                    ui.label(RichText::new(part).small().color(Color32::LIGHT_GRAY));
+                }
+                ui.separator();
+                let pads = backend::pads();
+                ui.label(RichText::new(tx!("Mandos", "Controllers")).strong().color(Color32::WHITE));
+                if pads.is_empty() {
+                    ui.label(RichText::new(tx!("Ninguno conectado", "None connected")).small().color(Color32::GRAY));
+                }
+                for p in &pads {
+                    let bat = p.battery.map(|b| format!(" · {b} %{}", if p.charging { " ⚡" } else { "" })).unwrap_or_default();
+                    let low = p.battery.is_some_and(|b| b <= 20) && !p.charging;
+                    let t = RichText::new(tx!("Jugador {}: {}{bat}", "Player {}: {}{bat}", p.player, p.name)).small();
+                    ui.label(if low { t.color(Color32::LIGHT_RED) } else { t.color(Color32::LIGHT_GRAY) });
+                }
+                ui.separator();
+                if let Some(sh) = &self.shared {
+                    let mut g = sh.lock().unwrap();
+                    ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard"));
+                    ui.checkbox(&mut g.show_video, tx!("Ver el escritorio", "Show the desktop"));
+                    let fs = g.file_status.clone();
+                    drop(g);
+                    if ui.button(tx!("Enviar archivo…", "Send file…")).clicked() {
+                        if let Some(f) = rfd::FileDialog::new().pick_file() {
+                            self.send(Cmd::SendFile(f));
+                        }
+                    }
+                    if !fs.is_empty() {
+                        ui.label(RichText::new(fs).small().color(Color32::LIGHT_GRAY));
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.small_button(tx!("Suspender PC", "Suspend PC")).clicked() {
+                        self.power_confirm = Some(3);
+                    }
+                    if ui.small_button(tx!("Reiniciar PC", "Restart PC")).clicked() {
+                        self.power_confirm = Some(2);
+                    }
+                    if ui.small_button(tx!("Apagar PC", "Shut down PC")).clicked() {
+                        self.power_confirm = Some(1);
+                    }
+                });
+                if let Some(a) = self.power_confirm {
+                    let what = if en() { ["", "shut down", "restart", "suspend"] } else { ["", "apagar", "reiniciar", "suspender"] }[a as usize];
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tx!("¿{what} el otro PC?", "{what} the other PC?")).color(Color32::WHITE));
+                        if ui.button(tx!("Sí", "Yes")).clicked() {
+                            self.send(Cmd::Power(a));
+                            self.power_confirm = None;
+                        }
+                        if ui.button("No").clicked() {
+                            self.power_confirm = None;
+                        }
+                    });
+                }
+            });
+        });
+        if close {
+            self.set_overlay(ctx, false);
+        }
+        ctx.request_repaint_after(Duration::from_millis(200));
     }
 
     fn reload_peers(&mut self) {
@@ -1424,6 +1574,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.overlay { [0.0, 0.0, 0.0, 0.0] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         EN.store(self.prof.lang == "en", Ordering::Relaxed);
@@ -1499,6 +1653,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
+        if self.overlay {
+            self.approval_dialog(&ctx);
+            self.overlay_ui(&ctx);
+            return;
+        }
         egui::Panel::top("cabecera").show(ui, |ui| {
             ui.add_space(4.0);
             self.header(ui);
@@ -1541,7 +1700,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden),
+        viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
@@ -1591,6 +1750,10 @@ mod backend {
 
     pub fn take_overlay_request() -> bool {
         crate::client::take_overlay_request()
+    }
+
+    pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+        crate::client::video_monitor_rect()
     }
 
     pub fn focus_video() {
@@ -1830,6 +1993,9 @@ mod backend {
     }
     pub fn take_overlay_request() -> bool {
         false
+    }
+    pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
+        None
     }
     pub fn focus_video() {}
     pub struct Pad {
