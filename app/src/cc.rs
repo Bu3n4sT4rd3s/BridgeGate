@@ -84,7 +84,9 @@ impl RateController {
         video_kbps * 1000.0 / (w as f64 * h as f64 * (self.fps / fps_div) as f64)
     }
 
-    pub fn on_feedback(&mut self, fb: &Feedback, now: Instant) -> Decision {
+    /// `sent_kbps`: lo que el host envió de verdad en ese intervalo. Si es poco (escritorio quieto,
+    /// menú estático…), lo entregado también es poco y NO indica falta de ancho de banda.
+    pub fn on_feedback(&mut self, fb: &Feedback, sent_kbps: f64, now: Instant) -> Decision {
         let total = fb.received + fb.lost;
         let loss = if total > 0 { fb.lost as f64 / total as f64 } else { 0.0 };
         self.loss_ewma = self.loss_ewma * 0.8 + loss * 0.2;
@@ -99,7 +101,8 @@ impl RateController {
         if severe && since_dec > Duration::from_millis(300) {
             // Bajada fuerte, sin pasar de lo que realmente está llegando.
             let mut next = self.kbps * 0.7;
-            if delivered_kbps > 0.0 {
+            // Solo si la red se "come" parte de lo enviado, lo entregado marca su capacidad real.
+            if delivered_kbps > 0.0 && delivered_kbps < sent_kbps * 0.8 {
                 next = next.min(delivered_kbps * 0.9);
             }
             self.kbps = next;
@@ -164,7 +167,7 @@ mod tests {
         let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
         let mut d = c.decision();
         for i in 1..=600 {
-            d = c.on_feedback(&fb(500, 0, d.kbps as f64, 2), t0 + Duration::from_millis(100 * i));
+            d = c.on_feedback(&fb(500, 0, d.kbps as f64, 2), d.kbps as f64, t0 + Duration::from_millis(100 * i));
         }
         assert_eq!(d.kbps, 15_000);
         assert_eq!(d.fec_pct, 5);
@@ -179,7 +182,7 @@ mod tests {
         // la red solo entrega 4 Mbps, con cola creciente y 15 % de pérdidas
         let mut d = c.decision();
         for i in 1..=20 {
-            d = c.on_feedback(&fb(340, 60, 4_000.0, 60), t0 + Duration::from_millis(100 * i));
+            d = c.on_feedback(&fb(340, 60, 4_000.0, 60), d.kbps as f64, t0 + Duration::from_millis(100 * i));
         }
         assert!(d.kbps < start / 2, "{d:?}");
         assert!(d.kbps <= 4_000, "no debe pedir más de lo que llega: {d:?}");
@@ -194,7 +197,7 @@ mod tests {
         let mut t = t0;
         for _ in 0..200 {
             t += Duration::from_millis(100);
-            d = c.on_feedback(&fb(200, 0, d.kbps as f64, 2), t);
+            d = c.on_feedback(&fb(200, 0, d.kbps as f64, 2), d.kbps as f64, t);
         }
         // 2 Mbps a 1080p60 es muy poco → baja de resolución, y los FPS siguen enteros
         assert!(d.level >= 2, "{d:?}");
@@ -209,10 +212,22 @@ mod tests {
         let mut t = t0;
         for _ in 0..400 {
             t += Duration::from_millis(100);
-            d = c.on_feedback(&fb(100, 0, d.kbps as f64, 2), t);
+            d = c.on_feedback(&fb(100, 0, d.kbps as f64, 2), d.kbps as f64, t);
         }
         assert_eq!(d.level, SCALES.len() - 1);
         assert_eq!(d.fps_div, 2);
+    }
+
+    #[test]
+    fn escritorio_quieto_no_hunde_el_bitrate() {
+        // Llega poco porque se envía poco (nada se mueve) y hay un pico de retardo puntual:
+        // la bajada debe ser la normal (×0,7), no hasta lo "entregado".
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let start = c.decision().kbps as f64;
+        let d = c.on_feedback(&fb(20, 0, 300.0, 60), 300.0, t0 + Duration::from_millis(100));
+        assert!(d.kbps as f64 >= start * 0.69, "{d:?}");
+        assert_eq!(d.level, 0);
     }
 
     #[test]
@@ -224,13 +239,13 @@ mod tests {
         // mala racha
         for _ in 0..60 {
             t += Duration::from_millis(100);
-            d = c.on_feedback(&fb(300, 80, 1_500.0, 80), t);
+            d = c.on_feedback(&fb(300, 80, 1_500.0, 80), d.kbps as f64, t);
         }
         assert!(d.level > 0, "{d:?}");
         // red limpia durante un buen rato
         for _ in 0..1500 {
             t += Duration::from_millis(100);
-            d = c.on_feedback(&fb(1000, 0, d.kbps as f64, 1), t);
+            d = c.on_feedback(&fb(1000, 0, d.kbps as f64, 1), d.kbps as f64, t);
         }
         assert_eq!(d.level, 0, "{d:?}");
         assert!(d.kbps > 15_000, "{d:?}");

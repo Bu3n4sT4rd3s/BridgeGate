@@ -431,12 +431,22 @@ fn stream(
     let mut frame_id: u32 = 0;
     let mut stats_t = Instant::now();
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
+    // Bytes realmente enviados desde el último informe (para distinguir "red llena" de "nada que enviar").
+    let (mut sent_bytes, mut sent_t) = (0u64, Instant::now());
 
     while !shared.stop.load(Ordering::Relaxed) {
         // ---- Control de congestión con los informes del cliente.
         let fbs: Vec<net::Feedback> = std::mem::take(&mut *shared.feedback.lock().unwrap());
+        let sent_kbps = if fbs.is_empty() {
+            0.0
+        } else {
+            let ms = sent_t.elapsed().as_secs_f64() * 1000.0;
+            let k = if ms > 0.0 { sent_bytes as f64 * 8.0 / ms } else { 0.0 };
+            (sent_bytes, sent_t) = (0, Instant::now());
+            k
+        };
         for fb in &fbs {
-            let d = rc.on_feedback(fb, Instant::now());
+            let d = rc.on_feedback(fb, sent_kbps, Instant::now());
             if d.level != decision.level {
                 // Cambio de resolución: nuevo codificador (empieza con keyframe) y aviso al cliente.
                 let size = cc::level_size(base_out, d.level);
@@ -531,11 +541,14 @@ fn stream(
         first = false;
 
         // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
+        // Los keyframes (muy grandes) salen al doble de ritmo para no retrasar a los siguientes.
         let rate = decision.kbps as f64 * 1000.0 * 2.5;
         for p in packets {
             frame_id = frame_id.wrapping_add(1);
             n_bytes += p.data.len() as u64;
-            pacer.send(net::fragment(frame_id, p.key, capture_us, enc_us, &p.data, decision.fec_pct), rate);
+            let frags = net::fragment(frame_id, p.key, capture_us, enc_us, &p.data, decision.fec_pct);
+            sent_bytes += frags.iter().map(|f| f.len() as u64).sum::<u64>();
+            pacer.send(frags, if p.key { rate * 2.0 } else { rate });
         }
         n_frames += 1;
         enc_us_sum += enc_us as u64;
