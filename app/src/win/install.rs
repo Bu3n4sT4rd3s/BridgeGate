@@ -172,6 +172,9 @@ pub fn uninstall() -> Result<()> {
 
 pub fn uninstall_admin() {
     super::autostart::set(false);
+    if crate::store::service_enabled() {
+        super::service::set_installed(false);
+    }
     let dir = install_dir().display().to_string();
     let _ = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &format!("Remove-MpPreference -ExclusionPath '{}'", dir.replace('\'', "''"))])

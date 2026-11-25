@@ -243,7 +243,25 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             })
         },
         force_relay: false,
+        should_serve: Box::new(should_serve),
     });
+    // Si este proceso deja de atender (PC bloqueado → agente), las sesiones en curso se cierran
+    // pidiendo al PC1 que vuelva a conectar (lo atenderá el agente, y al revés).
+    {
+        let active = active.clone();
+        std::thread::Builder::new().name("relevo".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if !should_serve() {
+                if let Some(a) = &*active.lock().unwrap() {
+                    BYE_RECONNECT.store(true, Ordering::SeqCst);
+                    a.stop.store(true, Ordering::SeqCst);
+                }
+            } else {
+                BYE_RECONNECT.store(false, Ordering::SeqCst);
+            }
+        })?;
+    }
+    store.export_for_service();
     {
         let active = active.clone();
         crate::update::host_background(move || active.lock().unwrap().is_none(), vdisplay::restore_pending);
@@ -581,6 +599,34 @@ fn power_action(a: u8) {
     });
 }
 
+/// Al cerrar las sesiones, pedir al PC1 que vuelva a conectar.
+static BYE_RECONNECT: AtomicBool = AtomicBool::new(false);
+
+/// ¿Atiende este proceso? El agente, siempre (el servicio decide cuándo existe); el Puente del
+/// usuario cede mientras el PC está bloqueado si el servicio está instalado.
+fn should_serve() -> bool {
+    win::desktop::is_agent() || !(store::service_enabled() && win::desktop::session_locked())
+}
+
+/// `puente --agente`: el host como SYSTEM para la pantalla de bloqueo / inicio de sesión.
+pub fn run_agent() -> Result<()> {
+    // (sin la copia de los datos del usuario no hay identidad: se crearía otra y otro ID)
+    anyhow::ensure!(store::service_dir().join("identidad.bin").exists(), "falta la copia de los datos para el servicio (abre Puente con tu usuario una vez)");
+    let h = start(0, Box::new(|_: &str, _: &str| false))?;
+    let active = h.active.clone();
+    win::service::wait_quit_signal(move || {
+        BYE_RECONNECT.store(true, Ordering::SeqCst);
+        if let Some(a) = &*active.lock().unwrap() {
+            a.stop.store(true, Ordering::SeqCst);
+        }
+        std::thread::sleep(Duration::from_millis(800));
+        std::process::exit(0);
+    });
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
 /// La última sesión terminó porque el PC1 se desconectó (no por perderse la conexión).
 static SESSION_BYE: AtomicBool = AtomicBool::new(false);
 
@@ -602,7 +648,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
     loop {
         if stop_all.load(Ordering::SeqCst) {
             if let Some(mut s) = session.take() {
-                send(&transport, &s.tx, kind::BYE, &[]);
+                // [1] = «vuelve a conectar» (p. ej. el PC se ha bloqueado y atiende el agente)
+                let bye: &[u8] = if BYE_RECONNECT.load(Ordering::SeqCst) { &[1] } else { &[] };
+                for _ in 0..3 {
+                    send(&transport, &s.tx, kind::BYE, bye);
+                }
                 s.stop();
             }
             return Ok(());
@@ -626,7 +676,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
             if s.perm_at.elapsed() > Duration::from_secs(2) {
                 s.perm_at = Instant::now();
                 let cfg = peer_cfg(&c_key);
-                s.shared.game_only.store(!cfg.as_ref().is_some_and(|p| p.desktop), Ordering::SeqCst);
+                s.shared.game_only.store(!win::desktop::is_agent() && !cfg.as_ref().is_some_and(|p| p.desktop), Ordering::SeqCst);
                 s.clip_ok = cfg.as_ref().is_some_and(|p| p.clipboard);
                 s.files_ok = cfg.as_ref().is_some_and(|p| p.files);
                 let why = match &cfg {
@@ -662,7 +712,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 for p in crate::profile::my_profile_packets() {
                     send(&transport, &s.tx, kind::PROFILE, &p);
                 }
-                let info = serde_json::json!({ "macs": my_macs() }).to_string();
+                // login = es el agente (pantalla de bloqueo/inicio de sesión): el PC1 enseña el vídeo
+                let info = serde_json::json!({ "macs": my_macs(), "login": win::desktop::is_agent() }).to_string();
                 send(&transport, &s.tx, kind::HOSTINFO, info.as_bytes());
                 s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
             }
@@ -730,7 +781,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     view_monitor: AtomicU8::new(net::VIEW_DEFAULT),
                     view_stretch: AtomicU8::new(0),
                     view_virtual: AtomicU8::new(0),
-                    game_only: AtomicBool::new(!peer_cfg(&c_key).is_some_and(|p| p.desktop)),
+                    game_only: AtomicBool::new(!win::desktop::is_agent() && !peer_cfg(&c_key).is_some_and(|p| p.desktop)),
                     input_ok: AtomicBool::new(true),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
@@ -777,6 +828,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     clip_last: String::new(),
                     clip_at: Instant::now(),
                     file: None,
+                    desk_at: Instant::now() - Duration::from_secs(1),
                     covers: {
                         let (ctx, crx) = mpsc::channel::<String>();
                         let (t, tx) = (transport.clone(), tx.clone());
@@ -804,6 +856,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
             kind::INPUT => {
+                if win::desktop::is_agent() && s.desk_at.elapsed() > Duration::from_millis(300) {
+                    s.desk_at = Instant::now();
+                    win::desktop::attach_input_desktop();
+                }
                 let game_only = s.shared.game_only.load(Ordering::Relaxed);
                 let keys = &mut s.keys;
                 s.inputs.receive(payload, |e| {
@@ -1003,6 +1059,7 @@ struct Session {
     clip_last: String,
     clip_at: Instant,
     file: Option<IncomingFile>,
+    desk_at: Instant,
 }
 
 /// Archivo que está llegando del PC1.
@@ -1191,6 +1248,11 @@ fn stream(
     }
     win::raise_gpu_priority(&device);
     let hw = HwDevice::new(&device)?;
+    let agent = win::desktop::is_agent();
+    if agent {
+        win::desktop::attach_input_desktop();
+    }
+    let mut desk_check = Instant::now();
     let mut cursor_on = shared.draw_cursor.load(Ordering::Relaxed);
     let mut cap = if game_only { game_view(&device, &ctx, base_out, cursor_on)? } else { open_view(&device, &ctx, &mons, Some(monitor), dev_luid)? };
     let _unclip = Unclip;
@@ -1304,6 +1366,19 @@ fn stream(
 
         // ---- Modo "solo el juego": se captura la ventana del juego (o negro si no hay) y el ratón
         // no puede salir de ella. Sin cambios de monitor ni escritorio.
+        // Agente: si cambia el escritorio (bloqueo ↔ inicio de sesión ↔ escritorio), seguirlo.
+        if agent && desk_check.elapsed() > Duration::from_millis(500) {
+            desk_check = Instant::now();
+            if win::desktop::attach_input_desktop() {
+                if let Ok(m) = capture::monitors() {
+                    mons = m;
+                }
+                if let Ok(s) = open_view(&device, &ctx, &mons, Some(monitor.min(mons.len().saturating_sub(1))), dev_luid) {
+                    cap = s;
+                    (vp, first, dirty) = (None, true, true);
+                }
+            }
+        }
         // (el permiso puede cambiar durante la sesión)
         let now_game_only = shared.game_only.load(Ordering::Relaxed);
         if !now_game_only {

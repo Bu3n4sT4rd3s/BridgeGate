@@ -76,6 +76,10 @@ struct AppState {
     hosts: DashMap<String, ConnId>,
     sessions: DashMap<u64, Session>,
     ips: DashMap<IpAddr, IpStat>,
+    /// Última IP pública de cada host (solo en memoria, para encenderlo con Wake-on-LAN).
+    host_ips: DashMap<String, IpAddr>,
+    /// Peticiones de encendido por IP (anti-abuso).
+    wakes: DashMap<IpAddr, VecDeque<Instant>>,
 }
 
 type Shared = Arc<AppState>;
@@ -110,6 +114,8 @@ async fn main() {
         hosts: DashMap::new(),
         sessions: DashMap::new(),
         ips: DashMap::new(),
+        host_ips: DashMap::new(),
+        wakes: DashMap::new(),
     });
 
     // Limpieza periódica de contadores por IP sin actividad.
@@ -153,6 +159,19 @@ async fn main() {
         }
         _ => panic!("faltan PUENTE_CERT/PUENTE_KEY (sin TLS solo se permite en 127.0.0.1)"),
     }
+}
+
+/// Paquete mágico de Wake-on-LAN para una MAC ("AA-BB-CC-DD-EE-FF" o con ":").
+fn magic_packet(mac: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = mac.split(['-', ':']).filter_map(|h| u8::from_str_radix(h, 16).ok()).collect();
+    if bytes.len() != 6 {
+        return None;
+    }
+    let mut p = vec![0xFF; 6];
+    for _ in 0..16 {
+        p.extend_from_slice(&bytes);
+    }
+    Some(p)
 }
 
 fn prune(q: &mut VecDeque<Instant>, window: Duration) {
@@ -254,6 +273,35 @@ async fn handle_msg(
     match msg {
         PeerMsg::Ping => reply(ServerMsg::Pong).await,
 
+        PeerMsg::Wake { host_id, macs } => {
+            // como mucho 6 por minuto desde una IP, y solo para hosts que se han registrado
+            let allowed = {
+                let mut q = st.wakes.entry(ip).or_default();
+                prune(&mut q, Duration::from_secs(60));
+                q.push_back(Instant::now());
+                q.len() <= 6
+            };
+            let target = st.host_ips.get(&host_id).map(|x| *x);
+            match (allowed, target) {
+                (true, Some(dst)) => {
+                    let packets: Vec<Vec<u8>> = macs.iter().take(4).filter_map(|m| magic_packet(m)).collect();
+                    if !packets.is_empty() {
+                        if let Ok(sock) = tokio::net::UdpSocket::bind(if dst.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await {
+                            for p in &packets {
+                                for port in [9u16, 7] {
+                                    let _ = sock.send_to(p, (dst, port)).await;
+                                }
+                            }
+                        }
+                        info!("encendido (WoL) pedido para {host_id}");
+                    }
+                    reply(ServerMsg::Pong).await;
+                }
+                (false, _) => reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await,
+                (true, None) => reply(ServerMsg::Error { code: ErrorCode::HostOffline }).await,
+            }
+        }
+
         PeerMsg::HostAuth { pubkey, sig } => {
             if my_host_id.is_some() {
                 reply(ServerMsg::Error { code: ErrorCode::NotAllowed }).await;
@@ -270,6 +318,7 @@ async fn handle_msg(
             }
             match verify_host(&pubkey, &sig, nonce) {
                 Some(host_id) => {
+                    st.host_ips.insert(host_id.clone(), ip);
                     // Si el mismo host se reconecta, la conexión nueva sustituye a la vieja.
                     if let Some(old) = st.hosts.insert(host_id.clone(), id) {
                         if old != id {

@@ -658,6 +658,12 @@ fn net_loop(
             }
             kind::HOSTINFO => {
                 if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    // El otro PC está bloqueado / sin sesión: se ve su pantalla de inicio directamente.
+                    if v["login"].as_bool() == Some(true) {
+                        if let Some(sh) = &shared {
+                            sh.lock().unwrap().show_video = true;
+                        }
+                    }
                     let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
                     if let Ok(st) = crate::store::Store::open() {
                         let mut hs = st.hosts().unwrap_or_default();
@@ -722,9 +728,14 @@ fn net_loop(
                 configured = None;
                 // Con la ventana de Puente: terminar y contar por qué (horario, límite…).
                 if let Some(sh) = &shared {
-                    let why = stats.host_error.lock().unwrap().clone().unwrap_or_else(|| "el otro PC cerró la conexión".into());
                     let mut g = sh.lock().unwrap();
-                    g.error = Some(why);
+                    if payload.first() == Some(&1) {
+                        // el otro PC pide volver a conectar (p. ej. se ha bloqueado: atiende su servicio)
+                        g.lost = true;
+                        g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());
+                    } else {
+                        g.error = Some(stats.host_error.lock().unwrap().clone().unwrap_or_else(|| "el otro PC cerró la conexión".into()));
+                    }
                     g.quit = true;
                 }
             }

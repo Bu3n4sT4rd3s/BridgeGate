@@ -1,0 +1,245 @@
+//! Servicio de Windows «Puente» (SYSTEM): cuando el PC está bloqueado o nadie ha iniciado sesión,
+//! abre el AGENTE (`puente --agente`) en la sesión de la consola. El agente es el host de Puente
+//! corriendo como SYSTEM: puede capturar y manejar la pantalla de bloqueo / inicio de sesión.
+//! Al desbloquear, el agente se cierra y vuelve a compartir el Puente normal del usuario.
+
+use std::{
+    ffi::OsString,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tracing::{info, warn};
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        Security::{DuplicateTokenEx, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId},
+        System::{
+            RemoteDesktop::{WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx},
+            Threading::{
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SetEvent,
+                TerminateProcess, WaitForSingleObject,
+            },
+        },
+    },
+    core::{HSTRING, PWSTR, w},
+};
+use windows_service::{
+    define_windows_service,
+    service::{ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType},
+    service_control_handler::{self, ServiceControlHandlerResult},
+    service_dispatcher,
+};
+
+pub const NAME: &str = "PuenteServicio";
+
+define_windows_service!(ffi_service_main, service_main);
+
+/// Punto de entrada de `puente --servicio` (lo llama el administrador de servicios).
+pub fn run() -> anyhow::Result<()> {
+    service_dispatcher::start(NAME, ffi_service_main)?;
+    Ok(())
+}
+
+fn service_main(_args: Vec<OsString>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = stop.clone();
+    let handler = move |c: ServiceControl| match c {
+        ServiceControl::Stop | ServiceControl::Shutdown => {
+            s2.store(true, Ordering::SeqCst);
+            ServiceControlHandlerResult::NoError
+        }
+        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+        _ => ServiceControlHandlerResult::NotImplemented,
+    };
+    let Ok(status) = service_control_handler::register(NAME, handler) else { return };
+    let mut st = ServiceStatus {
+        service_type: ServiceType::OWN_PROCESS,
+        current_state: ServiceState::Running,
+        controls_accepted: ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: 0,
+        wait_hint: Duration::default(),
+        process_id: None,
+    };
+    let _ = status.set_service_status(st.clone());
+    info!("servicio en marcha");
+    supervise(&stop);
+    st.current_state = ServiceState::Stopped;
+    let _ = status.set_service_status(st);
+}
+
+/// ¿Necesita la sesión de la consola el agente? (nadie ha iniciado sesión, o está bloqueada)
+fn needs_agent(session: u32) -> bool {
+    unsafe {
+        let mut buf = PWSTR::null();
+        let mut len = 0u32;
+        if WTSQuerySessionInformationW(None, session, WTSSessionInfoEx, &mut buf, &mut len).is_err() || buf.is_null() {
+            return true;
+        }
+        let info = &*(buf.0 as *const WTSINFOEXW);
+        let l1 = info.Data.WTSInfoExLevel1;
+        let user = String::from_utf16_lossy(&l1.UserName).trim_end_matches('\0').to_string();
+        let locked = l1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
+        WTSFreeMemory(buf.0 as *mut _);
+        user.is_empty() || locked
+    }
+}
+
+struct Agent {
+    process: HANDLE,
+    session: u32,
+}
+
+fn alive(a: &Agent) -> bool {
+    unsafe { WaitForSingleObject(a.process, 0) != WAIT_OBJECT_0 }
+}
+
+/// Abre el agente como SYSTEM en la sesión indicada.
+fn spawn_agent(session: u32) -> Option<Agent> {
+    unsafe {
+        let mut tok = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | windows::Win32::Security::TOKEN_ASSIGN_PRIMARY | windows::Win32::Security::TOKEN_ADJUST_SESSIONID | windows::Win32::Security::TOKEN_ADJUST_DEFAULT, &mut tok).ok()?;
+        let mut dup = HANDLE::default();
+        let r = DuplicateTokenEx(tok, TOKEN_ALL_ACCESS, None::<*const SECURITY_ATTRIBUTES>, SecurityImpersonation, TokenPrimary, &mut dup);
+        let _ = CloseHandle(tok);
+        r.ok()?;
+        if SetTokenInformation(dup, TokenSessionId, &session as *const u32 as *const _, 4).is_err() {
+            let _ = CloseHandle(dup);
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        let mut cmd: Vec<u16> = format!("\"{}\" --agente", exe.display()).encode_utf16().chain([0]).collect();
+        let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        let dir = exe.parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+        let ok = CreateProcessAsUserW(
+            Some(dup),
+            &HSTRING::from(exe.as_os_str()),
+            Some(PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            None,
+            &dir,
+            &si,
+            &mut pi,
+        );
+        let _ = CloseHandle(dup);
+        if let Err(e) = ok {
+            warn!("no se pudo abrir el agente: {e}");
+            return None;
+        }
+        let _ = CloseHandle(pi.hThread);
+        info!("agente abierto en la sesión {session}");
+        Some(Agent { process: pi.hProcess, session })
+    }
+}
+
+fn stop_agent(a: Agent, quit_event: HANDLE) {
+    unsafe {
+        // primero con aviso (cierra las sesiones pidiendo al PC1 que reconecte), luego a la fuerza
+        let _ = SetEvent(quit_event);
+        if WaitForSingleObject(a.process, 3000) != WAIT_OBJECT_0 {
+            let _ = TerminateProcess(a.process, 0);
+        }
+        let _ = CloseHandle(a.process);
+    }
+    info!("agente cerrado");
+}
+
+fn supervise(stop: &AtomicBool) {
+    // Evento para pedir al agente que se cierre (lo abre el agente por su nombre).
+    let quit = unsafe { CreateEventW(None, false, false, w!("Global\\PuenteAgenteSalir")) }.unwrap_or_default();
+    let mut agent: Option<Agent> = None;
+    while !stop.load(Ordering::SeqCst) {
+        let session = unsafe { WTSGetActiveConsoleSessionId() };
+        let want = session != u32::MAX && needs_agent(session);
+        match (&agent, want) {
+            (Some(a), true) if a.session == session && alive(a) => {}
+            (Some(_), _) => {
+                stop_agent(agent.take().unwrap(), quit);
+                if want {
+                    agent = spawn_agent(session);
+                }
+            }
+            (None, true) => agent = spawn_agent(session),
+            (None, false) => {}
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    if let Some(a) = agent.take() {
+        stop_agent(a, quit);
+    }
+}
+
+/// En el agente: espera la orden de cerrarse del servicio.
+pub fn wait_quit_signal(on_quit: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || unsafe {
+        use windows::Win32::System::Threading::{INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+        let Ok(ev) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Global\\PuenteAgenteSalir")) else { return };
+        if WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
+            on_quit();
+        }
+    });
+}
+
+// ---------------------------------------------------------------- instalar (administrador)
+
+fn sc(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("sc").args(args).creation_flags(0x0800_0000).output().is_ok_and(|o| o.status.success())
+}
+
+/// Instala (o quita) el servicio. Necesita administrador.
+pub fn set_installed(on: bool) -> bool {
+    let dir = crate::store::service_dir();
+    if on {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let _ = std::fs::create_dir_all(&dir);
+        // el usuario debe poder escribir la copia de sus datos (la hace su Puente)
+        let d = dir.display().to_string();
+        let _ = std::process::Command::new("icacls").args([d.as_str(), "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/Q"]).output();
+        let bin = format!("\"{}\" --servicio", exe.display());
+        sc(&["stop", NAME]);
+        sc(&["delete", NAME]);
+        std::thread::sleep(Duration::from_millis(500));
+        let ok = sc(&["create", NAME, "binPath=", &bin, "start=", "auto", "DisplayName=", "Puente"]);
+        sc(&["description", NAME, "Permite jugar con Puente aunque el PC esté bloqueado o sin sesión iniciada."]);
+        sc(&["failure", NAME, "reset=", "86400", "actions=", "restart/5000"]);
+        let _ = std::fs::write(dir.join("activo"), b"1");
+        let started = sc(&["start", NAME]);
+        info!("servicio instalado: {ok}, en marcha: {started}");
+        ok
+    } else {
+        sc(&["stop", NAME]);
+        let ok = sc(&["delete", NAME]);
+        let _ = std::fs::remove_file(dir.join("activo"));
+        let _ = std::fs::remove_file(dir.join("identidad.bin"));
+        let _ = std::fs::remove_file(dir.join("pc1_autorizados.bin"));
+        info!("servicio quitado: {ok}");
+        ok
+    }
+}
+
+/// Pide administrador y lo cambia (espera a que termine).
+pub fn request(on: bool) -> bool {
+    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_HIDE};
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let args = HSTRING::from(if on { "--servicio-instalar si" } else { "--servicio-instalar no" });
+    let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_os_str()), &args, None, SW_HIDE) };
+    if r.0 as isize <= 32 {
+        return false;
+    }
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(500));
+        if crate::store::service_enabled() == on {
+            return true;
+        }
+    }
+    false
+}
