@@ -545,6 +545,16 @@ fn net_loop(
                             let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_VIDEO, WPARAM(want as usize), LPARAM(0));
                         }
                     }
+                    // Sin juego: la ventana de Puente vuelve a verse (aunque estuviera oculta).
+                    if !want {
+                        use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+                        unsafe {
+                            if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\PuenteMostrar")) {
+                                let _ = SetEvent(ev);
+                                let _ = CloseHandle(ev);
+                            }
+                        }
+                    }
                 }
                 // Carátulas: de una en una (cada una son ~100 paquetes).
                 if let Some(id) = covers.next_request(&lib.games, sh, now) {
