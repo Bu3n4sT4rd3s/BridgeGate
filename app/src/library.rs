@@ -456,6 +456,8 @@ pub struct LibShared {
     pub clipboard: bool,
     /// Estado del envío de archivo en curso.
     pub file_status: String,
+    /// La conexión se perdió (no la cerró nadie): se puede reconectar sola.
+    pub lost: bool,
     /// Por qué terminó (error) si terminó mal.
     pub error: Option<String>,
 }
