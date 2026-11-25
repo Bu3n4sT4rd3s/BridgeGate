@@ -278,6 +278,7 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
             _ => continue,
         }
     };
+    info!("candidatos del PC1: {}", ice::encode_all(&remote).join(", "));
     transport.permit_remote(&remote);
     // Sondear hacia el cliente (abre nuestro NAT) hasta que llegue su primer paquete del streaming.
     let start = Instant::now();
@@ -482,6 +483,7 @@ pub fn connect(store: &Store, server: &ServerInfo, host: &PairedHost, password: 
             _ => continue,
         }
     };
+    info!("candidatos de este PC: {}", ice::encode_all(&transport.candidates()).join(", "));
     info!("candidatos del PC2: {}", ice::encode_all(&remote).join(", "));
     let path = transport.connect(&remote, Duration::from_secs(10))?;
     info!("conectado con «{}»: ruta {path}", host.name);

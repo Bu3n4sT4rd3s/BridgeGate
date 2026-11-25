@@ -364,11 +364,15 @@ fn net_loop(
                     configured = Some(cfg);
                 }
             }
-            kind::VIDEO if configured.is_some() => match reasm.push(payload) {
+            kind::VIDEO if configured.is_some() => match {
+                if let Some((h, _)) = net::FragHeader::read(payload) {
+                    delay.on_packet(h.frame_id, win::now_us(), h.capture_us + h.encode_us as u64);
+                }
+                reasm.push(payload)
+            } {
                 Reassembled::Frame => {
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
                     while let Some(f) = reasm.ready.pop_front() {
-                        delay.on_frame(win::now_us(), f.capture_us + f.encode_us as u64);
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
                         let _ = render.send(RenderMsg::Frame(f));
                     }
@@ -424,10 +428,16 @@ struct QueueDelay {
     window_start: Option<Instant>,
     sum: i64,
     n: i64,
+    last_frame: Option<u32>,
 }
 
 impl QueueDelay {
-    fn on_frame(&mut self, now_client_us: u64, ready_host_us: u64) {
+    /// Se cuenta solo el primer paquete que llega de cada frame.
+    fn on_packet(&mut self, frame_id: u32, now_client_us: u64, ready_host_us: u64) {
+        if self.last_frame == Some(frame_id) {
+            return;
+        }
+        self.last_frame = Some(frame_id);
         let rel = now_client_us as i64 - ready_host_us as i64;
         if self.window_start.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             self.min_prev = self.min_cur;

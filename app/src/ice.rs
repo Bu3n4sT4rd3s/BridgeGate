@@ -361,6 +361,7 @@ impl Transport {
         let start = Instant::now();
         let mut tried: HashMap<[u8; 8], (Path, u32)> = HashMap::new();
         let mut best: Option<(Path, u32, Instant)> = None;
+        let mut oks: Vec<Path> = Vec::new();
         let mut buf = vec![0u8; 2048];
         let mut last_round = Instant::now() - Duration::from_secs(1);
         while start.elapsed() < timeout {
@@ -374,6 +375,9 @@ impl Transport {
             for (nonce, (path, _)) in self.probe_ok.lock().unwrap().drain() {
                 if let Some((_, prio)) = tried.get(&nonce) {
                     debug!("sonda OK: {path} (prioridad {prio})");
+                    if !oks.contains(&path) {
+                        oks.push(path);
+                    }
                     if best.is_none_or(|(_, bp, _)| *prio > bp) {
                         best = Some((path, *prio, Instant::now()));
                     }
@@ -383,6 +387,8 @@ impl Transport {
                 // Con la mejor posible, ya; si no, se espera un poco por si responde otra mejor.
                 let wait = if prio >= 100 { 0 } else if prio >= 80 { 300 } else { 1000 };
                 if at.elapsed() >= Duration::from_millis(wait) {
+                    let all: Vec<String> = oks.iter().map(|p| p.to_string()).collect();
+                    info!("rutas que respondieron: {} (elegida: {p}, prioridad {prio})", all.join(" · "));
                     self.set_path(p);
                     return Ok(p);
                 }
