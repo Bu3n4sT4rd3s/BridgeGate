@@ -40,6 +40,10 @@ pub mod kind {
     pub const PAD: u8 = 14; // cliente → host: estado de un mando (PadState)
     pub const RUMBLE: u8 = 15; // host → cliente: [mando, motor grande, motor pequeño]
     pub const MIC: u8 = 16; // cliente → host: micrófono (mismo formato que AUDIO)
+    pub const LIBRARY_REQ: u8 = 17; // cliente → host: pide la biblioteca
+    pub const LIBRARY: u8 = 18; // host → cliente: trozo de la biblioteca (library::split)
+    pub const GAME: u8 = 19; // cliente → host: [petición u32][acción][id del juego]
+    pub const GAME_STATUS: u8 = 20; // host → cliente: [última petición atendida u32][GameStatus JSON]
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }

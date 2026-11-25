@@ -9,6 +9,7 @@ mod auth;
 mod cc;
 mod connect;
 mod ice;
+mod library;
 mod net;
 mod pacer;
 mod signal_client;

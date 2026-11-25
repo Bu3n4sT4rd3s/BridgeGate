@@ -213,14 +213,18 @@ fn display_scaling(gdi_name: &str) -> Option<DISPLAYCONFIG_SCALING> {
     }
 }
 
-/// Monitor donde está la ventana activa (el juego), por nombre de Windows (\\.\DISPLAYn).
+/// Monitor donde está la ventana activa, por nombre de Windows (\\.\DISPLAYn).
 pub fn foreground_monitor() -> Option<String> {
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    monitor_of(hwnd)
+}
+
+/// Monitor donde está una ventana.
+pub fn monitor_of(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
     use windows::Win32::{
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromWindow},
-        UI::WindowsAndMessaging::GetForegroundWindow,
     };
     unsafe {
-        let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
             return None;
         }

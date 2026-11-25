@@ -102,6 +102,10 @@ static VIEW_STRETCH: AtomicU8 = AtomicU8::new(0);
 static VIEW_VIRTUAL: AtomicU8 = AtomicU8::new(0);
 /// Enviar el micrófono al PC2 (apagado por defecto: privacidad).
 static MIC_ON: AtomicBool = AtomicBool::new(false);
+/// Ctrl+Alt+Mayús+K: cerrar el juego abierto en el PC2.
+static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
+/// Juego del PC2 para el título de la ventana.
+static GAME_LINE: Mutex<String> = Mutex::new(String::new());
 static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
@@ -262,8 +266,27 @@ pub fn run(args: ClientArgs, conn: Connected) -> Result<()> {
                 running.clone(),
             );
         }
+        // Biblioteca: órdenes escritas en esta consola (número = abrir, c = cerrar, l = lista).
+        let (cmd_tx, cmd_rx) = mpsc::channel::<crate::library::Cmd>();
+        std::thread::Builder::new().name("consola".into()).spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                match crate::library::parse_cmd(&line) {
+                    Some(c) => {
+                        if cmd_tx.send(c).is_err() {
+                            break;
+                        }
+                    }
+                    None => println!("  Escribe el número de un juego, c (cerrar el juego) o l (lista)."),
+                }
+            }
+        })?;
         std::thread::Builder::new().name("red".into()).spawn(move || {
-            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx) {
+            if let Err(e) = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx) {
                 error!("red: {e:#}");
             }
         })?
@@ -310,7 +333,9 @@ fn net_loop(
     running: Arc<AtomicBool>,
     player: crate::win::audio::Player,
     rumble_tx: mpsc::Sender<[u8; 3]>,
+    cmd_rx: mpsc::Receiver<crate::library::Cmd>,
 ) -> Result<()> {
+    let mut lib = crate::library::LibClient::default();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     let mut buf = vec![0u8; 2048];
@@ -386,6 +411,25 @@ fn net_loop(
             let _ = sock.send(&out);
             sent_mode = Some(desktop);
             last_mode = Instant::now();
+        }
+
+        // Biblioteca y órdenes de juego.
+        if configured.is_some() {
+            let now = Instant::now();
+            if lib.wants_library(now) {
+                tx.lock().unwrap().seal(kind::LIBRARY_REQ, &[], &mut out);
+                let _ = sock.send(&out);
+            }
+            while let Ok(c) = cmd_rx.try_recv() {
+                lib.command(c, now);
+            }
+            if CLOSE_GAME.swap(false, Ordering::SeqCst) {
+                lib.command(crate::library::Cmd::Close, now);
+            }
+            if let Some(p) = lib.pending_packet(now) {
+                tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
+                let _ = sock.send(&out);
+            }
         }
 
         let n = match sock.recv(&mut buf, Duration::from_millis(2))? {
@@ -470,6 +514,15 @@ fn net_loop(
                 }
             }
             kind::AUDIO => player.push(payload),
+            kind::LIBRARY => lib.on_library(payload),
+            kind::GAME_STATUS => {
+                lib.on_status(payload);
+                let st = &lib.status;
+                *GAME_LINE.lock().unwrap() = match st.state.as_str() {
+                    "abriendo" | "jugando" | "cerrando" => format!("{}: {}", st.state, st.name),
+                    _ => String::new(),
+                };
+            }
             kind::RUMBLE if payload.len() >= 3 => {
                 let _ = rumble_tx.send([payload[0], payload[1], payload[2]]);
             }
@@ -741,6 +794,7 @@ const SC_S: u16 = 0x1f;
 const SC_A: u16 = 0x1e;
 const SC_V: u16 = 0x2f;
 const SC_N: u16 = 0x31;
+const SC_K: u16 = 0x25;
 const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
 const SC_0: u16 = 0x0b;
 
@@ -874,8 +928,9 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             let down = flags & RI_KEY_BREAK == 0;
             if down {
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V | SC_N) || (SC_1..=SC_0).contains(&sc)) {
+                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V | SC_N | SC_K) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
+                        SC_K => CLOSE_GAME.store(true, Ordering::SeqCst),
                         SC_N => {
                             let on = !MIC_ON.load(Ordering::SeqCst);
                             MIC_ON.store(on, Ordering::SeqCst);
@@ -957,7 +1012,8 @@ fn update_title(hwnd: HWND) {
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
-            "Puente — {}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {} · estirar {} · micro {} · {}",
+            "Puente — {}{}x{} {} · {} fps · {:.1} Mbps · latencia {:.0} ms (red {:.1} · decod {:.1} ms {}) · pérdida {:.1} % · FEC salvó {} · perdidos {} · {} · estirar {} · micro {} · {}",
+            { let g = GAME_LINE.lock().unwrap().clone(); if g.is_empty() { g } else { format!("{g} · ") } },
             c.width,
             c.height,
             c.encoder,

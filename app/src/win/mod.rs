@@ -8,6 +8,7 @@ pub mod decode;
 pub mod encode;
 pub mod firewall;
 pub mod inject;
+pub mod library;
 pub mod pads_client;
 pub mod pads_host;
 pub mod render;
