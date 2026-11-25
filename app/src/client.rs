@@ -382,6 +382,12 @@ fn net_loop(
     // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
     let mut profile_sent: (u8, Instant) = (0, Instant::now());
     let mut profile_asm = crate::library::BlobAssembler::default();
+    // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
+    let mut clip_asm = crate::library::BlobAssembler::default();
+    let mut clip_seq = win::clipboard::seq();
+    let mut clip_last = String::new();
+    let mut clip_at = Instant::now();
+    let mut file_acks: Option<(u32, mpsc::Sender<Vec<u8>>)> = None;
     let mut covers = CoverFetcher::default();
     let mut video_shown = shared.is_none();
     let hello_json = serde_json::to_vec(&hello)?;
@@ -477,7 +483,31 @@ fn net_loop(
                 let _ = sock.send(&out);
             }
             while let Ok(c) = cmd_rx.try_recv() {
+                if let crate::library::Cmd::SendFile(path) = &c {
+                    if let Some(sh) = &shared {
+                        let (atx, arx) = mpsc::channel();
+                        let id: u32 = rand::random::<u32>() & 0x7fff_ffff;
+                        file_acks = Some((id, atx));
+                        spawn_file_sender(path.clone(), id, sock.clone(), tx.clone(), arx, sh.clone());
+                    }
+                    continue;
+                }
                 lib.command(c, now);
+            }
+            // Portapapeles: lo copiado aquí va al PC2.
+            if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) && now - clip_at > Duration::from_millis(500) {
+                clip_at = now;
+                let seq = win::clipboard::seq();
+                if seq != clip_seq {
+                    clip_seq = seq;
+                    if let Some(t) = win::clipboard::get_text().filter(|t| *t != clip_last && t.len() <= 100_000) {
+                        for p in crate::library::split_blob("c", t.as_bytes()) {
+                            tx.lock().unwrap().seal(kind::CLIPBOARD, &p, &mut out);
+                            let _ = sock.send(&out);
+                        }
+                        clip_last = t;
+                    }
+                }
             }
             if CLOSE_GAME.swap(false, Ordering::SeqCst) {
                 lib.command(crate::library::Cmd::Close, now);
@@ -615,6 +645,35 @@ fn net_loop(
                     sh.lock().unwrap().games = lib.games.clone();
                 }
             }
+            kind::HOSTINFO => {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
+                    if let Ok(st) = crate::store::Store::open() {
+                        let mut hs = st.hosts().unwrap_or_default();
+                        if let Some(h) = hs.iter_mut().find(|h| h.noise_public == peer_key && h.macs != macs) {
+                            h.macs = macs;
+                            let _ = st.save_hosts(&hs);
+                        }
+                    }
+                }
+            }
+            kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
+                if let Some(crate::library::Blob::Done(_, d)) = clip_asm.push(payload) {
+                    let t = String::from_utf8_lossy(&d).into_owned();
+                    if t != clip_last {
+                        win::clipboard::set_text(&t);
+                        clip_seq = win::clipboard::seq();
+                        clip_last = t;
+                    }
+                }
+            }
+            kind::FILE_ACK if payload.len() >= 8 => {
+                if let Some((id, atx)) = &file_acks {
+                    if u32::from_le_bytes(payload[0..4].try_into().unwrap()) == *id {
+                        let _ = atx.send(payload.to_vec());
+                    }
+                }
+            }
             kind::PROFILE => match profile_asm.push(payload) {
                 Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),
                 Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&peer_key, &name, None, true),
@@ -662,6 +721,82 @@ fn net_loop(
         }
     }
     Ok(())
+}
+
+/// Envía un archivo al PC2 en su propio hilo (trozos con confirmación: no se pierde nada).
+fn spawn_file_sender(path: std::path::PathBuf, id: u32, sock: Arc<Transport>, tx: Arc<Mutex<Crypto>>, acks: mpsc::Receiver<Vec<u8>>, sh: crate::library::Shared) {
+    use crate::library::{FILE_CHUNK, FILE_WINDOW, FileMeta, parse_ack};
+    let set = move |s: String| sh.lock().unwrap().file_status = s;
+    std::thread::spawn(move || {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archivo".into());
+        let data = match std::fs::read(&path) {
+            Ok(d) if d.len() as u64 <= 2_000_000_000 => d,
+            Ok(_) => return set(format!("«{name}» es demasiado grande (máximo 2 GB)")),
+            Err(e) => return set(format!("No se puede leer «{name}»: {e}")),
+        };
+        let chunks = data.len().div_ceil(FILE_CHUNK).max(1) as u32;
+        let meta = serde_json::to_vec(&FileMeta { id, name: name.clone(), size: data.len() as u64, chunks }).unwrap_or_default();
+        let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+        let mut send = |k: u8, p: &[u8], out: &mut Vec<u8>| {
+            tx.lock().unwrap().seal(k, p, out);
+            let _ = sock.send(out);
+        };
+        // 1) aviso del archivo, hasta que el PC2 conteste
+        let mut first = None;
+        for _ in 0..10 {
+            send(kind::FILE_META, &meta, &mut out);
+            if let Ok(a) = acks.recv_timeout(Duration::from_millis(700)) {
+                first = Some(a);
+                break;
+            }
+        }
+        let Some(mut ack) = first else { return set(format!("El otro PC no ha aceptado «{name}» (¿te ha dado permiso para enviarle archivos?)")) };
+        // 2) trozos: los que falten en cada confirmación + los nuevos que entren en la ventana
+        let mut next_new = 0u32;
+        let mut stalls = 0;
+        loop {
+            let Some((done, missing)) = parse_ack(&ack, id) else { break };
+            if done {
+                return set(format!("«{name}» enviado (en el otro PC: Descargas\\Puente)"));
+            }
+            let base = missing.first().copied().unwrap_or(next_new);
+            let mut todo: Vec<u32> = missing.into_iter().filter(|i| *i < next_new).collect();
+            while next_new < chunks && next_new < base + FILE_WINDOW {
+                todo.push(next_new);
+                next_new += 1;
+            }
+            for (k, i) in todo.iter().enumerate() {
+                let start = *i as usize * FILE_CHUNK;
+                let mut p = id.to_le_bytes().to_vec();
+                p.extend_from_slice(&i.to_le_bytes());
+                p.extend_from_slice(&data[start..(start + FILE_CHUNK).min(data.len())]);
+                send(kind::FILE, &p, &mut out);
+                if k % 64 == 63 {
+                    std::thread::sleep(Duration::from_millis(1)); // sin ráfagas enormes
+                }
+            }
+            set(format!("Enviando «{name}»: {} %", (base as u64 * 100 / chunks as u64).min(99)));
+            // la confirmación más reciente
+            match acks.recv_timeout(Duration::from_millis(800)) {
+                Ok(a) => {
+                    ack = a;
+                    std::thread::sleep(Duration::from_millis(20));
+                    while let Ok(a) = acks.try_recv() {
+                        ack = a;
+                    }
+                    stalls = 0;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    stalls += 1;
+                    if stalls > 15 {
+                        return set(format!("Se perdió la conexión enviando «{name}»"));
+                    }
+                    next_new = next_new.min(base); // reenviar la ventana
+                }
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 /// Pide las carátulas que faltan (de una en una) y las guarda en caché en disco.

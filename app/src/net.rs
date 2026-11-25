@@ -47,6 +47,11 @@ pub mod kind {
     pub const COVER_REQ: u8 = 21; // cliente → host: id del juego
     pub const COVER: u8 = 22; // host → cliente: trozo de carátula (library::split_blob)
     pub const POWER: u8 = 24; // cliente → host: [1 apagar · 2 reiniciar · 3 suspender] (con permiso)
+    pub const HOSTINFO: u8 = 25; // host → cliente: JSON {macs} (para encenderlo a distancia)
+    pub const CLIPBOARD: u8 = 26; // los dos sentidos: texto del portapapeles (split_blob)
+    pub const FILE_META: u8 = 27; // cliente → host: JSON {id, name, size, chunks}
+    pub const FILE: u8 = 28; // cliente → host: [id u32][índice u32][datos]
+    pub const FILE_ACK: u8 = 29; // host → cliente: [id u32][base u32][n u16][mapa de bits] o [id][u32::MAX] = completo
     pub const PROFILE: u8 = 23; // los dos sentidos: perfil (split_blob: id = nombre, datos = foto PNG)
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
