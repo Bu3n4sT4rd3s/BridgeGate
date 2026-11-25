@@ -273,6 +273,29 @@ pub fn choose_exe(exes: &[(String, u64)], name: &str) -> Option<String> {
     ok.iter().filter(|(p, _)| depth(p) == min_depth).max_by_key(|(_, s)| *s).map(|e| e.0.clone())
 }
 
+/// ¿Carpeta de juegos? (dentro, cualquier subcarpeta con un .exe se trata como juego).
+pub fn is_games_folder(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "juegos" | "games" | "my games" | "jocs" | "jeux" | "spiele" | "giochi" | "jogos" | "videojuegos")
+}
+
+/// Nombre de carpeta presentable: sin coletillas de versión/compilación ("Juego_b20853985_Grupo").
+pub fn clean_folder_name(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut cut = chars.len();
+    for i in 0..chars.len() {
+        if matches!(chars[i], ' ' | '_' | '-' | '.') && i + 1 < chars.len() && matches!(chars[i + 1], 'b' | 'B' | 'v' | 'V') {
+            let digits = chars[i + 2..].iter().take_while(|c| c.is_ascii_digit()).count();
+            if digits >= 5 {
+                cut = i;
+                break;
+            }
+        }
+    }
+    let t: String = chars[..cut].iter().collect::<String>().replace('_', " ");
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() { s.to_string() } else { t }
+}
+
 /// Código de lanzamiento de Battle.net a partir del `--uid=` de su desinstalador.
 pub fn battlenet_code(uid: &str) -> Option<&'static str> {
     Some(match uid.to_lowercase().as_str() {
@@ -554,6 +577,12 @@ mod tests {
         assert!(!is_not_a_game("Stardew Valley") && !is_not_a_game("Victoria 3"));
         assert!(generic_folder("version-5a21b87bbc2641cf") && generic_folder("Versions") && generic_folder("live") && generic_folder("1.2.3"));
         assert!(!generic_folder("Roblox"));
+        assert_eq!(clean_folder_name("Five Hearts Under One Roof season2_b20853985_ElEnemigos"), "Five Hearts Under One Roof season2");
+        assert_eq!(clean_folder_name("Schedule I b21741377_ELENEMIGOS"), "Schedule I");
+        assert_eq!(clean_folder_name("Subnautica 2_b25085363_ElEnemigos"), "Subnautica 2");
+        assert_eq!(clean_folder_name("Touhou 6  - The Embodiment of Scarlet Devil"), "Touhou 6 - The Embodiment of Scarlet Devil");
+        assert_eq!(clean_folder_name("KLETKA"), "KLETKA");
+        assert!(is_games_folder("Juegos") && !is_games_folder("propiedades"));
         assert!(!steam_is_tool("730", "Counter-Strike 2"));
     }
 }
