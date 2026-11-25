@@ -263,6 +263,33 @@ pub fn run(args: HostArgs) -> Result<()> {
                 win::library::save_customs(&list)?;
                 println!("  Añadido «{name}» a la biblioteca.");
             }
+            c if c.starts_with("o ") => {
+                let n: usize = c[2..].trim().parse().unwrap_or(0);
+                let (_, games) = win::library::list();
+                match games.get(n.wrapping_sub(1)) {
+                    Some(g) => {
+                        win::library::hide(&g.id);
+                        println!("  Ocultado «{}» (v = ver los ocultos).", g.name);
+                    }
+                    None => println!("  Uso: o <número> (mira la lista con j)"),
+                }
+            }
+            "v" => {
+                let h = win::library::hidden();
+                if h.is_empty() {
+                    println!("  No hay juegos ocultos.");
+                }
+                for (i, (_, n)) in h.iter().enumerate() {
+                    println!("  {}) {}", i + 1, n);
+                }
+                if !h.is_empty() {
+                    println!("  «v N» vuelve a mostrar el N.");
+                }
+            }
+            c if c.starts_with("v ") => match win::library::unhide(c[2..].trim().parse().unwrap_or(0)) {
+                Some(n) => println!("  «{n}» vuelve a la biblioteca."),
+                None => println!("  Uso: v <número> (mira los ocultos con v)"),
+            },
             c if c.starts_with("b ") => {
                 let n: usize = c[2..].trim().parse().unwrap_or(0);
                 let mut list = win::library::customs();
@@ -288,6 +315,7 @@ pub fn run(args: HostArgs) -> Result<()> {
 fn print_help() {
     println!("  Órdenes: e = emparejar un PC nuevo · l = PCs emparejados · r N = retirar permiso al N");
     println!("           j = biblioteca de juegos · a <ruta .exe> [nombre] = añadir juego · b N = quitar el añadido N");
+    println!("           o N = ocultar el juego N (no es un juego) · v = ver ocultos · v N = volver a mostrarlo");
     println!("           x = desconectar la sesión actual · cualquier otra cosa = esta ayuda");
 }
 
@@ -478,6 +506,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     match payload[4] {
                         crate::library::action::LAUNCH => win::library::launch(&id),
                         crate::library::action::CLOSE => win::library::close(),
+                        crate::library::action::HIDE => win::library::hide(&id),
                         _ => {}
                     }
                 }

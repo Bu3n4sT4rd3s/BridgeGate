@@ -27,6 +27,8 @@ pub struct GameStatus {
 pub mod action {
     pub const LAUNCH: u8 = 1;
     pub const CLOSE: u8 = 2;
+    /// Ocultar un juego de la biblioteca (no es un juego / no interesa).
+    pub const HIDE: u8 = 3;
 }
 
 /// Lo que cabe en un paquete de biblioteca (con margen sobre net::MAX_PAYLOAD).
@@ -349,6 +351,7 @@ pub enum Cmd {
     Launch(usize),
     Close,
     List,
+    Hide(usize),
 }
 
 pub fn parse_cmd(line: &str) -> Option<Cmd> {
@@ -356,6 +359,7 @@ pub fn parse_cmd(line: &str) -> Option<Cmd> {
     match l.as_str() {
         "c" | "cerrar" => Some(Cmd::Close),
         "l" | "lista" | "" => Some(Cmd::List),
+        o if o.starts_with("o ") => o[2..].trim().parse::<usize>().ok().filter(|&n| n > 0).map(Cmd::Hide),
         n => n.parse::<usize>().ok().filter(|&n| n > 0).map(Cmd::Launch),
     }
 }
@@ -400,7 +404,7 @@ impl LibClient {
             println!("  Biblioteca del PC2: vacía (en el PC2: «a <ruta del .exe>» para añadir juegos).");
             return;
         }
-        println!("  BIBLIOTECA DEL PC2 — escribe aquí el número y Enter para abrirlo · c = cerrar el juego · l = lista");
+        println!("  BIBLIOTECA DEL PC2 — escribe aquí el número y Enter para abrirlo · c = cerrar el juego · l = lista · o N = ocultar el N");
         for (i, g) in self.games.iter().enumerate() {
             println!("  {:>3}) {}  ({})", i + 1, g.name, g.source);
         }
@@ -414,6 +418,16 @@ impl LibClient {
                 return;
             }
             Cmd::Close => (action::CLOSE, String::new()),
+            Cmd::Hide(n) => match self.games.get(n - 1) {
+                Some(g) => {
+                    println!("  Ocultando «{}» (en el PC2, «v» para ver los ocultos).", g.name);
+                    (action::HIDE, g.id.clone())
+                }
+                None => {
+                    println!("  No hay ningún juego con el número {n}.");
+                    return;
+                }
+            },
             Cmd::Launch(n) => match self.games.get(n - 1) {
                 Some(g) => {
                     println!("  Abriendo «{}» en el PC2…", g.name);
@@ -425,6 +439,10 @@ impl LibClient {
                 }
             },
         };
+        if action == action::HIDE {
+            self.asm = Assembler::default(); // volver a pedir la lista (ya sin el oculto)
+            self.last_req = None;
+        }
         let req = self.next_req;
         self.next_req += 1;
         self.pending = Some((req, action, id, now, now - std::time::Duration::from_secs(1)));
@@ -526,6 +544,7 @@ mod tests {
         assert_eq!(parse_cmd(" 2 "), Some(Cmd::Launch(2)));
         assert_eq!(parse_cmd("C"), Some(Cmd::Close));
         assert_eq!(parse_cmd("0"), None);
+        assert_eq!(parse_cmd("o 3"), Some(Cmd::Hide(3)));
         c.command(Cmd::Launch(2), t0);
         let p = c.pending_packet(t0).unwrap();
         assert_eq!(&p[0..4], &1u32.to_le_bytes());
