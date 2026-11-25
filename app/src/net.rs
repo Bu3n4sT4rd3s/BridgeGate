@@ -39,6 +39,7 @@ pub mod kind {
     pub const AUDIO: u8 = 13; // host → cliente: [seq u32][len u16][opus][opus anterior]
     pub const PAD: u8 = 14; // cliente → host: estado de un mando (PadState)
     pub const RUMBLE: u8 = 15; // host → cliente: [mando, motor grande, motor pequeño]
+    pub const MIC: u8 = 16; // cliente → host: micrófono (mismo formato que AUDIO)
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
