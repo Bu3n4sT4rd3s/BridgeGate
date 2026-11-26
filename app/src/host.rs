@@ -287,8 +287,17 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     BYE_RECONNECT.store(true, Ordering::SeqCst);
                     a.stop.store(true, Ordering::SeqCst);
                 }
-            } else {
+            } else if !win::desktop::is_agent() {
+                // (en el agente no: su aviso de «reconecta» al cerrarse se borraría aquí)
                 BYE_RECONNECT.store(false, Ordering::SeqCst);
+            }
+            // Puente desbloqueó el PC para un PC1 que luego no ha vuelto: bloquearlo otra vez.
+            if !win::desktop::is_agent() && active.lock().unwrap().is_none() && store::marker_age("rebloquear.json").is_some_and(|a| a > 30) {
+                store::clear_marker("rebloquear.json");
+                store::clear_marker("pendiente.json");
+                if !win::desktop::session_locked() {
+                    lock_pc();
+                }
             }
         })?;
     }
