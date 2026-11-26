@@ -189,6 +189,11 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
         }
     }
     let _ = host.kill();
+    // (lo que quede abierto —p. ej. un juego— haría esperar a GitHub hasta cortar la prueba)
+    for exe in ["juego-prueba.exe", "eden.exe"] {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill").args(["/F", "/T", "/IM", exe]).creation_flags(0x0800_0000).output();
+    }
     // diagnóstico del Windows de GitHub (informativo: sin GPU ni sonido es normal que falle algo)
     let _ = std::fs::write(out.join("diagnostico.txt"), crate::win::diag::run());
     // logs junto al informe
