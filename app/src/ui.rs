@@ -102,6 +102,8 @@ struct App {
     tray: Arc<TrayFlags>,
     tray_started: bool,
     autostart: Option<bool>,
+    /// PIN de Windows que se está escribiendo (desbloqueo automático).
+    pin_input: String,
     connected_to: Option<String>,
     applied_theme: Option<String>,
     guest_hours: u32,
@@ -268,6 +270,7 @@ impl App {
             tray,
             tray_started: false,
             autostart: None,
+            pin_input: String::new(),
             connected_to: None,
             applied_theme: None,
             guest_hours: 0,
@@ -1283,6 +1286,7 @@ impl App {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
             match status.state.as_str() {
+                "abriendo" if !status.msg.is_empty() => ui.label(format!("«{}»: {}", status.name, status.msg)),
                 "abriendo" => ui.label(tx!("Abriendo «{}»…", "Opening «{}»…", status.name)),
                 "jugando" => ui.label(RichText::new(tx!("Jugando a «{}»", "Playing «{}»", status.name)).strong()),
                 "cerrando" => ui.label(tx!("Cerrando «{}»…", "Closing «{}»…", status.name)),
@@ -1320,6 +1324,12 @@ impl App {
         });
         if matches!(status.state.as_str(), "abriendo" | "jugando") {
             ui.label(RichText::new(backend::stats_text()).small().weak());
+        }
+        if self.shared.as_ref().is_some_and(|s| s.lock().unwrap().locked) {
+            ui.label(RichText::new(tx!(
+                "🔒 Ese PC está bloqueado: al abrir un juego se desbloquea solo (si tiene el PIN guardado). Con «Ver el escritorio» ves su pantalla de bloqueo y la manejas tú.",
+                "🔒 That PC is locked: opening a game unlocks it (if its PIN is saved). With «Show the desktop» you see its lock screen and control it yourself."
+            )).color(Color32::from_rgb(230, 180, 80)));
         }
         ui.horizontal(|ui| {
             if let Some(sh) = &self.shared {
@@ -1458,6 +1468,21 @@ impl App {
         }
         if svc {
             ui.label(RichText::new(format!("{} {}", tx!("Servicio:", "Service:"), backend::service_state())).small().weak());
+            ui.horizontal(|ui| {
+                if backend::has_unlock_pin() {
+                    ui.label(tx!("✔ PIN guardado: al abrir un juego desde el otro PC, este se desbloquea solo (y se vuelve a bloquear al salir del juego).", "✔ PIN saved: opening a game from the other PC unlocks this one (and it locks again when the game ends)."));
+                    if ui.button(tx!("Borrar PIN", "Delete PIN")).clicked() {
+                        backend::set_unlock_pin(None);
+                    }
+                } else {
+                    ui.label(tx!("PIN o contraseña de Windows para desbloquear solo:", "Windows PIN or password to unlock automatically:"));
+                    ui.add(egui::TextEdit::singleline(&mut self.pin_input).password(true).desired_width(120.0));
+                    if ui.button(tx!("Guardar", "Save")).clicked() && !self.pin_input.is_empty() {
+                        backend::set_unlock_pin(Some(&self.pin_input));
+                        self.pin_input.clear();
+                    }
+                }
+            });
         }
         let mut on = *self.autostart.get_or_insert_with(backend::autostart_enabled);
         if ui.checkbox(&mut on, tx!("Abrir Puente al encender el PC (minimizado junto al reloj) para compartir siempre", "Open Puente when the PC starts (minimized next to the clock) to always share")).changed() {
@@ -2113,6 +2138,16 @@ mod backend {
     }
 
     /// Estado del servicio (consultado como mucho cada 3 s).
+    pub fn has_unlock_pin() -> bool {
+        crate::store::has_unlock_pin()
+    }
+
+    pub fn set_unlock_pin(pin: Option<&str>) {
+        if let Err(e) = crate::store::save_unlock_pin(pin) {
+            tracing::warn!("no se pudo guardar el PIN: {e:#}");
+        }
+    }
+
     pub fn service_state() -> String {
         static CACHE: std::sync::Mutex<Option<(std::time::Instant, &'static str)>> = std::sync::Mutex::new(None);
         let mut c = CACHE.lock().unwrap();
@@ -2228,6 +2263,12 @@ mod backend {
     pub fn service_state() -> String {
         String::new()
     }
+
+    pub fn has_unlock_pin() -> bool {
+        false
+    }
+
+    pub fn set_unlock_pin(_pin: Option<&str>) {}
     pub fn set_autostart(_on: bool) -> bool {
         false
     }

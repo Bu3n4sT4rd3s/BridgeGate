@@ -658,11 +658,10 @@ fn net_loop(
             }
             kind::HOSTINFO => {
                 if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
-                    // El otro PC está bloqueado / sin sesión: se ve su pantalla de inicio directamente.
-                    if v["login"].as_bool() == Some(true) {
-                        if let Some(sh) = &shared {
-                            sh.lock().unwrap().show_video = true;
-                        }
+                    // El otro PC está bloqueado / sin sesión: se ve la biblioteca (al abrir un juego se
+                    // desbloquea solo) y su pantalla de inicio con «Ver el escritorio».
+                    if let Some(sh) = &shared {
+                        sh.lock().unwrap().locked = v["login"].as_bool() == Some(true);
                     }
                     let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
                     if let Ok(st) = crate::store::Store::open() {

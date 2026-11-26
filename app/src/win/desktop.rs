@@ -104,3 +104,61 @@ pub fn agent_running() -> bool {
         }
     }
 }
+
+/// En el agente: escribe el PIN / contraseña en la pantalla de bloqueo (quita la cortina con un
+/// clic, escribe y pulsa Intro). Se llama desde un hilo propio, sin ventanas.
+pub fn type_unlock(secret: &str) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    fn send(i: &[INPUT]) {
+        unsafe {
+            SendInput(i, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+    fn key(scan: u16, up: bool, unicode: bool) -> INPUT {
+        let mut flags = if unicode { KEYEVENTF_UNICODE } else { KEYEVENTF_SCANCODE };
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    }
+    fn mouse(dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    }
+    let ms = |n| std::thread::sleep(std::time::Duration::from_millis(n));
+    // el hilo tiene que estar en el escritorio seguro para que la entrada llegue
+    attach_input_desktop();
+    // despertar la pantalla y quitar la cortina (clic en el centro del monitor principal)
+    send(&[mouse(1, 1, MOUSEEVENTF_MOVE)]);
+    ms(300);
+    send(&[mouse(32768, 32768, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE), mouse(0, 0, MOUSEEVENTF_LEFTDOWN), mouse(0, 0, MOUSEEVENTF_LEFTUP)]);
+    ms(1500);
+    attach_input_desktop();
+    let shift = unsafe { MapVirtualKeyW(VK_LSHIFT.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    for ch in secret.encode_utf16() {
+        let vks = unsafe { VkKeyScanW(ch) };
+        let vk = (vks & 0xff) as u32;
+        let mods = ((vks >> 8) & 0xff) as u8;
+        if vks == -1 || mods & !1 != 0 {
+            // (carácter sin tecla directa o con AltGr/Ctrl: como texto)
+            send(&[key(ch, false, true), key(ch, true, true)]);
+        } else {
+            let scan = unsafe { MapVirtualKeyW(vk, MAPVK_VK_TO_VSC) } as u16;
+            if mods & 1 != 0 {
+                send(&[key(shift, false, false)]);
+            }
+            send(&[key(scan, false, false), key(scan, true, false)]);
+            if mods & 1 != 0 {
+                send(&[key(shift, true, false)]);
+            }
+        }
+        ms(40);
+    }
+    // Intro solo si sigue bloqueado (el PIN de Windows Hello entra solo; un Intro de más iría a
+    // lo que haya en el escritorio)
+    ms(1500);
+    if !session_locked() {
+        return;
+    }
+    let enter = unsafe { MapVirtualKeyW(VK_RETURN.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    send(&[key(enter, false, false), key(enter, true, false)]);
+}

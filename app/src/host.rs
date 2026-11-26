@@ -187,6 +187,19 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let key = c.peer_key.clone();
                 let shown = peer_cfg(&key).map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
                 win::tray::balloon("Puente", &format!("«{shown}» se ha conectado a este PC"));
+                // Relevo del agente: el PC se acaba de desbloquear para este PC1.
+                if !win::desktop::is_agent() && store::service_enabled() {
+                    if store::take_marker("rebloquear.json", &key, 120).is_some() {
+                        RELOCK.store(true, Ordering::SeqCst);
+                    }
+                    if let Some(id) = store::take_marker("pendiente.json", &key, 120) {
+                        info!("abro el juego que se pidió con el PC bloqueado");
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(1500));
+                            win::library::launch_from(&id, true);
+                        });
+                    }
+                }
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
                     let start = store::now_secs();
                     let _ = win::library::take_session_games();
@@ -198,9 +211,14 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                     // Al desconectarse el PC1, su juego se cierra. Si solo se perdió la conexión, se
                     // espera un minuto por si vuelve (el PC1 reconecta solo).
-                    if SESSION_BYE.swap(false, Ordering::SeqCst) {
+                    let bye = SESSION_BYE.swap(false, Ordering::SeqCst);
+                    if bye {
                         win::library::close_remote();
-                    } else {
+                    }
+                    if RELOCK.swap(false, Ordering::SeqCst) && !BYE_RECONNECT.load(Ordering::SeqCst) {
+                        lock_pc();
+                    }
+                    if !bye {
                         let active2 = active.clone();
                         std::thread::spawn(move || {
                             std::thread::sleep(Duration::from_secs(60));
@@ -269,6 +287,13 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         })?;
     }
     store.export_for_service();
+    if store::service_enabled() && !win::desktop::is_agent() {
+        // copia de la biblioteca para el agente (la ve el PC1 con el PC bloqueado)
+        std::thread::spawn(|| {
+            let (v, all) = win::library::list_for(&[]);
+            store::export_library(v, &all);
+        });
+    }
     {
         let active = active.clone();
         crate::update::host_background(move || active.lock().unwrap().is_none(), vdisplay::restore_pending);
@@ -638,6 +663,10 @@ pub fn run_agent() -> Result<()> {
     let active = h.active.clone();
     win::service::wait_quit_signal(move || {
         info!("agente: el servicio pide cerrar (PC desbloqueado)");
+        // el PC1 estaba aquí: al salir de sus juegos, el PC vuelve a bloquearse
+        if let Some(a) = &*active.lock().unwrap() {
+            store::set_marker("rebloquear.json", &a.peer_key, "");
+        }
         BYE_RECONNECT.store(true, Ordering::SeqCst);
         if let Some(a) = &*active.lock().unwrap() {
             a.stop.store(true, Ordering::SeqCst);
@@ -933,7 +962,17 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
             }
             kind::LIBRARY_REQ => {
                 let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
-                let (version, games) = win::library::list_for(&denied);
+                let (version, games) = if win::desktop::is_agent() {
+                    // (SYSTEM no ve los juegos del usuario: la copia que deja su Puente)
+                    let (v, all) = store::exported_library();
+                    (v, all.into_iter().filter(|g| !denied.contains(&g.id)).collect())
+                } else {
+                    if store::service_enabled() {
+                        let (v, all) = win::library::list_for(&[]);
+                        store::export_library(v, &all);
+                    }
+                    win::library::list_for(&denied)
+                };
                 for part in crate::library::split(&games, version) {
                     send(&transport, &s.tx, kind::LIBRARY, &part);
                 }
@@ -1027,7 +1066,14 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     s.game_req = req;
                     let id = String::from_utf8_lossy(&payload[5..]).into_owned();
                     let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
+                    let agent = win::desktop::is_agent();
                     match payload[4] {
+                        crate::library::action::LAUNCH if agent => agent_launch(&c_key, &id, &denied),
+                        crate::library::action::CLOSE if agent => {
+                            store::clear_marker("pendiente.json");
+                            *UNLOCK_STATUS.lock().unwrap() = None;
+                        }
+                        _ if agent => {}
                         crate::library::action::LAUNCH if !win::library::list_for(&denied).1.iter().any(|g| g.id == id) => {
                             warn!("el PC1 pidió un juego al que no tiene acceso: {id}");
                         }
@@ -1115,9 +1161,55 @@ impl Session {
     }
 }
 
+/// Agente: estado que se enseña al PC1 mientras se desbloquea el PC para abrir un juego.
+static UNLOCK_STATUS: Mutex<Option<crate::library::GameStatus>> = Mutex::new(None);
+/// La sesión empezó con el PC bloqueado: al salir de un juego (o desconectarse) se vuelve a bloquear.
+static RELOCK: AtomicBool = AtomicBool::new(false);
+
+fn lock_pc() {
+    info!("vuelvo a bloquear el PC (la sesión empezó en la pantalla de bloqueo)");
+    unsafe {
+        let _ = windows::Win32::System::Shutdown::LockWorkStation();
+    }
+}
+
+/// Agente: el PC1 pide un juego con el PC bloqueado → se desbloquea (con el PIN guardado, o lo
+/// escribe él viendo la pantalla) y el Puente del usuario lo abre al tomar el relevo.
+fn agent_launch(peer: &str, id: &str, denied: &[String]) {
+    let Some(g) = store::exported_library().1.into_iter().find(|g| g.id == id && !denied.contains(&g.id)) else {
+        warn!("el PC1 pidió un juego al que no tiene acceso: {id}");
+        return;
+    };
+    store::set_marker("pendiente.json", peer, id);
+    let pin = store::unlock_pin();
+    let msg = if pin.is_some() { "Desbloqueando el PC…" } else { "El PC está bloqueado: escribe tu PIN o contraseña" };
+    info!("juego pedido con el PC bloqueado: {} ({})", g.name, if pin.is_some() { "desbloqueo automático" } else { "sin PIN guardado" });
+    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "abriendo".into(), name: g.name, msg: msg.into() });
+    if let Some(pin) = pin {
+        std::thread::spawn(move || {
+            win::desktop::type_unlock(&pin);
+            std::thread::sleep(Duration::from_secs(6));
+            if win::desktop::session_locked() {
+                warn!("el PIN guardado no ha desbloqueado el PC");
+                if let Some(st) = &mut *UNLOCK_STATUS.lock().unwrap() {
+                    st.msg = "No se pudo desbloquear con el PIN guardado: escríbelo tú".into();
+                }
+            }
+        });
+    }
+}
+
 /// Envía el estado del juego al PC1 si cambió, cada 2 s, o si `now`.
 fn send_game_status(transport: &Transport, s: &mut Session, now: bool) {
-    let st = win::library::tick();
+    let st = if win::desktop::is_agent() { UNLOCK_STATUS.lock().unwrap().clone().unwrap_or_default() } else { win::library::tick() };
+    // al salir del juego, de vuelta a la pantalla de bloqueo si la sesión empezó ahí
+    if RELOCK.load(Ordering::SeqCst)
+        && matches!(s.game_sent.1.state.as_str(), "abriendo" | "jugando" | "cerrando")
+        && matches!(st.state.as_str(), "cerrado" | "ninguno" | "error" | "")
+    {
+        RELOCK.store(false, Ordering::SeqCst);
+        lock_pc();
+    }
     if now || st != s.game_sent.1 || s.game_sent.0.elapsed() > Duration::from_secs(2) {
         let mut p = s.game_req.to_le_bytes().to_vec();
         p.extend_from_slice(&serde_json::to_vec(&st).unwrap_or_default());
