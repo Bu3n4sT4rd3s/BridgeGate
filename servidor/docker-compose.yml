@@ -16,8 +16,10 @@ services:
       PUENTE_KEY: /certs/key.pem
       PUENTE_UPDATES: /actualizaciones   # paquetes firmados (los deja ahí publicar-actualizacion.sh)
       PUENTE_LOGS: /registros            # logs de diagnóstico (solo IDs en registros/permitidos.txt)
+      PUENTE_DATA: /datos                # usuarios y amigos (cuentas.json)
     volumes:
       - ./registros:/registros
+      - ./datos:/datos
       - ./certs:/certs:ro
       - ./actualizaciones:/actualizaciones:ro
 

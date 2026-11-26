@@ -52,6 +52,20 @@ pub enum Ctrl {
     Rejected { reason: String },
     /// Ambos: candidatos de red para el NAT traversal.
     Candidates { list: Vec<String> },
+    /// C→H (invitado, sin emparejar): quién es (su clave Ed25519 firma su clave Noise) y con qué
+    /// entra (invitación o código + contraseña).
+    Guest {
+        ed: String,
+        sig: String,
+        user: String,
+        device: String,
+        #[serde(default)]
+        invite: Option<String>,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        password: Option<String>,
+    },
 }
 
 /// Payload del primer mensaje del cliente (va cifrado dentro del handshake).

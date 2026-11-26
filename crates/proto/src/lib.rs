@@ -49,6 +49,106 @@ pub enum PeerMsg {
     /// Encender un host apagado (Wake-on-LAN): el servidor manda el paquete mágico a la última
     /// IP pública desde la que se registró ese host (el router debe reenviar el puerto UDP 9).
     Wake { host_id: String, macs: Vec<String> },
+    /// Cuentas y amigos (solo tras HostAuth: el servidor sabe qué PC lo pide).
+    Acc { req: AccReq },
+}
+
+/// Peticiones de cuentas, amigos, invitaciones y códigos.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AccReq {
+    /// Crea un usuario nuevo con este PC.
+    Register { name: String, label: String },
+    /// Código de un solo uso para vincular otro PC a mi usuario.
+    LinkCode,
+    /// Vincula este PC al usuario del código.
+    Link { code: String, label: String },
+    /// Quita un PC de mi usuario (puede ser este).
+    Unlink { device: String },
+    /// Cambia el nombre con el que se ve este PC.
+    Label { label: String },
+    Get,
+    /// Pide amistad (o acepta si el otro ya la pidió).
+    FriendAdd { name: String },
+    /// Quita la amistad o rechaza/cancela una petición.
+    FriendRemove { name: String },
+    Block { name: String },
+    Unblock { name: String },
+    /// Estado de este PC que ven los amigos (JSON libre: juego, partida…).
+    Status { json: String },
+    /// Invita a un amigo a una partida de este PC.
+    Invite { to: String, token: String, json: String },
+    /// Ajustes para otro PC de mi usuario (se le entregan aunque ahora esté apagado).
+    PushConfig { device: String, json: String },
+    /// Este PC ya aplicó los ajustes hasta `ts`.
+    AckConfig { ts: u64 },
+    /// Registra un código de partida de este PC (otros lo usan para encontrarlo).
+    RegisterCode {
+        code: String,
+        ttl_secs: u32,
+        /// Datos para conectar con este PC (firmados por él; el servidor solo los guarda).
+        #[serde(default)]
+        json: String,
+    },
+    DropCode { code: String },
+    /// ¿De qué PC es este código?
+    ResolveCode { code: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub label: String,
+    pub online: bool,
+    /// Estado publicado (JSON) si está encendido.
+    #[serde(default)]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct FriendInfo {
+    pub name: String,
+    pub devices: Vec<DeviceInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AccountInfo {
+    /// None = este PC aún no tiene usuario.
+    pub name: Option<String>,
+    pub devices: Vec<DeviceInfo>,
+    pub friends: Vec<FriendInfo>,
+    pub requests_in: Vec<String>,
+    pub requests_out: Vec<String>,
+    pub blocked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConfigItem {
+    pub from_device: String,
+    pub ts: u64,
+    pub json: String,
+}
+
+/// Respuestas y avisos de cuentas.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AccResp {
+    Ok { what: String },
+    Err { what: String, msg: String },
+    Info { info: AccountInfo },
+    LinkCode { code: String },
+    /// Ajustes pendientes para este PC (de otro PC de mi usuario).
+    Config { item: ConfigItem },
+    /// Invitación de un amigo: su PC (`host_id`), el token para entrar y datos de la partida.
+    Invite { from: String, host_id: String, token: String, json: String },
+    /// Algo cambió (amigos, peticiones, estados): conviene volver a pedir `Get`.
+    Refresh,
+    Code {
+        code: String,
+        host_id: Option<String>,
+        #[serde(default)]
+        json: String,
+    },
 }
 
 /// Mensajes que envía el servidor a un peer.
@@ -71,6 +171,7 @@ pub enum ServerMsg {
     Closed { session: u64, reason: CloseReason },
     Error { code: ErrorCode },
     Pong,
+    Acc { resp: AccResp },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

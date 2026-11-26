@@ -68,6 +68,9 @@ pub struct Profile {
     /// Los que no son admin pueden abrir y cerrar juegos.
     #[serde(default)]
     pub room_guests_launch: bool,
+    /// Los que no son admin pueden invitar a sus amigos a la partida.
+    #[serde(default)]
+    pub room_others_invite: bool,
 }
 
 impl Default for Profile {
@@ -81,6 +84,7 @@ impl Default for Profile {
             room_max: default_room_max(),
             room_approval: default_one(),
             room_guests_launch: false,
+            room_others_invite: false,
         }
     }
 }

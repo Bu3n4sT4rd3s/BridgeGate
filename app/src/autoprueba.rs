@@ -55,6 +55,46 @@ fn wait_for<T>(timeout: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T>
 }
 
 /// Entorno aislado de cada papel: sus propios datos de Puente.
+/// Identificador de esta autoprueba (para nombres de usuario únicos en el servidor).
+fn run_id(out: &Path) -> String {
+    let p = out.join("id.txt");
+    if let Ok(s) = std::fs::read_to_string(&p) {
+        return s;
+    }
+    let id = format!("{:06x}", rand::random::<u32>() & 0xff_ffff);
+    let _ = std::fs::write(&p, &id);
+    id
+}
+
+fn user_name(out: &Path, who: char) -> String {
+    format!("{}-{who}-{}", "zzprueba", run_id(out))
+}
+
+/// Un PC1 de prueba no abre el host completo (choca con el PC2 en el mismo Windows): solo la
+/// sesión con el servidor que lleva el usuario y los amigos.
+fn start_account_session() -> Result<()> {
+    let store = Store::open()?;
+    let identity = store.identity()?;
+    let ctx = Arc::new(crate::connect::HostCtx {
+        store: Store::open()?,
+        identity,
+        server: crate::connect::ServerInfo::default(),
+        guard: Mutex::new(Default::default()),
+        pairing: Mutex::new(None),
+        approver: Box::new(|_, _| false),
+        on_connected: Box::new(|_| {}),
+        can_connect: Box::new(|_| Some("PC de pruebas".into())),
+        should_serve: Box::new(|| true),
+        force_relay: false,
+    });
+    std::thread::spawn(move || crate::connect::run_host(ctx));
+    Ok(())
+}
+
+fn wait_account(secs: u64) -> Option<puente_proto::AccountInfo> {
+    wait_for(Duration::from_secs(secs), crate::account::info)
+}
+
 fn isolate(cmd: &mut Command, dir: &Path, log: &str) {
     let app = dir.join("appdata");
     let local = dir.join("localappdata");
@@ -70,6 +110,7 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     let game_exe = &std::path::absolute(game_exe)?;
     let _ = std::fs::remove_dir_all(out);
     std::fs::create_dir_all(out)?;
+    run_id(out);
     let exe = std::env::current_exe()?;
     let started = Instant::now();
     info!("autoprueba: empieza (salida {})", out.display());
@@ -106,7 +147,7 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
 
     if ready.is_some() {
         let mut children = Vec::new();
-        for name in ["pc1a", "pc1b"] {
+        for name in ["pc1a", "pc1b", "pc1c"] {
             let mut c = Command::new(&exe);
             c.arg("--prueba-cliente").arg(out).arg(name);
             isolate(&mut c, &out.join(name), &format!("prueba-{name}.log"));
@@ -133,7 +174,7 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     let _ = std::fs::write(out.join("diagnostico.txt"), crate::win::diag::run());
     // logs junto al informe
     if let Some(dir) = exe.parent() {
-        for f in ["prueba-ui.log", "prueba-pc2.log", "prueba-pc1a.log", "prueba-pc1b.log"] {
+        for f in ["prueba-ui.log", "prueba-pc2.log", "prueba-pc1a.log", "prueba-pc1b.log", "prueba-pc1c.log"] {
             let _ = std::fs::copy(dir.join(f), out.join(f));
         }
     }
@@ -159,7 +200,15 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     info!("autoprueba PC2: {} listo", h.host_id);
     // un código por cliente (cada código vale para un solo emparejamiento)
     let mut info = HostInfo { host_id: h.host_id.clone(), ..Default::default() };
+    let mut linked = false;
     loop {
+        // J2: pc1c pide vincular este PC a su usuario
+        if !linked {
+            if let Ok(code) = std::fs::read_to_string(out.join("sync").join("c-vincular")) {
+                linked = true;
+                crate::account::send(puente_proto::AccReq::Link { code: code.trim().to_string(), label: "PC2-PRUEBA".into() });
+            }
+        }
         let mut changed = info.codes.is_empty();
         for name in ["pc1a", "pc1b", "pc1c"] {
             if !info.codes.contains_key(name) && (name == "pc1a" || dir.join(format!("pedir-{name}")).exists()) {
@@ -261,6 +310,9 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
     if name == "pc1b" {
         return guest_steps(c, out, name);
     }
+    if name == "pc1c" {
+        return friend_steps(c, out);
+    }
     let info_path = out.join("pc2").join("info.json");
     let code = wait_for(Duration::from_secs(30), || {
         let i: HostInfo = serde_json::from_slice(&std::fs::read(&info_path).ok()?).ok()?;
@@ -268,6 +320,11 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
     });
     let Some((host_id, code)) = code else { bail!("el PC2 no dio código de emparejamiento") };
     let st = Store::open()?;
+    // J2: usuario de pc1a (para hacerse amigo de pc1c)
+    start_account_session()?;
+    if wait_account(20).is_some() {
+        crate::account::send(puente_proto::AccReq::Register { name: user_name(out, 'a'), label: "PC1-A".into() });
+    }
     let paired = crate::connect::pair(&st, &crate::connect::ServerInfo::default(), &host_id, &code, PASSWORD);
     if !c.check("emparejar con código y contraseña", paired.is_ok(), paired.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
         return Ok(());
@@ -381,6 +438,46 @@ fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
         touch(out, "a-bloqueado");
     }
     wait_flag(out, "b-fin", 60);
+    admin_j2_steps(c, out, s);
+}
+
+/// pc1a (admin) con pc1c: aceptar su amistad, invitarle y darle un código con contraseña.
+fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
+    let cname = user_name(out, 'c');
+    touch(out, "a-listo-j2");
+    if !wait_flag(out, "c-amistad", 90) {
+        c.check("amigos: pc1c pide amistad", false, "no llegó");
+        return;
+    }
+    let req = wait_for(Duration::from_secs(20), || crate::account::info().filter(|i| i.requests_in.iter().any(|r| *r == cname)));
+    c.check("amigos: llega la petición de amistad", req.is_some(), "");
+    crate::account::send(puente_proto::AccReq::FriendAdd { name: cname.clone() });
+    let friends = wait_for(Duration::from_secs(20), || crate::account::info().filter(|i| i.friends.iter().any(|f| f.name == cname)));
+    c.check("amigos: aceptar la amistad", friends.is_some(), "");
+    // invitar a la partida (la invitación la crea el PC2 y la manda pc1a por su usuario)
+    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: cname.clone() }));
+    touch(out, "a-invitado");
+    let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname)));
+    c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), room_of(s).map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+    wait_flag(out, "c-fuera-1", 40);
+    // código con contraseña
+    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Code { minutes: 10, uses: 2, password: "clave-123".into() }));
+    let code = wait_for(Duration::from_secs(15), || s.shared.lock().unwrap().room_code.clone());
+    c.check("invitados: crear un código con contraseña", code.is_some(), code.clone().unwrap_or_default());
+    if let Some(code) = code {
+        let _ = std::fs::write(out.join("sync").join("codigo"), code.split_whitespace().next().unwrap_or(""));
+        // aprobar al que entra con el código (aprobación del admin)
+        let joined = wait_for(Duration::from_secs(60), || {
+            let asks: Vec<u32> = s.shared.lock().unwrap().join_asks.iter().map(|a| a.0).collect();
+            for id in asks {
+                let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Approve { id, ok: true }));
+                s.shared.lock().unwrap().join_asks.retain(|a| a.0 != id);
+            }
+            room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname))
+        });
+        c.check("invitados: entrar con código (con aprobación del admin)", joined.is_some(), "");
+    }
+    wait_flag(out, "c-fin", 60);
 }
 
 /// pc1b (invitado): se une a la partida de pc1a.
@@ -445,4 +542,122 @@ fn guest_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
     }
     touch(out, "b-fin");
     Ok(())
+}
+
+/// pc1c: usuario propio, vincula el PC2 a su usuario y le manda ajustes, se hace amigo de pc1a y
+/// entra como invitado (por invitación y por código).
+fn friend_steps(c: &mut Client, out: &Path) -> Result<()> {
+    let r = friend_steps_inner(c, out);
+    touch(out, "c-fin");
+    r
+}
+
+fn friend_steps_inner(c: &mut Client, out: &Path) -> Result<()> {
+    let me = user_name(out, 'c');
+    start_account_session()?;
+    let info = wait_account(30);
+    if !c.check("usuario: conectar con el servidor", info.is_some(), "") {
+        return Ok(());
+    }
+    crate::account::send(puente_proto::AccReq::Register { name: me.clone(), label: "PC1-C".into() });
+    let reg = wait_for(Duration::from_secs(15), || crate::account::info().filter(|i| i.name.as_deref() == Some(me.as_str())));
+    if !c.check("usuario: crear un nombre único", reg.is_some(), crate::account::message().map(|m| m.0).unwrap_or_default()) {
+        return Ok(());
+    }
+    // vincular el PC2 a mi usuario y mandarle ajustes desde aquí
+    crate::account::send(puente_proto::AccReq::LinkCode);
+    let code = wait_for(Duration::from_secs(15), crate::account::link_code);
+    if let Some(code) = code {
+        touch(out, "");
+        let _ = std::fs::write(out.join("sync").join("c-vincular"), &code);
+        let linked = wait_for(Duration::from_secs(30), || crate::account::info().filter(|i| i.devices.len() == 2));
+        c.check("usuario: vincular otro PC (el PC2) a mi usuario", linked.is_some(), "");
+        if let Some(info) = linked {
+            let host = info.devices.iter().find(|d| d.label == "PC2-PRUEBA").map(|d| d.id.clone()).unwrap_or_default();
+            crate::account::send(puente_proto::AccReq::PushConfig { device: host, json: r#"{"room_max":6}"#.into() });
+            let perfil = out.join("pc2").join("appdata").join("Puente").join("perfil.json");
+            let applied = wait_for(Duration::from_secs(20), || {
+                let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&perfil).ok()?).ok()?;
+                (v["room_max"].as_u64() == Some(6)).then_some(())
+            });
+            c.check("usuario: cambiar ajustes de otro de mis PCs", applied.is_some(), "");
+        }
+    } else {
+        c.check("usuario: código para vincular", false, "");
+    }
+    // amistad con pc1a
+    if !wait_flag(out, "a-listo-j2", 240) {
+        c.check("amigos: esperar a pc1a", false, "");
+        return Ok(());
+    }
+    crate::account::send(puente_proto::AccReq::FriendAdd { name: user_name(out, 'a') });
+    touch(out, "c-amistad");
+    let friends = wait_for(Duration::from_secs(40), || crate::account::info().filter(|i| i.friends.iter().any(|f| f.name == user_name(out, 'a'))));
+    let online = friends.as_ref().is_some_and(|i| i.friends.iter().any(|f| f.devices.iter().any(|d| d.online)));
+    c.check("amigos: ver al amigo conectado", friends.is_some() && online, "");
+    // invitación
+    let inv = wait_for(Duration::from_secs(40), || crate::account::invites().into_iter().next());
+    if !c.check("invitados: recibir la invitación", inv.is_some(), "") {
+        return Ok(());
+    }
+    let inv = inv.unwrap();
+    let st = Store::open()?;
+    match crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &inv.join, &crate::account::GuestVia::Invite(inv.token.clone())) {
+        Ok(conn) => {
+            let s = run_session(conn);
+            let shot = out.join("pc1c-invitado.png");
+            let ratio = wait_for(Duration::from_secs(25), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
+            c.check("invitados: el invitado ve el juego", ratio.is_some(), "");
+            s.shared.lock().unwrap().quit = true;
+            wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
+        }
+        Err(e) => {
+            c.check("invitados: entrar por invitación", false, format!("{e:#}"));
+        }
+    }
+    touch(out, "c-fuera-1");
+    // código con contraseña
+    let code = wait_for(Duration::from_secs(40), || std::fs::read_to_string(out.join("sync").join("codigo")).ok().filter(|c| !c.is_empty()));
+    let Some(code) = code else {
+        c.check("invitados: recibir el código", false, "");
+        return Ok(());
+    };
+    let join = crate::account::resolve_code(&code, Duration::from_secs(10));
+    if !c.check("invitados: encontrar el PC con el código", join.is_some(), "") {
+        return Ok(());
+    }
+    let join = join.unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let bad = crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &join, &crate::account::GuestVia::Code { code: code.clone(), password: "mala".into() });
+    c.check("invitados: con contraseña mala no entra", bad.as_ref().is_err_and(|e| format!("{e:#}").contains("contraseña")), bad.err().map(|e| format!("{e:#}")).unwrap_or_else(|| "entró".into()));
+    std::thread::sleep(Duration::from_secs(2));
+    match crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &join, &crate::account::GuestVia::Code { code, password: "clave-123".into() }) {
+        Ok(conn) => {
+            let s = run_session(conn);
+            std::thread::sleep(Duration::from_secs(3));
+            c.check("invitados: con el código y la contraseña entra", true, "");
+            s.shared.lock().unwrap().quit = true;
+            wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
+        }
+        Err(e) => {
+            c.check("invitados: con el código y la contraseña entra", false, format!("{e:#}"));
+        }
+    }
+    Ok(())
+}
+
+fn run_session(conn: crate::connect::Connected) -> Session {
+    let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
+    shared.lock().unwrap().running = true;
+    let (tx, rx) = mpsc::channel();
+    let link = UiLink { cmds: rx, shared: shared.clone() };
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let args = crate::client::ClientArgs { res: Some((1280, 720)), fps: 30, mbps: 6, codec: "auto".into() };
+        if let Err(e) = crate::client::run(args, conn, Some(link)) {
+            sh.lock().unwrap().error = Some(format!("{e:#}"));
+        }
+        sh.lock().unwrap().running = false;
+    });
+    Session { shared, cmds: tx }
 }

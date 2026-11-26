@@ -16,6 +16,7 @@ puente-proto = { version = "0.1.0", path = "../proto" }
 rand = "0.10.4"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1.0.154"
+serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 tracing = "0.1.44"

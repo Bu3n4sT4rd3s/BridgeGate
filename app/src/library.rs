@@ -464,6 +464,8 @@ pub struct LibShared {
     pub room: Option<crate::room::RoomView>,
     /// Peticiones para unirse que debo aprobar (soy el admin): (id, «usuario · PC»).
     pub join_asks: Vec<(u32, String, std::time::Instant)>,
+    /// Código de partida creado (para enseñarlo y pasarlo).
+    pub room_code: Option<String>,
     /// Aviso del PC2 para enseñar (p. ej. «solo el admin puede…»).
     pub notice: Option<(String, std::time::Instant)>,
     /// Por qué terminó (error) si terminó mal.

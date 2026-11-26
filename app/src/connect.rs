@@ -1,6 +1,7 @@
 //! Establecimiento de la conexión por internet (multiplataforma, con test contra el servidor real):
 //! host registrado en la señalización ⇄ cliente; emparejamiento, autenticación y NAT traversal.
 
+use crate::auth::Secure;
 use crate::{
     auth::{self, Ctrl, Guard, Hello, IkInitiator, IkResponder, PairInitiator, PairResponder, frame},
     ice::{self, Transport},
@@ -129,6 +130,17 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
         Some(ServerMsg::Registered { host_id }) => info!("registrado en el servidor como {host_id}"),
         other => bail!("registro rechazado: {other:?}"),
     }
+    // (usuario y amigos: van por esta misma conexión)
+    struct Offline;
+    impl Drop for Offline {
+        fn drop(&mut self) {
+            crate::account::set_online(false);
+        }
+    }
+    let _offline = Offline;
+    if !crate::win_agent() {
+        crate::account::set_online(true);
+    }
     let (out_tx, out_rx) = mpsc::channel::<PeerMsg>();
     let mut sessions: HashMap<u64, mpsc::Sender<Event>> = HashMap::new();
     let mut last_ping = Instant::now();
@@ -140,6 +152,11 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
         }
         while let Ok(m) = out_rx.try_recv() {
             sig.send(&m)?;
+        }
+        if !crate::win_agent() {
+            for req in crate::account::take_queue() {
+                sig.send(&PeerMsg::Acc { req })?;
+            }
         }
         if last_ping.elapsed() > Duration::from_secs(25) {
             sig.send(&PeerMsg::Ping)?;
@@ -173,6 +190,7 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
                     let _ = tx.send(Event::Closed);
                 }
             }
+            ServerMsg::Acc { resp } => crate::account::on_resp(resp),
             ServerMsg::Error { code: ErrorCode::NotAllowed } => {
                 bail!("otro Puente se ha registrado con esta misma identidad (¿dos hosts abiertos?)")
             }
@@ -254,9 +272,7 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
     let key = B64.encode(&resp.client_public);
     info!("conexión de «{}» (v{})", resp.hello.name, resp.hello.version);
     let Some(client) = ctx.store.clients()?.into_iter().find(|c| c.noise_public == key) else {
-        warn!("conexión rechazada: PC no emparejado ({})", store::huella(&key));
-        s.reject("este PC no está emparejado con el PC2 (o se le retiró el permiso)");
-        return Ok(());
+        return host_guest(ctx, s, resp, key);
     };
     if let Err(secs) = ctx.guard.lock().unwrap().check(&key) {
         s.reject(&format!("demasiados intentos fallidos; espera {secs} s"));
@@ -284,6 +300,49 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
     }
     ctx.guard.lock().unwrap().success(&key);
     info!("«{}» autenticado", client.name);
+    finish_connect(ctx, s, sec, key, client.name.clone())
+}
+
+/// Un invitado (sin emparejar) quiere unirse a la partida en curso con una invitación o un código.
+fn host_guest(ctx: &HostCtx, s: &mut HostSession, resp: IkResponder, key: String) -> Result<()> {
+    if let Err(secs) = ctx.guard.lock().unwrap().check(&key) {
+        s.reject(&format!("demasiados intentos fallidos; espera {secs} s"));
+        return Ok(());
+    }
+    let (mut sec, m2) = resp.accept()?;
+    s.send(&m2);
+    s.accept();
+    let fail = |s: &mut HostSession, sec: &mut Secure, why: &str| -> Result<()> {
+        warn!("invitado rechazado: {why}");
+        s.send(&sec.seal(&Ctrl::AuthFail { reason: why.to_string() })?);
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(())
+    };
+    let Ctrl::Guest { ed, sig, user, device, invite, code, password } = sec.open(&s.next(Duration::from_secs(60))?)? else {
+        return fail(s, &mut sec, "este PC no está emparejado con el PC2 (o se le retiró el permiso)");
+    };
+    if crate::account::verify_guest_proof(&key, &ed, &sig).is_err() {
+        ctx.guard.lock().unwrap().fail(&key);
+        return fail(s, &mut sec, "identidad del invitado no válida");
+    }
+    let guest = match crate::account::admit(&key, &user, &device, invite.as_deref(), code.as_deref(), password.as_deref()) {
+        Ok(g) => g,
+        Err(why) => {
+            ctx.guard.lock().unwrap().fail(&key);
+            return fail(s, &mut sec, &why);
+        }
+    };
+    if let Some(why) = (ctx.can_connect)(&key) {
+        crate::account::forget_guest(&key);
+        return fail(s, &mut sec, &why);
+    }
+    ctx.guard.lock().unwrap().success(&key);
+    info!("invitado «{} · {}» admitido ({})", guest.user, guest.device, if guest.invited { "invitación" } else { "código" });
+    finish_connect(ctx, s, sec, key, guest.device.clone())
+}
+
+/// Tras autenticar (emparejado o invitado): secreto del streaming, candidatos y primera ruta.
+fn finish_connect(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String, peer_name: String) -> Result<()> {
     let secret: [u8; 32] = rand::random();
     s.send(&sec.seal(&Ctrl::AuthOk { host_name: ctx.identity.name.clone(), stream_secret: B64.encode(secret) })?);
 
@@ -318,13 +377,13 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
                 transport: Arc::new(transport),
                 stream_secret: secret,
                 first_packet: Some((buf[..n].to_vec(), path)),
-                peer_name: client.name.clone(),
+                peer_name: peer_name.clone(),
                 peer_key: key,
             });
             return Ok(());
         }
     }
-    bail!("no se pudo establecer la ruta con «{}»", client.name)
+    bail!("no se pudo establecer la ruta con «{peer_name}»")
 }
 
 fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -> Result<()> {
@@ -491,12 +550,30 @@ pub fn pair(store: &Store, server: &ServerInfo, host_id: &str, code: &str, passw
 
 /// PC1: conecta con un PC2 emparejado.
 pub fn connect(store: &Store, server: &ServerInfo, host: &PairedHost, password: &str, force_relay: bool) -> Result<Connected> {
+    connect_with(store, server, &host.host_id, &host.noise_public, &host.name, Ctrl::Password { password: password.to_string() }, force_relay)
+}
+
+/// PC1 invitado: entra a la partida de un PC2 no emparejado (invitación o código).
+pub fn connect_guest(store: &Store, server: &ServerInfo, join: &crate::account::JoinInfo, via: &crate::account::GuestVia) -> Result<Connected> {
+    join.verify()?;
     let id = store.identity()?;
-    let mut cs = ClientSig::open(server, &host.host_id)?;
-    let (ini, ik1) = IkInitiator::start(&id.noise_private()?, &B64.decode(&host.noise_public)?, &Hello { name: id.name.clone(), version: PROTO_VERSION })?;
+    let (ed, sig) = crate::account::guest_proof(&id)?;
+    let user = crate::account::my_name().unwrap_or_else(|| crate::profile::profile().name);
+    let (invite, code, password) = match via {
+        crate::account::GuestVia::Invite(t) => (Some(t.clone()), None, None),
+        crate::account::GuestVia::Code { code, password } => (None, Some(code.clone()), Some(password.clone())),
+    };
+    let label = if join.pc.is_empty() { join.host.clone() } else { join.pc.clone() };
+    connect_with(store, server, &join.host, &join.noise, &label, Ctrl::Guest { ed, sig, user, device: id.name.clone(), invite, code, password }, false)
+}
+
+fn connect_with(store: &Store, server: &ServerInfo, host_id: &str, host_noise: &str, host_name: &str, auth: Ctrl, force_relay: bool) -> Result<Connected> {
+    let id = store.identity()?;
+    let mut cs = ClientSig::open(server, host_id)?;
+    let (ini, ik1) = IkInitiator::start(&id.noise_private()?, &B64.decode(host_noise)?, &Hello { name: id.name.clone(), version: PROTO_VERSION })?;
     cs.send(&ik1)?;
     let mut sec = ini.finish(&cs.next(Duration::from_secs(15))?)?;
-    cs.send(&sec.seal(&Ctrl::Password { password: password.to_string() })?)?;
+    cs.send(&sec.seal(&auth)?)?;
     let secret: [u8; 32] = match sec.open(&cs.next(Duration::from_secs(15))?)? {
         Ctrl::AuthOk { stream_secret, .. } => B64.decode(stream_secret)?.try_into().map_err(|_| anyhow::anyhow!("secreto inválido"))?,
         Ctrl::AuthFail { reason } => bail!("{reason}"),
@@ -527,9 +604,9 @@ pub fn connect(store: &Store, server: &ServerInfo, host: &PairedHost, password: 
     info!("candidatos de este PC: {}", ice::encode_all(&transport.candidates()).join(", "));
     info!("candidatos del PC2: {}", ice::encode_all(&remote).join(", "));
     let path = transport.connect(&remote, Duration::from_secs(10))?;
-    info!("conectado con «{}»: ruta {path}", host.name);
+    info!("conectado con «{host_name}»: ruta {path}");
     cs.close();
-    Ok(Connected { transport: Arc::new(transport), stream_secret: secret, first_packet: None, peer_name: host.name.clone(), peer_key: host.noise_public.clone() })
+    Ok(Connected { transport: Arc::new(transport), stream_secret: secret, first_packet: None, peer_name: host_name.to_string(), peer_key: host_noise.to_string() })
 }
 
 #[allow(dead_code)]

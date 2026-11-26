@@ -724,6 +724,24 @@ fn net_loop(
                     }
                 }
             }
+            kind::INVITE => {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    match v["kind"].as_str() {
+                        // el PC2 dio la invitación: se la mando a mi amigo por mi usuario
+                        Some("invite") => {
+                            let to = v["to"].as_str().unwrap_or("").to_string();
+                            crate::account::send(puente_proto::AccReq::Invite { to, token: v["token"].as_str().unwrap_or("").into(), json: v["join"].as_str().unwrap_or("").into() });
+                        }
+                        Some("code") => {
+                            if let Some(sh) = &shared {
+                                let pw = if v["password"].as_bool() == Some(true) { " · con contraseña" } else { "" };
+                                sh.lock().unwrap().room_code = Some(format!("{} ({} min · {} personas{pw})", v["code"].as_str().unwrap_or(""), v["minutes"], v["uses"]));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             kind::NOTICE => {
                 if let Some(sh) = &shared {
                     sh.lock().unwrap().notice = Some((String::from_utf8_lossy(payload).into_owned(), Instant::now()));

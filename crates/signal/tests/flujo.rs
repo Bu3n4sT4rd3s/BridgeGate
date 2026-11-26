@@ -200,3 +200,55 @@ async fn rechazo() {
     send(&mut h, &PeerMsg::Reject { session }).await;
     assert_eq!(recv(&mut c).await, ServerMsg::Closed { session, reason: CloseReason::Rejected });
 }
+
+async fn acc(ws: &mut Ws, req: AccReq) -> AccResp {
+    send(ws, &PeerMsg::Acc { req }).await;
+    loop {
+        if let ServerMsg::Acc { resp } = recv(ws).await {
+            if resp != AccResp::Refresh {
+                return resp;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn usuarios_y_amigos() {
+    let srv = server().await;
+    let (mut a, a_id) = host(&srv.url, &key()).await;
+    let (mut b, b_id) = host(&srv.url, &key()).await;
+    // sin usuario
+    assert!(matches!(acc(&mut a, AccReq::Get).await, AccResp::Info { info } if info.name.is_none()));
+    assert!(matches!(acc(&mut a, AccReq::Register { name: "zzprueba-ana".into(), label: "PC-ANA".into() }).await, AccResp::Ok { .. }));
+    assert!(matches!(acc(&mut b, AccReq::Register { name: "ZZprueba-Ana".into(), label: "x".into() }).await, AccResp::Err { .. }));
+    assert!(matches!(acc(&mut b, AccReq::Register { name: "zzprueba-bea".into(), label: "PC-BEA".into() }).await, AccResp::Ok { .. }));
+    // petición de amistad: a «a» le llega un aviso y la ve
+    assert!(matches!(acc(&mut b, AccReq::FriendAdd { name: "zzprueba-ana".into() }).await, AccResp::Ok { .. }));
+    let info = match acc(&mut a, AccReq::Get).await {
+        AccResp::Info { info } => info,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(info.requests_in, vec!["zzprueba-bea"]);
+    acc(&mut a, AccReq::FriendAdd { name: "zzprueba-bea".into() }).await;
+    // estado e invitación
+    send(&mut a, &PeerMsg::Acc { req: AccReq::Status { json: r#"{"game":"Hades"}"#.into() } }).await;
+    tokio::time::sleep(Duration::from_millis(200)).await; // (otra conexión: que llegue antes)
+    let info = match acc(&mut b, AccReq::Get).await {
+        AccResp::Info { info } => info,
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(info.friends[0].devices[0].id, a_id);
+    assert!(info.friends[0].devices[0].online);
+    assert!(info.friends[0].devices[0].status.contains("Hades"));
+    send(&mut a, &PeerMsg::Acc { req: AccReq::Invite { to: "zzprueba-bea".into(), token: "tok".into(), json: "{}".into() } }).await;
+    loop {
+        if let ServerMsg::Acc { resp: AccResp::Invite { from, host_id, token, .. } } = recv(&mut b).await {
+            assert_eq!((from.as_str(), host_id.as_str(), token.as_str()), ("zzprueba-ana", a_id.as_str(), "tok"));
+            break;
+        }
+    }
+    // código de partida
+    assert!(matches!(acc(&mut a, AccReq::RegisterCode { code: "PRUEBA1".into(), ttl_secs: 600, json: "{}".into() }).await, AccResp::Ok { .. }));
+    assert!(matches!(acc(&mut b, AccReq::ResolveCode { code: "prueba1".into() }).await, AccResp::Code { host_id: Some(h), .. } if h == a_id));
+    let _ = b_id;
+}

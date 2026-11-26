@@ -61,6 +61,8 @@ pub struct RoomView {
     pub max: u8,
     pub closed: bool,
     pub guests_launch: bool,
+    #[serde(default)]
+    pub others_invite: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -96,6 +98,12 @@ pub enum RoomCmd {
     Max { max: u8 },
     GuestsLaunch { on: bool },
     Approve { id: u32, ok: bool },
+    /// Invitar a un amigo (usuario): el PC2 da la invitación y quien la pide la manda a su amigo.
+    Invite { to: String },
+    /// Código para entrar: minutos, personas, contraseña (vacía = sin contraseña).
+    Code { minutes: u32, uses: u32, password: String },
+    /// Los demás jugadores pueden invitar a sus amigos.
+    OthersInvite { on: bool },
 }
 
 impl Room {
@@ -205,7 +213,7 @@ impl Room {
         self.version += 1;
     }
 
-    pub fn view(&self, you: u32, max: u8, guests_launch: bool) -> RoomView {
+    pub fn view(&self, you: u32, max: u8, guests_launch: bool, others_invite: bool) -> RoomView {
         RoomView {
             you,
             members: self
@@ -216,6 +224,7 @@ impl Room {
             max,
             closed: self.closed,
             guests_launch,
+            others_invite,
         }
     }
 
@@ -301,6 +310,15 @@ impl Room {
                 need_admin()?;
                 Applied::Approve(id, ok)
             }
+            RoomCmd::Invite { ref to } => Applied::Invite(to.clone(), admin),
+            RoomCmd::Code { minutes, uses, ref password } => {
+                need_admin()?;
+                Applied::Code(minutes, uses, password.clone())
+            }
+            RoomCmd::OthersInvite { on } => {
+                need_admin()?;
+                Applied::OthersInvite(on)
+            }
         };
         self.version += 1;
         Ok(r)
@@ -313,6 +331,10 @@ pub enum Applied {
     Max(u8),
     GuestsLaunch(bool),
     Approve(u32, bool),
+    /// (a quién, ¿lo pide el admin?)
+    Invite(String, bool),
+    Code(u32, u32, String),
+    OthersInvite(bool),
 }
 
 #[cfg(test)]
