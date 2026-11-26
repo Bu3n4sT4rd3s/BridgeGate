@@ -255,7 +255,35 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     // la cuenta: la crea este PC (queda a su cargo); acepta las peticiones de vincular
     let name = user_name(out, 'h');
     let mut registered = false;
+    // sesión local (fase final): 0 = no pedida, 1 = esperando a que se vacíe, 2 = en marcha, 3 = hecha
+    let (mut local, mut asked_at, mut chat_at) = (0u8, Instant::now(), None::<Instant>);
     loop {
+        match local {
+            0 if flag(out, "c-local-pide") => {
+                local = 1;
+                asked_at = Instant::now();
+            }
+            1 if h.active.lock().unwrap().is_empty() || asked_at.elapsed() > Duration::from_secs(90) => {
+                h.local_start();
+                if let Err(e) = h.invite_friend(&user_name(out, 'c'), false) {
+                    warn!("autoprueba PC2: invitar en la sesión local: {e:#}");
+                }
+                touch(out, "h-local-listo");
+                local = 2;
+            }
+            2 => {
+                if chat_at.is_none() && h.chat_lines().iter().any(|(_, t)| t == "hola dueño") {
+                    touch(out, "h-chat-ok");
+                    let _ = h.local_chat("hola invitado");
+                    chat_at = Some(Instant::now());
+                }
+                if chat_at.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) || asked_at.elapsed() > Duration::from_secs(200) {
+                    h.local_stop();
+                    local = 3;
+                }
+            }
+            _ => {}
+        }
         if let Some(i) = crate::account::info() {
             if i.name.is_none() && !registered {
                 registered = true;
@@ -584,7 +612,7 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
             }
         }
     }
-    wait_flag(out, "c-fin", 60);
+    wait_flag(out, "c-codigo-hecho", 60);
 }
 
 /// Cuenta propia para un jugador de prueba.
@@ -711,6 +739,7 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
         c.check("invitados: recibir la invitación", false, "");
         return Ok(());
     };
+    let first_token = inv.token.clone();
     let st = Store::open()?;
     match crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &inv.join, &crate::account::GuestVia::Invite(inv.token.clone())) {
         Ok(conn) => {
@@ -752,7 +781,42 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
             c.check("invitados: con el código y la contraseña entra", false, format!("{e:#}"));
         }
     }
+    touch(out, "c-codigo-hecho");
+    local_session_steps(c, out, &st, &first_token);
     Ok(())
+}
+
+/// Sesión local: el dueño del PC2 juega en su propio PC y el amigo se une por invitación.
+fn local_session_steps(c: &mut Client, out: &Path, st: &Store, skip: &str) {
+    touch(out, "c-local-pide");
+    if !c.check("sesión local: el dueño la empieza en su PC", wait_flag(out, "h-local-listo", 150), "") {
+        return;
+    }
+    let Some(inv) = wait_invite(40, skip) else {
+        c.check("sesión local: recibir la invitación del dueño", false, "");
+        return;
+    };
+    let conn = match crate::connect::connect_guest(st, &crate::connect::ServerInfo::default(), &inv.join, &crate::account::GuestVia::Invite(inv.token.clone())) {
+        Ok(conn) => conn,
+        Err(e) => {
+            c.check("sesión local: unirse a la sesión del dueño", false, format!("{e:#}"));
+            return;
+        }
+    };
+    let s = run_session(conn);
+    let h = user_name(out, 'h');
+    let room = wait_for(Duration::from_secs(20), || room_of(&s).filter(|r| r.members.iter().any(|m| m.user == h) && r.me().is_some()));
+    let owner_rules = room.as_ref().is_some_and(|r| r.members.iter().any(|m| m.user == h && m.admin && m.keyboard) && r.me().is_some_and(|m| !m.keyboard && !m.admin));
+    c.check("sesión local: el dueño está en la partida (admin y con el teclado)", owner_rules, room.map(|r| format!("{} jugadores", r.members.len())).unwrap_or_default());
+    let _ = s.cmds.send(Cmd::Chat("hola dueño".into()));
+    let got = wait_for(Duration::from_secs(20), || s.shared.lock().unwrap().chat.iter().any(|x| x.2 == "hola invitado").then_some(()));
+    c.check("sesión local: chat con el dueño (ida y vuelta)", got.is_some() && flag(out, "h-chat-ok"), "");
+    // el dueño termina la sesión: los que se unieron salen
+    let out_ok = wait_for(Duration::from_secs(30), || (!s.shared.lock().unwrap().running).then_some(()));
+    c.check("sesión local: al terminarla, los demás salen", out_ok.is_some(), "");
+    if out_ok.is_none() {
+        s.shared.lock().unwrap().quit = true;
+    }
 }
 
 /// Captura del fotograma y clip de los últimos segundos (comprobado con ffprobe si está).

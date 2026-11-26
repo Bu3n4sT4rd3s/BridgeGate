@@ -169,6 +169,8 @@ struct App {
     /// PC de mi cuenta cuyo nombre se está cambiando (id, texto).
     renaming: Option<(String, String)>,
     pc_label_init: bool,
+    /// Lo que escribe el dueño en el chat de su sesión local.
+    local_chat: String,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -421,6 +423,7 @@ impl App {
             f_group: String::new(),
             renaming: None,
             pc_label_init: false,
+            local_chat: String::new(),
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -972,6 +975,9 @@ impl App {
                 // Este PC compartiendo (PC2): quién está conectado y a qué juega.
                 match (&self.host, &self.host_err) {
                     (Some(h), _) => match h.playing() {
+                        Some((key, _)) if key == crate::room::LOCAL_KEY && h.members().len() == 1 => {
+                            ui.label(RichText::new(tx!("● Sesión en este PC: esperando a los demás", "● Session on this PC: waiting for others")).color(green).strong())
+                        }
                         Some((key, n)) => {
                             let several = h.members().len() > 1;
                             let who = if several { n } else { self.clients.iter().find(|c| c.noise_public == key).map(|c| c.shown_name().to_string()).unwrap_or(n) };
@@ -2442,6 +2448,27 @@ mod backend {
                 tracing::warn!("partida: {e}");
             }
         }
+        pub fn local_start(&self) {
+            self.0.local_start()
+        }
+        pub fn local_stop(&self) {
+            self.0.local_stop()
+        }
+        pub fn local_id(&self) -> Option<u32> {
+            self.0.local_id()
+        }
+        pub fn local_chat(&self, t: &str) -> Result<(), String> {
+            self.0.local_chat(t)
+        }
+        pub fn chat_lines(&self) -> Vec<(String, String)> {
+            self.0.chat_lines()
+        }
+        pub fn join_asks(&self) -> Vec<(u32, String)> {
+            self.0.join_asks()
+        }
+        pub fn answer_ask(&self, id: u32, ok: bool) {
+            self.0.answer_ask(id, ok)
+        }
         pub fn pairing_code(&self) -> String {
             self.0.ctx.new_pairing_code()
         }
@@ -2846,6 +2873,21 @@ mod backend {
             Vec::new()
         }
         pub fn room_cmd(&self, _c: crate::room::RoomCmd) {}
+        pub fn local_start(&self) {}
+        pub fn local_stop(&self) {}
+        pub fn local_id(&self) -> Option<u32> {
+            None
+        }
+        pub fn local_chat(&self, _t: &str) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn chat_lines(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+        pub fn join_asks(&self) -> Vec<(u32, String)> {
+            Vec::new()
+        }
+        pub fn answer_ask(&self, _id: u32, _ok: bool) {}
         pub fn invite_friend(&self, _to: &str, _s: bool) -> anyhow::Result<()> {
             Ok(())
         }
@@ -3186,10 +3228,88 @@ impl App {
     }
 
     /// PC2 (dueño): la partida que se está jugando en este PC y sus ajustes.
+    /// Sesión local: quien pide unirse (decide el dueño) y el chat de la partida.
+    fn local_session_extras(&mut self, ui: &mut egui::Ui) {
+        let Some(h) = &self.host else { return };
+        for (id, who) in h.join_asks() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tx!("«{who}» quiere unirse", "«{who}» wants to join")).strong());
+                if ui.button(tx!("Dejarle entrar", "Let in")).clicked() {
+                    h.answer_ask(id, true);
+                }
+                if ui.button(tx!("No", "No")).clicked() {
+                    h.answer_ask(id, false);
+                }
+            });
+        }
+        egui::CollapsingHeader::new(tx!("💬 Chat de la partida", "💬 Game chat")).id_salt("chat_local").default_open(true).show(ui, |ui| {
+            let lines = h.chat_lines();
+            egui::ScrollArea::vertical().max_height(140.0).stick_to_bottom(true).id_salt("chat_local_sc").show(ui, |ui| {
+                if lines.is_empty() {
+                    ui.label(RichText::new(tx!("Aún no hay mensajes.", "No messages yet.")).weak());
+                }
+                for (from, text) in &lines {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{from}:")).strong());
+                        ui.label(text);
+                    });
+                }
+            });
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.local_chat).hint_text(tx!("Escribe un mensaje…", "Type a message…")).desired_width(260.0));
+                let send = ui.button(tx!("Enviar", "Send")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if send && !self.local_chat.trim().is_empty() {
+                    if let Err(e) = h.local_chat(&self.local_chat) {
+                        tracing::warn!("chat: {e}");
+                    }
+                    self.local_chat.clear();
+                    r.request_focus();
+                }
+            });
+        });
+        // (para que lleguen solos los mensajes y las peticiones)
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
     fn owner_room_panel(&mut self, ui: &mut egui::Ui) {
         use crate::room::RoomCmd;
         let members = self.host.as_ref().map(|h| h.members()).unwrap_or_default();
         ui.label(RichText::new(tx!("Jugar juntos", "Play together")).strong());
+        // Sesión en este PC: el dueño sigue usándolo y los demás se unen.
+        let local = self.host.as_ref().and_then(|h| h.local_id());
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match local {
+                None => {
+                    ui.label(tx!(
+                        "Empieza una sesión aquí para seguir usando este PC mientras amigos e invitados se unen (con los permisos de siempre).",
+                        "Start a session here to keep using this PC while friends and guests join (with the usual permissions)."
+                    ));
+                    if ui.button(RichText::new(tx!("▶ Iniciar sesión en este PC", "▶ Start a session on this PC")).strong()).clicked() {
+                        if let Some(h) = &self.host {
+                            h.local_start();
+                        }
+                    }
+                }
+                Some(_) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(tx!("● Sesión en este PC en marcha", "● Session on this PC running")).color(Color32::from_rgb(90, 200, 120)).strong());
+                        if ui.button(tx!("■ Terminar sesión", "■ End session")).on_hover_text(tx!("Los que se hayan unido salen también", "Everyone who joined leaves too")).clicked() {
+                            if let Some(h) = &self.host {
+                                h.local_stop();
+                            }
+                        }
+                    });
+                    ui.label(RichText::new(tx!(
+                        "Invita a tus amigos o crea un código abajo. Tú tienes el teclado y el ratón: los demás juegan con mando hasta que se lo des.",
+                        "Invite your friends or create a code below. You have the keyboard and mouse: the others play with a controller until you give it to them."
+                    )).small().weak());
+                }
+            }
+        });
+        if local.is_some() {
+            self.local_session_extras(ui);
+        }
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(tx!("Jugadores a la vez como máximo:", "Max players at once:"));
@@ -3225,7 +3345,17 @@ impl App {
         let mut cmd: Option<RoomCmd> = None;
         for m in &members {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{}{}{}", if m.admin { "👑 " } else { "" }, if m.keyboard { "⌨ " } else { "" }, m.label));
+                let me = m.key == crate::room::LOCAL_KEY;
+                ui.label(format!("{}{}{}{}", if m.admin { "👑 " } else { "" }, if m.keyboard { "⌨ " } else { "" }, m.label, if me { tx!(" (tú, en este PC)", " (you, on this PC)") } else { String::new() }));
+                if me {
+                    if !m.keyboard && ui.small_button(tx!("⌨ Recuperar teclado", "⌨ Take the keyboard back")).clicked() {
+                        cmd = Some(RoomCmd::Keyboard { id: m.id });
+                    }
+                    if !m.admin && ui.small_button(tx!("👑 Volver a ser admin", "👑 Be admin again")).clicked() {
+                        cmd = Some(RoomCmd::Admin { id: m.id });
+                    }
+                    return;
+                }
                 if ui.small_button(tx!("👁/🎮", "👁/🎮")).on_hover_text(tx!("Pasar a espectador o a jugador", "Switch between spectator and player")).clicked() {
                     cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
                 }
