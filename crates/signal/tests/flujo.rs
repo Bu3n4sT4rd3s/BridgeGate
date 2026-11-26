@@ -240,7 +240,8 @@ async fn usuarios_y_amigos() {
     assert_eq!(info.friends[0].devices[0].id, a_id);
     assert!(info.friends[0].devices[0].online);
     assert!(info.friends[0].devices[0].status.contains("Hades"));
-    send(&mut a, &PeerMsg::Acc { req: AccReq::Invite { to: "zzprueba-bea".into(), token: "tok".into(), json: "{}".into() } }).await;
+    // (esperar su respuesta: si no, se confundiría con la de la petición siguiente)
+    assert!(matches!(acc(&mut a, AccReq::Invite { to: "zzprueba-bea".into(), token: "tok".into(), json: "{}".into() }).await, AccResp::Ok { .. }));
     loop {
         if let ServerMsg::Acc { resp: AccResp::Invite { from, host_id, token, .. } } = recv(&mut b).await {
             assert_eq!((from.as_str(), host_id.as_str(), token.as_str()), ("zzprueba-ana", a_id.as_str(), "tok"));

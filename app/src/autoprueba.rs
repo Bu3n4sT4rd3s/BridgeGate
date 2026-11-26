@@ -127,13 +127,20 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
         let mut ui = Command::new(&exe);
         ui.arg("--prueba-ui").arg(out.join("ventana"));
         isolate(&mut ui, &out.join("ui"), "prueba-ui.log");
-        let ok = match ui.spawn() {
-            Ok(mut ch) => wait_for(Duration::from_secs(90), || ch.try_wait().ok().flatten()).map(|s| s.success()).unwrap_or_else(|| {
-                let _ = ch.kill();
-                false
-            }),
-            Err(_) => false,
-        };
+        // (un reintento: el OpenGL por software de este Windows a veces se queda colgado al empezar)
+        let mut ok = false;
+        for _ in 0..2 {
+            ok = match ui.spawn() {
+                Ok(mut ch) => wait_for(Duration::from_secs(90), || ch.try_wait().ok().flatten()).map(|s| s.success()).unwrap_or_else(|| {
+                    let _ = ch.kill();
+                    false
+                }),
+                Err(_) => false,
+            };
+            if ok {
+                break;
+            }
+        }
         let n = std::fs::read_dir(out.join("ventana")).map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "png"))).count()).unwrap_or(0);
         steps.push(Step { role: "ventana".into(), step: "capturas de todas las pantallas".into(), ok, detail: format!("{n} capturas"), secs: t.elapsed().as_secs_f32() });
     }
