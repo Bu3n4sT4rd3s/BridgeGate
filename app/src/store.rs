@@ -398,6 +398,14 @@ pub fn clear_marker(name: &str) {
     let _ = std::fs::remove_file(service_dir().join(name));
 }
 
+/// Lo recoge (y lo borra) sea de quien sea, si es reciente.
+pub fn take_any_marker(name: &str, max_age: u64) -> Option<String> {
+    let path = service_dir().join(name);
+    let m: Marker = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    let _ = std::fs::remove_file(&path);
+    (now_secs().saturating_sub(m.ts) <= max_age).then_some(m.id)
+}
+
 /// Segundos desde que se dejó el aviso (None si no hay).
 pub fn marker_age(name: &str) -> Option<u64> {
     let m: Marker = serde_json::from_slice(&std::fs::read(service_dir().join(name)).ok()?).ok()?;

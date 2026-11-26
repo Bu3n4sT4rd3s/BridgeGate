@@ -107,7 +107,7 @@ pub fn run_host(ctx: Arc<HostCtx>) -> ! {
     let mut backoff = Duration::from_secs(2);
     loop {
         if !(ctx.should_serve)() {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(200));
             continue;
         }
         match host_signal_session(&ctx) {

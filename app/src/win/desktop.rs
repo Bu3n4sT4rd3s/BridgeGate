@@ -131,8 +131,14 @@ pub fn type_unlock(secret: &str) {
     send(&[mouse(1, 1, MOUSEEVENTF_MOVE)]);
     ms(300);
     send(&[mouse(32768, 32768, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE), mouse(0, 0, MOUSEEVENTF_LEFTDOWN), mouse(0, 0, MOUSEEVENTF_LEFTUP)]);
-    ms(1500);
+    ms(1000);
     attach_input_desktop();
+    // vaciar lo que hubiera escrito alguien en el PC (si no, el PIN saldría mal)
+    let back = unsafe { MapVirtualKeyW(VK_BACK.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+    for _ in 0..24 {
+        send(&[key(back, false, false), key(back, true, false)]);
+    }
+    ms(100);
     let shift = unsafe { MapVirtualKeyW(VK_LSHIFT.0 as u32, MAPVK_VK_TO_VSC) } as u16;
     for ch in secret.encode_utf16() {
         let vks = unsafe { VkKeyScanW(ch) };
@@ -151,7 +157,7 @@ pub fn type_unlock(secret: &str) {
                 send(&[key(shift, true, false)]);
             }
         }
-        ms(40);
+        ms(25);
     }
     // Intro solo si sigue bloqueado (el PIN de Windows Hello entra solo; un Intro de más iría a
     // lo que haya en el escritorio)
