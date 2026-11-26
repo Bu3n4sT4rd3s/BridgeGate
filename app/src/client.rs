@@ -730,6 +730,9 @@ fn net_loop(
                 // Con la ventana de Puente: terminar y contar por qué (horario, límite…).
                 if let Some(sh) = &shared {
                     let mut g = sh.lock().unwrap();
+                    if payload.first() == Some(&1) && !g.lost {
+                        info!("el otro PC pide volver a conectar (relevo)");
+                    }
                     if payload.first() == Some(&1) {
                         // el otro PC pide volver a conectar (p. ej. se ha bloqueado: atiende su servicio)
                         g.lost = true;
