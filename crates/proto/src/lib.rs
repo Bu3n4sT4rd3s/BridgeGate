@@ -142,6 +142,9 @@ pub struct AccountInfo {
     /// (PC sin cuenta) a qué cuenta ha pedido vincularse.
     #[serde(default)]
     pub pending_link: Option<String>,
+    /// La cuenta tiene contraseña.
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

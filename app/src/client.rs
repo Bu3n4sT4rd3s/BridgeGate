@@ -498,7 +498,9 @@ fn net_loop(
         if configured.is_some() && (sent_mode != Some(desktop) || last_mode.elapsed() > Duration::from_secs(1)) {
             tx.lock().unwrap().seal(kind::CURSOR, &[!desktop as u8], &mut out);
             let _ = sock.send(&out);
-            let v = [VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed), VIEW_VIRTUAL.load(Ordering::Relaxed)];
+            // 4.º: ¿quiero ver el escritorio? (si no, el PC2 enseña solo el juego)
+            let want_desktop = shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video) as u8;
+            let v = [VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed), VIEW_VIRTUAL.load(Ordering::Relaxed), want_desktop];
             tx.lock().unwrap().seal(kind::VIEW, &v, &mut out);
             let _ = sock.send(&out);
             sent_mode = Some(desktop);

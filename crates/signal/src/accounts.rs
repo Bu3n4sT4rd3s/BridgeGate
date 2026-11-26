@@ -332,6 +332,7 @@ impl Accounts {
             blocked: a.blocked.iter().map(|k| display(k)).collect(),
             link_requests: a.link_requests.iter().map(|d| DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: online(&d.id), status: String::new() }).collect(),
             pending_link: None,
+            has_password: !a.password.is_empty(),
         }
     }
 
