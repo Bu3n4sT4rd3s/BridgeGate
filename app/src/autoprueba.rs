@@ -169,6 +169,14 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
             steps.extend(res);
         }
     }
+    // ¿Sigue vivo el PC2? (si se cerró de golpe, decirlo)
+    match host.try_wait() {
+        Ok(Some(st)) => steps.push(Step { role: "pc2".into(), step: "seguir funcionando hasta el final".into(), ok: false, detail: format!("se cerró de golpe ({st})"), secs: started.elapsed().as_secs_f32() }),
+        _ => {
+            let beat = std::fs::metadata(out.join("pc2").join("latido")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map(|d| d.as_secs()).unwrap_or(999);
+            steps.push(Step { role: "pc2".into(), step: "seguir funcionando hasta el final".into(), ok: beat < 10, detail: if beat < 10 { String::new() } else { format!("colgado: sin latido desde hace {beat} s") }, secs: started.elapsed().as_secs_f32() });
+        }
+    }
     let _ = host.kill();
     // diagnóstico del Windows de GitHub (informativo: sin GPU ni sonido es normal que falle algo)
     let _ = std::fs::write(out.join("diagnostico.txt"), crate::win::diag::run());
@@ -201,6 +209,18 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     // un código por cliente (cada código vale para un solo emparejamiento)
     let mut info = HostInfo { host_id: h.host_id.clone(), ..Default::default() };
     let mut linked = false;
+    // latido: el hilo principal escribe cada 300 ms; otro hilo comprueba la sesión y la biblioteca
+    {
+        let d = dir.clone();
+        let active = h.active.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let t = Instant::now();
+            let n = active.lock().unwrap().members.len();
+            let st = crate::win::library::status();
+            let _ = std::fs::write(d.join("latido"), format!("{n} {} {:?}", st.state, t.elapsed()));
+        });
+    }
     loop {
         // J2: pc1c pide vincular este PC a su usuario
         if !linked {
