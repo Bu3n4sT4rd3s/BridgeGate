@@ -122,6 +122,10 @@ struct App {
     /// Para reconectar sola si se pierde la conexión: PC2 y reintentos.
     last_host: Option<usize>,
     user_quit: bool,
+    /// Contraseña de la conexión en curso (solo en memoria: para reconectar sola).
+    session_pw: String,
+    /// Reconexión programada (el otro PC pidió relevo o se perdió la conexión).
+    reconnect_at: Option<std::time::Instant>,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -287,6 +291,8 @@ impl App {
             overlay_show_pending: 0,
             last_host: None,
             user_quit: false,
+            session_pw: String::new(),
+            reconnect_at: None,
             reconnects: 0,
             wake_res: Arc::new(Mutex::new(None)),
         };
@@ -1072,6 +1078,10 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     self.conn = Conn::Idle;
+                    if (1..3).contains(&self.reconnects) && !self.user_quit {
+                        tracing::info!("reconexión fallida ({e}); reintento");
+                        self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    }
                     self.msg = e;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.conn = Conn::Idle,
@@ -1080,6 +1090,8 @@ impl App {
         }
         if ui.button(tx!("← Volver", "← Back")).clicked() {
             self.screen = Screen::Hosts;
+            self.reconnect_at = None;
+            self.user_quit = true;
             return;
         }
         ui.add_space(10.0);
@@ -1152,6 +1164,7 @@ impl App {
 
     fn connect(&mut self, mut host: PairedHost) {
         self.user_quit = false;
+        self.session_pw = self.pw.clone();
         if let Some(st) = &self.store {
             let _ = st.save_password(&host.host_id, self.remember.then_some(self.pw.as_str()));
             (host.fps, host.mbps, host.codec, host.res) = (Some(self.q_fps), Some(self.mbps), Some(self.q_codec.clone()), self.q_res);
@@ -1758,23 +1771,33 @@ impl eframe::App for App {
                 }
             }
         }
+        // Reconexión programada.
+        if let Some(t) = self.reconnect_at {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            if std::time::Instant::now() >= t && matches!(self.conn, Conn::Idle) {
+                self.reconnect_at = None;
+                if let Some(h) = self.last_host.and_then(|i| self.hosts.get(i).cloned()) {
+                    self.reconnects += 1;
+                    self.pw = self.session_pw.clone();
+                    self.connect(h);
+                    self.msg = tx!("Reconectando ({}/3)…", "Reconnecting ({}/3)…", self.reconnects);
+                }
+            }
+        }
         // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
         if matches!(self.conn, Conn::Playing) && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
             self.conn = Conn::Idle;
             let lost = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().lost);
             // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
-            if lost && !self.user_quit && self.reconnects < 3 {
+            // (con la contraseña de esta conexión, aunque no esté recordada)
+            if lost && !self.user_quit && self.reconnects < 3 && !self.session_pw.is_empty() {
                 if let Some(i) = self.last_host {
-                    let saved = self.hosts.get(i).and_then(|h| self.store.as_ref().and_then(|st| st.saved_password(&h.host_id)));
-                    if let (Some(pw), Some(h)) = (saved, self.hosts.get(i).cloned()) {
-                        self.reconnects += 1;
-                        self.pw = pw;
-                        self.remember = true;
-                        self.connect(h);
-                        self.msg = tx!("Se perdió la conexión: reconectando ({}/3)…", "Connection lost: reconnecting ({}/3)…", self.reconnects);
-                        self.screen = Screen::Password(i);
-                        return;
-                    }
+                    tracing::info!("conexión perdida o relevo del otro PC: reconecto");
+                    self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
+                    self.msg = tx!("Reconectando…", "Reconnecting…").into();
+                    self.screen = Screen::Password(i);
+                    self.set_overlay(&ctx, false);
+                    return;
                 }
             }
             let err = self.shared.as_ref().and_then(|s| s.lock().unwrap().error.clone());
