@@ -43,7 +43,7 @@ pub fn shrink_image(data: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
 
 // ---------------------------------------------------------------- perfil
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Profile {
     pub name: String,
     /// "oscuro", "claro" o "" (como Windows).
@@ -58,6 +58,39 @@ pub struct Profile {
     /// Mientras alguien juega a distancia: silenciar los altavoces de este PC.
     #[serde(default)]
     pub mute_remote: bool,
+    /// Jugar juntos: máximo de jugadores a la vez en este PC.
+    #[serde(default = "default_room_max")]
+    pub room_max: u8,
+    /// Para unirse a una partida en curso: 0 entra directamente, 1 lo aprueba el admin de la
+    /// partida, 2 lo apruebo yo (el dueño de este PC).
+    #[serde(default = "default_one")]
+    pub room_approval: u8,
+    /// Los que no son admin pueden abrir y cerrar juegos.
+    #[serde(default)]
+    pub room_guests_launch: bool,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            theme: String::new(),
+            lang: String::new(),
+            privacy_screen: false,
+            mute_remote: false,
+            room_max: default_room_max(),
+            room_approval: default_one(),
+            room_guests_launch: false,
+        }
+    }
+}
+
+fn default_room_max() -> u8 {
+    4
+}
+
+fn default_one() -> u8 {
+    1
 }
 
 pub fn profile() -> Profile {
@@ -65,6 +98,20 @@ pub fn profile() -> Profile {
     if p.name.trim().is_empty() {
         p.name = crate::store::computer_name();
     }
+    p
+}
+
+/// El perfil leído como mucho una vez por segundo (para consultarlo a menudo sin leer el disco).
+pub fn profile_cached() -> Profile {
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Profile)>> = std::sync::Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((t, p)) = c.as_ref() {
+        if t.elapsed() < std::time::Duration::from_secs(1) {
+            return p.clone();
+        }
+    }
+    let p = profile();
+    *c = Some((std::time::Instant::now(), p.clone()));
     p
 }
 

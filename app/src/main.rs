@@ -13,6 +13,7 @@ mod library;
 mod net;
 mod pacer;
 mod profile;
+mod room;
 mod signal_client;
 mod store;
 mod stun;

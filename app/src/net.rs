@@ -51,6 +51,10 @@ pub mod kind {
     pub const CLIPBOARD: u8 = 26; // los dos sentidos: texto del portapapeles (split_blob)
     pub const FILE_META: u8 = 27; // cliente → host: JSON {id, name, size, chunks}
     pub const FILE: u8 = 28; // cliente → host: [id u32][índice u32][datos]
+    pub const ROOM: u8 = 31; // host → cliente: estado de la partida compartida (room::RoomView JSON)
+    pub const ROOM_CMD: u8 = 32; // cliente → host: orden sobre la partida (room::RoomCmd JSON)
+    pub const ROOM_ASK: u8 = 33; // host → admin: alguien pide unirse (JSON {id, user, device})
+    pub const NOTICE: u8 = 34; // host → cliente: aviso de texto para enseñar (no corta la sesión)
     pub const MOUSECFG: u8 = 30; // cliente → host: [velocidad 1-20, umbral1, umbral2, aceleración] del ratón del PC1
     pub const FILE_ACK: u8 = 29; // host → cliente: [id u32][base u32][n u16][mapa de bits] o [id][u32::MAX] = completo
     pub const PROFILE: u8 = 23; // los dos sentidos: perfil (split_blob: id = nombre, datos = foto PNG)

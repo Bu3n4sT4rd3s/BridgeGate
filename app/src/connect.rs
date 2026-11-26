@@ -390,6 +390,7 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
         denied_games: Vec::new(),
         desktop: false,
         locked: false,
+        multi: true,
         schedule: None,
         daily_limit_min: None,
         expires_at: store::NEXT_PAIR_EXPIRES.lock().unwrap().take(),
