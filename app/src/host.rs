@@ -1195,8 +1195,14 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
             }
             kind::PROFILE => match s.profile_asm.push(payload) {
-                Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&c_key, &name, Some(&png), false),
-                Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&c_key, &name, None, false),
+                Some(crate::library::Blob::Done(name, png)) => {
+                    crate::profile::store_peer_profile(&c_key, &name, Some(&png), false);
+                    link.room.lock().unwrap().set_user(link.id, &name);
+                }
+                Some(crate::library::Blob::Missing(name)) => {
+                    crate::profile::store_peer_profile(&c_key, &name, None, false);
+                    link.room.lock().unwrap().set_user(link.id, &name);
+                }
                 None => {}
             },
             kind::COVER_REQ if !payload.is_empty() => {
