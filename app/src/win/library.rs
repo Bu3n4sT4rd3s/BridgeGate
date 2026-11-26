@@ -1091,6 +1091,26 @@ pub fn launch_from(id: &str, remote: bool) {
     set_status(&mut st, "abriendo", &name, "");
 }
 
+/// El juego en marcha al frente (si no lo está): las teclas inyectadas van a la ventana activa.
+pub fn ensure_game_focus() {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let wins = {
+        let st = STATE.lock().unwrap();
+        let Some(r) = st.running.as_ref() else { return };
+        let Some(d) = r.dir.clone() else { return };
+        drop(st);
+        windows_of(&pids_in(&d))
+    };
+    let Some(&first) = wins.first() else { return };
+    unsafe {
+        let fg = GetForegroundWindow();
+        if !wins.contains(&fg) {
+            crate::win::inject::nudge_foreground();
+            let _ = SetForegroundWindow(first);
+        }
+    }
+}
+
 /// Cierra el juego si lo abrió un PC1 (su sesión ha terminado).
 pub fn close_remote() {
     let remote = STATE.lock().unwrap().running.as_ref().is_some_and(|r| r.remote);
