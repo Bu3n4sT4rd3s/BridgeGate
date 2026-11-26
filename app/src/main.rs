@@ -25,6 +25,8 @@ mod client;
 mod host;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod autoprueba;
 
 use anyhow::{Context, Result, bail};
 
@@ -115,6 +117,28 @@ fn main() {
                 tracing::error!("agente: {e:#}");
             }
             std::process::exit(1);
+        }
+        // Autoprueba (GitHub, en cada versión): ver autoprueba.rs.
+        Some(cmd @ ("--autoprueba" | "--prueba-host" | "--prueba-cliente")) => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            if cmd == "--autoprueba" {
+                unsafe { std::env::set_var("PUENTE_LOG_NAME", "prueba.log") };
+            }
+            init_logging();
+            win::init_ffmpeg_log();
+            let out = std::path::PathBuf::from(a.first().cloned().unwrap_or_else(|| "autoprueba".into()));
+            let r = match cmd {
+                "--autoprueba" => autoprueba::run(&out, std::path::Path::new(a.get(1).map(String::as_str).unwrap_or("juego-prueba.exe"))).map(|ok| if ok { 0 } else { 1 }),
+                "--prueba-host" => autoprueba::host(&out, std::path::Path::new(a.get(1).map(String::as_str).unwrap_or(""))).map(|_| 0),
+                _ => autoprueba::client(&out, a.get(1).map(String::as_str).unwrap_or("pc1a")).map(|_| 0),
+            };
+            match r {
+                Ok(code) => std::process::exit(code),
+                Err(e) => {
+                    tracing::error!("autoprueba: {e:#}");
+                    std::process::exit(2);
+                }
+            }
         }
         Some("--servicio-instalar") => {
             unsafe { std::env::set_var("PUENTE_LOG_NAME", "puente-servicio-instalar.log") };

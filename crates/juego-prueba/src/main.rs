@@ -1,0 +1,125 @@
+//! Juego de prueba de la autoprueba: ventana 800x600 magenta con una barra blanca que se mueve
+//! (para ver que el vídeo está vivo). Anota en el archivo del primer argumento:
+//!   K <vk>  tecla pulsada · C <botón>  clic · M <dx> <dy>  movimiento (raw input) · F  primer frame
+
+#[cfg(not(windows))]
+fn main() {}
+
+#[cfg(windows)]
+fn main() {
+    win::run();
+}
+
+#[cfg(windows)]
+mod win {
+    use std::{io::Write, sync::Mutex};
+    use windows::{
+        Win32::{
+            Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+            Graphics::Gdi::{BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT},
+            System::LibraryLoader::GetModuleHandleW,
+            UI::{
+                Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices},
+                WindowsAndMessaging::*,
+            },
+        },
+        core::w,
+    };
+
+    static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
+    static TICK: Mutex<i32> = Mutex::new(0);
+
+    fn log(s: &str) {
+        if let Some(f) = LOG.lock().unwrap().as_mut() {
+            let _ = writeln!(f, "{s}");
+            let _ = f.flush();
+        }
+    }
+
+    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        unsafe {
+            match msg {
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = BeginPaint(hwnd, &mut ps);
+                    let mut r = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut r);
+                    let bg = CreateSolidBrush(COLORREF(0x00FF00FF)); // magenta
+                    FillRect(hdc, &r, bg);
+                    let _ = DeleteObject(bg.into());
+                    let t = *TICK.lock().unwrap();
+                    let x = (t * 8) % (r.right.max(1));
+                    let bar = RECT { left: x, top: 0, right: x + 40, bottom: 60 };
+                    let white = CreateSolidBrush(COLORREF(0x00FFFFFF));
+                    FillRect(hdc, &bar, white);
+                    let _ = DeleteObject(white.into());
+                    let _ = EndPaint(hwnd, &ps);
+                    LRESULT(0)
+                }
+                WM_TIMER => {
+                    *TICK.lock().unwrap() += 1;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    LRESULT(0)
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    log(&format!("K {}", wp.0));
+                    LRESULT(0)
+                }
+                WM_LBUTTONDOWN => {
+                    log("C 0");
+                    LRESULT(0)
+                }
+                WM_RBUTTONDOWN => {
+                    log("C 1");
+                    LRESULT(0)
+                }
+                WM_INPUT => {
+                    let mut raw = RAWINPUT::default();
+                    let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+                    if GetRawInputData(HRAWINPUT(lp.0 as *mut _), RID_INPUT, Some(&mut raw as *mut _ as *mut _), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32) != u32::MAX
+                        && raw.header.dwType == RIM_TYPEMOUSE.0
+                    {
+                        let m = raw.data.mouse;
+                        if m.lLastX != 0 || m.lLastY != 0 {
+                            log(&format!("M {} {}", m.lLastX, m.lLastY));
+                        }
+                    }
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                }
+                WM_CLOSE => {
+                    log("Q");
+                    let _ = DestroyWindow(hwnd);
+                    LRESULT(0)
+                }
+                WM_DESTROY => {
+                    PostQuitMessage(0);
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wp, lp),
+            }
+        }
+    }
+
+    pub fn run() {
+        let path = std::env::args().nth(1).unwrap_or_else(|| "juego-prueba.log".into());
+        *LOG.lock().unwrap() = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
+        log("S");
+        unsafe {
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("PuenteJuegoPrueba");
+            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, 800, 600, None, None, Some(inst.into()), None).unwrap();
+            let rid = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
+            let _ = RegisterRawInputDevices(&[rid], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+            SetTimer(Some(hwnd), 1, 33, None);
+            let _ = SetForegroundWindow(hwnd);
+            log("F");
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}

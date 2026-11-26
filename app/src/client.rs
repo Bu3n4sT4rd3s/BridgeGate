@@ -1336,7 +1336,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             // Mostrar/ocultar el vídeo (la sesión lo pide al abrir/cerrar un juego): a pantalla completa.
             WM_APP_VIDEO => {
-                if wparam.0 == 1 {
+                if wparam.0 == 1 && test_mode() {
+                    // autoprueba: el juego (en este mismo PC) debe seguir al frente para recibir las teclas
+                    let _ = SetWindowPos(hwnd, None, 0, 0, 960, 540, SWP_NOACTIVATE | SWP_NOZORDER);
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                } else if wparam.0 == 1 {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     if FULLSCREEN.lock().unwrap().is_none() {
                         toggle_fullscreen(hwnd);
@@ -1578,4 +1582,67 @@ fn update_title(hwnd: HWND) {
         let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
     }
     *LAST_TITLE.lock().unwrap() = text.trim_start_matches("Puente — ").to_string();
+}
+
+// ---------------------------------------------------------------- autoprueba
+
+/// Autoprueba en marcha (PC1 y PC2 en el mismo Windows de GitHub).
+pub fn test_mode() -> bool {
+    std::env::var_os("PUENTE_PRUEBA").is_some()
+}
+
+/// Autoprueba: manda una entrada como si viniera del teclado/ratón de este PC.
+pub fn test_input(ev: InputEvent) {
+    if let Some(i) = INPUT.get() {
+        i.lock().unwrap().push(ev);
+    }
+}
+
+/// Autoprueba: guarda en PNG lo que se ve en la ventana de vídeo y devuelve la fracción de píxeles
+/// «magenta» (el color del juego de prueba).
+pub fn test_screenshot(path: &std::path::Path) -> Option<f32> {
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h == 0 {
+        return None;
+    }
+    let hwnd = HWND(h as *mut _);
+    unsafe {
+        let mut r = RECT::default();
+        GetClientRect(hwnd, &mut r).ok()?;
+        let (w, hh) = (r.right.max(1), r.bottom.max(1));
+        let wdc = GetDC(Some(hwnd));
+        let dc = CreateCompatibleDC(Some(wdc));
+        let bmp = CreateCompatibleBitmap(wdc, w, hh);
+        let old = SelectObject(dc, bmp.into());
+        // 1 = solo el área cliente, 2 = contenido completo (también DirectX)
+        let _ = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(3));
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -hh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (w * hh * 4) as usize];
+        let lines = GetDIBits(dc, bmp, 0, hh as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS);
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(Some(hwnd), wdc);
+        if lines == 0 {
+            return None;
+        }
+        let mut magenta = 0usize;
+        for p in px.chunks_exact_mut(4) {
+            let (b, g, r) = (p[0], p[1], p[2]);
+            if r > 180 && b > 180 && g < 90 {
+                magenta += 1;
+            }
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        if let Some(img) = image::RgbaImage::from_raw(w as u32, hh as u32, px) {
+            let _ = img.save(path);
+        }
+        Some(magenta as f32 / (w * hh) as f32)
+    }
 }
