@@ -104,6 +104,11 @@ impl Pads {
 }
 
 fn install() {
+    // (en la autoprueba no: el instalador se quedaría esperando y colgaría la prueba)
+    if std::env::var_os("PUENTE_PRUEBA").is_some() {
+        info!("mandos: sin ViGEmBus (autoprueba: no se instala)");
+        return;
+    }
     let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(INSTALLER)));
     let Some(path) = path.filter(|p| p.exists()) else {
         warn!("mandos: falta {INSTALLER} junto a puente.exe; instala ViGEmBus a mano para usar mandos");
