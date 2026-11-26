@@ -977,10 +977,45 @@ impl QueueDelay {
     }
 }
 
+enum AnyRenderer {
+    Gpu(Renderer),
+    Gdi(win::render::GdiRenderer),
+}
+
+impl AnyRenderer {
+    fn reset_decoder_views(&mut self) {
+        if let Self::Gpu(r) = self {
+            r.reset_decoder_views();
+        }
+    }
+
+    fn render(&mut self, f: &ffmpeg_sys_next::AVFrame) -> Result<()> {
+        match self {
+            Self::Gpu(r) => r.render(f),
+            Self::Gdi(r) => r.render(f),
+        }
+    }
+}
+
 fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, running: Arc<AtomicBool>) -> Result<()> {
     let (device, ctx) = win::create_device(None)?;
-    let hw = HwDevice::new(&device)?;
-    let mut renderer = Renderer::new(&device, &ctx, hwnd)?;
+    // Sin decodificación por GPU (no hay o no deja): CPU + GDI, más lento pero funciona.
+    let hw = match HwDevice::new(&device) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            warn!("sin decodificación por GPU ({e:#})");
+            None
+        }
+    };
+    let mut renderer = match hw.as_ref().map(|_| Renderer::new(&device, &ctx, hwnd)) {
+        Some(Ok(r)) => AnyRenderer::Gpu(r),
+        Some(Err(e)) => {
+            warn!("presentación por GPU no disponible ({e:#})");
+            AnyRenderer::Gdi(win::render::GdiRenderer::new(hwnd))
+        }
+        None => AnyRenderer::Gdi(win::render::GdiRenderer::new(hwnd)),
+    };
+    let hw = if matches!(renderer, AnyRenderer::Gdi(_)) { None } else { hw };
     let mut decoder: Option<Decoder> = None;
 
     while running.load(Ordering::Relaxed) {
@@ -997,7 +1032,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                 RenderMsg::Config(cfg) => {
                     renderer.reset_decoder_views();
                     drop(decoder.take()); // liberar la GPU antes de crear el nuevo
-                    decoder = Some(Decoder::new(&hw, &cfg.codec)?);
+                    decoder = Some(Decoder::new(hw.as_ref(), &cfg.codec)?);
                 }
                 RenderMsg::Frame(f) => {
                     let Some(dec) = decoder.as_mut() else { continue };

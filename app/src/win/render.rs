@@ -236,3 +236,62 @@ impl Drop for Renderer {
         unsafe { ff::sws_freeContext(self.sws) }
     }
 }
+
+/// Presentación sin GPU de vídeo (p. ej. el Windows de la autoprueba, o un PC sin aceleración):
+/// el frame (decodificado por CPU) se convierte a BGRA con swscale y se pinta con GDI.
+pub struct GdiRenderer {
+    hwnd: HWND,
+    sws: *mut ff::SwsContext,
+    buf: Vec<u8>,
+}
+
+unsafe impl Send for GdiRenderer {}
+
+impl GdiRenderer {
+    pub fn new(hwnd: HWND) -> Self {
+        tracing::warn!("vídeo sin aceleración por GPU: se decodifica y pinta con la CPU");
+        Self { hwnd, sws: std::ptr::null_mut(), buf: Vec::new() }
+    }
+
+    pub fn render(&mut self, frame: &ff::AVFrame) -> Result<()> {
+        use windows::Win32::Graphics::Gdi::*;
+        let (w, h) = (frame.width, frame.height);
+        unsafe {
+            self.sws = ff::sws_getCachedContext(
+                self.sws,
+                w,
+                h,
+                std::mem::transmute::<i32, ff::AVPixelFormat>(frame.format),
+                w,
+                h,
+                ff::AVPixelFormat::AV_PIX_FMT_BGRA,
+                ff::SwsFlags::SWS_FAST_BILINEAR as i32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            anyhow::ensure!(!self.sws.is_null(), "sws_getCachedContext");
+            self.buf.resize((w * h * 4) as usize, 0);
+            let dst = [self.buf.as_mut_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()];
+            let stride = [w * 4, 0, 0, 0];
+            ff::sws_scale(self.sws, frame.data.as_ptr() as *const *const u8, frame.linesize.as_ptr(), 0, h, dst.as_ptr(), stride.as_ptr());
+            let (cw, ch) = client_size(self.hwnd);
+            let r = letterbox((w as u32, h as u32), (cw.max(1), ch.max(1)));
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+                ..Default::default()
+            };
+            let dc = GetDC(Some(self.hwnd));
+            SetStretchBltMode(dc, HALFTONE);
+            StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, w, h, Some(self.buf.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+            ReleaseDC(Some(self.hwnd), dc);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GdiRenderer {
+    fn drop(&mut self) {
+        unsafe { ff::sws_freeContext(self.sws) }
+    }
+}

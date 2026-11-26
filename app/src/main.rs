@@ -119,6 +119,15 @@ fn main() {
             std::process::exit(1);
         }
         // Autoprueba (GitHub, en cada versión): ver autoprueba.rs.
+        Some("--prueba-ui") => {
+            init_logging();
+            let out = std::path::PathBuf::from(std::env::args().nth(2).unwrap_or_else(|| "capturas".into()));
+            if let Err(e) = ui::run_capture(out) {
+                tracing::error!("capturas: {e:#}");
+                std::process::exit(2);
+            }
+            std::process::exit(0);
+        }
         Some(cmd @ ("--autoprueba" | "--prueba-host" | "--prueba-cliente")) => {
             let a: Vec<String> = std::env::args().skip(2).collect();
             if cmd == "--autoprueba" {

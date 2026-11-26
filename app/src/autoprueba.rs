@@ -79,13 +79,30 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     std::fs::create_dir_all(&game_dir)?;
     let game_exe_copy = game_dir.join("juego-prueba.exe");
     std::fs::copy(game_exe, &game_exe_copy).context("no encuentro juego-prueba.exe")?;
+    // capturas de todas las pantallas de la ventana (datos de ejemplo)
+    let mut steps = Vec::new();
+    {
+        let t = Instant::now();
+        let mut ui = Command::new(&exe);
+        ui.arg("--prueba-ui").arg(out.join("ventana"));
+        isolate(&mut ui, &out.join("ui"), "prueba-ui.log");
+        let ok = match ui.spawn() {
+            Ok(mut ch) => wait_for(Duration::from_secs(90), || ch.try_wait().ok().flatten()).map(|s| s.success()).unwrap_or_else(|| {
+                let _ = ch.kill();
+                false
+            }),
+            Err(_) => false,
+        };
+        let n = std::fs::read_dir(out.join("ventana")).map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "png"))).count()).unwrap_or(0);
+        steps.push(Step { role: "ventana".into(), step: "capturas de todas las pantallas".into(), ok, detail: format!("{n} capturas"), secs: t.elapsed().as_secs_f32() });
+    }
     let mut host = Command::new(&exe);
     host.arg("--prueba-host").arg(out).arg(&game_exe_copy);
     isolate(&mut host, &out.join("pc2"), "prueba-pc2.log");
     let mut host: Child = host.spawn().context("no se pudo abrir el PC2 de prueba")?;
     let info_path = out.join("pc2").join("info.json");
     let ready = wait_for(Duration::from_secs(60), || std::fs::read(&info_path).ok().and_then(|d| serde_json::from_slice::<HostInfo>(&d).ok()));
-    let mut steps = vec![Step { role: "pc2".into(), step: "arrancar y registrarse en el servidor".into(), ok: ready.is_some(), detail: String::new(), secs: started.elapsed().as_secs_f32() }];
+    steps.push(Step { role: "pc2".into(), step: "arrancar y registrarse en el servidor".into(), ok: ready.is_some(), detail: String::new(), secs: started.elapsed().as_secs_f32() });
 
     if ready.is_some() {
         for name in ["pc1a"] {
@@ -111,9 +128,11 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
         }
     }
     let _ = host.kill();
+    // diagnóstico del Windows de GitHub (informativo: sin GPU ni sonido es normal que falle algo)
+    let _ = std::fs::write(out.join("diagnostico.txt"), crate::win::diag::run());
     // logs junto al informe
     if let Some(dir) = exe.parent() {
-        for f in ["prueba-pc2.log", "prueba-pc1a.log", "prueba-pc1b.log"] {
+        for f in ["prueba-ui.log", "prueba-pc2.log", "prueba-pc1a.log", "prueba-pc1b.log"] {
             let _ = std::fs::copy(dir.join(f), out.join(f));
         }
     }

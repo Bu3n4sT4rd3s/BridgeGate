@@ -130,6 +130,8 @@ struct App {
     reconnecting: bool,
     /// Juego en curso y desde cuándo (para el tiempo de la partida).
     play_started: Option<(String, std::time::Instant)>,
+    /// Autoprueba: capturas de cada pantalla.
+    capture: Option<Capture>,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -301,10 +303,13 @@ impl App {
             play_started: None,
             reconnects: 0,
             wake_res: Arc::new(Mutex::new(None)),
+            capture: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
-        a.start_sharing(ctx.clone());
+        if !capture_mode() {
+            a.start_sharing(ctx.clone());
+        }
         a
     }
 
@@ -426,6 +431,7 @@ impl App {
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
         // Siempre encima de la ventana de vídeo: si se mueve, se sigue; si se minimiza, se cierra.
         match backend::video_window_rect() {
+            None if self.capture.is_some() => {}
             None => {
                 self.set_overlay(ctx, false);
                 return;
@@ -1880,6 +1886,10 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.capture.is_some() {
+            self.tray_started = true; // (sin icono junto al reloj)
+            self.capture_step(&ctx);
+        }
         EN.store(self.prof.lang == "en", Ordering::Relaxed);
         let theme = self.prof.theme.clone();
         if self.applied_theme.as_deref() != Some(theme.as_str()) {
@@ -1957,7 +1967,7 @@ impl eframe::App for App {
             }
         }
         // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
-        if matches!(self.conn, Conn::Playing) && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
+        if matches!(self.conn, Conn::Playing) && self.capture.is_none() && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
             self.conn = Conn::Idle;
             let lost = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().lost);
             // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
@@ -2064,6 +2074,9 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     if !backend::first_instance() {
         return Ok(());
     }
+    // autodiagnóstico tras cada actualización (me llega con los logs)
+    #[cfg(windows)]
+    crate::win::diag::after_update_background();
     // actualizaciones también sin compartir este PC (p. ej. el PC1), cuando no se está jugando
     crate::update::host_background(crate::update::idle, backend::before_update);
     // logs de diagnóstico al servidor (solo si el desarrollador ha autorizado este PC)
@@ -2504,5 +2517,165 @@ mod backend {
     }
     pub fn install() -> anyhow::Result<()> {
         anyhow::bail!("solo funciona en Windows")
+    }
+}
+
+// ---------------------------------------------------------------- autoprueba: capturas de la ventana
+
+fn capture_mode() -> bool {
+    std::env::var_os("PUENTE_CAPTURAS").is_some()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Shot {
+    Home,
+    Profile,
+    Hosts,
+    AddHost,
+    Password,
+    Clients,
+    AddClient,
+    ClientCfg,
+    Remote,
+    Overlay,
+}
+
+struct Capture {
+    out: std::path::PathBuf,
+    /// (pantalla, inglés, claro)
+    shots: Vec<(Shot, bool, bool)>,
+    idx: usize,
+    frames: u32,
+    requested: bool,
+    saved: Vec<String>,
+    image: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
+}
+
+/// `puente --prueba-ui SALIDA`: abre la ventana con datos de ejemplo y guarda una captura de cada
+/// pantalla (español/inglés, oscuro/claro) para revisarlas.
+pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
+    unsafe { std::env::set_var("PUENTE_CAPTURAS", "1") };
+    std::fs::create_dir_all(&out)?;
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1180.0, 760.0]), ..Default::default() };
+    let tray = Arc::new(TrayFlags::default());
+    eframe::run_native(
+        "Puente",
+        options,
+        Box::new(move |cc| {
+            let mut a = App::new(&cc.egui_ctx, tray);
+            use Shot::*;
+            let mut shots: Vec<(Shot, bool, bool)> = [Home, Profile, Hosts, AddHost, Password, Clients, AddClient, ClientCfg, Remote, Overlay].iter().map(|&s| (s, false, false)).collect();
+            shots.extend([Home, Remote, Overlay, ClientCfg].iter().map(|&s| (s, true, true)));
+            a.capture = Some(Capture { out, shots, idx: 0, frames: 0, requested: false, saved: Vec::new(), image: Default::default() });
+            a.fake_data();
+            Ok(Box::new(a))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("ventana: {e}"))
+}
+
+impl App {
+    /// Datos de ejemplo (PCs, conexiones, juegos) para las capturas.
+    fn fake_data(&mut self) {
+        let g = |id: &str, name: &str, played: u64| Game { id: id.into(), name: name.into(), source: "Steam".into(), fav: false, played, last: crate::store::now_secs().saturating_sub(86400 * 2) };
+        let games = vec![g("steam:960090", "Bloons TD 6", 123 * 3600), g("steam:730", "Counter-Strike 2", 40 * 3600), g("custom:1", "Minecraft", 300 * 3600), g("custom:2", "Juego de prueba", 0), g("steam:1145360", "Hades", 15 * 3600)];
+        self.local = games.clone();
+        self.prof.name = "Nova".into();
+        self.hosts = vec![PairedHost { name: "PC-SALON".into(), host_id: "AB12-CD34-EF56-GH78".into(), noise_public: "clave-host".into(), paired_at: 0, alias: Some("PC del salón".into()), profile_name: Some("Nova".into()), fps: None, mbps: None, codec: None, res: None, macs: vec!["00:11:22:33:44:55".into()], sens: None }];
+        self.clients = vec![PairedClient {
+            name: "PORTATIL".into(),
+            noise_public: "clave-cliente".into(),
+            password_hash: String::new(),
+            paired_at: 0,
+            alias: Some("Portátil".into()),
+            profile_name: Some("Nova".into()),
+            denied_games: vec!["steam:730".into()],
+            desktop: false,
+            locked: true,
+            schedule: Some((17, 22)),
+            daily_limit_min: Some(120),
+            expires_at: None,
+            ask_each_time: false,
+            power: true,
+            clipboard: true,
+            files: false,
+        }];
+        let sh: Shared = Arc::new(Mutex::new(LibShared::default()));
+        {
+            let mut s = sh.lock().unwrap();
+            s.games = games;
+            s.running = true;
+            s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new() };
+        }
+        self.shared = Some(sh);
+        self.connected_to = Some("PC del salón".into());
+        self.last_host = Some(0);
+        self.play_started = std::time::Instant::now().checked_sub(Duration::from_secs(21 * 60)).map(|t| ("Bloons TD 6".to_string(), t));
+    }
+
+    fn capture_step(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint();
+        // ¿llegó la captura pedida?
+        let Some(c) = self.capture.as_mut() else { return };
+        let shot = c.image.lock().unwrap().take();
+        if let Some(img) = shot {
+            let (s, en, light) = c.shots[c.idx];
+            let name = format!("{:02}-{:?}-{}-{}.png", c.idx + 1, s, if en { "en" } else { "es" }, if light { "claro" } else { "oscuro" }).to_lowercase();
+            let px: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
+            if let Some(i) = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, px) {
+                if i.save(c.out.join(&name)).is_ok() {
+                    c.saved.push(name);
+                }
+            }
+            c.idx += 1;
+            c.frames = 0;
+            c.requested = false;
+        }
+        if c.idx >= c.shots.len() {
+            let _ = std::fs::write(c.out.join("capturas.txt"), c.saved.join("\n"));
+            std::process::exit(if c.saved.len() == c.shots.len() { 0 } else { 1 });
+        }
+        if c.frames == 0 {
+            // preparar la pantalla
+            let (s, en, light) = c.shots[c.idx];
+            self.prof.lang = if en { "en".into() } else { "es".into() };
+            let theme = if light { "claro" } else { "oscuro" };
+            self.prof.theme = theme.into();
+            self.applied_theme = None;
+            self.overlay = false;
+            self.conn = Conn::Idle;
+            self.screen = match s {
+                Shot::Home => Screen::Home,
+                Shot::Profile => Screen::Profile,
+                Shot::Hosts => Screen::Hosts,
+                Shot::AddHost => Screen::AddHost,
+                Shot::Password => Screen::Password(0),
+                Shot::Clients => Screen::Clients,
+                Shot::AddClient => Screen::AddClient,
+                Shot::ClientCfg => Screen::ClientCfg("clave-cliente".into()),
+                Shot::Remote | Shot::Overlay => {
+                    self.conn = Conn::Playing;
+                    Screen::Remote
+                }
+            };
+            if matches!(s, Shot::Overlay) {
+                self.overlay = true;
+                self.overlay_since = std::time::Instant::now() - Duration::from_secs(5);
+            }
+        }
+        let c = self.capture.as_mut().unwrap();
+        c.frames += 1;
+        // unos fotogramas para que se asiente (carátulas generadas, tema…) y se pide la captura
+        if c.frames == 12 && !c.requested {
+            c.requested = true;
+            let slot = c.image.clone();
+            ctx.request_screenshot(move |img| *slot.lock().unwrap() = Some(img));
+        }
+        if c.frames > 200 {
+            // (no llegó: se salta)
+            c.idx += 1;
+            c.frames = 0;
+            c.requested = false;
+        }
     }
 }
