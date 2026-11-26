@@ -950,11 +950,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             if s.room_at.elapsed() > Duration::from_millis(250) {
                 s.room_at = Instant::now();
                 let prof = crate::profile::profile_cached();
+                // (por UDP: se reenvía cada 2 s aunque no cambie, por si se perdió algún paquete)
+                let resend = s.room_resent.elapsed() > Duration::from_secs(2);
                 let (version, view) = {
                     let room = link.room.lock().unwrap();
                     s.kb_ok = room.has_keyboard(link.id);
                     s.admin = room.is_admin(link.id);
-                    (room.version, (room.version != s.room_sent).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite)))
+                    (room.version, (room.version != s.room_sent || resend).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite)))
                 };
                 if let Some(v) = view {
                     s.room_sent = version;
@@ -963,7 +965,14 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 while let Ok(ask) = link.asks.try_recv() {
                     let j = serde_json::json!({ "id": ask.id, "user": ask.user, "device": ask.device }).to_string();
                     send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
-                    s.asks.insert(ask.id, ask.reply);
+                    s.asks.insert(ask.id, (j, ask.reply, Instant::now()));
+                }
+                if resend {
+                    s.room_resent = Instant::now();
+                    s.asks.retain(|_, (_, _, t)| t.elapsed() < Duration::from_secs(45));
+                    for (j, _, _) in s.asks.values() {
+                        send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
+                    }
                 }
             }
             // Permisos: se aplican al momento si el dueño los cambia (escritorio, horario, límite…).
@@ -1101,6 +1110,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     mouse: None,
                     room_at: Instant::now() - Duration::from_secs(1),
                     room_sent: 0,
+                    room_resent: Instant::now(),
                     kb_ok: false,
                     admin: false,
                     asks: Default::default(),
@@ -1362,14 +1372,18 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 let r = link.room.lock().unwrap().apply(Some(link.id), &cmd);
                 match r {
                     Ok(crate::room::Applied::Approve(id, ok)) => {
-                        if let Some(reply) = s.asks.remove(&id) {
+                        if let Some((_, reply, _)) = s.asks.remove(&id) {
                             let _ = reply.send(ok);
                         }
                     }
                     Ok(crate::room::Applied::Invite(to, admin)) => {
                         if admin || crate::profile::profile_cached().room_others_invite {
                             match make_invite(&to) {
-                                Ok(j) => send(&transport, &s.tx, kind::INVITE, j.as_bytes()),
+                                Ok(j) => {
+                                    for _ in 0..3 {
+                                        send(&transport, &s.tx, kind::INVITE, j.as_bytes());
+                                    }
+                                }
                                 Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                             }
                         } else {
@@ -1377,7 +1391,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         }
                     }
                     Ok(crate::room::Applied::Code(min, uses, pw)) => match make_code(min, uses, &pw) {
-                        Ok(j) => send(&transport, &s.tx, kind::INVITE, j.as_bytes()),
+                        Ok(j) => {
+                            for _ in 0..3 {
+                                send(&transport, &s.tx, kind::INVITE, j.as_bytes());
+                            }
+                        }
                         Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                     },
                     Ok(a) => apply_room_effect(a),
@@ -1404,8 +1422,9 @@ struct Session {
     room_sent: u64,
     kb_ok: bool,
     admin: bool,
-    /// Peticiones para unirse pendientes de que este jugador (admin) responda.
-    asks: HashMap<u32, mpsc::Sender<bool>>,
+    /// Peticiones para unirse pendientes de que este jugador (admin) responda (JSON, respuesta).
+    asks: HashMap<u32, (String, mpsc::Sender<bool>, Instant)>,
+    room_resent: Instant,
     random: [u8; 32],
     rx: Crypto,
     tx: Arc<Mutex<Crypto>>,
