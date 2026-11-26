@@ -252,17 +252,23 @@ fn card(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, size: 
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter_at(rect);
     let r = CornerRadius::same(8);
-    // Carátula de verdad (vertical) o generada: color + nombre (+ icono del juego si lo hay).
-    let icon = tex.filter(|t| {
+    // Carátula: siempre llenando todo el marco (recortada al centro, sin deformar). Un icono
+    // pequeño no se amplía (se vería borroso): entonces carátula generada con el nombre.
+    let usable = tex.filter(|t| {
         let [w, h] = t.size();
-        h > 0 && (w as f32 / h as f32) > 0.8
+        w.min(h) >= 150
     });
-    match tex {
-        Some(t) if icon.is_none() => {
+    match usable {
+        Some(t) => {
+            let [tw, th] = t.size();
+            let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+            let k = (rect.width() / tw).max(rect.height() / th);
+            let (vw, vh) = (rect.width() / (tw * k), rect.height() / (th * k));
+            let uv = Rect::from_min_max(Pos2::new((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), Pos2::new((1.0 + vw) / 2.0, (1.0 + vh) / 2.0));
             p.rect_filled(rect, r, Color32::BLACK);
-            egui::Image::new(t).corner_radius(r).paint_at(ui, rect);
+            egui::Image::new(t).uv(uv).corner_radius(r).paint_at(ui, rect);
         }
-        _ => generated_cover(ui, &p, rect, name, icon),
+        None => generated_cover(ui, &p, rect, name, None),
     }
     if resp.hovered() {
         p.rect_stroke(rect, r, egui::Stroke::new(2.0, Color32::from_rgb(90, 170, 255)), egui::StrokeKind::Inside);

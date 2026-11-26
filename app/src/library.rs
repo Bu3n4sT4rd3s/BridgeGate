@@ -164,13 +164,13 @@ pub fn steam_is_tool(appid: &str, name: &str) -> bool {
 
 /// Programas que se cuelan por parecer juegos (launchers, herramientas, utilidades).
 pub fn is_not_a_game(name: &str) -> bool {
-    const WORDS: [&str; 67] = [
+    const WORDS: &[&str] = &[
         "launcher", "update", "actualización", "actualizacion", "online services", "overwolf", "terabox", "hoyoplay", "installer", "setup", "helper", "service",
         "redistributable", "driver", "wallpaper engine", "crosshair", "eye tracker", "lossless scaling", "soundpad", "vtube studio", "obs studio", "voicemod",
         "benchmark", "3dmark", "furmark", "msi afterburner", "rivatuner", "discord", "spotify", "browser", "anti-cheat", "anticheat", "easyanticheat", "battleye",
         "uninstall", "crash", "reporter", "overlay", "companion", "game bar", "operating system", "microsoft windows", "dnspy", "ilspy", "cheat engine",
         "visual studio", "unity hub", "unreal editor", "blender", "steamcmd", "eoshost", "eoshust", "epic online", "java", "python", "nvidia", "geforce", "radeon",
-        "razer", "logitech", "corsair", "realtek", "7-zip", "winrar", "teamviewer", "anydesk", "eos host",
+        "razer", "logitech", "corsair", "realtek", "7-zip", "winrar", "teamviewer", "anydesk", "eos host", "il2cpp", "dumper", "mumuplayer", "bluestacks", "ldplayer", "noxplayer", "nueva carpeta", "new folder", "(tm) client", "riot client", "ubisoft connect", "ea app", "gog galaxy", "playnite", "retroarch", "modloader", "mod manager", "vortex", "r2modman", "thunderstore", "curseforge", "prism launcher", "tlauncher", "sklauncher", "trainer", "wemod", "fling", "unitycrashhandler", "cefsharp", "webhelper",
     ];
     /// Nombres que no dicen nada (carpetas de versión, binarios…).
     const BARE: [&str; 12] = ["live", "game", "client", "bin", "app", "main", "start", "run", "play", "default", "win64", "shipping"];
@@ -944,6 +944,8 @@ mod tests {
         assert!(is_not_a_game("Epic Games Launcher") && is_not_a_game("Actualización de EA app") && is_not_a_game("TeraBox"));
         assert!(!is_not_a_game("Stardew Valley") && !is_not_a_game("Victoria 3"));
         assert!(is_not_a_game("Microsoft® Windows® Operating System") && is_not_a_game("Live") && is_not_a_game("dnSpy") && is_not_a_game("EOS Host"));
+        assert!(is_not_a_game("Il2CppDumper") && is_not_a_game("MuMuPlayer") && is_not_a_game("Nueva carpeta (2)") && is_not_a_game("League of Legends (TM) Client"));
+        assert!(!is_not_a_game("Kebab Chefs! - Restaurant Simulator") && !is_not_a_game("Hello Neighbor Alpha 2") && !is_not_a_game("Teamfight Tactics"));
         assert!(!is_not_a_game("League of Legends") && !is_not_a_game("osu!(lazer)") && !is_not_a_game("Fortnite"));
         assert!(generic_folder("version-5a21b87bbc2641cf") && generic_folder("Versions") && generic_folder("live") && generic_folder("1.2.3"));
         assert!(!generic_folder("Roblox"));

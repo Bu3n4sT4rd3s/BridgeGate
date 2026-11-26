@@ -385,6 +385,102 @@ pub fn store_cover(name: &str) -> Option<Vec<u8>> {
     store_cover_for(name, None)
 }
 
+/// Clave del catálogo: minúsculas, sin tildes ni símbolos (igual que `norm` de construir.py).
+pub fn catalog_key(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.to_lowercase().chars() {
+        let m = match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => "a",
+            'é' | 'è' | 'ê' | 'ë' => "e",
+            'í' | 'ì' | 'î' | 'ï' => "i",
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' => "o",
+            'ú' | 'ù' | 'û' | 'ü' => "u",
+            'ñ' => "n",
+            'ç' => "c",
+            '™' => "tm",
+            c if c.is_alphanumeric() => {
+                out.push(c);
+                continue;
+            }
+            _ => continue,
+        };
+        out.push_str(m);
+    }
+    out
+}
+
+/// Índice del catálogo de carátulas del servidor (se renueva cada día).
+fn catalog_index() -> Option<serde_json::Map<String, serde_json::Value>> {
+    static MEM: std::sync::Mutex<Option<(std::time::Instant, serde_json::Map<String, serde_json::Value>)>> = std::sync::Mutex::new(None);
+    let mut g = MEM.lock().ok()?;
+    if let Some((t, m)) = g.as_ref() {
+        if t.elapsed().as_secs() < 3600 {
+            return Some(m.clone());
+        }
+    }
+    let dir = base().join("caratulas_catalogo");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("indice.json");
+    let fresh = std::fs::metadata(&file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 86400);
+    if !fresh {
+        let mut body = Vec::new();
+        if crate::update::get_file("caratulas/indice.json", &mut body, 4_000_000).is_ok() && serde_json::from_slice::<serde_json::Value>(&body).is_ok() {
+            let _ = std::fs::write(&file, &body);
+        }
+    }
+    let m: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+    *g = Some((std::time::Instant::now(), m.clone()));
+    Some(m)
+}
+
+/// Carátula del catálogo del servidor para este juego (por su nombre o sus alias; de consola, con su clave).
+pub fn catalog_cover(name: &str, tags: &[&str]) -> Option<Vec<u8>> {
+    let index = catalog_index()?;
+    let mut keys: Vec<String> = Vec::new();
+    for v in name_variants(name) {
+        let k = catalog_key(&v);
+        if k.is_empty() {
+            continue;
+        }
+        for t in tags {
+            keys.push(format!("{t}:{k}"));
+        }
+        keys.push(k);
+    }
+    let entry = keys.iter().find_map(|k| index.get(k))?;
+    let dir = base().join("caratulas_catalogo");
+    if let Some(id) = entry["steam"].as_u64() {
+        let f = dir.join(format!("steam-{id}.jpg"));
+        if let Ok(d) = std::fs::read(&f) {
+            return Some(d);
+        }
+        let agent = agent();
+        for url in [
+            format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{id}/library_600x900.jpg"),
+            format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900.jpg"),
+        ] {
+            if let Some(d) = get_bytes(&agent, &url, 2_000_000).filter(|d| image::load_from_memory(d).is_ok()) {
+                let _ = std::fs::write(&f, &d);
+                return Some(d);
+            }
+        }
+        return None;
+    }
+    let file = entry["file"].as_str()?;
+    if file.contains('/') || file.contains('\\') || file.contains("..") {
+        return None;
+    }
+    let f = dir.join(file);
+    if let Ok(d) = std::fs::read(&f) {
+        return Some(d);
+    }
+    let mut body = Vec::new();
+    crate::update::get_file(&format!("caratulas/{file}"), &mut body, 3_000_000).ok()?;
+    image::load_from_memory(&body).ok()?;
+    let _ = std::fs::write(&f, &body);
+    Some(body)
+}
+
 /// Igual, con la plataforma si es de consola (emuladores): (pista para buscar, colección de libretro).
 pub fn store_cover_for(name: &str, platform: Option<(&str, &str)>) -> Option<Vec<u8>> {
     let dir = base().join("caratulas_tienda3"); // (3: más fuentes; se vuelven a buscar las que faltaban)
@@ -643,6 +739,13 @@ mod tests {
         assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "FortniteLogo.svg");
         let w = "|logo=[[File:Osu! logo.png|200px]]";
         assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "Osu! logo.png");
+    }
+
+    #[test]
+    fn clave_catalogo() {
+        assert_eq!(catalog_key("Pokémon Scarlet"), "pokemonscarlet");
+        assert_eq!(catalog_key("League of Legends™"), "leagueoflegendstm");
+        assert_eq!(catalog_key("Baldur's Gate 3"), "baldursgate3");
     }
 
     #[test]

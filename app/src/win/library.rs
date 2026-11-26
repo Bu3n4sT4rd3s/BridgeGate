@@ -916,6 +916,11 @@ pub fn cover(id: &str) -> Option<Vec<u8>> {
             return Some(c);
         }
     }
+    // catálogo de Puente (portadas revisadas, verticales)
+    let tags = if id.starts_with("emu:") { crate::emu::catalog_tags(&e.game.source) } else { &[] };
+    if let Some(c) = crate::profile::catalog_cover(&e.game.name, tags) {
+        return Some(c);
+    }
     // juegos de emulador: con la plataforma (colección de carátulas de consola, Wikipedia)
     let platform = if id.starts_with("emu:") { crate::emu::platform(&e.game.source) } else { None };
     if let Some(c) = crate::profile::store_cover_for(&e.game.name, platform) {
