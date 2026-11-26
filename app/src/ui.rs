@@ -1576,6 +1576,13 @@ impl App {
         if ui.checkbox(&mut c.desktop, tx!("Puede ver y controlar el escritorio completo (si no, solo el juego)", "Can see and control the full desktop (otherwise only the game)")).changed() {
             dirty = true;
         }
+        if ui
+            .checkbox(&mut c.locked, tx!("Puede entrar con este PC bloqueado o apagado (encenderlo a distancia y desbloquearlo)", "Can connect while this PC is locked or off (wake it remotely and unlock it)"))
+            .on_hover_text(tx!("Sin este permiso, si el PC está bloqueado o apagado no podrá conectarse ni encenderlo", "Without it, if the PC is locked or off it can't connect or wake it"))
+            .changed()
+        {
+            dirty = true;
+        }
         if ui.checkbox(&mut c.ask_each_time, tx!("Pedirme permiso cada vez que quiera entrar", "Ask me every time it wants to come in")).changed() {
             dirty = true;
         }

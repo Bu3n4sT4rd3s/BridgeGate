@@ -69,6 +69,9 @@ pub struct PairedClient {
     /// Puede ver y controlar el escritorio completo (si no, solo el juego).
     #[serde(default)]
     pub desktop: bool,
+    /// Puede entrar con el PC bloqueado o apagado (encenderlo a distancia y desbloquearlo).
+    #[serde(default)]
+    pub locked: bool,
     /// Horario permitido (hora local): de `.0` a `.1` (p. ej. 17 → 21). None = siempre.
     #[serde(default)]
     pub schedule: Option<(u8, u8)>,
