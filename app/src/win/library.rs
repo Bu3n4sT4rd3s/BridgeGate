@@ -892,7 +892,9 @@ fn entries() -> (u32, Vec<Entry>) {
         u32::from_le_bytes(Sha256::digest(ids.as_bytes())[..4].try_into().unwrap())
     };
     if c.as_ref().is_none_or(|old| old.version != version) {
-        info!("biblioteca: {} juegos", all.len());
+        // (la lista, para poder revisar desde los logs qué se cuela que no es un juego)
+        let names: Vec<String> = all.iter().map(|e| format!("{} [{}]", e.game.name, e.game.source)).collect();
+        info!("biblioteca: {} juegos: {}", all.len(), names.join(" · "));
     }
     *c = Some(Cache { at: Instant::now(), entries: all.clone(), version });
     (version, all)
@@ -914,7 +916,9 @@ pub fn cover(id: &str) -> Option<Vec<u8>> {
             return Some(c);
         }
     }
-    if let Some(c) = crate::profile::store_cover(&e.game.name) {
+    // juegos de emulador: con la plataforma (colección de carátulas de consola, Wikipedia)
+    let platform = if id.starts_with("emu:") { crate::emu::platform(&e.game.source) } else { None };
+    if let Some(c) = crate::profile::store_cover_for(&e.game.name, platform) {
         return Some(c);
     }
     // Último recurso: el icono del juego (cuadrado: la ventana lo pinta sobre una carátula generada).
