@@ -75,6 +75,8 @@ pub enum AccReq {
     CheckPassword { password: String },
     /// Cambia el nombre de uno de mis PCs (None = este).
     Rename { device: String, label: String },
+    /// Crea o cambia un grupo de amigos (nombre → miembros). Sin miembros, se borra.
+    SetGroup { name: String, members: Vec<String> },
     /// Código de un solo uso para vincular otro PC a mi usuario.
     LinkCode,
     /// Vincula este PC al usuario del código.
@@ -145,6 +147,9 @@ pub struct AccountInfo {
     /// La cuenta tiene contraseña.
     #[serde(default)]
     pub has_password: bool,
+    /// Grupos de amigos: (nombre, usuarios).
+    #[serde(default)]
+    pub groups: Vec<(String, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
