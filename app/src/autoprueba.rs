@@ -409,9 +409,9 @@ fn guest_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
         return Ok(());
     }
     let s = s?;
-    let room = wait_for(Duration::from_secs(15), || room_of(&s).filter(|r| r.members.len() == 2));
-    let detail = room.as_ref().map(|r| r.members.iter().map(|m| format!("{}{}{}", m.user, if m.admin { " (admin)" } else { "" }, if m.keyboard { " (teclado)" } else { "" })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    c.check("jugar juntos: ver a los dos jugadores con nombre", room.as_ref().is_some_and(|r| !r.i_am_admin() && r.members.iter().all(|m| !m.device.is_empty())), detail);
+    let room = wait_for(Duration::from_secs(15), || room_of(&s).filter(|r| r.members.len() == 2 && r.members.iter().all(|m| !m.user.is_empty())));
+    let detail = room.as_ref().map(|r| r.members.iter().map(|m| format!("{} · {}{}{}", m.user, m.device, if m.admin { " (admin)" } else { "" }, if m.keyboard { " (teclado)" } else { "" })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    c.check("jugar juntos: ver a los dos jugadores con usuario y PC", room.as_ref().is_some_and(|r| !r.i_am_admin() && r.members.iter().all(|m| !m.device.is_empty() && !m.user.is_empty())), detail);
     let shot = out.join(format!("{name}-video.png"));
     let ratio = wait_for(Duration::from_secs(25), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
     c.check("jugar juntos: el segundo PC1 ve el juego", ratio.is_some(), format!("{:.0} %", ratio.unwrap_or(0.0) * 100.0));

@@ -112,6 +112,15 @@ impl Room {
         self.members.iter().find(|m| m.peer_key == key)
     }
 
+    /// El nombre de usuario del PC1 (llega con su perfil, poco después de conectar).
+    pub fn set_user(&mut self, id: u32, name: &str) {
+        let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
+        if let Some(m) = self.get_mut(id).filter(|m| !name.is_empty() && m.user != name) {
+            m.user = name;
+            self.version += 1;
+        }
+    }
+
     /// Corta a todos.
     pub fn stop_all(&self) {
         for m in &self.members {
