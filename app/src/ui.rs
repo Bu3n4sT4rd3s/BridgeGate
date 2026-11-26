@@ -3800,7 +3800,7 @@ impl App {
                         }
                     } else {
                         ui.label(format!("{}{}", d.label, if d.id == me { tx!(" (este PC)", " (this PC)") } else { String::new() }));
-                        if ui.small_button("✏").on_hover_text(tx!("Cambiar el nombre de este PC", "Rename this PC")).clicked() {
+                        if ui.small_button(tx!("Renombrar", "Rename")).on_hover_text(tx!("Cambiar el nombre de este PC", "Rename this PC")).clicked() {
                             self.renaming = Some((d.id.clone(), d.label.clone()));
                         }
                     }
