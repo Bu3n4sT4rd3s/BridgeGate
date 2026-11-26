@@ -44,7 +44,16 @@ fn init_logging() {
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| ".".into());
     let name = std::env::var("PUENTE_LOG_NAME").unwrap_or_else(|_| "puente.log".into());
-    let file = std::fs::File::create(dir.join(name)).ok();
+    // (el agente se abre y se cierra a menudo: su log y el del servicio se acumulan)
+    let path = dir.join(&name);
+    let file = if name.contains("agente") || name.contains("servicio") {
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 2_000_000) {
+            let _ = std::fs::remove_file(&path);
+        }
+        std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
+    } else {
+        std::fs::File::create(&path).ok()
+    };
     let stderr = fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr);
     let file_layer = file.map(|f| fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(f)));
     tracing_subscriber::registry().with(stderr.and_then(file_layer).with_filter(filter)).init();
