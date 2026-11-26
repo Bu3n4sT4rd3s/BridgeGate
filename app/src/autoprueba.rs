@@ -460,6 +460,8 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname)));
     c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), room_of(s).map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
     wait_flag(out, "c-fuera-1", 40);
+    // (que haya salido de verdad de la partida antes de seguir)
+    wait_for(Duration::from_secs(20), || room_of(s).filter(|r| !r.members.iter().any(|m| m.user == cname)));
     // código con contraseña
     let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Code { minutes: 10, uses: 2, password: "clave-123".into() }));
     let code = wait_for(Duration::from_secs(15), || s.shared.lock().unwrap().room_code.clone());
@@ -467,13 +469,15 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     if let Some(code) = code {
         let _ = std::fs::write(out.join("sync").join("codigo"), code.split_whitespace().next().unwrap_or(""));
         // aprobar al que entra con el código (aprobación del admin)
+        let mut approved = false;
         let joined = wait_for(Duration::from_secs(60), || {
             let asks: Vec<u32> = s.shared.lock().unwrap().join_asks.iter().map(|a| a.0).collect();
             for id in asks {
                 let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Approve { id, ok: true }));
                 s.shared.lock().unwrap().join_asks.retain(|a| a.0 != id);
+                approved = true;
             }
-            room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname))
+            room_of(s).filter(|r| approved && r.members.iter().any(|m| m.user == cname))
         });
         c.check("invitados: entrar con código (con aprobación del admin)", joined.is_some(), "");
     }
