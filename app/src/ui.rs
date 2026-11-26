@@ -227,6 +227,8 @@ fn generated_cover(ui: &egui::Ui, p: &egui::Painter, rect: Rect, name: &str, ico
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(egui::Shape::mesh(mesh));
+    // (y la franja redondeada de abajo, con el mismo oscurecido)
+    p.rect_filled(Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 8.0), rect.max), CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, Color32::from_black_alpha(170));
     if let Some(t) = icon {
         // el icono nítido, arriba
         let [tw, th] = t.size();
