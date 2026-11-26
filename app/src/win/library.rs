@@ -1350,6 +1350,10 @@ pub fn tick() -> GameStatus {
             crate::profile::add_playtime(&r.game.id, r.started.elapsed().as_secs().saturating_sub(5));
             st.running = None;
             set_status(&mut st, "cerrado", &name, "");
+        } else if st.status.state == "jugando" {
+            // (ya no hay ventana: los PC1 vuelven a su pantalla en vez de ver negro esos segundos;
+            // si el juego se relanza a sí mismo, vuelve a «jugando»)
+            set_status(&mut st, "cerrando", &name, "");
         }
     } else if r.started.elapsed() > Duration::from_secs(180) {
         st.running = None;

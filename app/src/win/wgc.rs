@@ -41,6 +41,9 @@ pub struct WindowCapture {
     /// El cursor lo dibuja la propia captura de Windows: este queda siempre invisible.
     pub cursor: CursorState,
     got_first: bool,
+    /// Para descartar frames negros sueltos (algunos juegos a pantalla completa los dan a veces).
+    probe: Option<ID3D11Texture2D>,
+    black_since: Option<std::time::Instant>,
 }
 
 unsafe impl Send for WindowCapture {}
@@ -73,6 +76,8 @@ impl WindowCapture {
                 size: (0, 0),
                 cursor: CursorState::default(),
                 got_first: false,
+                probe: None,
+                black_since: None,
             })
         }
     }
@@ -110,6 +115,17 @@ impl WindowCapture {
                 let mut sd = D3D11_TEXTURE2D_DESC::default();
                 unsafe { src.GetDesc(&mut sd) };
                 let (w, h) = ((cs.Width as u32).min(sd.Width), (cs.Height as u32).min(sd.Height));
+                // Frame negro suelto en mitad del juego: se descarta (se queda el anterior). Si sigue
+                // negro más de medio segundo, es de verdad (pantalla de carga) y se enseña.
+                if self.got_first && self.is_black(&src, w, h) {
+                    let since = *self.black_since.get_or_insert_with(std::time::Instant::now);
+                    if since.elapsed() < std::time::Duration::from_millis(500) {
+                        let _ = frame.Close();
+                        continue;
+                    }
+                } else {
+                    self.black_since = None;
+                }
                 if self.texture.is_none() || self.size != (w, h) {
                     let desc = D3D11_TEXTURE2D_DESC {
                         Width: w,
@@ -143,6 +159,59 @@ impl WindowCapture {
                 return Ok(false);
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+impl WindowCapture {
+    /// ¿Es negro el frame? (mira 5 cuadraditos: el centro y cerca de las 4 esquinas)
+    fn is_black(&mut self, src: &ID3D11Texture2D, w: u32, h: u32) -> bool {
+        const P: u32 = 8;
+        if w < 64 || h < 64 {
+            return false;
+        }
+        if self.probe.is_none() {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: P * 5,
+                Height: P,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut t = None;
+            if unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut t)) }.is_err() {
+                return false;
+            }
+            self.probe = t;
+        }
+        let Some(probe) = &self.probe else { return false };
+        let spots = [(w / 2, h / 2), (w / 5, h / 5), (w * 4 / 5, h / 5), (w / 5, h * 4 / 5), (w * 4 / 5, h * 4 / 5)];
+        unsafe {
+            for (i, (x, y)) in spots.iter().enumerate() {
+                let bx = D3D11_BOX { left: x - P / 2, top: y - P / 2, front: 0, right: x + P / 2, bottom: y + P / 2, back: 1 };
+                self.ctx.CopySubresourceRegion(probe, 0, i as u32 * P, 0, 0, src, 0, Some(&bx));
+            }
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            if self.ctx.Map(probe, 0, D3D11_MAP_READ, 0, Some(&mut m)).is_err() {
+                return false;
+            }
+            let mut black = true;
+            'rows: for row in 0..P as usize {
+                let line = std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), (P * 5 * 4) as usize);
+                for px in line.chunks_exact(4) {
+                    if px[0] > 6 || px[1] > 6 || px[2] > 6 {
+                        black = false;
+                        break 'rows;
+                    }
+                }
+            }
+            self.ctx.Unmap(probe, 0);
+            black
         }
     }
 }

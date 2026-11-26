@@ -1281,13 +1281,34 @@ impl App {
                     ui.label(RichText::new(crate::account::display(&user, &pc.label, crate::account::my_pc_count())).strong());
                     let st = if !pc.online {
                         RichText::new(tx!("○ apagado", "○ off")).weak()
+                    } else if pc.away {
+                        RichText::new(tx!("○ en otra sesión", "○ in another session")).color(Color32::from_rgb(230, 180, 80))
+                    } else if pc.local {
+                        RichText::new(if pc.game.is_empty() {
+                            tx!("● en una sesión propia ({} jugando)", "● in its own session ({} playing)", pc.players)
+                        } else {
+                            tx!("● sesión propia: «{}» ({} jugando)", "● own session: «{}» ({} playing)", pc.game, pc.players)
+                        })
+                        .color(Color32::from_rgb(110, 170, 255))
                     } else if !pc.game.is_empty() {
                         RichText::new(tx!("● jugando a «{}»", "● playing «{}»", pc.game)).color(Color32::from_rgb(90, 200, 120))
                     } else {
                         RichText::new(tx!("● encendido", "● on")).color(Color32::from_rgb(90, 200, 120))
                     };
                     ui.label(st.small());
-                    if pc.online {
+                    if pc.online && pc.away {
+                        ui.add_enabled(false, egui::Button::new(tx!("Conectar", "Connect")))
+                            .on_disabled_hover_text(tx!("Ese PC está jugando en otro PC ahora mismo: no se puede usar a la vez", "That PC is playing on another PC right now: it can't be used at the same time"));
+                    } else if pc.online && pc.local {
+                        ui.label(RichText::new(tx!("No puedes controlarlo: alguien lo está usando", "You can't control it: someone is using it")).small().weak());
+                        if ui
+                            .add_enabled(!busy && pc.join.is_some(), egui::Button::new(tx!("🎮 Entrar como J2", "🎮 Join as P2")))
+                            .on_hover_text(tx!("Te unes a su partida como un jugador más (sin admin; tu teclado y ratón van como un mando)", "Join their game as one more player (no admin; your keyboard and mouse work as a controller)"))
+                            .clicked()
+                        {
+                            go = Some(pc.clone());
+                        }
+                    } else if pc.online {
                         if ui.add_enabled(!busy && pc.join.is_some(), egui::Button::new(tx!("Conectar", "Connect"))).clicked() || (r.clicked() && pc.join.is_some() && !busy) {
                             go = Some(pc.clone());
                         }
@@ -3126,9 +3147,6 @@ impl App {
                             }
                         }
                     }
-                    if m.wants_keyboard {
-                        ui.label(RichText::new(tx!("pide el teclado", "asks for the keyboard")).small().color(Color32::from_rgb(230, 180, 80)));
-                    }
                     if admin && m.id != room.you {
                         if !m.keyboard && ui.small_button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
                             cmd = Some(RoomCmd::Keyboard { id: m.id });
@@ -3152,8 +3170,14 @@ impl App {
                     if admin && m.id == room.you && !m.keyboard && ui.small_button(tx!("⌨ Recuperar el teclado", "⌨ Take the keyboard")).clicked() {
                         cmd = Some(RoomCmd::Keyboard { id: m.id });
                     }
-                    if !admin && m.id == room.you && !m.keyboard && !m.wants_keyboard && ui.small_button(tx!("Pedir el teclado", "Ask for the keyboard")).clicked() {
-                        cmd = Some(RoomCmd::RequestKeyboard);
+                    if m.id == room.you && !m.keyboard && !m.spectator {
+                        ui.label(RichText::new(tx!("Tu teclado y ratón van como un mando propio", "Your keyboard and mouse work as your own controller"))
+                            .small()
+                            .weak())
+                            .on_hover_text(tx!(
+                                "WASD o flechas: moverse · Espacio: A · J o clic izq.: X · K o clic der.: B · L: Y · Q/E: LB/RB · Ctrl/Mayús: LT/RT · Enter: Start · Tab: Back · 1-4: cruceta · ratón: stick derecho",
+                                "WASD or arrows: move · Space: A · J or left click: X · K or right click: B · L: Y · Q/E: LB/RB · Ctrl/Shift: LT/RT · Enter: Start · Tab: Back · 1-4: d-pad · mouse: right stick"
+                            ));
                     }
                     if !admin && m.id != room.you && !m.admin && room.vote.is_none() && !room.me().is_some_and(|x| x.spectator) && ui.small_button(tx!("🗳 Votar echarle", "🗳 Vote to kick")).clicked() {
                         cmd = Some(RoomCmd::StartVote { vote: crate::room::VoteKind::Kick { id: m.id, name: m.label() } });
@@ -3361,9 +3385,6 @@ impl App {
                 }
                 if ui.small_button(tx!("Silenciar", "Mute")).clicked() {
                     cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
-                }
-                if m.wants_keyboard {
-                    ui.label(RichText::new(tx!("pide el teclado", "asks for the keyboard")).small());
                 }
                 if !m.keyboard && ui.small_button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
                     cmd = Some(RoomCmd::Keyboard { id: m.id });

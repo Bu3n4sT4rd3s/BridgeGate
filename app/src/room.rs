@@ -496,13 +496,8 @@ impl Room {
         let admin = owner || by.is_some_and(|b| self.is_admin(b));
         let need_admin = || if admin { Ok(()) } else { Err("solo el admin de la partida puede hacerlo".to_string()) };
         let r = match *cmd {
-            RoomCmd::RequestKeyboard => {
-                let b = by.ok_or("—")?;
-                if let Some(m) = self.get_mut(b) {
-                    m.wants_keyboard = !m.keyboard;
-                }
-                Applied::Nothing
-            }
+            // (ya no se pide: el teclado solo lo reparte el admin)
+            RoomCmd::RequestKeyboard => Applied::Nothing,
             RoomCmd::Kick { id } | RoomCmd::Ban { id } => {
                 need_admin()?;
                 let target = self.get(id).ok_or("ya no está")?;
@@ -523,9 +518,11 @@ impl Room {
             }
             RoomCmd::Keyboard { id } => {
                 need_admin()?;
-                if self.get(id).ok_or("ya no está")?.spectator {
-                    return Err("un espectador no puede tener el teclado (pásalo antes a jugador)".into());
+                // (a un espectador, darle el teclado lo pasa a jugador)
+                if let Some(m) = self.get_mut(id).filter(|m| m.spectator) {
+                    m.spectator = false;
                 }
+                self.get(id).ok_or("ya no está")?;
                 for m in &mut self.members {
                     m.keyboard = m.id == id;
                     if m.keyboard {
@@ -713,9 +710,9 @@ mod tests {
         // b no puede echar ni pasar el teclado
         assert!(r.apply(Some(b), &RoomCmd::Kick { id: a }).is_err());
         assert!(r.apply(Some(b), &RoomCmd::Keyboard { id: b }).is_err());
-        // pide el teclado y el admin se lo da
+        // pedir el teclado ya no hace nada: lo reparte solo el admin
         r.apply(Some(b), &RoomCmd::RequestKeyboard).unwrap();
-        assert!(r.get(b).unwrap().wants_keyboard);
+        assert!(!r.get(b).unwrap().wants_keyboard && !r.has_keyboard(b));
         r.apply(Some(a), &RoomCmd::Keyboard { id: b }).unwrap();
         assert!(r.has_keyboard(b) && !r.has_keyboard(a) && !r.get(b).unwrap().wants_keyboard);
         // bloquear: se corta y no puede volver mientras dure la sala
@@ -761,7 +758,10 @@ mod tests {
         r.members.iter_mut().find(|m| m.id == b).unwrap().relay = tx;
         r.apply(Some(a), &RoomCmd::Role { id: b, spectator: true }).unwrap();
         assert!(r.is_spectator(b));
-        assert!(r.apply(Some(a), &RoomCmd::Keyboard { id: b }).is_err(), "un espectador no coge el teclado");
+        r.apply(Some(a), &RoomCmd::Keyboard { id: b }).unwrap();
+        assert!(!r.is_spectator(b) && r.has_keyboard(b), "darle el teclado a un espectador lo pasa a jugador");
+        r.apply(Some(a), &RoomCmd::Role { id: b, spectator: true }).unwrap();
+        assert!(r.is_spectator(b) && r.has_keyboard(a), "de vuelta a espectador, el teclado vuelve");
         assert!(r.can_join_as("c", 1, false, 0).is_err(), "1 jugador como máximo: a ya está");
         assert!(r.can_join_as("c", 1, true, 1).is_err(), "ya hay 1 espectador de 1");
         assert!(r.can_join_as("c", 1, true, 2).is_ok());
