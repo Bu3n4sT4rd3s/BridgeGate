@@ -185,6 +185,14 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
         for f in ["prueba-ui.log", "prueba-pc2.log", "prueba-pc1a.log", "prueba-pc1b.log", "prueba-pc1c.log"] {
             let _ = std::fs::copy(dir.join(f), out.join(f));
         }
+        // informes de fallo (si alguno se cerró de golpe)
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with("fallo-") {
+                    let _ = std::fs::copy(e.path(), out.join(e.file_name()));
+                }
+            }
+        }
     }
     let _ = std::fs::copy(out.join("juego.log"), out.join("juego-recibido.log"));
     let ok = steps.iter().all(|s| s.ok);

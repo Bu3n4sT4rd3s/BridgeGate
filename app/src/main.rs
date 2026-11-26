@@ -142,6 +142,7 @@ fn main() {
             }
             init_logging();
             win::init_ffmpeg_log();
+            win::crash::install();
             let out = std::path::PathBuf::from(a.first().cloned().unwrap_or_else(|| "autoprueba".into()));
             let r = match cmd {
                 "--autoprueba" => autoprueba::run(&out, std::path::Path::new(a.get(1).map(String::as_str).unwrap_or("juego-prueba.exe"))).map(|ok| if ok { 0 } else { 1 }),
