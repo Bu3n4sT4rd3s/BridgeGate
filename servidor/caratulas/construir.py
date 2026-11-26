@@ -7,11 +7,11 @@
 
 Uso: python3 construir.py [--solo-faltan]
 """
-import io, json, os, re, sys, time, unicodedata, urllib.parse, urllib.request
+import hashlib, io, json, os, re, sys, time, unicodedata, urllib.parse, urllib.request
 from PIL import Image, ImageFilter, ImageEnhance
 
 sys.path.insert(0, os.path.dirname(__file__))
-from juegos import PC, ALIAS, CONSOLE, STEAM, MS
+from juegos import PC, ALIAS, CONSOLE, STEAM, MS, WIKI_TITLE, MS_FIRST
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = os.path.join(HERE, "img")
@@ -183,7 +183,7 @@ def infobox_image(wikitext):
                 rest = l[len(k):].strip()
                 if rest.startswith("="):
                     v = rest[1:].strip()
-                    v = re.sub(r"^\[\[(File|Image):", "", v)
+                    v = re.sub(r"^(\[\[)?(File|Image):", "", v)
                     v = re.split(r"[|\]<{]", v)[0].strip()
                     if "." in v:
                         return v
@@ -221,8 +221,18 @@ def to_cover(data):
     w, h = im.size
     W, H = 600, 900
     ar = w / h
-    if ar > 0.95 or ar < 0.45 or h < 200:
+    if ar > 1.25 or ar < 0.45 or h < 200:
         raise ValueError(f"no es una portada vertical ({w}x{h})")
+    if ar > 0.8:
+        # casi cuadrada (cajas de CD, 3DS): entera al ancho, sobre su color de borde, sin ampliarla de más
+        px = im.load()
+        border = [px[x, y] for x in range(w) for y in (0, 1, h - 2, h - 1)]
+        bg = tuple(sum(c[i] for c in border) // len(border) for i in range(3))
+        k = W / w
+        fg = im.resize((W, max(1, int(h * k))), Image.LANCZOS)
+        canvas = Image.new("RGB", (W, H), bg)
+        canvas.paste(fg, (0, (H - fg.height) // 2))
+        return canvas
     target = W / H
     if ar > target:
         nw = int(h * target)
@@ -239,8 +249,12 @@ def save(slug, data):
     except Exception as e:  # noqa
         print("   imagen no válida:", e)
         return None
-    fn = f"{slug}.jpg"
-    im.save(os.path.join(IMG, fn), quality=86)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=86)
+    data = buf.getvalue()
+    # (el nombre lleva un trozo del contenido: si cambia la portada, la app la vuelve a bajar)
+    fn = f"{slug}-{hashlib.md5(data).hexdigest()[:6]}.jpg"
+    open(os.path.join(IMG, fn), "wb").write(data)
     return fn
 
 
@@ -252,6 +266,22 @@ def main():
         key = norm(name)
         if only_missing and key in index:
             continue
+        if name in MS_FIRST:
+            data = ms_store_cover(name)
+            fn = save(key, data) if data else None
+            if fn:
+                index[key] = {"file": fn}
+                print(f"tienda {name} → {fn}")
+                continue
+        if name in WIKI_TITLE:
+            data = wiki_cover(name, title=WIKI_TITLE[name])
+            fn = save(key, data) if data else None
+            if fn:
+                index[key] = {"file": fn}
+                print(f"wiki   {name} → {fn}")
+                for a in ALIAS.get(name, []):
+                    index[norm(a)] = index[key]
+                continue
         if name in STEAM:
             d, n = steam_capsule(STEAM[name])
             found = (d, STEAM[name], n) if d else None

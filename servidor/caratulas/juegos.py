@@ -170,7 +170,6 @@ CONSOLE = [
     ("Persona 5 Royal", "switch", None),
     ("The Witcher 3: Wild Hunt", "switch", None),
     ("Mortal Kombat 11", "switch", None),
-    ("Super Mario Galaxy", "switch", None),
     ("Mario Kart World", "switch", None),
     # PlayStation 2 / GameCube / Wii / 3DS más jugados (libretro también los tiene)
     ("Shadow of the Colossus", "ps2", None),
@@ -199,3 +198,9 @@ STEAM = {
 
 # Id de la Microsoft Store (póster vertical) para los que no están en Steam ni Epic.
 MS = {"Minecraft": "9NBLGGH2JHXJ"}
+
+# Portada de la ficha de Wikipedia (cuando la de las tiendas es de una temporada o un evento).
+WIKI_TITLE = {"Overwatch 2": "Overwatch 2", "Overwatch": "Overwatch 2", "Touhou 6 - The Embodiment of Scarlet Devil": "Embodiment of Scarlet Devil"}
+
+# Póster de la Microsoft Store antes que Steam (la de Steam es mala).
+MS_FIRST = ["Five Nights at Freddy's"]
