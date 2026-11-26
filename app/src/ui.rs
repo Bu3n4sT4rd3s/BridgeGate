@@ -1290,6 +1290,7 @@ impl App {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
             match status.state.as_str() {
+                "desbloqueando" => ui.label(format!("«{}»: {}", status.name, status.msg)),
                 "abriendo" if !status.msg.is_empty() => ui.label(format!("«{}»: {}", status.name, status.msg)),
                 "abriendo" => ui.label(tx!("Abriendo «{}»…", "Opening «{}»…", status.name)),
                 "jugando" => ui.label(RichText::new(tx!("Jugando a «{}»", "Playing «{}»", status.name)).strong()),
