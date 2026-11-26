@@ -157,7 +157,17 @@ fn supervise(stop: &AtomicBool) {
     // Evento para pedir al agente que se cierre (lo abre el agente por su nombre).
     let quit = unsafe { CreateEventW(None, false, false, w!("Global\\PuenteAgenteSalir")) }.unwrap_or_default();
     let mut agent: Option<Agent> = None;
+    let exe_stamp = || std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+    let started_stamp = exe_stamp();
     while !stop.load(Ordering::SeqCst) {
+        // Puente se ha actualizado: salir «con error» para que Windows abra el servicio nuevo (5 s)
+        if exe_stamp().is_some_and(|t| Some(t) != started_stamp) {
+            info!("Puente actualizado: el servicio se reinicia con la versión nueva");
+            if let Some(a) = agent.take() {
+                stop_agent(a, quit);
+            }
+            std::process::exit(1);
+        }
         let session = unsafe { WTSGetActiveConsoleSessionId() };
         let want = session != u32::MAX && needs_agent(session);
         // (el evento es de reinicio automático: si se avisó sin nadie esperando se queda puesto, y
@@ -193,8 +203,10 @@ fn supervise(stop: &AtomicBool) {
 /// En el agente: espera la orden de cerrarse del servicio.
 pub fn wait_quit_signal(on_quit: impl FnOnce() + Send + 'static) {
     std::thread::spawn(move || unsafe {
-        use windows::Win32::System::Threading::{INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
-        let Ok(ev) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Global\\PuenteAgenteSalir")) else { return };
+        use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, INFINITE, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+        let Ok(ev) = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE, false, w!("Global\\PuenteAgenteSalir")) else { return };
+        // un aviso de antes de abrirse este agente (iba para el anterior) no cuenta
+        let _ = ResetEvent(ev);
         if WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
             on_quit();
         }
