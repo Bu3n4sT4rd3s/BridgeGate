@@ -49,6 +49,9 @@ pub struct Vote {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct VoteView {
     pub text: String,
+    /// Qué se vota (el PC1 lo escribe en su idioma).
+    #[serde(default)]
+    pub kind: Option<VoteKind>,
     pub by: String,
     pub yes: u8,
     pub no: u8,
@@ -125,6 +128,7 @@ pub struct Room {
     pub vote: Option<Vote>,
     /// Resultado de la última votación.
     pub last_vote: Option<String>,
+    pub last_vote_kind: Option<(bool, VoteKind)>,
     /// Para el historial: cuándo empezó, quién ha estado y a qué se ha jugado.
     pub started: u64,
     pub players_seen: Vec<String>,
@@ -147,6 +151,9 @@ pub struct RoomView {
     pub vote: Option<VoteView>,
     #[serde(default)]
     pub last_vote: Option<String>,
+    /// La última votación: (¿aprobada?, qué).
+    #[serde(default)]
+    pub last_vote_kind: Option<(bool, VoteKind)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -294,6 +301,7 @@ impl Room {
         if v.yes.len() >= needed {
             let kind = v.kind.clone();
             self.last_vote = Some(format!("Aprobado: {}", kind.text()));
+            self.last_vote_kind = Some((true, kind.clone()));
             self.vote = None;
             self.version += 1;
             if let VoteKind::Kick { id, .. } = &kind {
@@ -306,6 +314,7 @@ impl Room {
         }
         if v.no.len() > voters.saturating_sub(needed) || std::time::Instant::now() > v.until {
             self.last_vote = Some(format!("Rechazado: {}", v.kind.text()));
+            self.last_vote_kind = Some((false, v.kind.clone()));
             self.vote = None;
             self.version += 1;
         }
@@ -434,6 +443,7 @@ impl Room {
             max_spectators,
             vote: self.vote.as_ref().map(|v| VoteView {
                 text: v.kind.text(),
+                kind: Some(v.kind.clone()),
                 by: self.get(v.by).map(|m| m.label()).unwrap_or_default(),
                 yes: v.yes.len() as u8,
                 no: v.no.len() as u8,
@@ -442,6 +452,7 @@ impl Room {
                 mine: if v.yes.contains(&you) { Some(true) } else if v.no.contains(&you) { Some(false) } else { None },
             }),
             last_vote: self.last_vote.clone(),
+            last_vote_kind: self.last_vote_kind.clone(),
         }
     }
 

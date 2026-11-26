@@ -503,6 +503,9 @@ impl App {
             let g = s.lock().unwrap();
             (g.games.clone(), g.status.clone())
         }).unwrap_or_default();
+        // (los paneles del overlay son siempre oscuros: también sus botones, aunque el tema sea claro)
+        let saved_visuals = ctx.global_style().visuals.clone();
+        ctx.set_visuals(egui::Visuals::dark());
         let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
         let mut close = close_keys || click_out;
         let mut close_game = false;
@@ -657,6 +660,7 @@ impl App {
                 });
             });
         });
+        ctx.set_visuals(saved_visuals);
         if close_game || open_full {
             self.overlay_to_window(ctx);
         } else if close {
@@ -3009,7 +3013,8 @@ impl App {
             let me_spec = room.me().is_some_and(|m| m.spectator);
             if let Some(v) = &room.vote {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(tx!("🗳 {} propone {} · sí {}/{} · {} s", "🗳 {} proposes to {} · yes {}/{} · {} s", v.by, v.text, v.yes, v.needed, v.secs_left)).strong().color(Color32::from_rgb(110, 170, 255)));
+                    let what = v.kind.as_ref().map(vote_text).unwrap_or_else(|| v.text.clone());
+                    ui.label(RichText::new(tx!("🗳 {} propone {what} · sí {}/{} · {} s", "🗳 {} proposes to {what} · yes {}/{} · {} s", v.by, v.yes, v.needed, v.secs_left)).strong().color(Color32::from_rgb(110, 170, 255)));
                     if !me_spec {
                         if ui.add(egui::Button::new(tx!("Sí", "Yes")).selected(v.mine == Some(true))).clicked() {
                             cmd = Some(RoomCmd::Cast { yes: true });
@@ -3020,6 +3025,9 @@ impl App {
                     }
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
+            } else if let Some((ok, k)) = &room.last_vote_kind {
+                let t = if *ok { tx!("🗳 Aprobado: {}", "🗳 Passed: {}", vote_text(k)) } else { tx!("🗳 Rechazado: {}", "🗳 Rejected: {}", vote_text(k)) };
+                ui.label(RichText::new(t).small().weak());
             } else if let Some(l) = &room.last_vote {
                 ui.label(RichText::new(format!("🗳 {l}")).small().weak());
             }
@@ -3234,8 +3242,9 @@ impl App {
                 guests_launch: false,
                 others_invite: true,
                 max_spectators: 4,
-                vote: Some(crate::room::VoteView { text: "cambiar a «Hades»".into(), by: "Marc".into(), yes: 1, no: 0, needed: 2, secs_left: 21, mine: None }),
+                vote: Some(crate::room::VoteView { text: "cambiar a «Hades»".into(), kind: Some(crate::room::VoteKind::Game { id: "steam:1145360".into(), name: "Hades".into() }), by: "Marc".into(), yes: 1, no: 0, needed: 2, secs_left: 21, mine: None }),
                 last_vote: None,
+                last_vote_kind: None,
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
             s.chat = vec![(1, "Marc".into(), "¿Una partida más?".into()), (2, "nova-PORTATIL".into(), "Venga, la última".into())];
@@ -3815,5 +3824,13 @@ impl App {
         } else {
             self.send(Cmd::LaunchId(g.id.clone()));
         }
+    }
+}
+
+/// Qué se vota, en el idioma de este PC.
+fn vote_text(k: &crate::room::VoteKind) -> String {
+    match k {
+        crate::room::VoteKind::Game { name, .. } => tx!("cambiar a «{name}»", "switch to «{name}»"),
+        crate::room::VoteKind::Kick { name, .. } => tx!("echar a {name}", "kick {name}"),
     }
 }
