@@ -84,12 +84,8 @@ struct Shared {
     feedback: Mutex<Vec<net::Feedback>>,
 }
 
-/// La sesión activa (solo una a la vez).
-pub struct Active {
-    pub peer_key: String,
-    pub peer_name: String,
-    stop: Arc<AtomicBool>,
-}
+/// La sala: quién está jugando en este PC (varios a la vez con «jugar juntos»).
+pub use crate::room::{Member, Room};
 
 /// Petición de aprobación pendiente de respuesta en la consola.
 type Approval = (String, String, mpsc::Sender<bool>);
@@ -97,7 +93,7 @@ type Approval = (String, String, mpsc::Sender<bool>);
 /// Lo que necesita quien maneja el host (consola, bandeja o la ventana de Puente).
 pub struct HostHandle {
     pub ctx: Arc<HostCtx>,
-    pub active: Arc<Mutex<Option<Active>>>,
+    pub active: Arc<Mutex<Room>>,
     pub name: String,
     pub host_id: String,
     _instance: windows::Win32::Foundation::HANDLE,
@@ -109,14 +105,19 @@ unsafe impl Sync for HostHandle {}
 impl HostHandle {
     /// Corta la sesión de juego en curso (si la hay).
     pub fn disconnect(&self) {
-        if let Some(a) = &*self.active.lock().unwrap() {
-            a.stop.store(true, Ordering::SeqCst);
-        }
+        self.active.lock().unwrap().stop_all();
     }
 
-    /// Nombre del PC1 que está jugando ahora.
+    /// Nombre del PC1 que está jugando ahora (el admin si hay varios).
     pub fn playing(&self) -> Option<String> {
-        self.active.lock().unwrap().as_ref().map(|a| a.peer_name.clone())
+        self.active.lock().unwrap().first().map(|a| a.label())
+    }
+
+    /// Orden del dueño del PC2 sobre la sala (puede todo).
+    pub fn room_cmd(&self, cmd: &crate::room::RoomCmd) -> Result<(), String> {
+        let applied = self.active.lock().unwrap().apply(None, cmd)?;
+        apply_room_effect(applied);
+        Ok(())
     }
 }
 
@@ -159,7 +160,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     let store = Store::open()?;
     let identity = store.identity()?;
     let host_id = identity.host_id()?;
-    let active: Arc<Mutex<Option<Active>>> = Arc::new(Mutex::new(None));
+    let active: Arc<Mutex<Room>> = Arc::new(Mutex::new(Room::default()));
 
     let ctx = Arc::new(HostCtx {
         store: Store::open()?,
@@ -175,18 +176,35 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let (active, monitor) = (active.clone(), monitor);
             Box::new(move |c: Connected| {
                 let stop = Arc::new(AtomicBool::new(false));
-                {
-                    let mut a = active.lock().unwrap();
-                    if let Some(old) = a.take() {
-                        old.stop.store(true, Ordering::SeqCst); // reconexión del mismo PC1
-                    }
-                    *a = Some(Active { peer_key: c.peer_key.clone(), peer_name: c.peer_name.clone(), stop: stop.clone() });
-                }
+                let kick: Arc<Mutex<Option<String>>> = Default::default();
+                let (ask_tx, ask_rx) = mpsc::channel();
+                let cfg = peer_cfg(&c.peer_key);
+                let user = cfg.as_ref().and_then(|p| p.profile_name.clone()).unwrap_or_default();
+                let device = cfg.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| c.peer_name.clone());
+                let (my_id, first_in_room) = {
+                    let mut room = active.lock().unwrap();
+                    let first = room.members.iter().all(|m| m.peer_key == c.peer_key);
+                    let id = room.next_id();
+                    room.add(Member {
+                        id,
+                        peer_key: c.peer_key.clone(),
+                        user,
+                        device,
+                        admin: false,
+                        keyboard: false,
+                        wants_keyboard: false,
+                        joined: store::now_secs(),
+                        stop: stop.clone(),
+                        kick: kick.clone(),
+                        ask: ask_tx,
+                    });
+                    (id, first)
+                };
                 println!("  Conectado: «{}».", c.peer_name);
                 let active = active.clone();
                 let key = c.peer_key.clone();
-                let shown = peer_cfg(&key).map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
-                win::tray::balloon("Puente", &format!("«{shown}» se ha conectado a este PC"));
+                let shown = cfg.as_ref().map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
+                win::tray::balloon("Puente", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") });
                 // Relevo del agente: el PC se acaba de desbloquear para este PC1.
                 if !win::desktop::is_agent() && store::service_enabled() {
                     if store::take_marker("rebloquear.json", &key, 120).is_some() {
@@ -204,40 +222,45 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     let prof = crate::profile::profile();
                     let _privacy = if prof.privacy_screen { win::privacy::show() } else { None };
                     let _mute = if prof.mute_remote { win::audio::MuteGuard::new() } else { None };
-                    if let Err(e) = serve(c, monitor, stop) {
+                    let link = RoomLink { room: active.clone(), id: my_id, kick, asks: ask_rx, first: first_in_room };
+                    if let Err(e) = serve(c, monitor, stop, link) {
                         error!("sesión: {e:#}");
                     }
+                    // ¿Quedan más jugadores? Entonces el juego y el PC siguen como están.
+                    let empty = {
+                        let mut room = active.lock().unwrap();
+                        room.remove(my_id);
+                        room.is_empty()
+                    };
                     // Al desconectarse el PC1, su juego se cierra. Si solo se perdió la conexión, se
                     // espera un minuto por si vuelve (el PC1 reconecta solo).
-                    let bye = SESSION_BYE.swap(false, Ordering::SeqCst);
-                    if bye {
-                        win::library::close_remote();
+                    let bye = SESSION_BYE.with(|b| b.replace(false));
+                    if empty {
+                        if bye {
+                            win::library::close_remote();
+                        }
+                        if RELOCK.swap(false, Ordering::SeqCst) && !BYE_RECONNECT.load(Ordering::SeqCst) {
+                            lock_pc();
+                        }
+                        if !bye {
+                            let active2 = active.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_secs(60));
+                                if active2.lock().unwrap().is_empty() {
+                                    win::library::close_remote();
+                                }
+                            });
+                        }
+                        crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
                     }
-                    if RELOCK.swap(false, Ordering::SeqCst) && !BYE_RECONNECT.load(Ordering::SeqCst) {
-                        lock_pc();
-                    }
-                    if !bye {
-                        let active2 = active.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_secs(60));
-                            if active2.lock().unwrap().is_none() {
-                                win::library::close_remote();
-                            }
-                        });
-                    }
-                    crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
                     crate::profile::add_history(crate::profile::SessionRec {
                         key: key.clone(),
-                        name: shown,
+                        name: shown.clone(),
                         start,
                         end: store::now_secs(),
                         games: win::library::take_session_games(),
                     });
-                    let mut a = active.lock().unwrap();
-                    if a.as_ref().is_some_and(|x| x.peer_key == key) {
-                        println!("  Sesión terminada: «{}».", a.as_ref().unwrap().peer_name);
-                        *a = None;
-                    }
+                    println!("  Sesión terminada: «{shown}».");
                 });
             })
         },
@@ -245,11 +268,6 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let active = active.clone();
             let approver = approver.clone();
             Box::new(move |key: &str| {
-                if let Some(a) = &*active.lock().unwrap() {
-                    if a.peer_key != key {
-                        return Some(format!("el PC2 ya está en uso por «{}»", a.peer_name));
-                    }
-                }
                 let c = peer_cfg(key)?;
                 if win::desktop::is_agent() && !c.locked {
                     info!("conexión de «{}» rechazada: sin permiso con el PC bloqueado", c.shown_name());
@@ -267,6 +285,44 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 if c.ask_each_time && !approver(c.shown_name(), "#entrar") {
                     return Some("el dueño de este PC no ha aceptado la conexión".into());
                 }
+                // Ya hay alguien jugando: ¿puede unirse a la partida?
+                let prof = crate::profile::profile();
+                let (mode, admin_ask) = {
+                    let room = active.lock().unwrap();
+                    if room.is_empty() || room.by_key(key).is_some() {
+                        return None;
+                    }
+                    if win::desktop::is_agent() || !c.multi {
+                        return Some(format!("el PC2 ya está en uso por «{}»", room.labels()));
+                    }
+                    if let Err(why) = room.can_join(key, prof.room_max) {
+                        info!("«{}» no puede unirse: {why}", c.shown_name());
+                        return Some(why);
+                    }
+                    (prof.room_approval, room.admin().map(|a| a.ask.clone()))
+                };
+                let label = match c.profile_name.as_deref() {
+                    Some(u) if u != c.name => format!("{u} · {}", c.name),
+                    _ => c.shown_name().to_string(),
+                };
+                let ok = match mode {
+                    0 => true,
+                    2 => approver(&label, "#unirse"),
+                    _ => match admin_ask {
+                        Some(tx) => {
+                            let (rtx, rrx) = mpsc::channel();
+                            let id = active.lock().unwrap().next_id();
+                            let ask = crate::room::JoinAsk { id, user: c.profile_name.clone().unwrap_or_default(), device: c.name.clone(), reply: rtx };
+                            tx.send(ask).is_ok() && rrx.recv_timeout(Duration::from_secs(40)).unwrap_or(false)
+                        }
+                        None => false,
+                    },
+                };
+                if !ok {
+                    info!("«{label}» no ha sido aceptado en la partida");
+                    return Some(if mode == 2 { "el dueño del PC no te ha dejado entrar en la partida".into() } else { "el admin de la partida no te ha dejado entrar".into() });
+                }
+                info!("«{label}» se une a la partida");
                 None
             })
         },
@@ -287,16 +343,17 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 }
             }
             if !should_serve() {
-                if let Some(a) = &*active.lock().unwrap() {
+                let room = active.lock().unwrap();
+                if !room.is_empty() {
                     BYE_RECONNECT.store(true, Ordering::SeqCst);
-                    a.stop.store(true, Ordering::SeqCst);
+                    room.stop_all();
                 }
             } else if !win::desktop::is_agent() {
                 // (en el agente no: su aviso de «reconecta» al cerrarse se borraría aquí)
                 BYE_RECONNECT.store(false, Ordering::SeqCst);
             }
             // Puente desbloqueó el PC para un PC1 que luego no ha vuelto: bloquearlo otra vez.
-            if !win::desktop::is_agent() && active.lock().unwrap().is_none() && store::marker_age("rebloquear.json").is_some_and(|a| a > 30) {
+            if !win::desktop::is_agent() && active.lock().unwrap().is_empty() && store::marker_age("rebloquear.json").is_some_and(|a| a > 30) {
                 store::clear_marker("rebloquear.json");
                 store::clear_marker("pendiente.json");
                 if !win::desktop::session_locked() {
@@ -315,7 +372,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     }
     {
         let active = active.clone();
-        crate::update::host_background(move || active.lock().unwrap().is_none() && crate::update::idle(), vdisplay::restore_pending);
+        crate::update::host_background(move || active.lock().unwrap().is_empty() && crate::update::idle(), vdisplay::restore_pending);
     }
     {
         let ctx = ctx.clone();
@@ -339,6 +396,8 @@ pub fn run(args: HostArgs) -> Result<()> {
                 if background {
                     let ok = if huella == "#entrar" {
                         win::tray::ask("Puente", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
+                    } else if huella == "#unirse" {
+                        win::tray::ask("Puente", &format!("«{name}» quiere unirse a la partida.\n\n¿Dejarle entrar?"))
                     } else {
                         win::tray::ask(
                             "Puente — emparejar",
@@ -416,11 +475,7 @@ pub fn run(args: HostArgs) -> Result<()> {
                 }
                 let removed = clients.remove(n - 1);
                 ctx.store.save_clients(&clients)?;
-                if let Some(a) = &*active.lock().unwrap() {
-                    if a.peer_key == removed.noise_public {
-                        a.stop.store(true, Ordering::SeqCst);
-                    }
-                }
+                active.lock().unwrap().stop_key(&removed.noise_public);
                 println!("  Permiso retirado a «{}». Tendrá que volver a emparejarse.", removed.name);
             }
             "j" => {
@@ -503,9 +558,10 @@ pub fn run(args: HostArgs) -> Result<()> {
                 println!("  Quitado «{}».", g.name);
             }
             "x" => {
-                if let Some(a) = &*active.lock().unwrap() {
-                    a.stop.store(true, Ordering::SeqCst);
-                    println!("  Desconectando a «{}»…", a.peer_name);
+                let room = active.lock().unwrap();
+                if !room.is_empty() {
+                    println!("  Desconectando a «{}»…", room.labels());
+                    room.stop_all();
                 }
             }
             _ => print_help(),
@@ -514,7 +570,7 @@ pub fn run(args: HostArgs) -> Result<()> {
 }
 
 /// Modo segundo plano: icono en la bandeja con lo esencial.
-fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Option<Active>>>, name: &str, host_id: &str) -> Result<()> {
+fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Room>>, name: &str, host_id: &str) -> Result<()> {
     const PAIR: u32 = 1;
     const DISCONNECT: u32 = 2;
     const OPEN: u32 = 3;
@@ -525,7 +581,7 @@ fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Option<Active>>>, name: &str, 
         let active = active.clone();
         let (name, host_id) = (name.clone(), host_id.clone());
         move || {
-            let playing = active.lock().unwrap().as_ref().map(|a| a.peer_name.clone());
+            let playing = Some(active.lock().unwrap().labels()).filter(|l| !l.is_empty());
             vec![
                 (100, format!("Puente · «{name}» · {host_id}"), false),
                 (101, match &playing { Some(p) => format!("Jugando: «{p}»"), None => "Esperando conexiones".into() }, false),
@@ -547,20 +603,14 @@ fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Option<Active>>>, name: &str, 
                     &format!("En el otro PC: Puente → Emparejar.\n\nID de este PC:  {host_id}\nCódigo:  {code}\n\n(un solo uso, caduca en 5 minutos)"),
                 );
             }
-            DISCONNECT => {
-                if let Some(a) = &*active.lock().unwrap() {
-                    a.stop.store(true, Ordering::SeqCst);
-                }
-            }
+            DISCONNECT => active.lock().unwrap().stop_all(),
             OPEN => {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).spawn();
                 }
             }
             EXIT => {
-                if let Some(a) = &*active.lock().unwrap() {
-                    a.stop.store(true, Ordering::SeqCst);
-                }
+                active.lock().unwrap().stop_all();
                 std::thread::sleep(Duration::from_millis(500));
                 vdisplay::restore_pending();
                 return false;
@@ -690,13 +740,11 @@ pub fn run_agent() -> Result<()> {
         info!("agente: el servicio pide cerrar (PC desbloqueado)");
         AGENT_QUITTING.store(true, Ordering::SeqCst); // deja el servidor libre para el Puente del usuario
         // el PC1 estaba aquí: al salir de sus juegos, el PC vuelve a bloquearse
-        if let Some(a) = &*active.lock().unwrap() {
+        if let Some(a) = active.lock().unwrap().first() {
             store::set_marker("rebloquear.json", &a.peer_key, "");
         }
         BYE_RECONNECT.store(true, Ordering::SeqCst);
-        if let Some(a) = &*active.lock().unwrap() {
-            a.stop.store(true, Ordering::SeqCst);
-        }
+        active.lock().unwrap().stop_all();
         std::thread::sleep(Duration::from_millis(300));
         std::process::exit(0);
     });
@@ -705,15 +753,39 @@ pub fn run_agent() -> Result<()> {
     }
 }
 
-/// La última sesión terminó porque el PC1 se desconectó (no por perderse la conexión).
-static SESSION_BYE: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// La sesión de este hilo terminó porque el PC1 se desconectó (no por perderse la conexión).
+    static SESSION_BYE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lo que une una sesión con la sala.
+pub struct RoomLink {
+    room: Arc<Mutex<Room>>,
+    id: u32,
+    kick: Arc<Mutex<Option<String>>>,
+    asks: mpsc::Receiver<crate::room::JoinAsk>,
+    /// Fue el primero en entrar (solo él usa la pantalla virtual).
+    first: bool,
+}
+
+/// Efectos de una orden sobre la sala que van más allá de la sala (ajustes del PC2).
+fn apply_room_effect(a: crate::room::Applied) {
+    use crate::room::Applied;
+    let mut p = crate::profile::profile();
+    match a {
+        Applied::Max(m) => p.room_max = m,
+        Applied::GuestsLaunch(on) => p.room_guests_launch = on,
+        _ => return,
+    }
+    let _ = crate::profile::save_profile(&p);
+}
 
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key)
 }
 
-fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> {
+fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink) -> Result<()> {
     let c_key = c.peer_key.clone();
     let transport = c.transport.clone();
     let base_key = c.stream_secret;
@@ -726,8 +798,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
     loop {
         if stop_all.load(Ordering::SeqCst) {
             if let Some(mut s) = session.take() {
+                // Expulsado de la partida: se le dice por qué
+                let kicked = link.kick.lock().unwrap().clone();
+                if let Some(why) = &kicked {
+                    info!("«{}»: {why}", c.peer_name);
+                    for _ in 0..3 {
+                        send(&transport, &s.tx, kind::ERROR, truncate(why).as_bytes());
+                    }
+                }
                 // [1] = «vuelve a conectar» (p. ej. el PC se ha bloqueado y atiende el agente)
-                let bye: &[u8] = if BYE_RECONNECT.load(Ordering::SeqCst) { &[1] } else { &[] };
+                let bye: &[u8] = if BYE_RECONNECT.load(Ordering::SeqCst) && kicked.is_none() { &[1] } else { &[] };
                 for _ in 0..3 {
                     send(&transport, &s.tx, kind::BYE, bye);
                 }
@@ -749,6 +829,26 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 error!("streaming: {msg}");
                 send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
+            }
+            // La partida compartida: quién está, quién tiene el teclado, peticiones para unirse.
+            if s.room_at.elapsed() > Duration::from_millis(250) {
+                s.room_at = Instant::now();
+                let prof = crate::profile::profile_cached();
+                let (version, view) = {
+                    let room = link.room.lock().unwrap();
+                    s.kb_ok = room.has_keyboard(link.id);
+                    s.admin = room.is_admin(link.id);
+                    (room.version, (room.version != s.room_sent).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch)))
+                };
+                if let Some(v) = view {
+                    s.room_sent = version;
+                    send(&transport, &s.tx, kind::ROOM, &serde_json::to_vec(&v).unwrap_or_default());
+                }
+                while let Ok(ask) = link.asks.try_recv() {
+                    let j = serde_json::json!({ "id": ask.id, "user": ask.user, "device": ask.device }).to_string();
+                    send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
+                    s.asks.insert(ask.id, ask.reply);
+                }
             }
             // Permisos: se aplican al momento si el dueño los cambia (escritorio, horario, límite…).
             if s.perm_at.elapsed() > Duration::from_secs(2) {
@@ -883,6 +983,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 };
                 session = Some(Session {
                     mouse: None,
+                    room_at: Instant::now() - Duration::from_secs(1),
+                    room_sent: 0,
+                    kb_ok: false,
+                    admin: false,
+                    asks: Default::default(),
                     random,
                     rx,
                     tx: tx.clone(),
@@ -936,6 +1041,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
         s.last_rx = Instant::now();
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
+            kind::INPUT if !s.kb_ok => {} // el teclado y el ratón los tiene otro jugador
             kind::INPUT => {
                 if win::desktop::is_agent() && s.desk_at.elapsed() > Duration::from_millis(300) {
                     s.desk_at = Instant::now();
@@ -973,7 +1079,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
             kind::VIEW if payload.len() >= 2 => {
                 s.shared.view_monitor.store(payload[0], Ordering::SeqCst);
                 s.shared.view_stretch.store(payload[1].min(2), Ordering::SeqCst);
-                if payload.len() >= 3 {
+                // (la pantalla virtual solo la maneja el primero de la partida)
+                if payload.len() >= 3 && link.first {
                     s.shared.view_virtual.store(payload[2].min(1), Ordering::SeqCst);
                 }
             }
@@ -1020,7 +1127,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     win::library::notice("No tienes permiso para apagar este PC");
                 }
             }
-            kind::MOUSECFG if payload.len() >= 4 && s.mouse.is_none() && !win::desktop::is_agent() => {
+            kind::MOUSECFG if payload.len() >= 4 && s.mouse.is_none() && s.kb_ok && !win::desktop::is_agent() => {
                 s.mouse = win::mouse::Adopted::new([payload[0], payload[1], payload[2], payload[3]]);
             }
             kind::CLIPBOARD if s.clip_ok => {
@@ -1103,7 +1210,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     let id = String::from_utf8_lossy(&payload[5..]).into_owned();
                     let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
                     let agent = win::desktop::is_agent();
+                    let may = s.admin || crate::profile::profile_cached().room_guests_launch;
                     match payload[4] {
+                        crate::library::action::LAUNCH | crate::library::action::CLOSE if !may => {
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede abrir o cerrar juegos".as_bytes());
+                        }
                         crate::library::action::LAUNCH if agent => agent_launch(&c_key, &id, &denied),
                         crate::library::action::CLOSE if agent => {
                             store::clear_marker("pendiente.json");
@@ -1121,9 +1232,26 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 }
                 send_game_status(&transport, s, true);
             }
+            kind::ROOM_CMD => {
+                let cmd: crate::room::RoomCmd = match serde_json::from_slice(payload) {
+                    Ok(c) => c,
+                    Err(_) => continue,
+                };
+                let r = link.room.lock().unwrap().apply(Some(link.id), &cmd);
+                match r {
+                    Ok(crate::room::Applied::Approve(id, ok)) => {
+                        if let Some(reply) = s.asks.remove(&id) {
+                            let _ = reply.send(ok);
+                        }
+                    }
+                    Ok(a) => apply_room_effect(a),
+                    Err(e) => send(&transport, &s.tx, kind::NOTICE, e.as_bytes()),
+                }
+                s.room_at = Instant::now() - Duration::from_secs(1); // reenviar ya
+            }
             kind::BYE => {
                 info!("el PC1 cerró la sesión");
-                SESSION_BYE.store(true, Ordering::SeqCst);
+                SESSION_BYE.with(|b| b.set(true));
                 s.stop();
                 return Ok(());
             }
@@ -1135,6 +1263,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
 struct Session {
     /// Ajustes del ratón del PC1 aplicados en este PC mientras dure la sesión.
     mouse: Option<win::mouse::Adopted>,
+    /// Partida compartida: última comprobación, versión enviada, permisos de este jugador.
+    room_at: Instant,
+    room_sent: u64,
+    kb_ok: bool,
+    admin: bool,
+    /// Peticiones para unirse pendientes de que este jugador (admin) responda.
+    asks: HashMap<u32, mpsc::Sender<bool>>,
     random: [u8; 32],
     rx: Crypto,
     tx: Arc<Mutex<Crypto>>,

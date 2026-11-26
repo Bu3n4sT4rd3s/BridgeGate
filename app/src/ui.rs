@@ -552,6 +552,9 @@ impl App {
                     }
                 });
                 self.sensitivity_slider(ui);
+                ui.separator();
+                self.room_panel(ui, false);
+                ui.separator();
                 if let Some(sh) = &self.shared {
                     let mut g = sh.lock().unwrap();
                     ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard"));
@@ -820,7 +823,8 @@ impl App {
                 match (&self.host, &self.host_err) {
                     (Some(h), _) => match h.playing() {
                         Some((key, n)) => {
-                            let who = self.clients.iter().find(|c| c.noise_public == key).map(|c| c.shown_name().to_string()).unwrap_or(n);
+                            let several = h.members().len() > 1;
+                            let who = if several { n } else { self.clients.iter().find(|c| c.noise_public == key).map(|c| c.shown_name().to_string()).unwrap_or(n) };
                             let st = backend::game_status();
                             let text = match st.state.as_str() {
                                 "abriendo" | "jugando" => tx!("● «{who}» juega aquí a «{}»", "● «{who}» is playing «{}» here", st.name),
@@ -1440,6 +1444,7 @@ impl App {
             });
         }
         self.now_playing_card(ui, &games, &status);
+        self.room_panel(ui, true);
         ui.horizontal(|ui| {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
@@ -1607,6 +1612,8 @@ impl App {
         }
         ui.add_space(16.0);
         ui.separator();
+        self.owner_room_panel(ui);
+        ui.add_space(10.0);
         ui.label(RichText::new(tx!("Mientras alguien juega en este PC:", "While someone plays on this PC:")).strong());
         let mut changed = ui.checkbox(&mut self.prof.privacy_screen, tx!("Poner sus monitores en negro (pantalla de privacidad; quien juega sigue viendo el juego)", "Black out its monitors (privacy screen; the player still sees the game)")).changed();
         changed |= ui.checkbox(&mut self.prof.mute_remote, tx!("Silenciar sus altavoces (si en el otro PC deja de oírse, desactívalo)", "Mute its speakers (if the other PC loses sound, turn this off)")).changed();
@@ -1725,6 +1732,13 @@ impl App {
             }
         });
         if ui.checkbox(&mut c.desktop, tx!("Puede ver y controlar el escritorio completo (si no, solo el juego)", "Can see and control the full desktop (otherwise only the game)")).changed() {
+            dirty = true;
+        }
+        if ui
+            .checkbox(&mut c.multi, tx!("Puede unirse a una partida en curso (jugar juntos)", "Can join a game in progress (play together)"))
+            .on_hover_text(tx!("Si ya hay alguien jugando en este PC, podrá entrar a la misma partida con su mando", "If someone is already playing on this PC, they can join the same game with their controller"))
+            .changed()
+        {
             dirty = true;
         }
         if ui
@@ -2123,7 +2137,26 @@ mod backend {
 
     impl Host {
         pub fn playing(&self) -> Option<(String, String)> {
-            self.0.active.lock().unwrap().as_ref().map(|a| (a.peer_key.clone(), a.peer_name.clone()))
+            let room = self.0.active.lock().unwrap();
+            let first = room.first()?;
+            let label = if room.members.len() > 1 { room.labels() } else { first.label() };
+            Some((first.peer_key.clone(), label))
+        }
+        /// La partida: (id, clave del PC1, «usuario · PC», admin, teclado, pide el teclado)
+        pub fn members(&self) -> Vec<RoomMember> {
+            self.0
+                .active
+                .lock()
+                .unwrap()
+                .members
+                .iter()
+                .map(|m| RoomMember { id: m.id, key: m.peer_key.clone(), label: m.label(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard })
+                .collect()
+        }
+        pub fn room_cmd(&self, c: crate::room::RoomCmd) {
+            if let Err(e) = self.0.room_cmd(&c) {
+                tracing::warn!("partida: {e}");
+            }
         }
         pub fn pairing_code(&self) -> String {
             self.0.ctx.new_pairing_code()
@@ -2451,6 +2484,10 @@ mod backend {
         pub fn playing(&self) -> Option<(String, String)> {
             None
         }
+        pub fn members(&self) -> Vec<RoomMember> {
+            Vec::new()
+        }
+        pub fn room_cmd(&self, _c: crate::room::RoomCmd) {}
         pub fn pairing_code(&self) -> String {
             String::new()
         }
@@ -2544,6 +2581,173 @@ mod backend {
     }
 }
 
+// ---------------------------------------------------------------- jugar juntos
+
+/// Un jugador de la partida de este PC (vista del dueño del PC2).
+#[derive(Clone)]
+pub struct RoomMember {
+    pub id: u32,
+    pub key: String,
+    pub label: String,
+    pub admin: bool,
+    pub keyboard: bool,
+    pub wants_keyboard: bool,
+}
+
+impl App {
+    /// PC1: quién está en la partida y, si soy el admin, sus botones y ajustes.
+    fn room_panel(&mut self, ui: &mut egui::Ui, compact: bool) {
+        use crate::room::RoomCmd;
+        let Some(sh) = self.shared.clone() else { return };
+        let (room, asks, notice) = {
+            let mut g = sh.lock().unwrap();
+            g.join_asks.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(45));
+            if g.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(8)) {
+                g.notice = None;
+            }
+            (g.room.clone(), g.join_asks.clone(), g.notice.clone())
+        };
+        if let Some((n, _)) = &notice {
+            ui.label(RichText::new(format!("⚠ {n}")).color(Color32::from_rgb(230, 180, 80)));
+        }
+        let Some(room) = room else { return };
+        let admin = room.i_am_admin();
+        let mut cmd: Option<RoomCmd> = None;
+        for (id, label, _) in &asks {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tx!("«{label}» quiere unirse a la partida", "«{label}» wants to join the game")).strong());
+                if ui.button(tx!("Aceptar", "Accept")).clicked() {
+                    cmd = Some(RoomCmd::Approve { id: *id, ok: true });
+                }
+                if ui.button(tx!("Rechazar", "Reject")).clicked() {
+                    cmd = Some(RoomCmd::Approve { id: *id, ok: false });
+                }
+            });
+        }
+        if let Some(RoomCmd::Approve { id, .. }) = &cmd {
+            sh.lock().unwrap().join_asks.retain(|(i, _, _)| i != id);
+        }
+        if compact && room.members.len() <= 1 && asks.is_empty() {
+            ui.label(RichText::new(tx!("👥 Solo tú en la partida · otros PCs con permiso pueden unirse", "👥 Only you in the game · other PCs with permission can join")).small().weak());
+        } else {
+            ui.label(RichText::new(tx!("👥 Jugadores ({}/{}){}", "👥 Players ({}/{}){}", room.members.len(), room.max, if room.closed { tx!(" · cerrada", " · closed") } else { String::new() })).strong());
+            for m in &room.members {
+                ui.horizontal_wrapped(|ui| {
+                    let mut t = String::new();
+                    if m.admin {
+                        t += "👑 ";
+                    }
+                    if m.keyboard {
+                        t += "⌨ ";
+                    }
+                    t += &if m.user.is_empty() || m.user == m.device { m.device.clone() } else { format!("{} · {}", m.user, m.device) };
+                    if m.id == room.you {
+                        t += &tx!(" (tú)", " (you)");
+                    }
+                    ui.label(t);
+                    if m.wants_keyboard {
+                        ui.label(RichText::new(tx!("pide el teclado", "asks for the keyboard")).small().color(Color32::from_rgb(230, 180, 80)));
+                    }
+                    if admin && m.id != room.you {
+                        if !m.keyboard && ui.small_button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
+                            cmd = Some(RoomCmd::Keyboard { id: m.id });
+                        }
+                        if ui.small_button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
+                            cmd = Some(RoomCmd::Admin { id: m.id });
+                        }
+                        if ui.small_button(tx!("Expulsar", "Kick")).clicked() {
+                            cmd = Some(RoomCmd::Kick { id: m.id });
+                        }
+                        if ui.small_button(tx!("Bloquear", "Block")).on_hover_text(tx!("No podrá volver a esta partida", "Can't come back to this game")).clicked() {
+                            cmd = Some(RoomCmd::Ban { id: m.id });
+                        }
+                    }
+                    if admin && m.id == room.you && !m.keyboard && ui.small_button(tx!("⌨ Recuperar el teclado", "⌨ Take the keyboard")).clicked() {
+                        cmd = Some(RoomCmd::Keyboard { id: m.id });
+                    }
+                    if !admin && m.id == room.you && !m.keyboard && !m.wants_keyboard && ui.small_button(tx!("Pedir el teclado", "Ask for the keyboard")).clicked() {
+                        cmd = Some(RoomCmd::RequestKeyboard);
+                    }
+                });
+            }
+            if admin {
+                ui.horizontal_wrapped(|ui| {
+                    let mut closed = room.closed;
+                    if ui.checkbox(&mut closed, tx!("Cerrar la partida", "Close the game")).on_hover_text(tx!("No entra nadie más", "Nobody else can join")).changed() {
+                        cmd = Some(RoomCmd::Close { closed });
+                    }
+                    let mut max = room.max as u32;
+                    ui.label(tx!("Máx.:", "Max:"));
+                    if ui.add(egui::DragValue::new(&mut max).range(1..=8)).changed() {
+                        cmd = Some(RoomCmd::Max { max: max as u8 });
+                    }
+                    let mut gl = room.guests_launch;
+                    if ui.checkbox(&mut gl, tx!("Los demás pueden cambiar de juego", "Others can change the game")).changed() {
+                        cmd = Some(RoomCmd::GuestsLaunch { on: gl });
+                    }
+                });
+            }
+        }
+        if let Some(c) = cmd {
+            self.send(Cmd::Room(c));
+        }
+    }
+
+    /// PC2 (dueño): la partida que se está jugando en este PC y sus ajustes.
+    fn owner_room_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::room::RoomCmd;
+        let members = self.host.as_ref().map(|h| h.members()).unwrap_or_default();
+        ui.label(RichText::new(tx!("Jugar juntos", "Play together")).strong());
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tx!("Jugadores a la vez como máximo:", "Max players at once:"));
+            let mut m = self.prof.room_max.max(1) as u32;
+            if ui.add(egui::DragValue::new(&mut m).range(1..=8)).changed() {
+                self.prof.room_max = m as u8;
+                changed = true;
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tx!("Para unirse a una partida en curso:", "To join a game in progress:"));
+            changed |= ui.radio_value(&mut self.prof.room_approval, 1, tx!("lo aprueba el admin de la partida", "the game's admin approves")).changed();
+            changed |= ui.radio_value(&mut self.prof.room_approval, 2, tx!("lo apruebo yo", "I approve")).changed();
+            changed |= ui.radio_value(&mut self.prof.room_approval, 0, tx!("entra directamente", "joins directly")).changed();
+        });
+        changed |= ui.checkbox(&mut self.prof.room_guests_launch, tx!("Los que no son admin pueden abrir y cerrar juegos", "Non-admins can open and close games")).changed();
+        if changed {
+            let _ = profile::save_profile(&self.prof);
+        }
+        if members.is_empty() {
+            return;
+        }
+        ui.label(RichText::new(tx!("Partida en curso ({}):", "Game in progress ({}):", members.len())).strong());
+        let mut cmd: Option<RoomCmd> = None;
+        for m in &members {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{}{}{}", if m.admin { "👑 " } else { "" }, if m.keyboard { "⌨ " } else { "" }, m.label));
+                if m.wants_keyboard {
+                    ui.label(RichText::new(tx!("pide el teclado", "asks for the keyboard")).small());
+                }
+                if !m.keyboard && ui.small_button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
+                    cmd = Some(RoomCmd::Keyboard { id: m.id });
+                }
+                if !m.admin && ui.small_button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
+                    cmd = Some(RoomCmd::Admin { id: m.id });
+                }
+                if ui.small_button(tx!("Expulsar", "Kick")).clicked() {
+                    cmd = Some(RoomCmd::Kick { id: m.id });
+                }
+                if ui.small_button(tx!("Bloquear", "Block")).clicked() {
+                    cmd = Some(RoomCmd::Ban { id: m.id });
+                }
+            });
+        }
+        if let (Some(c), Some(h)) = (cmd, &self.host) {
+            h.room_cmd(c);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- autoprueba: capturas de la ventana
 
 fn capture_mode() -> bool {
@@ -2617,6 +2821,7 @@ impl App {
             denied_games: vec!["steam:730".into()],
             desktop: false,
             locked: true,
+            multi: true,
             schedule: Some((17, 22)),
             daily_limit_min: Some(120),
             expires_at: None,
@@ -2631,6 +2836,15 @@ impl App {
             s.games = games;
             s.running = true;
             s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new() };
+            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants };
+            s.room = Some(crate::room::RoomView {
+                you: 1,
+                members: vec![mv(1, "Nova", "PORTATIL", true, true, false), mv(2, "Marc", "PC-MARC", false, false, true), mv(3, "Laia", "SOBREMESA", false, false, false)],
+                max: 4,
+                closed: false,
+                guests_launch: false,
+            });
+            s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
         }
         self.shared = Some(sh);
         self.connected_to = Some("PC del salón".into());

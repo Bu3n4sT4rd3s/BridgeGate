@@ -105,20 +105,21 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     steps.push(Step { role: "pc2".into(), step: "arrancar y registrarse en el servidor".into(), ok: ready.is_some(), detail: String::new(), secs: started.elapsed().as_secs_f32() });
 
     if ready.is_some() {
-        for name in ["pc1a"] {
+        let mut children = Vec::new();
+        for name in ["pc1a", "pc1b"] {
             let mut c = Command::new(&exe);
             c.arg("--prueba-cliente").arg(out).arg(name);
             isolate(&mut c, &out.join(name), &format!("prueba-{name}.log"));
             match c.spawn() {
-                Ok(mut child) => {
-                    let t = Instant::now();
-                    let done = wait_for(Duration::from_secs(240), || child.try_wait().ok().flatten());
-                    if done.is_none() {
-                        let _ = child.kill();
-                        steps.push(Step { role: name.into(), step: "terminar a tiempo".into(), ok: false, detail: "más de 4 min: se corta".into(), secs: t.elapsed().as_secs_f32() });
-                    }
-                }
+                Ok(child) => children.push((name, child, Instant::now())),
                 Err(e) => steps.push(Step { role: name.into(), step: "abrir".into(), ok: false, detail: e.to_string(), secs: 0.0 }),
+            }
+        }
+        for (name, mut child, t) in children {
+            let done = wait_for(Duration::from_secs(300).saturating_sub(t.elapsed()), || child.try_wait().ok().flatten());
+            if done.is_none() {
+                let _ = child.kill();
+                steps.push(Step { role: name.into(), step: "terminar a tiempo".into(), ok: false, detail: "más de 5 min: se corta".into(), secs: t.elapsed().as_secs_f32() });
             }
             let res: Vec<Step> = std::fs::read(out.join(name).join("resultado.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
             if res.is_empty() {
@@ -219,6 +220,29 @@ fn start_session(st: &Store, host: &crate::store::PairedHost) -> Result<Session>
     Ok(Session { shared, cmds: tx })
 }
 
+fn touch(out: &Path, name: &str) {
+    let _ = std::fs::create_dir_all(out.join("sync"));
+    let _ = std::fs::write(out.join("sync").join(name), b"1");
+}
+
+fn flag(out: &Path, name: &str) -> bool {
+    out.join("sync").join(name).exists()
+}
+
+fn wait_flag(out: &Path, name: &str, secs: u64) -> bool {
+    wait_for(Duration::from_secs(secs), || flag(out, name).then_some(())).is_some()
+}
+
+fn room_of(s: &Session) -> Option<crate::room::RoomView> {
+    s.shared.lock().unwrap().room.clone()
+}
+
+/// Llegó la tecla `vk` al juego desde la línea `from` del registro.
+fn key_arrived(out: &Path, from: usize, vk: u32) -> bool {
+    let l = game_log_lines(out);
+    l[from.min(l.len())..].iter().any(|x| *x == format!("K {vk}"))
+}
+
 fn game_log_lines(out: &Path) -> Vec<String> {
     std::fs::read_to_string(out.join("juego.log")).unwrap_or_default().lines().map(String::from).collect()
 }
@@ -234,6 +258,9 @@ pub fn client(out: &Path, name: &str) -> Result<()> {
 }
 
 fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
+    if name == "pc1b" {
+        return guest_steps(c, out, name);
+    }
     let info_path = out.join("pc2").join("info.json");
     let code = wait_for(Duration::from_secs(30), || {
         let i: HostInfo = serde_json::from_slice(&std::fs::read(&info_path).ok()?).ok()?;
@@ -297,6 +324,7 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
         let new = l[before.min(l.len())..].join(", ");
         c.check(&format!("teclado y ratón llegan al juego{tag}"), got.is_some(), format!("recibido: {}", if new.is_empty() { "nada".into() } else { new.chars().take(200).collect::<String>() }));
         if round == 1 {
+            admin_room_steps(c, out, &s);
             // desconectar (el PC2 cierra el juego que abrió el PC1) y volver a entrar
             s.shared.lock().unwrap().quit = true;
             let closed = wait_for(Duration::from_secs(15), || game_log_lines(out).iter().any(|x| x == "Q").then_some(()));
@@ -312,5 +340,109 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
             wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
         }
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- jugar juntos (J1)
+
+/// pc1a (admin): acepta a pc1b, le pasa el teclado y luego lo bloquea.
+fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
+    touch(out, "a-jugando");
+    // aprobar la petición de unirse y esperar a que esté dentro
+    let joined = wait_for(Duration::from_secs(120), || {
+        let asks: Vec<u32> = s.shared.lock().unwrap().join_asks.iter().map(|a| a.0).collect();
+        for id in asks {
+            let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Approve { id, ok: true }));
+            s.shared.lock().unwrap().join_asks.retain(|a| a.0 != id);
+        }
+        room_of(s).filter(|r| r.members.len() == 2)
+    });
+    let ok = c.check("jugar juntos: aprobar a otro PC1 como admin", joined.is_some(), joined.as_ref().map(|r| format!("{} jugadores", r.members.len())).unwrap_or_else(|| "no ha entrado".into()));
+    if !ok {
+        touch(out, "a-fin");
+        return;
+    }
+    let room = joined.unwrap();
+    let me_admin = room.i_am_admin() && room.me().is_some_and(|m| m.keyboard);
+    c.check("jugar juntos: el primero es admin y tiene el teclado", me_admin, "");
+    let guest = room.members.iter().find(|m| m.id != room.you).map(|m| m.id).unwrap_or(0);
+    if wait_flag(out, "b-sin-teclado", 60) {
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id: guest }));
+        let moved = wait_for(Duration::from_secs(10), || room_of(s).filter(|r| r.members.iter().any(|m| m.id == guest && m.keyboard)));
+        c.check("jugar juntos: pasar el teclado", moved.is_some(), "");
+        touch(out, "a-teclado-dado");
+    }
+    if wait_flag(out, "b-con-teclado", 60) {
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Ban { id: guest }));
+        let gone = wait_for(Duration::from_secs(15), || room_of(s).filter(|r| r.members.len() == 1));
+        let kb_back = gone.as_ref().is_some_and(|r| r.me().is_some_and(|m| m.keyboard));
+        c.check("jugar juntos: bloquear a un jugador", gone.is_some(), "");
+        c.check("jugar juntos: el teclado vuelve al admin", kb_back, "");
+        touch(out, "a-bloqueado");
+    }
+    wait_flag(out, "b-fin", 60);
+}
+
+/// pc1b (invitado): se une a la partida de pc1a.
+fn guest_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
+    if !wait_flag(out, "a-jugando", 180) {
+        c.check("jugar juntos: esperar a que el admin esté jugando", false, "pc1a no llegó a jugar");
+        return Ok(());
+    }
+    let _ = std::fs::write(out.join("pc2").join(format!("pedir-{name}")), b"1");
+    let info_path = out.join("pc2").join("info.json");
+    let code = wait_for(Duration::from_secs(30), || {
+        let i: HostInfo = serde_json::from_slice(&std::fs::read(&info_path).ok()?).ok()?;
+        Some((i.host_id.clone(), i.codes.get(name)?.clone()))
+    });
+    let Some((host_id, code)) = code else { bail!("el PC2 no dio código para el segundo PC1") };
+    let st = Store::open()?;
+    let host = crate::connect::pair(&st, &crate::connect::ServerInfo::default(), &host_id, &code, PASSWORD);
+    if !c.check("emparejar (segundo PC1)", host.is_ok(), host.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
+        touch(out, "b-fin");
+        return Ok(());
+    }
+    let host = host?;
+    let s = start_session(&st, &host);
+    if !c.check("jugar juntos: unirse a la partida en curso (con aprobación)", s.is_ok(), s.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
+        touch(out, "b-fin");
+        return Ok(());
+    }
+    let s = s?;
+    let room = wait_for(Duration::from_secs(15), || room_of(&s).filter(|r| r.members.len() == 2));
+    let detail = room.as_ref().map(|r| r.members.iter().map(|m| format!("{}{}{}", m.user, if m.admin { " (admin)" } else { "" }, if m.keyboard { " (teclado)" } else { "" })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    c.check("jugar juntos: ver a los dos jugadores con nombre", room.as_ref().is_some_and(|r| !r.i_am_admin() && r.members.iter().all(|m| !m.device.is_empty())), detail);
+    let shot = out.join(format!("{name}-video.png"));
+    let ratio = wait_for(Duration::from_secs(25), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
+    c.check("jugar juntos: el segundo PC1 ve el juego", ratio.is_some(), format!("{:.0} %", ratio.unwrap_or(0.0) * 100.0));
+    // sin el teclado, sus teclas no llegan
+    std::thread::sleep(Duration::from_secs(1));
+    let before = game_log_lines(out).len();
+    crate::client::test_input(InputEvent::Key { scancode: 0x30, down: true });
+    crate::client::test_input(InputEvent::Key { scancode: 0x30, down: false });
+    std::thread::sleep(Duration::from_secs(2));
+    c.check("jugar juntos: sin el teclado no controla el juego", !key_arrived(out, before, 66), "");
+    touch(out, "b-sin-teclado");
+    if wait_flag(out, "a-teclado-dado", 60) {
+        wait_for(Duration::from_secs(10), || room_of(&s).filter(|r| r.me().is_some_and(|m| m.keyboard)));
+        std::thread::sleep(Duration::from_millis(600));
+        let before = game_log_lines(out).len();
+        crate::client::test_input(InputEvent::Key { scancode: 0x30, down: true });
+        crate::client::test_input(InputEvent::Key { scancode: 0x30, down: false });
+        let got = wait_for(Duration::from_secs(5), || key_arrived(out, before, 66).then_some(()));
+        c.check("jugar juntos: con el teclado sí controla", got.is_some(), "");
+    }
+    touch(out, "b-con-teclado");
+    wait_flag(out, "a-bloqueado", 60);
+    {
+        let ended = wait_for(Duration::from_secs(20), || (!s.shared.lock().unwrap().running).then_some(()));
+        let err = s.shared.lock().unwrap().error.clone().unwrap_or_default();
+        c.check("jugar juntos: el bloqueado sale con aviso", ended.is_some() && err.contains("bloque"), err);
+        std::thread::sleep(Duration::from_secs(2));
+        let again = crate::connect::connect(&st, &crate::connect::ServerInfo::default(), &host, PASSWORD, false);
+        let why = again.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_else(|| "entró".into());
+        c.check("jugar juntos: el bloqueado no puede volver a entrar", again.is_err() && why.contains("bloque"), why);
+    }
+    touch(out, "b-fin");
     Ok(())
 }

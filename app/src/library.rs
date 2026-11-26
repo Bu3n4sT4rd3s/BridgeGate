@@ -460,6 +460,12 @@ pub struct LibShared {
     pub lost: bool,
     /// El otro PC está bloqueado (atiende el servicio): al abrir un juego se desbloquea.
     pub locked: bool,
+    /// Partida compartida: quién está jugando (si el PC2 lo manda).
+    pub room: Option<crate::room::RoomView>,
+    /// Peticiones para unirse que debo aprobar (soy el admin): (id, «usuario · PC»).
+    pub join_asks: Vec<(u32, String, std::time::Instant)>,
+    /// Aviso del PC2 para enseñar (p. ej. «solo el admin puede…»).
+    pub notice: Option<(String, std::time::Instant)>,
     /// Por qué terminó (error) si terminó mal.
     pub error: Option<String>,
 }
@@ -617,6 +623,8 @@ pub enum Cmd {
     Power(u8),
     /// Enviar un archivo al PC2.
     SendFile(std::path::PathBuf),
+    /// Orden sobre la partida compartida (jugar juntos).
+    Room(crate::room::RoomCmd),
 }
 
 pub fn parse_cmd(line: &str) -> Option<Cmd> {
@@ -690,7 +698,7 @@ impl LibClient {
                 self.power = Some((a, 0));
                 return;
             }
-            Cmd::SendFile(_) => return, // (lo atiende la sesión)
+            Cmd::SendFile(_) | Cmd::Room(_) => return, // (lo atiende la sesión)
             Cmd::HideId(id) => (action::HIDE, id),
             Cmd::Hide(n) => match self.games.get(n - 1) {
                 Some(g) => {

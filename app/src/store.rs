@@ -72,6 +72,9 @@ pub struct PairedClient {
     /// Puede entrar con el PC bloqueado o apagado (encenderlo a distancia y desbloquearlo).
     #[serde(default)]
     pub locked: bool,
+    /// Puede unirse a una partida en curso de otro (jugar juntos).
+    #[serde(default = "yes")]
+    pub multi: bool,
     /// Horario permitido (hora local): de `.0` a `.1` (p. ej. 17 → 21). None = siempre.
     #[serde(default)]
     pub schedule: Option<(u8, u8)>,
@@ -96,6 +99,10 @@ pub struct PairedClient {
 }
 
 /// ¿Está una hora dentro de un horario? (admite horarios que pasan la medianoche: 22 → 2).
+fn yes() -> bool {
+    true
+}
+
 pub fn in_schedule(hour: u8, (from, to): (u8, u8)) -> bool {
     if from == to {
         true

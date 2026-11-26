@@ -521,6 +521,11 @@ fn net_loop(
                 let _ = sock.send(&out);
             }
             while let Ok(c) = cmd_rx.try_recv() {
+                if let crate::library::Cmd::Room(rc) = &c {
+                    tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(rc).unwrap_or_default(), &mut out);
+                    let _ = sock.send(&out);
+                    continue;
+                }
                 if let crate::library::Cmd::SendFile(path) = &c {
                     if let Some(sh) = &shared {
                         let (atx, arx) = mpsc::channel();
@@ -699,6 +704,29 @@ fn net_loop(
                 lib.on_library(payload);
                 if let Some(sh) = &shared {
                     sh.lock().unwrap().games = lib.games.clone();
+                }
+            }
+            kind::ROOM => {
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
+                    sh.lock().unwrap().room = Some(v);
+                }
+            }
+            kind::ROOM_ASK => {
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<serde_json::Value>(payload)) {
+                    let id = v["id"].as_u64().unwrap_or(0) as u32;
+                    let (user, device) = (v["user"].as_str().unwrap_or(""), v["device"].as_str().unwrap_or(""));
+                    let label = if user.is_empty() || user == device { device.to_string() } else { format!("{user} · {device}") };
+                    let mut g = sh.lock().unwrap();
+                    if !g.join_asks.iter().any(|(i, _, _)| *i == id) {
+                        info!("«{label}» pide unirse a la partida");
+                        crate::win::tray::balloon("Puente", &format!("«{label}» quiere unirse a tu partida (Ctrl+Mayús+O para responder)"));
+                        g.join_asks.push((id, label, Instant::now()));
+                    }
+                }
+            }
+            kind::NOTICE => {
+                if let Some(sh) = &shared {
+                    sh.lock().unwrap().notice = Some((String::from_utf8_lossy(payload).into_owned(), Instant::now()));
                 }
             }
             kind::HOSTINFO => {
