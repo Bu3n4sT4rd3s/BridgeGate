@@ -71,6 +71,9 @@ pub struct Profile {
     /// Los que no son admin pueden invitar a sus amigos a la partida.
     #[serde(default)]
     pub room_others_invite: bool,
+    /// Pedir la contraseña de la cuenta al abrir Puente en este PC.
+    #[serde(default)]
+    pub lock_on_open: bool,
 }
 
 impl Default for Profile {
@@ -85,6 +88,7 @@ impl Default for Profile {
             room_approval: default_one(),
             room_guests_launch: false,
             room_others_invite: false,
+            lock_on_open: false,
         }
     }
 }

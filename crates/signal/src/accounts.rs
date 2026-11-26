@@ -36,6 +36,12 @@ pub struct Account {
     pub requests_in: BTreeSet<String>,
     pub blocked: BTreeSet<String>,
     pub created: u64,
+    /// Hash Argon2id de la contraseña de la cuenta.
+    #[serde(default)]
+    pub password: String,
+    /// PCs que piden pasar a esta cuenta.
+    #[serde(default)]
+    pub link_requests: Vec<Device>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -68,6 +74,19 @@ pub fn normalize_name(name: &str) -> Result<String, String> {
         return Err("el nombre debe tener de 3 a 20 letras, números, «_», «-» o «.» (sin espacios ni tildes)".into());
     }
     Ok(n.to_ascii_lowercase())
+}
+
+fn hash_password(pw: &str) -> Result<String, String> {
+    use argon2::PasswordHasher;
+    if pw.chars().count() < 4 {
+        return Err("la contraseña debe tener al menos 4 caracteres".into());
+    }
+    argon2::Argon2::default().hash_password(pw.as_bytes()).map(|h| h.to_string()).map_err(|e| format!("argon2: {e}"))
+}
+
+fn verify_password(pw: &str, hash: &str) -> bool {
+    use argon2::PasswordVerifier;
+    argon2::PasswordHash::new(hash).is_ok_and(|h| argon2::Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
 }
 
 fn clean_label(l: &str) -> String {
@@ -129,7 +148,7 @@ impl Accounts {
         out
     }
 
-    pub fn register(&mut self, device: &str, name: &str, label: &str) -> Result<String, String> {
+    pub fn register(&mut self, device: &str, name: &str, label: &str, password: &str) -> Result<String, String> {
         if self.by_device.contains_key(device) {
             return Err("este PC ya tiene usuario".into());
         }
@@ -137,11 +156,88 @@ impl Accounts {
         if self.store.accounts.contains_key(&key) {
             return Err("ese nombre de usuario ya existe".into());
         }
-        let acc = Account { name: name.trim().to_string(), devices: vec![Device { id: device.into(), label: clean_label(label) }], created: now(), ..Default::default() };
+        let password = hash_password(password)?;
+        self.drop_link_requests_from(device);
+        let acc = Account { name: name.trim().to_string(), devices: vec![Device { id: device.into(), label: clean_label(label) }], created: now(), password, ..Default::default() };
         self.store.accounts.insert(key.clone(), acc);
         self.by_device.insert(device.into(), key.clone());
         self.dirty = true;
         Ok(key)
+    }
+
+    fn drop_link_requests_from(&mut self, device: &str) {
+        for a in self.store.accounts.values_mut() {
+            a.link_requests.retain(|d| d.id != device);
+        }
+    }
+
+    /// (PC sin cuenta) pide pasar a la cuenta `name`. Devuelve la cuenta a avisar.
+    pub fn link_request(&mut self, device: &str, name: &str, label: &str) -> Result<String, String> {
+        if self.by_device.contains_key(device) {
+            return Err("este PC ya está a cargo de una cuenta".into());
+        }
+        let key = normalize_name(name)?;
+        self.drop_link_requests_from(device);
+        let a = self.store.accounts.get_mut(&key).ok_or("no existe ninguna cuenta con ese nombre")?;
+        if a.link_requests.len() >= 10 {
+            return Err("esa cuenta tiene demasiadas peticiones pendientes".into());
+        }
+        a.link_requests.push(Device { id: device.into(), label: clean_label(label) });
+        self.dirty = true;
+        Ok(key)
+    }
+
+    /// (PC de la cuenta) acepta/rechaza. Devuelve la cuenta.
+    pub fn link_answer(&mut self, by: &str, device: &str, ok: bool) -> Result<String, String> {
+        let acc = self.account_of(by).cloned().ok_or("este PC no tiene cuenta")?;
+        let a = self.store.accounts.get_mut(&acc).unwrap();
+        let Some(i) = a.link_requests.iter().position(|d| d.id == device) else { return Err("esa petición ya no existe".into()) };
+        let d = a.link_requests.remove(i);
+        if ok {
+            if self.by_device.contains_key(device) {
+                return Err("ese PC ya está a cargo de otra cuenta".into());
+            }
+            let a = self.store.accounts.get_mut(&acc).unwrap();
+            if a.devices.len() >= MAX_DEVICES {
+                return Err("ya tienes demasiados PCs".into());
+            }
+            a.devices.push(d);
+            self.by_device.insert(device.into(), acc.clone());
+        }
+        self.dirty = true;
+        Ok(acc)
+    }
+
+    pub fn pending_link_of(&self, device: &str) -> Option<String> {
+        self.store.accounts.values().find(|a| a.link_requests.iter().any(|d| d.id == device)).map(|a| a.name.clone())
+    }
+
+    pub fn change_password(&mut self, device: &str, password: &str) -> Result<(), String> {
+        let acc = self.account_of(device).cloned().ok_or("este PC no tiene cuenta")?;
+        let h = hash_password(password)?;
+        self.store.accounts.get_mut(&acc).unwrap().password = h;
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn check_password(&self, device: &str, password: &str) -> Result<(), String> {
+        let acc = self.account_of(device).ok_or("este PC no tiene cuenta")?;
+        let a = self.store.accounts.get(acc).unwrap();
+        if a.password.is_empty() || verify_password(password, &a.password) { Ok(()) } else { Err("contraseña incorrecta".into()) }
+    }
+
+    pub fn rename(&mut self, by: &str, device: &str, label: &str) -> Result<String, String> {
+        let acc = self.account_of(by).cloned().ok_or("este PC no tiene cuenta")?;
+        let device = if device.is_empty() { by } else { device };
+        let a = self.store.accounts.get_mut(&acc).unwrap();
+        let d = a.devices.iter_mut().find(|d| d.id == device).ok_or("ese PC no es tuyo")?;
+        let l = clean_label(label);
+        if l.is_empty() {
+            return Err("el nombre no puede estar vacío".into());
+        }
+        d.label = l;
+        self.dirty = true;
+        Ok(acc)
     }
 
     pub fn link_code(&mut self, device: &str) -> Result<String, String> {
@@ -162,6 +258,7 @@ impl Accounts {
         if t.elapsed() > LINK_TTL {
             return Err("código caducado".into());
         }
+        self.drop_link_requests_from(device);
         let a = self.store.accounts.get_mut(&acc).ok_or("ese usuario ya no existe")?;
         if a.devices.len() >= MAX_DEVICES {
             return Err("ese usuario ya tiene demasiados PCs".into());
@@ -219,7 +316,7 @@ impl Accounts {
     }
 
     pub fn info(&self, device: &str, online: &dyn Fn(&str) -> bool) -> AccountInfo {
-        let Some(acc) = self.account_of(device) else { return AccountInfo::default() };
+        let Some(acc) = self.account_of(device) else { return AccountInfo { pending_link: self.pending_link_of(device), ..Default::default() } };
         let Some(a) = self.store.accounts.get(acc) else { return AccountInfo::default() };
         let display = |k: &str| self.store.accounts.get(k).map(|x| x.name.clone()).unwrap_or_else(|| k.to_string());
         AccountInfo {
@@ -233,6 +330,8 @@ impl Accounts {
             requests_in: a.requests_in.iter().map(|k| display(k)).collect(),
             requests_out: self.store.accounts.iter().filter(|(_, x)| x.requests_in.contains(acc)).map(|(_, x)| x.name.clone()).collect(),
             blocked: a.blocked.iter().map(|k| display(k)).collect(),
+            link_requests: a.link_requests.iter().map(|d| DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: online(&d.id), status: String::new() }).collect(),
+            pending_link: None,
         }
     }
 
@@ -384,18 +483,30 @@ mod tests {
     fn users_links_friends() {
         let mut a = Accounts::default();
         let off = |_: &str| false;
-        assert!(a.register("PC1", "a b", "x").is_err());
-        assert_eq!(a.register("PC1", "Nova", "Portátil").unwrap(), "nova");
-        assert!(a.register("PC9", "NOVA", "x").is_err(), "nombre único sin distinguir mayúsculas");
-        assert!(a.register("PC1", "otro", "x").is_err(), "un PC, un usuario");
+        assert!(a.register("PC1", "a b", "x", "clave").is_err());
+        assert_eq!(a.register("PC1", "Nova", "Portátil", "clave").unwrap(), "nova");
+        assert!(a.register("PC9", "NOVA", "x", "clave").is_err(), "nombre único sin distinguir mayúsculas");
+        assert!(a.register("PC1", "otro", "x", "clave").is_err(), "un PC, un usuario");
         // vincular el segundo PC
         let code = a.link_code("PC1").unwrap();
         assert!(a.link("PC2", "MAL-CODE", "Sobremesa").is_err());
         assert_eq!(a.link("PC2", &code.to_lowercase(), "Sobremesa").unwrap(), "nova");
         assert!(a.link("PC3", &code, "x").is_err(), "un solo uso");
         assert_eq!(a.info("PC2", &off).devices.len(), 2);
+        // contraseña y petición de vinculación con aceptación
+        assert!(a.check_password("PC2", "clave").is_ok() && a.check_password("PC2", "mala").is_err());
+        a.change_password("PC2", "nueva1").unwrap();
+        assert!(a.check_password("PC1", "nueva1").is_ok());
+        a.link_request("PC7", "nova", "Tele").unwrap();
+        assert_eq!(a.info("PC7", &off).pending_link.as_deref(), Some("Nova"));
+        assert_eq!(a.info("PC1", &off).link_requests[0].label, "Tele");
+        a.link_answer("PC2", "PC7", true).unwrap();
+        assert_eq!(a.info("PC7", &off).devices.len(), 3);
+        a.rename("PC1", "PC7", "Salón").unwrap();
+        assert!(a.info("PC1", &off).devices.iter().any(|d| d.label == "Salón"));
+        a.unlink("PC1", "PC7").unwrap();
         // amigos
-        a.register("PC3", "marc", "PC-MARC").unwrap();
+        a.register("PC3", "marc", "PC-MARC", "clave").unwrap();
         a.friend_add("PC3", "nova").unwrap();
         assert_eq!(a.info("PC1", &off).requests_in, vec!["marc"]);
         assert_eq!(a.info("PC3", &off).requests_out, vec!["Nova"]);
@@ -423,7 +534,7 @@ mod tests {
         a.unlink("PC1", "PC2").unwrap();
         a.unlink("PC1", "PC1").unwrap();
         assert!(a.info("PC1", &off).name.is_none());
-        assert!(a.register("PC5", "nova", "x").is_ok(), "el nombre queda libre");
+        assert!(a.register("PC5", "nova", "x", "clave").is_ok(), "el nombre queda libre");
     }
 
     #[test]
@@ -432,7 +543,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("cuentas.json");
         let mut a = Accounts::load(Some(p.clone()));
-        a.register("PC1", "laia", "x").unwrap();
+        a.register("PC1", "laia", "x", "clave").unwrap();
         a.save();
         let b = Accounts::load(Some(p));
         assert_eq!(b.account_of("PC1").map(String::as_str), Some("laia"));

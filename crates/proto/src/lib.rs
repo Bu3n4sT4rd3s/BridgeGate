@@ -57,8 +57,24 @@ pub enum PeerMsg {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum AccReq {
-    /// Crea un usuario nuevo con este PC.
-    Register { name: String, label: String },
+    /// Crea una cuenta nueva (nombre y contraseña) con este PC a su cargo.
+    Register {
+        name: String,
+        label: String,
+        #[serde(default)]
+        password: String,
+    },
+    /// Este PC (sin cuenta) pide pasar a estar a cargo de la cuenta `name` (la cuenta lo acepta
+    /// desde uno de sus PCs).
+    LinkRequest { name: String, label: String },
+    /// (PC de la cuenta) acepta o rechaza la petición de un PC.
+    LinkAnswer { device: String, ok: bool },
+    /// Cambia la contraseña de la cuenta (desde un PC de la cuenta).
+    ChangePassword { password: String },
+    /// Comprueba la contraseña (para abrir Puente si el PC la pide).
+    CheckPassword { password: String },
+    /// Cambia el nombre de uno de mis PCs (None = este).
+    Rename { device: String, label: String },
     /// Código de un solo uso para vincular otro PC a mi usuario.
     LinkCode,
     /// Vincula este PC al usuario del código.
@@ -120,6 +136,12 @@ pub struct AccountInfo {
     pub requests_in: Vec<String>,
     pub requests_out: Vec<String>,
     pub blocked: Vec<String>,
+    /// PCs que piden pasar a estar a cargo de mi cuenta.
+    #[serde(default)]
+    pub link_requests: Vec<DeviceInfo>,
+    /// (PC sin cuenta) a qué cuenta ha pedido vincularse.
+    #[serde(default)]
+    pub pending_link: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

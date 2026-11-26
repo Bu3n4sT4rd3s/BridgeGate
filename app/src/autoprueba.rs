@@ -214,10 +214,7 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     crate::win::library::save_customs(&[crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) }])?;
     let h = crate::host::start(0, Box::new(|_: &str, _: &str| true))?;
     info!("autoprueba PC2: {} listo", h.host_id);
-    // un código por cliente (cada código vale para un solo emparejamiento)
-    let mut info = HostInfo { host_id: h.host_id.clone(), ..Default::default() };
-    let mut linked = false;
-    // latido: el hilo principal escribe cada 300 ms; otro hilo comprueba la sesión y la biblioteca
+    // latido (comprueba la sala y el estado del juego: si se cuelga, se nota)
     {
         let d = dir.clone();
         let active = h.active.clone();
@@ -229,26 +226,25 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
             let _ = std::fs::write(d.join("latido"), format!("{n} {} {:?}", st.state, t.elapsed()));
         });
     }
+    // la cuenta: la crea este PC (queda a su cargo); acepta las peticiones de vincular
+    let name = user_name(out, 'h');
+    let mut registered = false;
     loop {
-        // J2: pc1c pide vincular este PC a su usuario
-        if !linked {
-            if let Ok(code) = std::fs::read_to_string(out.join("sync").join("c-vincular")) {
-                linked = true;
-                crate::account::send(puente_proto::AccReq::Link { code: code.trim().to_string(), label: "PC2-PRUEBA".into() });
+        if let Some(i) = crate::account::info() {
+            if i.name.is_none() && !registered {
+                registered = true;
+                crate::account::send(puente_proto::AccReq::Register { name: name.clone(), label: "PC2-PRUEBA".into(), password: PASSWORD.into() });
+            }
+            for r in &i.link_requests {
+                crate::account::send(puente_proto::AccReq::LinkAnswer { device: r.id.clone(), ok: true });
+            }
+            if i.name.is_some() && !dir.join("info.json").exists() {
+                let info = HostInfo { host_id: h.host_id.clone(), ..Default::default() };
+                std::fs::write(dir.join("info.json.tmp"), serde_json::to_vec(&info)?)?;
+                std::fs::rename(dir.join("info.json.tmp"), dir.join("info.json"))?;
             }
         }
-        let mut changed = info.codes.is_empty();
-        for name in ["pc1a", "pc1b", "pc1c"] {
-            if !info.codes.contains_key(name) && (name == "pc1a" || dir.join(format!("pedir-{name}")).exists()) {
-                info.codes.insert(name.into(), h.ctx.new_pairing_code());
-                changed = true;
-            }
-        }
-        if changed {
-            std::fs::write(dir.join("info.json.tmp"), serde_json::to_vec(&info)?)?;
-            std::fs::rename(dir.join("info.json.tmp"), dir.join("info.json"))?;
-        }
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -280,8 +276,7 @@ struct Session {
     cmds: mpsc::Sender<Cmd>,
 }
 
-fn start_session(st: &Store, host: &crate::store::PairedHost) -> Result<Session> {
-    let conn = crate::connect::connect(st, &crate::connect::ServerInfo::default(), host, PASSWORD, false)?;
+fn run_session(conn: crate::connect::Connected) -> Session {
     let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
     shared.lock().unwrap().running = true;
     let (tx, rx) = mpsc::channel();
@@ -294,7 +289,7 @@ fn start_session(st: &Store, host: &crate::store::PairedHost) -> Result<Session>
         }
         sh.lock().unwrap().running = false;
     });
-    Ok(Session { shared, cmds: tx })
+    Session { shared, cmds: tx }
 }
 
 fn touch(out: &Path, name: &str) {
@@ -324,48 +319,60 @@ fn game_log_lines(out: &Path) -> Vec<String> {
     std::fs::read_to_string(out.join("juego.log")).unwrap_or_default().lines().map(String::from).collect()
 }
 
+/// Espera una invitación nueva (que no sea `skip`).
+fn wait_invite(secs: u64, skip: &str) -> Option<crate::account::Invite> {
+    wait_for(Duration::from_secs(secs), || crate::account::invites().into_iter().find(|i| i.token != skip))
+}
+
 pub fn client(out: &Path, name: &str) -> Result<()> {
     let mut c = Client { name: name.into(), out: out.to_path_buf(), t0: Instant::now(), steps: Vec::new() };
     let _ = std::fs::create_dir_all(out.join(name));
-    let r = client_steps(&mut c, out, name);
+    let r = match name {
+        "pc1b" => guest_steps(&mut c, out),
+        "pc1c" => friend_steps(&mut c, out),
+        _ => owner_steps(&mut c, out),
+    };
     if let Err(e) = &r {
         c.check("error inesperado", false, format!("{e:#}"));
     }
     std::process::exit(0);
 }
 
-fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
-    if name == "pc1b" {
-        return guest_steps(c, out, name);
-    }
-    if name == "pc1c" {
-        return friend_steps(c, out);
-    }
-    let info_path = out.join("pc2").join("info.json");
-    let code = wait_for(Duration::from_secs(30), || {
-        let i: HostInfo = serde_json::from_slice(&std::fs::read(&info_path).ok()?).ok()?;
-        Some((i.host_id.clone(), i.codes.get(name)?.clone()))
-    });
-    let Some((host_id, code)) = code else { bail!("el PC2 no dio código de emparejamiento") };
-    let st = Store::open()?;
-    // J2: usuario de pc1a (para hacerse amigo de pc1c)
+/// pc1a: pide vincularse a la cuenta del PC2, la cuenta lo acepta y se conecta a «su» PC2.
+fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
+    let h = user_name(out, 'h');
     start_account_session()?;
-    if wait_account(20).is_some() {
-        crate::account::send(puente_proto::AccReq::Register { name: user_name(out, 'a'), label: "PC1-A".into() });
-    }
-    let paired = crate::connect::pair(&st, &crate::connect::ServerInfo::default(), &host_id, &code, PASSWORD);
-    if !c.check("emparejar con código y contraseña", paired.is_ok(), paired.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
+    let info_path = out.join("pc2").join("info.json");
+    if !c.check("cuenta: el PC2 crea la cuenta", wait_for(Duration::from_secs(60), || info_path.exists().then_some(())).is_some(), "") {
         return Ok(());
     }
-    let host = paired?;
-
+    wait_account(20);
+    crate::account::send(puente_proto::AccReq::LinkRequest { name: h.clone(), label: "PC1-A".into() });
+    let linked = wait_for(Duration::from_secs(30), || crate::account::info().filter(|i| i.name.as_deref() == Some(h.as_str())));
+    if !c.check("cuenta: pedir vincular este PC y que la cuenta lo acepte", linked.is_some(), crate::account::message().map(|m| m.0).unwrap_or_default()) {
+        return Ok(());
+    }
+    // ajustes del PC2 desde aquí (misma cuenta)
+    let host_id = std::fs::read(&info_path).ok().and_then(|d| serde_json::from_slice::<HostInfo>(&d).ok()).map(|i| i.host_id).unwrap_or_default();
+    crate::account::send(puente_proto::AccReq::PushConfig { device: host_id.clone(), json: r#"{"room_max":6}"#.into() });
+    let perfil = out.join("pc2").join("appdata").join("Puente").join("perfil.json");
+    let applied = wait_for(Duration::from_secs(20), || {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&perfil).ok()?).ok()?;
+        (v["room_max"].as_u64() == Some(6)).then_some(())
+    });
+    c.check("cuenta: cambiar ajustes de otro de mis PCs", applied.is_some(), "");
+    let st = Store::open()?;
     for round in 1..=2 {
         let tag = if round == 1 { "" } else { " (tras reconectar)" };
-        let s = start_session(&st, &host);
-        if !c.check(&format!("conectar{tag}"), s.is_ok(), s.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
+        let pc = wait_for(Duration::from_secs(30), || crate::account::my_pcs().into_iter().find(|p| p.id == host_id && p.join.is_some()));
+        if !c.check(&format!("mis PCs: ver el PC2 encendido{tag}"), pc.is_some(), "") {
             return Ok(());
         }
-        let s = s?;
+        let conn = crate::connect::connect_owner(&st, &crate::connect::ServerInfo::default(), pc.unwrap().join.as_ref().unwrap());
+        if !c.check(&format!("conectar a mi PC sin emparejar{tag}"), conn.is_ok(), conn.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
+            return Ok(());
+        }
+        let s = run_session(conn?);
         let game = wait_for(Duration::from_secs(20), || s.shared.lock().unwrap().games.iter().find(|g| g.name == GAME_NAME).cloned());
         let n = s.shared.lock().unwrap().games.len();
         if !c.check(&format!("recibir la biblioteca{tag}"), game.is_some(), format!("{n} juegos")) {
@@ -373,20 +380,15 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
         }
         let game = game.unwrap();
         let _ = s.cmds.send(Cmd::LaunchId(game.id.clone()));
-        let playing = wait_for(Duration::from_secs(40), || {
-            let g = s.shared.lock().unwrap();
-            (g.status.state == "jugando").then_some(())
-        });
+        let playing = wait_for(Duration::from_secs(40), || (s.shared.lock().unwrap().status.state == "jugando").then_some(()));
         let st_now = s.shared.lock().unwrap().status.clone();
         if !c.check(&format!("abrir el juego desde el PC1{tag}"), playing.is_some(), format!("estado: {} {}", st_now.state, st_now.msg)) {
             return Ok(());
         }
-        // vídeo: lo que se ve en el PC1 debe ser el juego (magenta)
-        let shot = out.join(format!("{name}-video-{round}.png"));
+        let shot = out.join(format!("pc1a-video-{round}.png"));
         let ratio = wait_for(Duration::from_secs(20), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
         let last = crate::client::test_screenshot(&shot).unwrap_or(0.0);
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, crate::client::stats_text()));
-        // entradas: tecla A, clic y movimiento deben llegar al juego
         let before = game_log_lines(out).len();
         std::thread::sleep(Duration::from_millis(500));
         crate::client::test_input(InputEvent::Key { scancode: 0x1E, down: true });
@@ -400,17 +402,14 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
         let got = wait_for(Duration::from_secs(6), || {
             let l = game_log_lines(out);
             let new = &l[before.min(l.len())..];
-            let k = new.iter().any(|x| x == "K 65");
-            let m = new.iter().any(|x| x.starts_with("M "));
-            let cl = new.iter().any(|x| x == "C 0");
-            (k && m && cl).then_some(())
+            (new.iter().any(|x| x == "K 65") && new.iter().any(|x| x.starts_with("M ")) && new.iter().any(|x| x == "C 0")).then_some(())
         });
         let l = game_log_lines(out);
         let new = l[before.min(l.len())..].join(", ");
         c.check(&format!("teclado y ratón llegan al juego{tag}"), got.is_some(), format!("recibido: {}", if new.is_empty() { "nada".into() } else { new.chars().take(200).collect::<String>() }));
         if round == 1 {
             admin_room_steps(c, out, &s);
-            // desconectar (el PC2 cierra el juego que abrió el PC1) y volver a entrar
+            admin_j2_steps(c, out, &s);
             s.shared.lock().unwrap().quit = true;
             let closed = wait_for(Duration::from_secs(15), || game_log_lines(out).iter().any(|x| x == "Q").then_some(()));
             c.check("desconectar cierra el juego", closed.is_some(), "");
@@ -428,29 +427,34 @@ fn client_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- jugar juntos (J1)
+/// Acepta la petición de amistad de `friend` (usuario).
+fn accept_friend(c: &mut Client, friend: &str) -> bool {
+    let req = wait_for(Duration::from_secs(30), || crate::account::info().filter(|i| i.requests_in.iter().any(|r| r == friend)));
+    if !c.check(&format!("amigos: llega la petición de {friend}"), req.is_some(), "") {
+        return false;
+    }
+    crate::account::send(puente_proto::AccReq::FriendAdd { name: friend.to_string() });
+    let ok = wait_for(Duration::from_secs(20), || crate::account::info().filter(|i| i.friends.iter().any(|f| f.name == friend))).is_some();
+    c.check("amigos: aceptar la amistad", ok, "")
+}
 
-/// pc1a (admin): acepta a pc1b, le pasa el teclado y luego lo bloquea.
+/// pc1a (admin de la partida) con pc1b: invitarle, pasarle el teclado y bloquearle.
 fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
+    let b = user_name(out, 'b');
     touch(out, "a-jugando");
-    // aprobar la petición de unirse y esperar a que esté dentro
-    let joined = wait_for(Duration::from_secs(120), || {
-        let asks: Vec<u32> = s.shared.lock().unwrap().join_asks.iter().map(|a| a.0).collect();
-        for id in asks {
-            let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Approve { id, ok: true }));
-            s.shared.lock().unwrap().join_asks.retain(|a| a.0 != id);
-        }
-        room_of(s).filter(|r| r.members.len() == 2)
-    });
-    let ok = c.check("jugar juntos: aprobar a otro PC1 como admin", joined.is_some(), joined.as_ref().map(|r| format!("{} jugadores", r.members.len())).unwrap_or_else(|| "no ha entrado".into()));
-    if !ok {
-        touch(out, "a-fin");
+    if !wait_flag(out, "b-amistad", 120) || !accept_friend(c, &b) {
+        touch(out, "a-fin-b");
+        return;
+    }
+    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: b.clone() }));
+    let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == b)));
+    if !c.check("jugar juntos: el amigo invitado entra a la partida", joined.is_some(), room_of(s).map(|r| r.members.iter().map(|m| m.label()).collect::<Vec<_>>().join(", ")).unwrap_or_default()) {
+        touch(out, "a-fin-b");
         return;
     }
     let room = joined.unwrap();
-    let me_admin = room.i_am_admin() && room.me().is_some_and(|m| m.keyboard);
-    c.check("jugar juntos: el primero es admin y tiene el teclado", me_admin, "");
-    let guest = room.members.iter().find(|m| m.id != room.you).map(|m| m.id).unwrap_or(0);
+    c.check("jugar juntos: el primero es admin y tiene el teclado", room.i_am_admin() && room.me().is_some_and(|m| m.keyboard), "");
+    let guest = room.members.iter().find(|m| m.user == b).map(|m| m.id).unwrap_or(0);
     if wait_flag(out, "b-sin-teclado", 60) {
         let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id: guest }));
         let moved = wait_for(Duration::from_secs(10), || room_of(s).filter(|r| r.members.iter().any(|m| m.id == guest && m.keyboard)));
@@ -459,44 +463,34 @@ fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
     }
     if wait_flag(out, "b-con-teclado", 60) {
         let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Ban { id: guest }));
-        let gone = wait_for(Duration::from_secs(15), || room_of(s).filter(|r| r.members.len() == 1));
-        let kb_back = gone.as_ref().is_some_and(|r| r.me().is_some_and(|m| m.keyboard));
+        let gone = wait_for(Duration::from_secs(15), || room_of(s).filter(|r| !r.members.iter().any(|m| m.user == b)));
         c.check("jugar juntos: bloquear a un jugador", gone.is_some(), "");
-        c.check("jugar juntos: el teclado vuelve al admin", kb_back, "");
+        c.check("jugar juntos: el teclado vuelve al admin", gone.as_ref().is_some_and(|r| r.me().is_some_and(|m| m.keyboard)), "");
+        // otra invitación: el bloqueado no puede volver a entrar
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: b.clone() }));
         touch(out, "a-bloqueado");
     }
     wait_flag(out, "b-fin", 60);
-    admin_j2_steps(c, out, s);
+    touch(out, "a-fin-b");
 }
 
-/// pc1a (admin) con pc1c: aceptar su amistad, invitarle y darle un código con contraseña.
+/// pc1a (admin) con pc1c: invitarle y crear un código con contraseña.
 fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     let cname = user_name(out, 'c');
     touch(out, "a-listo-j2");
-    if !wait_flag(out, "c-amistad", 90) {
-        c.check("amigos: pc1c pide amistad", false, "no llegó");
+    if !wait_flag(out, "c-amistad", 90) || !accept_friend(c, &cname) {
         return;
     }
-    let req = wait_for(Duration::from_secs(20), || crate::account::info().filter(|i| i.requests_in.iter().any(|r| *r == cname)));
-    c.check("amigos: llega la petición de amistad", req.is_some(), "");
-    crate::account::send(puente_proto::AccReq::FriendAdd { name: cname.clone() });
-    let friends = wait_for(Duration::from_secs(20), || crate::account::info().filter(|i| i.friends.iter().any(|f| f.name == cname)));
-    c.check("amigos: aceptar la amistad", friends.is_some(), "");
-    // invitar a la partida (la invitación la crea el PC2 y la manda pc1a por su usuario)
     let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: cname.clone() }));
-    touch(out, "a-invitado");
     let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname)));
-    c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), room_of(s).map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+    c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), "");
     wait_flag(out, "c-fuera-1", 40);
-    // (que haya salido de verdad de la partida antes de seguir)
     wait_for(Duration::from_secs(20), || room_of(s).filter(|r| !r.members.iter().any(|m| m.user == cname)));
-    // código con contraseña
     let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Code { minutes: 10, uses: 2, password: "clave-123".into() }));
     let code = wait_for(Duration::from_secs(15), || s.shared.lock().unwrap().room_code.clone());
     c.check("invitados: crear un código con contraseña", code.is_some(), code.clone().unwrap_or_default());
     if let Some(code) = code {
         let _ = std::fs::write(out.join("sync").join("codigo"), code.split_whitespace().next().unwrap_or(""));
-        // aprobar al que entra con el código (aprobación del admin)
         let mut approved = false;
         let joined = wait_for(Duration::from_secs(60), || {
             let asks: Vec<u32> = s.shared.lock().unwrap().join_asks.iter().map(|a| a.0).collect();
@@ -512,39 +506,51 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     wait_flag(out, "c-fin", 60);
 }
 
-/// pc1b (invitado): se une a la partida de pc1a.
-fn guest_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
-    if !wait_flag(out, "a-jugando", 180) {
-        c.check("jugar juntos: esperar a que el admin esté jugando", false, "pc1a no llegó a jugar");
+/// Cuenta propia para un jugador de prueba.
+fn own_account(c: &mut Client, who: char, label: &str) -> Result<bool> {
+    let me = user_name(&c.out.clone(), who);
+    start_account_session()?;
+    if !c.check("cuenta: conectar con el servidor", wait_account(30).is_some(), "") {
+        return Ok(false);
+    }
+    crate::account::send(puente_proto::AccReq::Register { name: me.clone(), label: label.into(), password: PASSWORD.into() });
+    let ok = wait_for(Duration::from_secs(15), || crate::account::info().filter(|i| i.name.as_deref() == Some(me.as_str()))).is_some();
+    Ok(c.check("cuenta: crear una cuenta con nombre único", ok, crate::account::message().map(|m| m.0).unwrap_or_default()))
+}
+
+/// pc1b: otra cuenta, amigo de la del PC2; entra a la partida por invitación.
+fn guest_steps(c: &mut Client, out: &Path) -> Result<()> {
+    let r = guest_inner(c, out);
+    touch(out, "b-fin");
+    r
+}
+
+fn guest_inner(c: &mut Client, out: &Path) -> Result<()> {
+    if !own_account(c, 'b', "PC1-B")? {
         return Ok(());
     }
-    let _ = std::fs::write(out.join("pc2").join(format!("pedir-{name}")), b"1");
-    let info_path = out.join("pc2").join("info.json");
-    let code = wait_for(Duration::from_secs(30), || {
-        let i: HostInfo = serde_json::from_slice(&std::fs::read(&info_path).ok()?).ok()?;
-        Some((i.host_id.clone(), i.codes.get(name)?.clone()))
-    });
-    let Some((host_id, code)) = code else { bail!("el PC2 no dio código para el segundo PC1") };
+    if !wait_flag(out, "a-jugando", 240) {
+        c.check("jugar juntos: esperar a que el admin esté jugando", false, "");
+        return Ok(());
+    }
+    crate::account::send(puente_proto::AccReq::FriendAdd { name: user_name(out, 'h') });
+    touch(out, "b-amistad");
+    let Some(inv) = wait_invite(60, "") else {
+        c.check("jugar juntos: recibir la invitación", false, "");
+        return Ok(());
+    };
     let st = Store::open()?;
-    let host = crate::connect::pair(&st, &crate::connect::ServerInfo::default(), &host_id, &code, PASSWORD);
-    if !c.check("emparejar (segundo PC1)", host.is_ok(), host.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
-        touch(out, "b-fin");
+    let conn = crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &inv.join, &crate::account::GuestVia::Invite(inv.token.clone()));
+    if !c.check("jugar juntos: unirse por invitación a la partida en curso", conn.is_ok(), conn.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
         return Ok(());
     }
-    let host = host?;
-    let s = start_session(&st, &host);
-    if !c.check("jugar juntos: unirse a la partida en curso (con aprobación)", s.is_ok(), s.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
-        touch(out, "b-fin");
-        return Ok(());
-    }
-    let s = s?;
+    let s = run_session(conn?);
     let room = wait_for(Duration::from_secs(15), || room_of(&s).filter(|r| r.members.len() == 2 && r.members.iter().all(|m| !m.user.is_empty())));
-    let detail = room.as_ref().map(|r| r.members.iter().map(|m| format!("{} · {}{}{}", m.user, m.device, if m.admin { " (admin)" } else { "" }, if m.keyboard { " (teclado)" } else { "" })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    c.check("jugar juntos: ver a los dos jugadores con usuario y PC", room.as_ref().is_some_and(|r| !r.i_am_admin() && r.members.iter().all(|m| !m.device.is_empty() && !m.user.is_empty())), detail);
-    let shot = out.join(format!("{name}-video.png"));
+    let detail = room.as_ref().map(|r| r.members.iter().map(|m| format!("{}{}{}", m.label(), if m.admin { " (admin)" } else { "" }, if m.keyboard { " (teclado)" } else { "" })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    c.check("jugar juntos: ver a los jugadores con «usuario» o «usuario-PC»", room.as_ref().is_some_and(|r| !r.i_am_admin() && r.members.iter().any(|m| m.label().contains('-'))), detail);
+    let shot = out.join("pc1b-video.png");
     let ratio = wait_for(Duration::from_secs(25), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
-    c.check("jugar juntos: el segundo PC1 ve el juego", ratio.is_some(), format!("{:.0} %", ratio.unwrap_or(0.0) * 100.0));
-    // sin el teclado, sus teclas no llegan
+    c.check("jugar juntos: el invitado ve el juego", ratio.is_some(), format!("{:.0} %", ratio.unwrap_or(0.0) * 100.0));
     std::thread::sleep(Duration::from_secs(1));
     let before = game_log_lines(out).len();
     crate::client::test_input(InputEvent::Key { scancode: 0x30, down: true });
@@ -562,77 +568,45 @@ fn guest_steps(c: &mut Client, out: &Path, name: &str) -> Result<()> {
         c.check("jugar juntos: con el teclado sí controla", got.is_some(), "");
     }
     touch(out, "b-con-teclado");
-    wait_flag(out, "a-bloqueado", 60);
-    {
-        let ended = wait_for(Duration::from_secs(20), || (!s.shared.lock().unwrap().running).then_some(()));
-        let err = s.shared.lock().unwrap().error.clone().unwrap_or_default();
-        c.check("jugar juntos: el bloqueado sale con aviso", ended.is_some() && err.contains("bloque"), err);
-        std::thread::sleep(Duration::from_secs(2));
-        let again = crate::connect::connect(&st, &crate::connect::ServerInfo::default(), &host, PASSWORD, false);
+    let ended = wait_for(Duration::from_secs(30), || (!s.shared.lock().unwrap().running).then_some(()));
+    let err = s.shared.lock().unwrap().error.clone().unwrap_or_default();
+    c.check("jugar juntos: el bloqueado sale con aviso", ended.is_some() && err.contains("bloque"), err);
+    wait_flag(out, "a-bloqueado", 30);
+    if let Some(inv2) = wait_invite(30, &inv.token) {
+        std::thread::sleep(Duration::from_secs(1));
+        let again = crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &inv2.join, &crate::account::GuestVia::Invite(inv2.token.clone()));
         let why = again.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_else(|| "entró".into());
         c.check("jugar juntos: el bloqueado no puede volver a entrar", again.is_err() && why.contains("bloque"), why);
+    } else {
+        c.check("jugar juntos: el bloqueado no puede volver a entrar", false, "no llegó la segunda invitación");
     }
-    touch(out, "b-fin");
     Ok(())
 }
 
-/// pc1c: usuario propio, vincula el PC2 a su usuario y le manda ajustes, se hace amigo de pc1a y
-/// entra como invitado (por invitación y por código).
+/// pc1c: otra cuenta; entra por invitación y luego con código y contraseña.
 fn friend_steps(c: &mut Client, out: &Path) -> Result<()> {
-    let r = friend_steps_inner(c, out);
+    let r = friend_inner(c, out);
     touch(out, "c-fin");
     r
 }
 
-fn friend_steps_inner(c: &mut Client, out: &Path) -> Result<()> {
-    let me = user_name(out, 'c');
-    start_account_session()?;
-    let info = wait_account(30);
-    if !c.check("usuario: conectar con el servidor", info.is_some(), "") {
+fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
+    if !own_account(c, 'c', "PC1-C")? {
         return Ok(());
     }
-    crate::account::send(puente_proto::AccReq::Register { name: me.clone(), label: "PC1-C".into() });
-    let reg = wait_for(Duration::from_secs(15), || crate::account::info().filter(|i| i.name.as_deref() == Some(me.as_str())));
-    if !c.check("usuario: crear un nombre único", reg.is_some(), crate::account::message().map(|m| m.0).unwrap_or_default()) {
-        return Ok(());
-    }
-    // vincular el PC2 a mi usuario y mandarle ajustes desde aquí
-    crate::account::send(puente_proto::AccReq::LinkCode);
-    let code = wait_for(Duration::from_secs(15), crate::account::link_code);
-    if let Some(code) = code {
-        touch(out, "");
-        let _ = std::fs::write(out.join("sync").join("c-vincular"), &code);
-        let linked = wait_for(Duration::from_secs(30), || crate::account::info().filter(|i| i.devices.len() == 2));
-        c.check("usuario: vincular otro PC (el PC2) a mi usuario", linked.is_some(), "");
-        if let Some(info) = linked {
-            let host = info.devices.iter().find(|d| d.label == "PC2-PRUEBA").map(|d| d.id.clone()).unwrap_or_default();
-            crate::account::send(puente_proto::AccReq::PushConfig { device: host, json: r#"{"room_max":6}"#.into() });
-            let perfil = out.join("pc2").join("appdata").join("Puente").join("perfil.json");
-            let applied = wait_for(Duration::from_secs(20), || {
-                let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&perfil).ok()?).ok()?;
-                (v["room_max"].as_u64() == Some(6)).then_some(())
-            });
-            c.check("usuario: cambiar ajustes de otro de mis PCs", applied.is_some(), "");
-        }
-    } else {
-        c.check("usuario: código para vincular", false, "");
-    }
-    // amistad con pc1a
-    if !wait_flag(out, "a-listo-j2", 240) {
+    if !wait_flag(out, "a-listo-j2", 300) {
         c.check("amigos: esperar a pc1a", false, "");
         return Ok(());
     }
-    crate::account::send(puente_proto::AccReq::FriendAdd { name: user_name(out, 'a') });
+    crate::account::send(puente_proto::AccReq::FriendAdd { name: user_name(out, 'h') });
     touch(out, "c-amistad");
-    let friends = wait_for(Duration::from_secs(40), || crate::account::info().filter(|i| i.friends.iter().any(|f| f.name == user_name(out, 'a'))));
+    let friends = wait_for(Duration::from_secs(40), || crate::account::info().filter(|i| i.friends.iter().any(|f| f.name == user_name(out, 'h'))));
     let online = friends.as_ref().is_some_and(|i| i.friends.iter().any(|f| f.devices.iter().any(|d| d.online)));
-    c.check("amigos: ver al amigo conectado", friends.is_some() && online, "");
-    // invitación
-    let inv = wait_for(Duration::from_secs(40), || crate::account::invites().into_iter().next());
-    if !c.check("invitados: recibir la invitación", inv.is_some(), "") {
+    c.check("amigos: ver al amigo y sus PCs conectados", friends.is_some() && online, "");
+    let Some(inv) = wait_invite(40, "") else {
+        c.check("invitados: recibir la invitación", false, "");
         return Ok(());
-    }
-    let inv = inv.unwrap();
+    };
     let st = Store::open()?;
     match crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &inv.join, &crate::account::GuestVia::Invite(inv.token.clone())) {
         Ok(conn) => {
@@ -648,7 +622,6 @@ fn friend_steps_inner(c: &mut Client, out: &Path) -> Result<()> {
         }
     }
     touch(out, "c-fuera-1");
-    // código con contraseña
     let code = wait_for(Duration::from_secs(40), || std::fs::read_to_string(out.join("sync").join("codigo")).ok().filter(|c| !c.is_empty()));
     let Some(code) = code else {
         c.check("invitados: recibir el código", false, "");
@@ -676,20 +649,4 @@ fn friend_steps_inner(c: &mut Client, out: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn run_session(conn: crate::connect::Connected) -> Session {
-    let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
-    shared.lock().unwrap().running = true;
-    let (tx, rx) = mpsc::channel();
-    let link = UiLink { cmds: rx, shared: shared.clone() };
-    let sh = shared.clone();
-    std::thread::spawn(move || {
-        let args = crate::client::ClientArgs { res: Some((1280, 720)), fps: 30, mbps: 6, codec: "auto".into() };
-        if let Err(e) = crate::client::run(args, conn, Some(link)) {
-            sh.lock().unwrap().error = Some(format!("{e:#}"));
-        }
-        sh.lock().unwrap().running = false;
-    });
-    Session { shared, cmds: tx }
 }

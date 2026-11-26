@@ -318,14 +318,32 @@ fn host_guest(ctx: &HostCtx, s: &mut HostSession, resp: IkResponder, key: String
         std::thread::sleep(Duration::from_millis(300));
         Ok(())
     };
-    let Ctrl::Guest { ed, sig, user, device, invite, code, password } = sec.open(&s.next(Duration::from_secs(60))?)? else {
-        return fail(s, &mut sec, "este PC no está emparejado con el PC2 (o se le retiró el permiso)");
+    let (ed, sig, user, device, invite, code, password, pcs) = match sec.open(&s.next(Duration::from_secs(60))?)? {
+        Ctrl::Guest { ed, sig, user, device, invite, code, password, pcs } => (ed, sig, user, device, invite, code, password, pcs),
+        // un PC de mi misma cuenta
+        Ctrl::Owner { ed, sig, device } => {
+            let Ok(id) = crate::account::verify_guest_proof(&key, &ed, &sig) else {
+                ctx.guard.lock().unwrap().fail(&key);
+                return fail(s, &mut sec, "identidad no válida");
+            };
+            let (user, label, _) = match crate::account::admit_owner(&key, &id, &device) {
+                Ok(o) => o,
+                Err(why) => return fail(s, &mut sec, &why),
+            };
+            if let Some(why) = (ctx.can_connect)(&key) {
+                return fail(s, &mut sec, &why);
+            }
+            ctx.guard.lock().unwrap().success(&key);
+            info!("«{user}-{label}» (mi cuenta) conectado");
+            return finish_connect(ctx, s, sec, key, label);
+        }
+        _ => return fail(s, &mut sec, "este PC no es de tu cuenta ni tiene invitación"),
     };
     if crate::account::verify_guest_proof(&key, &ed, &sig).is_err() {
         ctx.guard.lock().unwrap().fail(&key);
         return fail(s, &mut sec, "identidad del invitado no válida");
     }
-    let guest = match crate::account::admit(&key, &user, &device, invite.as_deref(), code.as_deref(), password.as_deref()) {
+    let guest = match crate::account::admit(&key, &user, &device, pcs, invite.as_deref(), code.as_deref(), password.as_deref()) {
         Ok(g) => g,
         Err(why) => {
             ctx.guard.lock().unwrap().fail(&key);
@@ -559,12 +577,22 @@ pub fn connect_guest(store: &Store, server: &ServerInfo, join: &crate::account::
     let id = store.identity()?;
     let (ed, sig) = crate::account::guest_proof(&id)?;
     let user = crate::account::my_name().unwrap_or_else(|| crate::profile::profile().name);
+    let pcs = crate::account::my_pc_count();
     let (invite, code, password) = match via {
         crate::account::GuestVia::Invite(t) => (Some(t.clone()), None, None),
         crate::account::GuestVia::Code { code, password } => (None, Some(code.clone()), Some(password.clone())),
     };
     let label = if join.pc.is_empty() { join.host.clone() } else { join.pc.clone() };
-    connect_with(store, server, &join.host, &join.noise, &label, Ctrl::Guest { ed, sig, user, device: id.name.clone(), invite, code, password }, false)
+    connect_with(store, server, &join.host, &join.noise, &label, Ctrl::Guest { ed, sig, user, device: crate::account::my_label(), invite, code, password, pcs }, false)
+}
+
+/// Conecta con otro PC de mi cuenta (sin emparejar ni contraseña: lo prueba la cuenta).
+pub fn connect_owner(store: &Store, server: &ServerInfo, join: &crate::account::JoinInfo) -> Result<Connected> {
+    join.verify()?;
+    let id = store.identity()?;
+    let (ed, sig) = crate::account::guest_proof(&id)?;
+    let label = if join.pc.is_empty() { join.host.clone() } else { join.pc.clone() };
+    connect_with(store, server, &join.host, &join.noise, &label, Ctrl::Owner { ed, sig, device: crate::account::my_label() }, false)
 }
 
 fn connect_with(store: &Store, server: &ServerInfo, host_id: &str, host_noise: &str, host_name: &str, auth: Ctrl, force_relay: bool) -> Result<Connected> {

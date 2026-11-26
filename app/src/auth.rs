@@ -65,7 +65,12 @@ pub enum Ctrl {
         code: Option<String>,
         #[serde(default)]
         password: Option<String>,
+        /// Cuántos PCs tiene su cuenta.
+        #[serde(default)]
+        pcs: usize,
     },
+    /// C→H: un PC de la misma cuenta (lo controla su dueño, sin emparejar ni contraseña).
+    Owner { ed: String, sig: String, device: String },
 }
 
 /// Payload del primer mensaje del cliente (va cifrado dentro del handshake).

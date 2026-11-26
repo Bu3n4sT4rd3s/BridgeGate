@@ -579,7 +579,7 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
     };
     match req {
         AccReq::Get => vec![(None, AccResp::Info { info: a.info(me, &online) })],
-        AccReq::Register { name, label } => match a.register(me, &name, &label) {
+        AccReq::Register { name, label, password } => match a.register(me, &name, &label, &password) {
             Ok(n) => {
                 info!("usuario «{n}» creado");
                 let mut v = vec![(None, AccResp::Ok { what: "register".into() })];
@@ -612,6 +612,47 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
                 Err(e) => err("unlink", e),
             }
         }
+        AccReq::LinkRequest { name, label } => match a.link_request(me, &name, &label) {
+            Ok(acc) => {
+                let mut v = vec![(None, AccResp::Ok { what: "link_request".into() })];
+                v.extend(refresh(&a, &[&acc]));
+                v
+            }
+            Err(e) => err("link_request", e),
+        },
+        AccReq::LinkAnswer { device, ok } => match a.link_answer(me, &device, ok) {
+            Ok(acc) => {
+                let mut v = refresh(&a, &[&acc]);
+                if online(&device) {
+                    v.push((Some(device), AccResp::Refresh));
+                }
+                v.push((None, AccResp::Ok { what: if ok { "link_accept".into() } else { "link_reject".into() } }));
+                v
+            }
+            Err(e) => err("link_answer", e),
+        },
+        AccReq::ChangePassword { password } => match a.change_password(me, &password) {
+            Ok(()) => vec![(None, AccResp::Ok { what: "change_password".into() })],
+            Err(e) => err("change_password", e),
+        },
+        AccReq::CheckPassword { password } => {
+            // (como mucho 5 fallos cada 10 min por PC)
+            let fails = st.acc_rate.entry(format!("pw:{me}")).or_default().iter().filter(|t| t.elapsed() < Duration::from_secs(600)).count();
+            if fails >= 5 {
+                return err("check_password", "demasiados intentos; espera unos minutos".into());
+            }
+            match a.check_password(me, &password) {
+                Ok(()) => vec![(None, AccResp::Ok { what: "check_password".into() })],
+                Err(e) => {
+                    st.acc_rate.entry(format!("pw:{me}")).or_default().push_back(Instant::now());
+                    err("check_password", e)
+                }
+            }
+        }
+        AccReq::Rename { device, label } => match a.rename(me, &device, &label) {
+            Ok(acc) => refresh(&a, &[&acc]),
+            Err(e) => err("rename", e),
+        },
         AccReq::Label { label } => match a.set_label(me, &label) {
             Ok(()) => {
                 let n = a.account_of(me).cloned().unwrap_or_default();

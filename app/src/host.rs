@@ -214,6 +214,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         wants_keyboard: false,
                         joined: store::now_secs(),
                         guest: crate::account::guest(&c.peer_key).is_some(),
+                        pcs: crate::account::guest(&c.peer_key).map(|g| g.pcs).or(crate::account::owner(&c.peer_key).map(|o| o.2)).unwrap_or(1),
                         stop: stop.clone(),
                         kick: kick.clone(),
                         ask: ask_tx,
@@ -328,7 +329,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         return Some(why);
                     }
                     // (por invitación ya está aprobado por quien invitó)
-                    (if guest.as_ref().is_some_and(|g| g.invited) { 0 } else { prof.room_approval }, room.admin().map(|a| a.ask.clone()))
+                    // (por invitación, o si es uno de mis PCs, sin aprobación)
+                    let direct = guest.as_ref().is_some_and(|g| g.invited) || crate::account::owner(key).is_some();
+                    (if direct { 0 } else { prof.room_approval }, room.admin().map(|a| a.ask.clone()))
                 };
                 let label = match c.profile_name.as_deref() {
                     Some(u) if u != c.name => format!("{u} · {}", c.name),
@@ -364,6 +367,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         crate::account::set_config_hook(apply_remote_config);
         // lo que ven mis amigos: a qué se juega aquí y cuántos hay
         let active = active.clone();
+        let identity_for_status = identity.clone();
         std::thread::Builder::new().name("estado".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
             let (n, labels) = {
@@ -373,7 +377,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let st = win::library::status();
             let prof = crate::profile::profile_cached();
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
-            let json = serde_json::json!({ "pc": prof.name, "game": game, "players": n, "max": prof.room_max, "who": labels }).to_string();
+            // (datos para que mis otros PCs se conecten, y las MACs para encenderlo)
+            let join = crate::account::JoinInfo::new(&identity_for_status, &crate::account::my_label(), &game).ok().and_then(|j| serde_json::to_string(&j).ok()).unwrap_or_default();
+            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs() }).to_string();
             crate::account::publish_status(&json);
         })?;
     }
@@ -830,7 +836,7 @@ fn apply_room_effect(a: crate::room::Applied) {
 /// Datos para entrar a la partida de este PC (los ve el invitado).
 fn join_info() -> Result<crate::account::JoinInfo> {
     let id = Store::open()?.identity()?;
-    let pc = crate::profile::profile().name;
+    let pc = crate::account::my_label();
     crate::account::JoinInfo::new(&id, &pc, &win::library::status().name)
 }
 
@@ -878,6 +884,28 @@ fn apply_remote_config(json: &str) {
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
         return Some(c);
+    }
+    // uno de mis PCs (misma cuenta): todo permitido, es su dueño
+    if let Some((user, device, _)) = crate::account::owner(key) {
+        return Some(store::PairedClient {
+            name: device,
+            noise_public: key.to_string(),
+            password_hash: String::new(),
+            paired_at: 0,
+            alias: None,
+            profile_name: Some(user),
+            denied_games: Vec::new(),
+            desktop: true,
+            locked: true,
+            multi: true,
+            schedule: None,
+            daily_limit_min: None,
+            expires_at: None,
+            ask_each_time: false,
+            power: true,
+            clipboard: true,
+            files: true,
+        });
     }
     // invitado (jugar juntos): solo el juego, con su mando; nada de escritorio, archivos ni apagar
     crate::account::guest(key).map(|g| store::PairedClient {

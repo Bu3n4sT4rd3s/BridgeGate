@@ -151,6 +151,16 @@ struct App {
     joining_guest: bool,
     /// Ajustes de otro PC de mi usuario que se están editando.
     dev_cfg: Option<(String, serde_json::Value)>,
+    f_pw: String,
+    f_pw2: String,
+    /// Nombre de este PC (editándose).
+    pc_label: String,
+    /// PC de mi cuenta al que estoy conectado (para reconectar).
+    own_target: Option<String>,
+    /// Puente bloqueado hasta escribir la contraseña de la cuenta.
+    locked: bool,
+    lock_pw: String,
+    lock_wait: Option<std::time::Instant>,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -334,6 +344,13 @@ impl App {
             my_code: None,
             joining_guest: false,
             dev_cfg: None,
+            f_pw: String::new(),
+            f_pw2: String::new(),
+            pc_label: String::new(),
+            own_target: None,
+            locked: profile::profile().lock_on_open && !capture_mode(),
+            lock_pw: String::new(),
+            lock_wait: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -664,6 +681,10 @@ impl App {
     }
 
     fn save_sensitivity(&mut self, k: f32) {
+        if let Some(id) = &self.own_target {
+            set_pc_sensitivity(id, k);
+            return;
+        }
         let (Some(st), Some(i)) = (&self.store, self.last_host) else { return };
         let Some(id) = self.hosts.get(i).map(|h| h.host_id.clone()) else { return };
         let mut hs = st.hosts().unwrap_or_default();
@@ -835,13 +856,14 @@ impl App {
                 self.screen = Screen::Home;
             }
             let in_hosts = matches!(self.screen, Screen::Hosts | Screen::AddHost | Screen::Password(_) | Screen::Remote);
-            if ui.selectable_label(in_hosts, tx!("Conectarme a un PC", "Connect to a PC")).clicked() {
+            if ui.selectable_label(in_hosts, tx!("Mis PCs", "My PCs")).clicked() {
+                crate::account::send(puente_proto::AccReq::Get);
                 self.search.clear();
                 self.reload_peers();
                 self.screen = if matches!(self.conn, Conn::Playing) { Screen::Remote } else { Screen::Hosts };
             }
             let in_clients = matches!(self.screen, Screen::Clients | Screen::AddClient | Screen::ClientCfg(_));
-            if ui.selectable_label(in_clients, tx!("Mis conexiones", "My connections")).clicked() {
+            if ui.selectable_label(in_clients, tx!("Este PC", "This PC")).clicked() {
                 self.reload_peers();
                 self.screen = Screen::Clients;
             }
@@ -970,6 +992,7 @@ impl App {
     fn profile_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.heading(tx!("Tu perfil", "Your profile"));
+        self.account_panel(ui);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let tex = self.avatar_tex(&ctx);
@@ -1131,75 +1154,157 @@ impl App {
     // ------------------------------------------------------------ conectarme a un PC (PC2)
 
     fn hosts_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tx!("Conectarme a un PC", "Connect to a PC"));
-        ui.label(RichText::new(tx!("Elige el PC cuyos juegos quieres jugar desde aquí.", "Choose the PC whose games you want to play from here.")).weak());
+        if self.need_account(ui) {
+            return;
+        }
+        ui.heading(tx!("Mis PCs", "My PCs"));
+        ui.label(RichText::new(tx!("Los PCs a cargo de tu cuenta. Elige uno para jugar a sus juegos desde aquí.", "The PCs your account controls. Pick one to play its games from here.")).weak());
         if !self.msg.is_empty() {
             ui.label(&self.msg);
-        }
-        ui.add_space(10.0);
-        let ctx = ui.ctx().clone();
-        let mut open: Option<usize> = None;
-        let mut forget: Option<usize> = None;
-        let hosts = self.hosts.clone();
-        let mut add = false;
-        let mut wake_msg: Option<String> = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
-            for (i, h) in hosts.iter().enumerate() {
-                let tex = self.peer_tex(&ctx, &h.noise_public);
-                ui.vertical(|ui| {
-                    ui.set_width(120.0);
-                    let r = avatar_circle(ui, h.shown_name(), tex.as_ref(), 96.0).on_hover_text(&h.host_id);
-                    if r.clicked() {
-                        open = Some(i);
-                    }
-                    r.context_menu(|ui| {
-                        if !h.macs.is_empty() && ui.button(tx!("Encender este PC (Wake-on-LAN)", "Turn on this PC (Wake-on-LAN)")).clicked() {
-                            // en tu red (difusión) y desde fuera (el servidor lo manda a la IP de su casa)
-                            crate::library::wake(&h.macs);
-                            let (id, macs) = (h.host_id.clone(), h.macs.clone());
-                            let res = self.wake_res.clone();
-                            std::thread::spawn(move || {
-                                let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
-                                *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
-                            });
-                            wake_msg = Some(tx!(
-                                "Señal de encendido enviada a «{}». Tarda 1-2 min en estar listo. (En tu red basta con Wake-on-LAN activado; desde fuera, el router de su casa debe reenviar el puerto UDP 9 a ese PC.)",
-                                "Wake-up signal sent to «{}». It takes 1-2 min to be ready. (On your network, Wake-on-LAN is enough; from outside, its home router must forward UDP port 9 to that PC.)",
-                                h.shown_name()
-                            ));
-                            ui.close();
-                        }
-                        if ui.button(tx!("Olvidar este PC", "Forget this PC")).clicked() {
-                            forget = Some(i);
-                            ui.close();
-                        }
-                    });
-                    ui.label(h.shown_name());
-                });
-            }
-            add = add_button(ui, &tx!("Agregar PC", "Add PC"));
-        });
-        if let Some(m) = wake_msg {
-            self.msg = m;
         }
         if let Some(Err(e)) = self.wake_res.lock().unwrap().take() {
             self.msg = tx!("Encendido desde fuera: {e}", "Remote wake-up: {e}");
         }
-        if add {
-            self.pair = Default::default();
-            self.msg.clear();
-            self.screen = Screen::AddHost;
+        ui.add_space(10.0);
+        let pcs = crate::account::my_pcs();
+        if pcs.is_empty() {
+            ui.label(tx!("Aún no tienes otros PCs. Vincula otro PC a tu cuenta desde tu perfil (pulsa tu nombre arriba).", "You don't have other PCs yet. Link another PC to your account from your profile (click your name above)."));
+            return;
         }
-        if let Some(i) = open {
-            self.select_host(i);
+        let busy = matches!(self.conn, Conn::Connecting(_));
+        let user = crate::account::my_name().unwrap_or_default();
+        let mut go: Option<crate::account::MyPc> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
+            for pc in &pcs {
+                ui.vertical(|ui| {
+                    ui.set_width(150.0);
+                    let r = avatar_circle(ui, &pc.label, None, 96.0).on_hover_text(&pc.id);
+                    ui.label(RichText::new(crate::account::display(&user, &pc.label, crate::account::my_pc_count())).strong());
+                    let st = if !pc.online {
+                        RichText::new(tx!("○ apagado", "○ off")).weak()
+                    } else if !pc.game.is_empty() {
+                        RichText::new(tx!("● jugando a «{}»", "● playing «{}»", pc.game)).color(Color32::from_rgb(90, 200, 120))
+                    } else {
+                        RichText::new(tx!("● encendido", "● on")).color(Color32::from_rgb(90, 200, 120))
+                    };
+                    ui.label(st.small());
+                    if pc.online {
+                        if ui.add_enabled(!busy && pc.join.is_some(), egui::Button::new(tx!("Conectar", "Connect"))).clicked() || (r.clicked() && pc.join.is_some() && !busy) {
+                            go = Some(pc.clone());
+                        }
+                    } else if !pc.macs.is_empty() && ui.button(tx!("Encender", "Turn on")).clicked() {
+                        crate::library::wake(&pc.macs);
+                        let (id, macs) = (pc.id.clone(), pc.macs.clone());
+                        let res = self.wake_res.clone();
+                        std::thread::spawn(move || {
+                            let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
+                            *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
+                        });
+                        self.msg = tx!("Señal de encendido enviada a «{}». Tarda 1-2 min.", "Wake-up signal sent to «{}». It takes 1-2 min.", pc.label);
+                    }
+                });
+            }
+        });
+        if let Some(pc) = go {
+            self.connect_own(pc.id.clone());
         }
-        if let (Some(i), Some(st)) = (forget, &self.store) {
-            let mut hs = self.hosts.clone();
-            let h = hs.remove(i);
-            let _ = st.save_hosts(&hs);
-            let _ = st.save_password(&h.host_id, None);
-            self.reload_peers();
+    }
+
+    /// Sin cuenta todavía: se enseña la bienvenida (crear o vincular). Devuelve true si la enseñó.
+    fn need_account(&mut self, ui: &mut egui::Ui) -> bool {
+        match crate::account::info() {
+            Some(i) if i.name.is_some() => false,
+            Some(i) => {
+                self.welcome_screen(ui, i.pending_link.clone());
+                true
+            }
+            None => {
+                ui.label(RichText::new(if crate::account::online() { tx!("Cargando tu cuenta…", "Loading your account…") } else { tx!("Conectando con el servidor de Puente…", "Connecting to the Puente server…") }).weak());
+                true
+            }
+        }
+    }
+
+    /// Crear una cuenta (este PC queda a su cargo) o pedir que este PC pase a una cuenta existente.
+    fn welcome_screen(&mut self, ui: &mut egui::Ui, pending: Option<String>) {
+        use puente_proto::AccReq;
+        ui.heading(tx!("Bienvenido a Puente", "Welcome to Puente"));
+        if let Some((m, err)) = crate::account::message() {
+            ui.label(RichText::new(m).color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
+        }
+        if let Some(acc) = pending {
+            ui.add_space(8.0);
+            ui.label(RichText::new(tx!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (perfil → peticiones).", "You asked for this PC to join the account «{acc}». Accept it from one of its PCs (profile → requests).")).strong());
+            ui.add_space(8.0);
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(tx!("Crear una cuenta (este PC quedará a su cargo)", "Create an account (this PC will belong to it)")).strong());
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.f_name).hint_text(tx!("nombre de usuario", "username")).desired_width(170.0));
+            ui.add(egui::TextEdit::singleline(&mut self.f_pw).password(true).hint_text(tx!("contraseña", "password")).desired_width(130.0));
+            ui.add(egui::TextEdit::singleline(&mut self.f_pw2).password(true).hint_text(tx!("repítela", "repeat it")).desired_width(130.0));
+            let ok = !self.f_name.trim().is_empty() && self.f_pw.chars().count() >= 4 && self.f_pw == self.f_pw2;
+            if ui.add_enabled(ok, egui::Button::new(tx!("Crear cuenta", "Create account"))).clicked() {
+                crate::account::send(AccReq::Register { name: self.f_name.trim().to_string(), label: self.prof.name.clone(), password: self.f_pw.clone() });
+                self.f_pw.clear();
+                self.f_pw2.clear();
+            }
+        });
+        if !self.f_pw2.is_empty() && self.f_pw != self.f_pw2 {
+            ui.label(RichText::new(tx!("Las contraseñas no coinciden", "Passwords don't match")).small().color(Color32::LIGHT_RED));
+        }
+        ui.add_space(14.0);
+        ui.label(RichText::new(tx!("O vincular este PC a una cuenta que ya tienes", "Or link this PC to an account you already have")).strong());
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.f_link).hint_text(tx!("tu usuario", "your username")).desired_width(170.0));
+            if ui.add_enabled(!self.f_link.trim().is_empty(), egui::Button::new(tx!("Pedir vincular", "Request link"))).on_hover_text(tx!("La aceptas desde otro de tus PCs", "You accept it from another of your PCs")).clicked() {
+                crate::account::send(AccReq::LinkRequest { name: self.f_link.trim().to_string(), label: self.prof.name.clone() });
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.f_code).hint_text(tx!("código de vinculación", "link code")).desired_width(170.0));
+            if ui.add_enabled(!self.f_code.trim().is_empty(), egui::Button::new(tx!("Vincular con código", "Link with code"))).on_hover_text(tx!("El código sale en el perfil de otro de tus PCs", "The code is shown in the profile of another of your PCs")).clicked() {
+                crate::account::send(AccReq::Link { code: self.f_code.trim().to_string(), label: self.prof.name.clone() });
+                self.f_code.clear();
+            }
+        });
+    }
+
+    /// Conectar con otro PC de mi cuenta (por su ID; los datos para conectar, frescos).
+    fn connect_own(&mut self, id: String) {
+        let Some(pc) = crate::account::my_pcs().into_iter().find(|p| p.id == id) else { return };
+        let Some(join) = pc.join.clone() else {
+            self.msg = tx!("«{}» no está disponible ahora", "«{}» isn't available now", pc.label);
+            return;
+        };
+        let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
+        if self.reconnecting {
+            if let Some(old) = &self.shared {
+                let o = old.lock().unwrap();
+                let mut n = shared.lock().unwrap();
+                n.games = o.games.clone();
+                n.covers = o.covers.clone();
+                n.status = o.status.clone();
+                n.clipboard = o.clipboard;
+            }
+        }
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (res_tx, res_rx) = mpsc::channel();
+        let link = UiLink { cmds: cmd_rx, shared: shared.clone() };
+        let user = crate::account::my_name().unwrap_or_default();
+        self.connected_to = Some(crate::account::display(&user, &pc.label, crate::account::my_pc_count()));
+        self.own_target = Some(id.clone());
+        self.user_quit = false;
+        backend::set_sensitivity(pc_sensitivity(&id) as f64);
+        std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play_owner(join, link, res_tx)).ok();
+        self.shared = Some(shared);
+        self.cmd_tx = Some(cmd_tx);
+        self.remote_tex.clear();
+        self.conn = Conn::Connecting(res_rx);
+        if !self.reconnecting {
+            self.joining_guest = true; // (mismo manejo: al conectar, a la pantalla de juegos)
+            self.msg = tx!("Conectando…", "Connecting…").into();
         }
     }
 
@@ -1604,8 +1709,10 @@ impl App {
     // ------------------------------------------------------------ mis conexiones (PC1)
 
     fn clients_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tx!("Mis conexiones", "My connections"));
-        ui.label(RichText::new(tx!("Los PCs que pueden jugar a los juegos de este PC.", "The PCs that can play this PC's games.")).weak());
+        if self.need_account(ui) {
+            return;
+        }
+        ui.heading(tx!("Este PC", "This PC"));
         let mut retry = false;
         if let Some(e) = &self.host_err {
             ui.label(RichText::new(tx!("Este PC no se está compartiendo: {e}", "This PC is not being shared: {e}")).color(Color32::LIGHT_RED));
@@ -1619,34 +1726,20 @@ impl App {
             let ctx = ui.ctx().clone();
             self.start_sharing(ctx);
         }
-        ui.add_space(10.0);
-        let ctx = ui.ctx().clone();
-        let playing_key = self.host.as_ref().and_then(|h| h.playing()).map(|(k, _)| k);
-        let mut open: Option<String> = None;
-        let clients = self.clients.clone();
-        let mut add = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
-            for c in &clients {
-                let tex = self.peer_tex(&ctx, &c.noise_public);
-                ui.vertical(|ui| {
-                    ui.set_width(120.0);
-                    if avatar_circle(ui, c.shown_name(), tex.as_ref(), 96.0).clicked() {
-                        open = Some(c.noise_public.clone());
-                    }
-                    ui.label(c.shown_name());
-                    if playing_key.as_deref() == Some(c.noise_public.as_str()) {
-                        ui.label(RichText::new(tx!("● jugando", "● playing")).color(Color32::from_rgb(90, 200, 120)).small());
-                    }
-                });
+        ui.horizontal(|ui| {
+            ui.label(tx!("Nombre de este PC:", "This PC's name:"));
+            if self.pc_label.is_empty() {
+                self.pc_label = crate::account::my_label();
             }
-            add = add_button(ui, &tx!("Agregar", "Add"));
+            let r = ui.add(egui::TextEdit::singleline(&mut self.pc_label).desired_width(200.0));
+            if r.lost_focus() && !self.pc_label.trim().is_empty() && self.pc_label != crate::account::my_label() {
+                crate::account::send(puente_proto::AccReq::Rename { device: String::new(), label: self.pc_label.trim().to_string() });
+            }
         });
-        if add {
-            self.code = self.host.as_ref().map(|h| h.pairing_code());
-            self.screen = Screen::AddClient;
+        if ui.checkbox(&mut self.prof.lock_on_open, tx!("Pedir la contraseña de mi cuenta al abrir Puente en este PC", "Ask for my account password when opening Puente on this PC")).changed() {
+            let _ = profile::save_profile(&self.prof);
         }
-        ui.add_space(16.0);
+        ui.add_space(8.0);
         ui.separator();
         self.owner_room_panel(ui);
         ui.add_space(10.0);
@@ -1687,9 +1780,6 @@ impl App {
         if ui.checkbox(&mut on, tx!("Abrir Puente al encender el PC (minimizado junto al reloj) para compartir siempre", "Open Puente when the PC starts (minimized next to the clock) to always share")).changed() {
             backend::set_autostart(on);
             self.autostart = Some(backend::autostart_enabled());
-        }
-        if let Some(k) = open {
-            self.screen = Screen::ClientCfg(k);
         }
     }
 
@@ -1968,7 +2058,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
             if std::time::Instant::now() >= t && matches!(self.conn, Conn::Idle) {
                 self.reconnect_at = None;
-                if let Some(h) = self.last_host.and_then(|i| self.hosts.get(i).cloned()) {
+                if let Some(id) = self.own_target.clone() {
+                    self.reconnects += 1;
+                    self.connect_own(id);
+                } else if let Some(h) = self.last_host.and_then(|i| self.hosts.get(i).cloned()) {
                     self.reconnects += 1;
                     self.pw = self.session_pw.clone();
                     self.connect(h);
@@ -2046,6 +2139,12 @@ impl eframe::App for App {
             let lost = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().lost);
             // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
             // (con la contraseña de esta conexión, aunque no esté recordada)
+            if lost && !self.user_quit && self.reconnects < 5 && self.own_target.is_some() {
+                tracing::info!("conexión perdida o relevo del otro PC: reconecto");
+                self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1000));
+                self.reconnecting = true;
+                return;
+            }
             if lost && !self.user_quit && self.reconnects < 5 && !self.session_pw.is_empty() {
                 if let Some(i) = self.last_host {
                     tracing::info!("conexión perdida o relevo del otro PC: reconecto");
@@ -2105,6 +2204,10 @@ impl eframe::App for App {
         if self.overlay {
             self.approval_dialog(&ctx);
             self.overlay_ui(&ctx);
+            return;
+        }
+        if self.locked {
+            self.lock_screen(ui);
             return;
         }
         egui::Panel::top("cabecera").show(ui, |ui| {
@@ -2453,6 +2556,29 @@ mod backend {
             .ok();
     }
 
+    pub fn play_owner(join: crate::account::JoinInfo, link: UiLink, res: mpsc::Sender<Result<(), String>>) {
+        let shared = link.shared.clone();
+        let r = (|| -> anyhow::Result<crate::connect::Connected> {
+            let st = Store::open()?;
+            crate::win::firewall::ensure_in_background();
+            crate::connect::connect_owner(&st, &crate::connect::ServerInfo::default(), &join)
+        })();
+        let conn = match r {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = res.send(Err(format!("No se pudo conectar: {e:#}")));
+                return;
+            }
+        };
+        shared.lock().unwrap().running = true;
+        let _ = res.send(Ok(()));
+        let args = crate::client::ClientArgs { res: None, fps: 60, mbps: 20, codec: "auto".into() };
+        if let Err(e) = crate::client::run(args, conn, Some(link)) {
+            shared.lock().unwrap().error = Some(format!("{e:#}"));
+        }
+        shared.lock().unwrap().running = false;
+    }
+
     pub fn play_guest(join: crate::account::JoinInfo, via: crate::account::GuestVia, link: UiLink, res: mpsc::Sender<Result<(), String>>) {
         let shared = link.shared.clone();
         let r = (|| -> anyhow::Result<crate::connect::Connected> {
@@ -2641,6 +2767,9 @@ mod backend {
     pub fn play(_host: PairedHost, _pw: String, _mbps: u32, _link: UiLink, res: mpsc::Sender<Result<(), String>>) {
         let _ = res.send(Err("solo funciona en Windows".into()));
     }
+    pub fn play_owner(_j: crate::account::JoinInfo, _link: UiLink, res: mpsc::Sender<Result<(), String>>) {
+        let _ = res.send(Err("solo funciona en Windows".into()));
+    }
     pub fn play_guest(_j: crate::account::JoinInfo, _v: crate::account::GuestVia, _link: UiLink, res: mpsc::Sender<Result<(), String>>) {
         let _ = res.send(Err("solo funciona en Windows".into()));
     }
@@ -2733,7 +2862,7 @@ impl App {
                     if m.keyboard {
                         t += "⌨ ";
                     }
-                    t += &if m.user.is_empty() || m.user == m.device { m.device.clone() } else { format!("{} · {}", m.user, m.device) };
+                    t += &m.label();
                     if m.id == room.you {
                         t += &tx!(" (tú)", " (you)");
                     }
@@ -2897,8 +3026,8 @@ pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
             setup_fonts(&cc.egui_ctx);
             let mut a = App::new(&cc.egui_ctx, tray);
             use Shot::*;
-            let mut shots: Vec<(Shot, bool, bool)> = [Home, Profile, Hosts, AddHost, Password, Clients, AddClient, ClientCfg, Remote, Overlay, Friends].iter().map(|&s| (s, false, false)).collect();
-            shots.extend([Home, Remote, Overlay, ClientCfg, Friends].iter().map(|&s| (s, true, true)));
+            let mut shots: Vec<(Shot, bool, bool)> = [Home, Profile, Hosts, Clients, Remote, Overlay, Friends].iter().map(|&s| (s, false, false)).collect();
+            shots.extend([Home, Profile, Hosts, Remote, Overlay, Friends].iter().map(|&s| (s, true, true)));
             a.capture = Some(Capture { out, shots, idx: 0, frames: 0, requested: false, saved: Vec::new(), image: Default::default() });
             a.fake_data();
             Ok(Box::new(a))
@@ -2940,7 +3069,7 @@ impl App {
             s.games = games;
             s.running = true;
             s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new() };
-            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants };
+            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 } };
             s.room = Some(crate::room::RoomView {
                 you: 1,
                 members: vec![mv(1, "Nova", "PORTATIL", true, true, false), mv(2, "Marc", "PC-MARC", false, false, true), mv(3, "Laia", "SOBREMESA", false, false, false)],
@@ -2971,6 +3100,8 @@ impl App {
                 requests_in: vec!["pau".into()],
                 requests_out: vec!["nuria".into()],
                 blocked: vec![],
+                link_requests: vec![dev("E", "TELE-SALON", true, "")],
+                pending_link: None,
             },
             vec![crate::account::Invite { from: "marc".into(), join, token: "t".into(), at: std::time::Instant::now() }],
         );
@@ -3125,6 +3256,7 @@ impl App {
         let link = UiLink { cmds: cmd_rx, shared: shared.clone() };
         self.connected_to = Some(if join.pc.is_empty() { join.host.clone() } else { join.pc.clone() });
         self.last_host = None;
+        self.own_target = None;
         self.session_pw.clear(); // (sin reconexión automática como invitado)
         self.user_quit = false;
         std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play_guest(join, via, link, res_tx)).ok();
@@ -3148,51 +3280,10 @@ impl App {
         };
         let busy = matches!(self.conn, Conn::Connecting(_));
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // ---- usuario
-            let Some(name) = info.name.clone() else {
-                ui.label(tx!("Este PC aún no tiene usuario. Crea uno (nombre único) o vincula este PC a tu usuario de otro PC.", "This PC has no user yet. Create one (unique name) or link this PC to your user from another PC."));
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.f_name).hint_text(tx!("nombre de usuario", "username")).desired_width(180.0));
-                    if ui.add_enabled(!self.f_name.trim().is_empty(), egui::Button::new(tx!("Crear usuario", "Create user"))).clicked() {
-                        crate::account::send(AccReq::Register { name: self.f_name.trim().to_string(), label: self.prof.name.clone() });
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.f_link).hint_text(tx!("código de vinculación", "link code")).desired_width(180.0));
-                    if ui.add_enabled(!self.f_link.trim().is_empty(), egui::Button::new(tx!("Vincular este PC", "Link this PC"))).clicked() {
-                        crate::account::send(AccReq::Link { code: self.f_link.trim().to_string(), label: self.prof.name.clone() });
-                        self.f_link.clear();
-                    }
-                });
+            if info.name.is_none() {
+                ui.label(tx!("Crea tu cuenta o vincula este PC a la tuya (pestaña «Mis PCs»).", "Create your account or link this PC to yours («My PCs» tab)."));
                 return;
-            };
-            ui.label(RichText::new(tx!("Tu usuario: {name}", "Your user: {name}")).size(18.0).strong());
-            // ---- mis PCs
-            ui.label(RichText::new(tx!("Mis PCs", "My PCs")).strong());
-            let me = crate::store::Store::open().ok().and_then(|s| s.identity().ok()).and_then(|i| i.host_id().ok()).unwrap_or_default();
-            for d in &info.devices {
-                ui.horizontal_wrapped(|ui| {
-                    let dot = if d.online { RichText::new("●").color(Color32::from_rgb(90, 200, 120)) } else { RichText::new("○").weak() };
-                    ui.label(dot);
-                    ui.label(format!("{}{}", d.label, if d.id == me { tx!(" (este PC)", " (this PC)") } else { String::new() }));
-                    if d.id != me && ui.small_button(tx!("Ajustes", "Settings")).on_hover_text(tx!("Se aplican aunque esté apagado (al encenderse)", "Applied even if it's off (when it starts)")).clicked() {
-                        self.dev_cfg = None;
-                        self.screen = Screen::DeviceCfg(d.id.clone());
-                    }
-                    if ui.small_button(tx!("Quitar", "Remove")).clicked() {
-                        crate::account::send(AccReq::Unlink { device: d.id.clone() });
-                    }
-                });
             }
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(tx!("Vincular otro PC a mi usuario", "Link another PC to my user")).clicked() {
-                    crate::account::send(AccReq::LinkCode);
-                }
-                if let Some(c) = crate::account::link_code() {
-                    ui.label(RichText::new(tx!("En el otro PC, Amigos → «Vincular este PC» con el código {c} (5 min)", "On the other PC, Friends → «Link this PC» with code {c} (5 min)")).strong());
-                }
-            });
-            ui.separator();
             // ---- invitaciones
             for inv in crate::account::invites() {
                 ui.horizontal_wrapped(|ui| {
@@ -3355,5 +3446,129 @@ impl App {
         if let Some((m, err)) = crate::account::message() {
             ui.label(RichText::new(m).color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
         }
+    }
+}
+
+// ---------------------------------------------------------------- cuenta (perfil), bloqueo y sensibilidad por PC
+
+fn sens_file() -> Option<std::path::PathBuf> {
+    Store::open().ok().map(|s| s.dir().join("sensibilidad.json"))
+}
+
+/// Sensibilidad del ratón guardada para uno de mis PCs.
+fn pc_sensitivity(id: &str) -> f32 {
+    let m: HashMap<String, f32> = sens_file().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    m.get(id).copied().unwrap_or(1.0)
+}
+
+fn set_pc_sensitivity(id: &str, k: f32) {
+    let Some(p) = sens_file() else { return };
+    let mut m: HashMap<String, f32> = std::fs::read(&p).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    m.insert(id.to_string(), k);
+    let _ = std::fs::write(p, serde_json::to_vec(&m).unwrap_or_default());
+}
+
+impl App {
+    /// Puente pide la contraseña de la cuenta antes de enseñar nada.
+    fn lock_screen(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.heading("Puente");
+                let user = crate::account::my_account().map(|a| a.0).unwrap_or_default();
+                ui.label(tx!("Contraseña de la cuenta «{user}»", "Password of the account «{user}»"));
+                let r = ui.add(egui::TextEdit::singleline(&mut self.lock_pw).password(true).desired_width(220.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button(tx!("Entrar", "Enter")).clicked() || enter) && !self.lock_pw.is_empty() && self.lock_wait.is_none() {
+                    crate::account::check_password(&self.lock_pw);
+                    self.lock_wait = Some(std::time::Instant::now());
+                }
+                if let Some(t) = self.lock_wait {
+                    match crate::account::password_result() {
+                        Some(true) => {
+                            self.locked = false;
+                            self.lock_pw.clear();
+                            self.lock_wait = None;
+                        }
+                        Some(false) => {
+                            self.lock_wait = None;
+                            self.lock_pw.clear();
+                        }
+                        None if t.elapsed() > Duration::from_secs(10) => {
+                            self.lock_wait = None;
+                            crate::account::set_message(&tx!("Sin respuesta del servidor; inténtalo de nuevo", "No answer from the server; try again"), true);
+                        }
+                        None => {
+                            ui.spinner();
+                            ui.ctx().request_repaint_after(Duration::from_millis(200));
+                        }
+                    }
+                }
+                if let Some((m, err)) = crate::account::message() {
+                    ui.label(RichText::new(m).color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
+                }
+            });
+        });
+    }
+
+    /// Perfil: la cuenta, sus PCs, peticiones para vincular, código y contraseña.
+    fn account_panel(&mut self, ui: &mut egui::Ui) {
+        use puente_proto::AccReq;
+        let Some(info) = crate::account::info() else { return };
+        let Some(name) = info.name.clone() else {
+            ui.label(RichText::new(tx!("Este PC aún no tiene cuenta: créala o vincúlalo en «Mis PCs».", "This PC has no account yet: create one or link it in «My PCs».")).weak());
+            return;
+        };
+        egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+            ui.label(RichText::new(tx!("Cuenta: {name}", "Account: {name}")).size(18.0).strong());
+            if let Some((m, err)) = crate::account::message() {
+                ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
+            }
+            let me = crate::account::my_device_id().unwrap_or_default();
+            ui.label(RichText::new(tx!("PCs a cargo de tu cuenta:", "PCs your account controls:")).strong());
+            for d in &info.devices {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if d.online { RichText::new("●").color(Color32::from_rgb(90, 200, 120)) } else { RichText::new("○").weak() });
+                    ui.label(format!("{}{}", d.label, if d.id == me { tx!(" (este PC)", " (this PC)") } else { String::new() }));
+                    if d.id != me && ui.small_button(tx!("Ajustes", "Settings")).on_hover_text(tx!("Se aplican aunque esté apagado (al encenderse)", "Applied even if it's off (when it starts)")).clicked() {
+                        self.dev_cfg = None;
+                        self.screen = Screen::DeviceCfg(d.id.clone());
+                    }
+                    if ui.small_button(tx!("Quitar de mi cuenta", "Remove from my account")).clicked() {
+                        crate::account::send(AccReq::Unlink { device: d.id.clone() });
+                    }
+                });
+            }
+            for r in &info.link_requests {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tx!("«{}» pide pasar a tu cuenta", "«{}» asks to join your account", r.label)).strong());
+                    if ui.button(tx!("Aceptar", "Accept")).clicked() {
+                        crate::account::send(AccReq::LinkAnswer { device: r.id.clone(), ok: true });
+                    }
+                    if ui.button(tx!("Rechazar", "Reject")).clicked() {
+                        crate::account::send(AccReq::LinkAnswer { device: r.id.clone(), ok: false });
+                    }
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tx!("Código para vincular otro PC", "Code to link another PC")).clicked() {
+                    crate::account::send(AccReq::LinkCode);
+                }
+                if let Some(c) = crate::account::link_code() {
+                    ui.label(RichText::new(tx!("{c}  (en el otro PC: «Mis PCs» → «Vincular con código», 5 min)", "{c}  (on the other PC: «My PCs» → «Link with code», 5 min)")).strong().color(Color32::from_rgb(110, 170, 255)));
+                }
+            });
+            ui.label(RichText::new(tx!("También puedes, en el otro PC, «Pedir vincular» con tu usuario y aceptarlo aquí.", "On the other PC you can also «Request link» with your username and accept it here.")).small().weak());
+            ui.horizontal(|ui| {
+                ui.label(tx!("Nueva contraseña:", "New password:"));
+                ui.add(egui::TextEdit::singleline(&mut self.f_pw).password(true).desired_width(130.0));
+                ui.add(egui::TextEdit::singleline(&mut self.f_pw2).password(true).hint_text(tx!("repítela", "repeat it")).desired_width(130.0));
+                if ui.add_enabled(self.f_pw.chars().count() >= 4 && self.f_pw == self.f_pw2, egui::Button::new(tx!("Cambiar", "Change"))).clicked() {
+                    crate::account::send(AccReq::ChangePassword { password: self.f_pw.clone() });
+                    self.f_pw.clear();
+                    self.f_pw2.clear();
+                }
+            });
+        });
     }
 }
