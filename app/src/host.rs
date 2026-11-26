@@ -1142,6 +1142,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     room_resent: Instant::now(),
                     kb_ok: false,
                     want_desktop: false,
+                    focus_at: Instant::now() - Duration::from_secs(1),
                     admin: false,
                     asks: Default::default(),
                     random,
@@ -1204,6 +1205,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     win::desktop::attach_input_desktop();
                 }
                 let game_only = s.shared.game_only.load(Ordering::Relaxed);
+                // (solo el juego: que esté al frente, o las teclas irían a otra ventana)
+                if game_only && s.focus_at.elapsed() > Duration::from_millis(700) {
+                    s.focus_at = Instant::now();
+                    win::library::ensure_game_focus();
+                }
                 let keys = &mut s.keys;
                 s.inputs.receive(payload, |e| {
                     if let (true, net::InputEvent::Key { scancode, down }) = (game_only, &e) {
@@ -1457,6 +1463,8 @@ struct Session {
     kb_ok: bool,
     /// El PC1 quiere ver el escritorio («Ver el escritorio»).
     want_desktop: bool,
+    /// Última vez que se puso el juego al frente.
+    focus_at: Instant,
     admin: bool,
     /// Peticiones para unirse pendientes de que este jugador (admin) responda (JSON, respuesta).
     asks: HashMap<u32, (String, mpsc::Sender<bool>, Instant)>,
