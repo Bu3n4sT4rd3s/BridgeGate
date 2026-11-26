@@ -263,7 +263,8 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
                 local = 1;
                 asked_at = Instant::now();
             }
-            1 if h.active.lock().unwrap().is_empty() || asked_at.elapsed() > Duration::from_secs(90) => {
+            // (cuando pc1a y pc1b ya han acabado del todo y no queda nadie conectado)
+            1 if (flag(out, "pc1a-terminado") && flag(out, "pc1b-terminado") && h.active.lock().unwrap().is_empty()) || asked_at.elapsed() > Duration::from_secs(150) => {
                 h.local_start();
                 if let Err(e) = h.invite_friend(&user_name(out, 'c'), false) {
                     warn!("autoprueba PC2: invitar en la sesión local: {e:#}");
@@ -277,7 +278,7 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
                     let _ = h.local_chat("hola invitado");
                     chat_at = Some(Instant::now());
                 }
-                if chat_at.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) || asked_at.elapsed() > Duration::from_secs(200) {
+                if chat_at.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) || asked_at.elapsed() > Duration::from_secs(260) {
                     h.local_stop();
                     local = 3;
                 }
@@ -389,6 +390,7 @@ pub fn client(out: &Path, name: &str) -> Result<()> {
     if let Err(e) = &r {
         c.check("error inesperado", false, format!("{e:#}"));
     }
+    touch(out, &format!("{name}-terminado"));
     std::process::exit(0);
 }
 
@@ -789,7 +791,7 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
 /// Sesión local: el dueño del PC2 juega en su propio PC y el amigo se une por invitación.
 fn local_session_steps(c: &mut Client, out: &Path, st: &Store, skip: &str) {
     touch(out, "c-local-pide");
-    if !c.check("sesión local: el dueño la empieza en su PC", wait_flag(out, "h-local-listo", 150), "") {
+    if !c.check("sesión local: el dueño la empieza en su PC", wait_flag(out, "h-local-listo", 170), "") {
         return;
     }
     let Some(inv) = wait_invite(40, skip) else {
