@@ -114,15 +114,15 @@ impl HostHandle {
     }
 
     /// El dueño del PC2 invita a un amigo suyo a la partida de este PC.
-    pub fn invite_friend(&self, to: &str) -> Result<()> {
-        let v: serde_json::Value = serde_json::from_str(&make_invite(to)?)?;
+    pub fn invite_friend(&self, to: &str, spectator: bool) -> Result<()> {
+        let v: serde_json::Value = serde_json::from_str(&make_invite(to, spectator)?)?;
         crate::account::send(puente_proto::AccReq::Invite { to: to.into(), token: v["token"].as_str().unwrap_or("").into(), json: v["join"].as_str().unwrap_or("").into() });
         Ok(())
     }
 
     /// El dueño del PC2 crea un código para entrar a la partida.
-    pub fn new_code(&self, minutes: u32, uses: u32, password: &str) -> Result<String> {
-        let v: serde_json::Value = serde_json::from_str(&make_code(minutes, uses, password)?)?;
+    pub fn new_code(&self, minutes: u32, uses: u32, password: &str, spectator: bool) -> Result<String> {
+        let v: serde_json::Value = serde_json::from_str(&make_code(minutes, uses, password, spectator)?)?;
         Ok(v["code"].as_str().unwrap_or("").to_string())
     }
 
@@ -197,6 +197,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let stop = Arc::new(AtomicBool::new(false));
                 let kick: Arc<Mutex<Option<String>>> = Default::default();
                 let (ask_tx, ask_rx) = mpsc::channel();
+                let (relay_tx, relay_rx) = mpsc::channel();
                 let cfg = peer_cfg(&c.peer_key);
                 let user = cfg.as_ref().and_then(|p| p.profile_name.clone()).unwrap_or_default();
                 let device = cfg.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| c.peer_name.clone());
@@ -215,6 +216,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         joined: store::now_secs(),
                         guest: crate::account::guest(&c.peer_key).is_some(),
                         pcs: crate::account::guest(&c.peer_key).map(|g| g.pcs).or(crate::account::owner(&c.peer_key).map(|o| o.2)).unwrap_or(1),
+                        spectator: crate::account::guest(&c.peer_key).is_some_and(|g| g.spectator),
+                        muted: false,
+                        relay: relay_tx,
                         stop: stop.clone(),
                         kick: kick.clone(),
                         ask: ask_tx,
@@ -243,7 +247,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     let prof = crate::profile::profile();
                     let _privacy = if prof.privacy_screen { win::privacy::show() } else { None };
                     let _mute = if prof.mute_remote { win::audio::MuteGuard::new() } else { None };
-                    let link = RoomLink { room: active.clone(), id: my_id, kick, asks: ask_rx, first: first_in_room };
+                    let link = RoomLink { room: active.clone(), id: my_id, kick, asks: ask_rx, relay: relay_rx, first: first_in_room };
                     if let Err(e) = serve(c, monitor, stop, link) {
                         error!("sesión: {e:#}");
                     }
@@ -324,7 +328,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     if win::desktop::is_agent() || !c.multi {
                         return Some(format!("el PC2 ya está en uso por «{}»", room.labels()));
                     }
-                    if let Err(why) = room.can_join(key, prof.room_max) {
+                    if let Err(why) = room.can_join_as(key, prof.room_max, guest.as_ref().is_some_and(|g| g.spectator), prof.room_spectators) {
                         info!("«{}» no puede unirse: {why}", c.shown_name());
                         return Some(why);
                     }
@@ -816,6 +820,8 @@ pub struct RoomLink {
     id: u32,
     kick: Arc<Mutex<Option<String>>>,
     asks: mpsc::Receiver<crate::room::JoinAsk>,
+    /// Chat y voz de los demás para este jugador.
+    relay: mpsc::Receiver<crate::room::Relay>,
     /// Fue el primero en entrar (solo él usa la pantalla virtual).
     first: bool,
 }
@@ -828,6 +834,7 @@ fn apply_room_effect(a: crate::room::Applied) {
         Applied::Max(m) => p.room_max = m,
         Applied::GuestsLaunch(on) => p.room_guests_launch = on,
         Applied::OthersInvite(on) => p.room_others_invite = on,
+        Applied::MaxSpectators(m) => p.room_spectators = m,
         _ => return,
     }
     let _ = crate::profile::save_profile(&p);
@@ -841,18 +848,18 @@ fn join_info() -> Result<crate::account::JoinInfo> {
 }
 
 /// Invitación para `to` → JSON para el PC1 que la pidió (la manda él a su amigo).
-pub fn make_invite(to: &str) -> Result<String> {
+pub fn make_invite(to: &str, spectator: bool) -> Result<String> {
     let join = join_info()?;
-    let token = crate::account::new_invite(to);
+    let token = crate::account::new_invite(to, spectator);
     info!("invitación creada para «{to}»");
     Ok(serde_json::json!({ "kind": "invite", "to": to, "token": token, "join": serde_json::to_string(&join)? }).to_string())
 }
 
 /// Código de partida → JSON con el código (para enseñarlo).
-pub fn make_code(minutes: u32, uses: u32, password: &str) -> Result<String> {
-    let code = crate::account::new_code(minutes, uses, Some(password), &join_info()?)?;
+pub fn make_code(minutes: u32, uses: u32, password: &str, spectator: bool) -> Result<String> {
+    let code = crate::account::new_code(minutes, uses, Some(password), &join_info()?, spectator)?;
     info!("código de partida creado ({minutes} min, {uses} personas, {})", if password.is_empty() { "sin contraseña" } else { "con contraseña" });
-    Ok(serde_json::json!({ "kind": "code", "code": code, "minutes": minutes, "uses": uses, "password": !password.is_empty() }).to_string())
+    Ok(serde_json::json!({ "kind": "code", "code": code, "minutes": minutes, "uses": uses, "password": !password.is_empty(), "spectator": spectator }).to_string())
 }
 
 /// Ajustes enviados desde otro PC de mi usuario (solo los que vengan).
@@ -984,7 +991,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let room = link.room.lock().unwrap();
                     s.kb_ok = room.has_keyboard(link.id);
                     s.admin = room.is_admin(link.id);
-                    (room.version, (room.version != s.room_sent || resend).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite)))
+                    (room.version, (room.version != s.room_sent || resend).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite, prof.room_spectators)))
                 };
                 if let Some(v) = view {
                     s.room_sent = version;
@@ -995,11 +1002,27 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
                     s.asks.insert(ask.id, (j, ask.reply, Instant::now()));
                 }
+                s.spectator = link.room.lock().unwrap().is_spectator(link.id);
                 if resend {
                     s.room_resent = Instant::now();
                     s.asks.retain(|_, (_, _, t)| t.elapsed() < Duration::from_secs(45));
                     for (j, _, _) in s.asks.values() {
                         send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
+                    }
+                }
+            }
+            // Chat y voz de los demás jugadores
+            while let Ok(r) = link.relay.try_recv() {
+                match r {
+                    crate::room::Relay::Voice(from, p) => {
+                        let mut d = from.to_le_bytes().to_vec();
+                        d.extend_from_slice(&p);
+                        send(&transport, &s.tx, kind::VOICE, &d);
+                    }
+                    // (por duplicado: es UDP; el PC1 descarta repetidos por su número)
+                    crate::room::Relay::Chat(j) => {
+                        send(&transport, &s.tx, kind::CHAT, j.as_bytes());
+                        send(&transport, &s.tx, kind::CHAT, j.as_bytes());
                     }
                 }
             }
@@ -1135,6 +1158,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let (t, tx) = (transport.clone(), tx.clone());
                     win::pads_host::Pads::new(move |r| send(&t, &tx, kind::RUMBLE, &r))
                 };
+                // lo último del chat, para quien entra tarde
+                for j in link.room.lock().unwrap().chat.iter() {
+                    send(&transport, &tx, kind::CHAT, j.as_bytes());
+                }
                 session = Some(Session {
                     mouse: None,
                     room_at: Instant::now() - Duration::from_secs(1),
@@ -1142,6 +1169,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     room_resent: Instant::now(),
                     kb_ok: false,
                     want_desktop: false,
+                    spectator: false,
                     focus_at: Instant::now() - Duration::from_secs(1),
                     admin: false,
                     asks: Default::default(),
@@ -1198,7 +1226,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
         s.last_rx = Instant::now();
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
-            kind::INPUT if !s.kb_ok => {} // el teclado y el ratón los tiene otro jugador
+            kind::INPUT if !s.kb_ok || s.spectator => {} // el teclado y el ratón los tiene otro jugador
+            kind::PAD | kind::MIC if s.spectator => {} // un espectador solo mira
+            kind::CHAT if !payload.is_empty() => {
+                let text = String::from_utf8_lossy(&payload[..payload.len().min(1200)]).into_owned();
+                if let Err(e) = link.room.lock().unwrap().post_chat(link.id, &text) {
+                    send(&transport, &s.tx, kind::NOTICE, e.as_bytes());
+                }
+            }
+            kind::VOICE if !payload.is_empty() && payload.len() < 1400 => link.room.lock().unwrap().relay_voice(link.id, payload),
             kind::INPUT => {
                 if win::desktop::is_agent() && s.desk_at.elapsed() > Duration::from_millis(300) {
                     s.desk_at = Instant::now();
@@ -1416,9 +1452,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                             let _ = reply.send(ok);
                         }
                     }
-                    Ok(crate::room::Applied::Invite(to, admin)) => {
+                    Ok(crate::room::Applied::Invite(to, admin, spectator)) => {
                         if admin || crate::profile::profile_cached().room_others_invite {
-                            match make_invite(&to) {
+                            match make_invite(&to, spectator) {
                                 Ok(j) => {
                                     for _ in 0..3 {
                                         send(&transport, &s.tx, kind::INVITE, j.as_bytes());
@@ -1430,7 +1466,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                             send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede invitar".as_bytes());
                         }
                     }
-                    Ok(crate::room::Applied::Code(min, uses, pw)) => match make_code(min, uses, &pw) {
+                    Ok(crate::room::Applied::Code(min, uses, pw, spectator)) => match make_code(min, uses, &pw, spectator) {
                         Ok(j) => {
                             for _ in 0..3 {
                                 send(&transport, &s.tx, kind::INVITE, j.as_bytes());
@@ -1463,6 +1499,8 @@ struct Session {
     kb_ok: bool,
     /// El PC1 quiere ver el escritorio («Ver el escritorio»).
     want_desktop: bool,
+    /// Es espectador (solo mira).
+    spectator: bool,
     /// Última vez que se puso el juego al frente.
     focus_at: Instant,
     admin: bool,
