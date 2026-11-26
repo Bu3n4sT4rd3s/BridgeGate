@@ -382,8 +382,13 @@ pub fn clear_own_cover(id: &str) -> anyhow::Result<()> {
 /// Busca la carátula de un juego por su nombre en la tienda pública de Steam (solo se envía el
 /// nombre). Resultado en caché en disco (también "no encontrada", para no repetir).
 pub fn store_cover(name: &str) -> Option<Vec<u8>> {
-    let dir = base().join("caratulas_tienda2"); // (2: búsqueda ampliada; se olvidan los «no encontrada» antiguos)
-    let key = short_hash(&name.to_lowercase());
+    store_cover_for(name, None)
+}
+
+/// Igual, con la plataforma si es de consola (emuladores): (pista para buscar, colección de libretro).
+pub fn store_cover_for(name: &str, platform: Option<(&str, &str)>) -> Option<Vec<u8>> {
+    let dir = base().join("caratulas_tienda3"); // (3: más fuentes; se vuelven a buscar las que faltaban)
+    let key = short_hash(&format!("{}|{}", name.to_lowercase(), platform.map(|p| p.0).unwrap_or("")));
     let file = dir.join(format!("{key}.jpg"));
     let miss = dir.join(format!("{key}.no"));
     if let Ok(d) = std::fs::read(&file) {
@@ -392,7 +397,7 @@ pub fn store_cover(name: &str) -> Option<Vec<u8>> {
     if miss.exists() {
         return None;
     }
-    let found = fetch_store_cover(name);
+    let found = fetch_store_cover(name, platform);
     let _ = std::fs::create_dir_all(&dir);
     match &found {
         Some(d) => {
@@ -434,7 +439,7 @@ fn name_variants(name: &str) -> Vec<String> {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(8))).user_agent("Puente/1.0 (caratulas de juegos)").build().into()
+    ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(10))).user_agent("PuenteRemotePlay/1.0 (game cover lookup)").build().into()
 }
 
 fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Option<Vec<u8>> {
@@ -442,19 +447,106 @@ fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Option<Vec<u8>> {
     r.body_mut().with_config().limit(limit).read_to_vec().ok()
 }
 
-fn fetch_store_cover(name: &str) -> Option<Vec<u8>> {
+fn fetch_store_cover(name: &str, platform: Option<(&str, &str)>) -> Option<Vec<u8>> {
     let agent = agent();
+    // De consola: primero su colección de carátulas y Wikipedia con la plataforma.
+    if let Some((hint, repo)) = platform {
+        if let Some(c) = libretro_boxart(&agent, repo, name) {
+            return Some(c);
+        }
+        for variant in name_variants(name) {
+            if let Some(c) = wikipedia_image(&agent, &variant, Some(hint)) {
+                return Some(c);
+            }
+        }
+    }
     for variant in name_variants(name) {
         if let Some(c) = steam_search(&agent, &variant) {
             return Some(c);
         }
     }
     for variant in name_variants(name) {
-        if let Some(c) = wikipedia_image(&agent, &variant) {
+        if let Some(c) = wikipedia_image(&agent, &variant, None) {
             return Some(c);
         }
     }
-    None
+    // último intento: la imagen principal del primer artículo que salga
+    wikipedia_page_image(&agent, name, platform.map(|p| p.0))
+}
+
+/// ¿Se parecen dos títulos? (mismas palabras importantes, sin mayúsculas ni símbolos)
+pub fn similar_title(a: &str, b: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !["the", "a", "of", "and", "el", "la", "de"].contains(w))
+            .map(String::from)
+            .collect()
+    };
+    let (wa, wb) = (words(a), words(b));
+    if wa.is_empty() || wb.is_empty() {
+        return false;
+    }
+    if norm(a) == norm(b) {
+        return true;
+    }
+    let common = wa.iter().filter(|w| wb.contains(w)).count();
+    // todas las palabras del más corto en el otro, y que no sobren muchas
+    let (short, long) = if wa.len() <= wb.len() { (wa.len(), wb.len()) } else { (wb.len(), wa.len()) };
+    common == short && long - short <= 2 && wa[0] == wb[0]
+}
+
+/// Carátula de la colección libre de libretro (RetroArch) para consolas.
+fn libretro_boxart(agent: &ureq::Agent, repo: &str, name: &str) -> Option<Vec<u8>> {
+    // la lista de carátulas de esa consola (se guarda una semana)
+    let dir = base().join("caratulas_libretro");
+    let _ = std::fs::create_dir_all(&dir);
+    let list_file = dir.join(format!("{repo}.json"));
+    let fresh = std::fs::metadata(&list_file).ok().filter(|m| m.len() > 2).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 7 * 86400);
+    let names: Vec<String> = if fresh {
+        serde_json::from_slice(&std::fs::read(&list_file).ok()?).ok()?
+    } else {
+        // (la lista puede pesar varios MB: más tiempo y más límite que lo normal; primero se busca
+        // la carpeta Named_Boxarts y luego solo su contenido, que la lista entera de golpe falla)
+        let big: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(40))).user_agent("PuenteRemotePlay/1.0 (game cover lookup)").build().into();
+        let tree = |url: &str| -> Option<serde_json::Value> {
+            big.get(url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(40_000_000).read_to_vec().ok()).and_then(|raw| serde_json::from_slice(&raw).ok())
+        };
+        let root = tree(&format!("https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master"));
+        let sha = root.as_ref().and_then(|v| v["tree"].as_array()).and_then(|a| a.iter().find(|x| x["path"] == "Named_Boxarts")).and_then(|x| x["sha"].as_str().map(String::from));
+        let v = sha.and_then(|sha| tree(&format!("https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/{sha}")));
+        let _ = agent;
+        let names: Vec<String> = v
+            .as_ref()
+            .and_then(|v| v["tree"].as_array())
+            .map(|a| a.iter().filter_map(|x| x["path"].as_str()).filter(|p| p.ends_with(".png")).map(String::from).collect())
+            .unwrap_or_default();
+        if names.is_empty() {
+            return None; // (no se guarda: se volverá a intentar)
+        }
+        let _ = std::fs::write(&list_file, serde_json::to_vec(&names).unwrap_or_default());
+        names
+    };
+    let file = names.iter().find(|n| {
+        let title = n.trim_end_matches(".png");
+        let title = title.split(" (").next().unwrap_or(title);
+        similar_title(title, name)
+    })?;
+    let url = format!("https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/Named_Boxarts/{}", file.replace(' ', "%20").replace('&', "%26").replace('#', "%23"));
+    get_bytes(agent, &url, 4_000_000).filter(|d| image::load_from_memory(d).is_ok())
+}
+
+/// Imagen principal (también no libres, como las portadas) del primer artículo que encuentre.
+fn wikipedia_page_image(agent: &ureq::Agent, name: &str, hint: Option<&str>) -> Option<Vec<u8>> {
+    const API: &str = "https://en.wikipedia.org/w/api.php";
+    let search = format!("{name} {} video game", hint.unwrap_or(""));
+    let v = get_json(agent, API, &[("action", "query"), ("format", "json"), ("generator", "search"), ("gsrsearch", &search), ("gsrlimit", "3"), ("prop", "pageimages"), ("piprop", "thumbnail"), ("pithumbsize", "600"), ("pilicense", "any")])?;
+    let pages = v["query"]["pages"].as_object()?;
+    let mut list: Vec<&serde_json::Value> = pages.values().collect();
+    list.sort_by_key(|p| p["index"].as_i64().unwrap_or(99));
+    let page = list.into_iter().find(|p| p["title"].as_str().is_some_and(|t| similar_title(t.split(" (").next().unwrap_or(t), name)))?;
+    let url = page["thumbnail"]["source"].as_str()?;
+    get_bytes(agent, url, 3_000_000).filter(|d| image::load_from_memory(d).is_ok())
 }
 
 fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
@@ -520,14 +612,15 @@ fn infobox_field(wikitext: &str, keys: &[&str]) -> Option<String> {
 }
 
 /// Imagen de la ficha del artículo de Wikipedia del juego (portada o logo).
-fn wikipedia_image(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
+fn wikipedia_image(agent: &ureq::Agent, name: &str, hint: Option<&str>) -> Option<Vec<u8>> {
     const API: &str = "https://en.wikipedia.org/w/api.php";
-    let search = format!("{name} video game");
-    let res = get_json(agent, API, &[("action", "query"), ("format", "json"), ("list", "search"), ("srsearch", &search), ("srlimit", "3")])?;
+    let search = format!("{name} {} video game", hint.unwrap_or(""));
+    let res = get_json(agent, API, &[("action", "query"), ("format", "json"), ("list", "search"), ("srsearch", &search), ("srlimit", "5")])?;
     let want = norm(name);
     let title = res["query"]["search"].as_array()?.iter().filter_map(|x| x["title"].as_str()).find(|t| {
-        let n = norm(t.split(" (").next().unwrap_or(t));
-        n == want || (want.len() >= 3 && n.len() >= 3 && (n.starts_with(&want) || want.starts_with(&n)))
+        let base = t.split(" (").next().unwrap_or(t);
+        let n = norm(base);
+        n == want || (want.len() >= 3 && n.len() >= 3 && (n.starts_with(&want) || want.starts_with(&n))) || similar_title(base, name)
     })?.to_string();
     let page = get_json(agent, API, &[("action", "parse"), ("format", "json"), ("page", &title), ("prop", "wikitext"), ("section", "0"), ("redirects", "1")])?;
     let wikitext = page["parse"]["wikitext"]["*"].as_str()?;
@@ -553,6 +646,14 @@ mod tests {
     }
 
     #[test]
+    fn titulos_parecidos() {
+        assert!(similar_title("Donkey Kong Country Returns HD", "Donkey Kong Country Returns"));
+        assert!(similar_title("The Legend of Zelda: Breath of the Wild", "Legend of Zelda Breath of the Wild"));
+        assert!(!similar_title("Mario Kart 8", "Mario Party"));
+        assert!(!similar_title("Halo", "Halo Infinite Multiplayer Season Pass Bundle"));
+    }
+
+    #[test]
     fn variantes() {
         assert_eq!(name_variants("osu!(lazer)"), vec!["osu!(lazer)", "osu!", "osu"]);
     }
@@ -566,15 +667,31 @@ mod tests {
         assert_eq!((img.width(), img.height()), (128, 128));
     }
 
+    /// Prueba real de la colección de libretro: `cargo test -- --ignored libretro`
+    #[test]
+    #[ignore]
+    fn libretro() {
+        let a = agent();
+        for (emu, g) in [("Dolphin", "Super Mario Sunshine"), ("Azahar", "Super Mario 3D Land"), ("PCSX2", "Shadow of the Colossus"), ("Cemu", "Mario Kart 8")] {
+            let (_, repo) = crate::emu::platform(emu).unwrap();
+            assert!(libretro_boxart(&a, repo, g).is_some(), "{g}");
+        }
+    }
+
     /// Prueba real contra la tienda de Steam: `cargo test -- --ignored tienda`
     #[test]
     #[ignore]
     fn tienda() {
-        assert!(fetch_store_cover("Schedule I").is_some());
-        assert!(fetch_store_cover("Fortnite").is_some());
-        assert!(fetch_store_cover("League of Legends").is_some());
-        assert!(fetch_store_cover("osu!(lazer)").is_some());
-        assert!(fetch_store_cover("Minecraft Dungeons").is_some());
-        assert!(fetch_store_cover("zzzz juego que no existe qqq").is_none());
+        for g in ["Schedule I", "Fortnite", "League of Legends", "osu!(lazer)", "Minecraft Dungeons"] {
+            assert!(fetch_store_cover(g, None).is_some(), "{g}");
+        }
+        assert!(fetch_store_cover("zzzz juego que no existe qqq", None).is_none());
+        // de consola (emuladores)
+        let switch = crate::emu::platform("Eden");
+        for g in ["Donkey Kong Country Returns", "Mario Kart 8 Deluxe", "Super Mario Odyssey", "Pokémon Scarlet"] {
+            assert!(fetch_store_cover(g, switch).is_some(), "{g}");
+        }
+        assert!(fetch_store_cover("Shadow of the Colossus", crate::emu::platform("PCSX2")).is_some());
+        assert!(fetch_store_cover("Super Mario Sunshine", crate::emu::platform("Dolphin")).is_some());
     }
 }

@@ -231,9 +231,35 @@ pub fn clean_name(file: &str) -> String {
             _ => {}
         }
     }
-    let n = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // fuera las coletillas de los volcados: «Base», «NSP», «Update», «v1.2.0»…
+    const JUNK: &[&str] = &["base", "nsp", "nsz", "xci", "xcz", "update", "upd", "dlc", "eshop", "switch", "game", "rom", "iso", "ntsc", "pal", "usa", "eur", "europe", "japan", "jpn", "multi", "en", "es"];
+    let mut words: Vec<&str> = out.split_whitespace().collect();
+    while let Some(w) = words.last() {
+        let l = w.to_lowercase();
+        let version = l.starts_with('v') && l[1..].chars().all(|c| c.is_ascii_digit() || c == '.') && l.len() > 1;
+        if JUNK.contains(&l.as_str()) || version || l.chars().all(|c| c.is_ascii_digit() || c == '.') && l.contains('.') {
+            words.pop();
+        } else {
+            break;
+        }
+    }
+    let n = words.join(" ");
     let n = n.trim_matches(|c: char| c == '-' || c == '.' || c == ' ').to_string();
     if n.is_empty() { stem } else { n }
+}
+
+/// Plataforma de un emulador (para buscar su carátula) y su colección en libretro-thumbnails.
+pub fn platform(emulator: &str) -> Option<(&'static str, &'static str)> {
+    Some(match EMULATORS.iter().find(|e| e.name == emulator)?.kind {
+        Kind::YuzuLike | Kind::Ryujinx => ("Nintendo Switch", "Nintendo_-_Nintendo_Switch"),
+        Kind::Cemu => ("Wii U", "Nintendo_-_Wii_U"),
+        Kind::Dolphin => ("GameCube Wii", "Nintendo_-_GameCube"),
+        Kind::Pcsx2 => ("PlayStation 2", "Sony_-_PlayStation_2"),
+        Kind::DuckStation => ("PlayStation", "Sony_-_PlayStation"),
+        Kind::Rpcs3 => ("PlayStation 3", "Sony_-_PlayStation_3"),
+        Kind::CitraLike => ("Nintendo 3DS", "Nintendo_-_Nintendo_3DS"),
+        Kind::Ppsspp => ("PSP", "Sony_-_PlayStation_Portable"),
+    })
 }
 
 #[cfg(test)]
@@ -261,6 +287,9 @@ mod tests {
     fn names_and_args() {
         assert_eq!(clean_name("Mario Kart 8 Deluxe [0100152000022000][v0] (EU).nsp"), "Mario Kart 8 Deluxe");
         assert_eq!(clean_name("The_Legend_of_Zelda.xci"), "The Legend of Zelda");
+        assert_eq!(clean_name("Donkey Kong Country Returns Base NSP.nsp"), "Donkey Kong Country Returns");
+        assert_eq!(clean_name("Super Mario Odyssey v1.3.0 Update.nsp"), "Super Mario Odyssey");
+        assert_eq!(clean_name("Tetris 99.nsp"), "Tetris 99");
         assert_eq!(launch_args(Kind::YuzuLike, Path::new("C:/a b.nsp")), "-f -g \"C:/a b.nsp\"");
         assert!(by_exe(Path::new("C:/Emus/Eden/eden.exe")).is_some_and(|e| e.name == "Eden"));
     }
