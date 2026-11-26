@@ -339,3 +339,69 @@ fn protect(data: &[u8]) -> Result<Vec<u8>> {
 fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
     Ok(data.to_vec())
 }
+
+// ---------------------------------------------------------------- PC bloqueado (servicio)
+
+/// Guarda (o borra) el PIN / contraseña de Windows para que el agente desbloquee solo al abrir
+/// un juego. Cifrado para el equipo (el agente es SYSTEM).
+pub fn save_unlock_pin(pin: Option<&str>) -> Result<()> {
+    let path = service_dir().join("pin.bin");
+    match pin.filter(|p| !p.is_empty()) {
+        None => {
+            let _ = std::fs::remove_file(path);
+            Ok(())
+        }
+        Some(p) => {
+            EXPORTING.with(|e| e.set(true));
+            let r = Store { dir: service_dir() }.write("pin.bin", &p.to_string());
+            EXPORTING.with(|e| e.set(false));
+            r
+        }
+    }
+}
+
+pub fn has_unlock_pin() -> bool {
+    service_dir().join("pin.bin").exists()
+}
+
+/// (en el agente)
+pub fn unlock_pin() -> Option<String> {
+    Store { dir: service_dir() }.read::<String>("pin.bin").ok().flatten()
+}
+
+/// Copia de la biblioteca del usuario para el agente (SYSTEM no ve los juegos del usuario).
+pub fn export_library(version: u32, games: &[crate::library::Game]) {
+    let _ = std::fs::write(service_dir().join("biblioteca.json"), serde_json::to_vec(&(version, games)).unwrap_or_default());
+}
+
+pub fn exported_library() -> (u32, Vec<crate::library::Game>) {
+    std::fs::read(service_dir().join("biblioteca.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+/// Aviso entre el agente y el Puente del usuario (juego pendiente, volver a bloquear).
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    peer: String,
+    id: String,
+    ts: u64,
+}
+
+pub fn set_marker(name: &str, peer: &str, id: &str) {
+    let m = Marker { peer: peer.into(), id: id.into(), ts: now_secs() };
+    let _ = std::fs::write(service_dir().join(name), serde_json::to_vec(&m).unwrap_or_default());
+}
+
+pub fn clear_marker(name: &str) {
+    let _ = std::fs::remove_file(service_dir().join(name));
+}
+
+/// Lo recoge (y lo borra) si es de ese PC1 y reciente.
+pub fn take_marker(name: &str, peer: &str, max_age: u64) -> Option<String> {
+    let path = service_dir().join(name);
+    let m: Marker = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+    if m.peer != peer {
+        return None;
+    }
+    let _ = std::fs::remove_file(&path);
+    (now_secs().saturating_sub(m.ts) <= max_age).then_some(m.id)
+}

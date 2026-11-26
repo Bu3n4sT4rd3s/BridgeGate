@@ -458,6 +458,8 @@ pub struct LibShared {
     pub file_status: String,
     /// La conexión se perdió (no la cerró nadie): se puede reconectar sola.
     pub lost: bool,
+    /// El otro PC está bloqueado (atiende el servicio): al abrir un juego se desbloquea.
+    pub locked: bool,
     /// Por qué terminó (error) si terminó mal.
     pub error: Option<String>,
 }
