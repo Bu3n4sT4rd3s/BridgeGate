@@ -44,7 +44,7 @@ jobs:
           New-Item -ItemType Directory -Force dist\puente | Out-Null
           Copy-Item target\release\puente.exe dist\puente\
           # Solo las DLLs que usa Puente (avformat/avfilter/avdevice no hacen falta: -63 MB)
-          foreach ($d in "avcodec-*.dll", "avutil-*.dll", "swresample-*.dll", "swscale-*.dll") {
+          foreach ($d in "avcodec-*.dll", "avformat-*.dll", "avutil-*.dll", "swresample-*.dll", "swscale-*.dll") {
             Copy-Item "$env:FFMPEG_DIR\bin\$d" dist\puente\
           }
           # Mandos: SDL3 (PC1, lee los mandos) e instalador de ViGEmBus (PC2, mandos Xbox virtuales)

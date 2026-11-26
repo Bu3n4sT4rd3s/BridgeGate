@@ -168,6 +168,7 @@ struct App {
     f_group: String,
     /// PC de mi cuenta cuyo nombre se está cambiando (id, texto).
     renaming: Option<(String, String)>,
+    pc_label_init: bool,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -175,6 +176,73 @@ struct App {
 fn color_for(name: &str) -> Color32 {
     let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     egui::ecolor::Hsva::new((h % 360) as f32 / 360.0, 0.55, 0.45, 1.0).into()
+}
+
+/// Portada generada para un juego sin carátula, que ocupa todo el marco: degradado propio de cada
+/// juego con sus iniciales de fondo y el título abajo; con icono, el icono ampliado y oscurecido de
+/// fondo y nítido encima.
+fn generated_cover(ui: &egui::Ui, p: &egui::Painter, rect: Rect, name: &str, icon: Option<&egui::TextureHandle>) {
+    let r = CornerRadius::same(8);
+    let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    let hue = (h % 360) as f32 / 360.0;
+    let top: Color32 = egui::ecolor::Hsva::new(hue, 0.65, 0.62, 1.0).into();
+    let bottom: Color32 = egui::ecolor::Hsva::new((hue + 0.08) % 1.0, 0.75, 0.22, 1.0).into();
+    let small = rect.width() < 80.0;
+    match icon {
+        Some(t) => {
+            // fondo: el icono ampliado hasta cubrir el marco (recortado, sin deformar) y oscurecido
+            let [tw, th] = t.size();
+            let (tw, th) = (tw.max(1) as f32, th.max(1) as f32);
+            let k = (rect.width() / tw).max(rect.height() / th);
+            let (vw, vh) = (rect.width() / (tw * k), rect.height() / (th * k));
+            let uv = Rect::from_min_max(Pos2::new((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), Pos2::new((1.0 + vw) / 2.0, (1.0 + vh) / 2.0));
+            p.rect_filled(rect, r, bottom);
+            egui::Image::new(t).uv(uv).tint(Color32::from_gray(90)).corner_radius(r).paint_at(ui, rect);
+        }
+        None => {
+            // degradado vertical (las esquinas redondeadas, con los colores de los extremos)
+            p.rect_filled(rect, r, bottom);
+            p.rect_filled(Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.center().y)), CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, top);
+            let inner = Rect::from_min_max(rect.min + Vec2::new(0.0, 8.0), rect.max - Vec2::new(0.0, 8.0));
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(inner.left_top(), top);
+            mesh.colored_vertex(inner.right_top(), top);
+            mesh.colored_vertex(inner.right_bottom(), bottom);
+            mesh.colored_vertex(inner.left_bottom(), bottom);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            p.add(egui::Shape::mesh(mesh));
+            // iniciales grandes y tenues de fondo
+            let initials: String = name.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect::<String>().to_uppercase();
+            p.text(Pos2::new(rect.center().x, rect.min.y + rect.height() * 0.38), egui::Align2::CENTER_CENTER, initials, FontId::proportional(rect.width() * 0.55), Color32::from_white_alpha(38));
+        }
+    }
+    // oscurecido abajo para que se lea el título
+    let shade = Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + rect.height() * 0.55), rect.max);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(shade.left_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(shade.right_top(), Color32::TRANSPARENT);
+    mesh.colored_vertex(Pos2::new(shade.right(), shade.bottom() - 8.0), Color32::from_black_alpha(170));
+    mesh.colored_vertex(Pos2::new(shade.left(), shade.bottom() - 8.0), Color32::from_black_alpha(170));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(mesh));
+    if let Some(t) = icon {
+        // el icono nítido, arriba
+        let [tw, th] = t.size();
+        let max = Vec2::new(rect.width() * 0.55, rect.height() * 0.36);
+        let k = (max.x / tw.max(1) as f32).min(max.y / th.max(1) as f32);
+        let ir = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + rect.height() * 0.32), Vec2::new(tw as f32 * k, th as f32 * k));
+        p.image(t.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+    // el título, abajo a la izquierda, con sombra
+    let size_font = if small { 9.0 } else { (rect.width() * 0.13).clamp(12.0, 20.0) };
+    let font = FontId::new(size_font, egui::FontFamily::Proportional);
+    let g = p.layout(name.to_string(), font.clone(), Color32::WHITE, rect.width() - 14.0);
+    let pos = Pos2::new(rect.min.x + 7.0, rect.max.y - 9.0 - g.size().y);
+    let shadow = p.layout(name.to_string(), font, Color32::from_black_alpha(200), rect.width() - 14.0);
+    p.galley(pos + Vec2::new(1.0, 1.0), shadow, Color32::from_black_alpha(200));
+    p.galley(pos, g, Color32::WHITE);
 }
 
 /// Tarjeta de juego: carátula o, si no hay, una generada con el nombre.
@@ -190,27 +258,9 @@ fn card(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle>, size: 
     match tex {
         Some(t) if icon.is_none() => {
             p.rect_filled(rect, r, Color32::BLACK);
-            p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            egui::Image::new(t).corner_radius(r).paint_at(ui, rect);
         }
-        _ => {
-            let c = color_for(name);
-            p.rect_filled(rect, r, c);
-            p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(0.0, rect.height() * 0.6), Vec2::new(rect.width(), rect.height() * 0.4)), r, c.gamma_multiply(0.6));
-            let size_font = if size.x < 80.0 { 9.0 } else { 17.0 };
-            let g = p.layout(name.to_string(), FontId::proportional(size_font), Color32::WHITE, rect.width() - 8.0);
-            match icon {
-                Some(t) => {
-                    // icono o logo, sin deformar
-                    let [tw, th] = t.size();
-                    let max = Vec2::new(rect.width() * 0.8, rect.height() * 0.42);
-                    let k = (max.x / tw as f32).min(max.y / th as f32);
-                    let ir = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + rect.height() * 0.36), Vec2::new(tw as f32 * k, th as f32 * k));
-                    p.image(t.id(), ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                    p.galley(Pos2::new(rect.center().x - g.size().x / 2.0, rect.min.y + rect.height() * 0.68), g, Color32::WHITE);
-                }
-                None => p.galley(rect.center() - g.size() / 2.0, g, Color32::WHITE),
-            }
-        }
+        _ => generated_cover(ui, &p, rect, name, icon),
     }
     if resp.hovered() {
         p.rect_stroke(rect, r, egui::Stroke::new(2.0, Color32::from_rgb(90, 170, 255)), egui::StrokeKind::Inside);
@@ -362,6 +412,7 @@ impl App {
             chat_input: String::new(),
             f_group: String::new(),
             renaming: None,
+            pc_label_init: false,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -615,6 +666,8 @@ impl App {
                     }
                 });
                 self.sensitivity_slider(ui);
+                self.monitor_picker(ui);
+                self.capture_buttons(ui);
                 ui.separator();
                 self.room_panel(ui, false);
                 ui.separator();
@@ -1328,6 +1381,7 @@ impl App {
         self.own_target = Some(id.clone());
         self.user_quit = false;
         backend::set_sensitivity(pc_sensitivity(&id) as f64);
+        backend::set_view_monitor(pc_monitor(&id).unwrap_or(crate::net::VIEW_DEFAULT));
         std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play_owner(join, link, res_tx)).ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
@@ -1687,6 +1741,8 @@ impl App {
                 ui.label(RichText::new(fs).small());
             }
         });
+        self.monitor_picker(ui);
+        self.capture_buttons(ui);
         let pads = backend::pads();
         if !pads.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -1766,8 +1822,10 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.label(tx!("Nombre de este PC:", "This PC's name:"));
-            if self.pc_label.is_empty() {
+            // (solo la primera vez: si no, al borrarlo entero volvería el nombre de antes)
+            if !self.pc_label_init {
                 self.pc_label = crate::account::my_label();
+                self.pc_label_init = true;
             }
             let r = ui.add(egui::TextEdit::singleline(&mut self.pc_label).desired_width(200.0));
             if r.lost_focus() && !self.pc_label.trim().is_empty() && self.pc_label != crate::account::my_label() {
@@ -2415,6 +2473,26 @@ mod backend {
         crate::client::VOICE_ON.load(Ordering::Relaxed)
     }
 
+    pub fn view_monitor() -> u8 {
+        crate::client::view_monitor()
+    }
+
+    pub fn take_screenshot() {
+        crate::client::take_screenshot();
+    }
+
+    pub fn save_clip() {
+        crate::client::save_clip();
+    }
+
+    pub fn capture_result() -> Option<(String, bool)> {
+        crate::win::clip::last_result()
+    }
+
+    pub fn set_view_monitor(v: u8) {
+        crate::client::set_view_monitor(v)
+    }
+
     pub fn set_voice(on: bool) {
         crate::client::VOICE_ON.store(on, Ordering::Relaxed)
     }
@@ -2790,6 +2868,15 @@ mod backend {
     pub fn voice_on() -> bool {
         false
     }
+    pub fn view_monitor() -> u8 {
+        crate::net::VIEW_DEFAULT
+    }
+    pub fn take_screenshot() {}
+    pub fn save_clip() {}
+    pub fn capture_result() -> Option<(String, bool)> {
+        None
+    }
+    pub fn set_view_monitor(_v: u8) {}
     pub fn set_voice(_on: bool) {}
     pub fn set_sensitivity(_k: f64) {}
     pub fn take_overlay_request() -> bool {
@@ -3796,7 +3883,7 @@ impl App {
                         if (ui.small_button(tx!("Guardar", "Save")).clicked() || enter) && !text.trim().is_empty() {
                             crate::account::send(AccReq::Rename { device: d.id.clone(), label: text.trim().to_string() });
                             self.renaming = None;
-                            self.pc_label.clear();
+                            self.pc_label_init = false;
                         }
                     } else {
                         ui.label(format!("{}{}", d.label, if d.id == me { tx!(" (este PC)", " (this PC)") } else { String::new() }));
@@ -3865,5 +3952,75 @@ fn vote_text(k: &crate::room::VoteKind) -> String {
     match k {
         crate::room::VoteKind::Game { name, .. } => tx!("cambiar a «{name}»", "switch to «{name}»"),
         crate::room::VoteKind::Kick { name, .. } => tx!("echar a {name}", "kick {name}"),
+    }
+}
+
+fn monitor_file() -> Option<std::path::PathBuf> {
+    Store::open().ok().map(|s| s.dir().join("pantalla.json"))
+}
+
+/// Monitor guardado para uno de mis PCs.
+fn pc_monitor(id: &str) -> Option<u8> {
+    let m: HashMap<String, u8> = monitor_file().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    m.get(id).copied()
+}
+
+fn set_pc_monitor(id: &str, v: u8) {
+    let Some(p) = monitor_file() else { return };
+    let mut m: HashMap<String, u8> = std::fs::read(&p).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    m.insert(id.to_string(), v);
+    let _ = std::fs::write(p, serde_json::to_vec(&m).unwrap_or_default());
+}
+
+impl App {
+    /// Con el escritorio: qué pantalla del otro PC ver (si tiene varias).
+    fn monitor_picker(&mut self, ui: &mut egui::Ui) {
+        let Some(sh) = self.shared.clone() else { return };
+        let (mons, desktop) = {
+            let g = sh.lock().unwrap();
+            (g.monitors.clone(), g.show_video)
+        };
+        if mons.len() < 2 || !desktop {
+            return;
+        }
+        let cur = backend::view_monitor();
+        let mut pick: Option<u8> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tx!("🖥 Pantalla:", "🖥 Screen:"));
+            if ui.selectable_label(cur == crate::net::VIEW_DEFAULT, tx!("Automática", "Automatic")).on_hover_text(tx!("La del juego o la ventana activa", "The one with the game or the active window")).clicked() {
+                pick = Some(crate::net::VIEW_DEFAULT);
+            }
+            for (i, m) in mons.iter().enumerate() {
+                if ui.selectable_label(cur == i as u8, format!("{} ({m})", i + 1)).clicked() {
+                    pick = Some(i as u8);
+                }
+            }
+            if ui.selectable_label(cur == crate::net::VIEW_ALL, tx!("Todas", "All")).on_hover_text(tx!("Todas juntas en la misma imagen", "All together in one picture")).clicked() {
+                pick = Some(crate::net::VIEW_ALL);
+            }
+        });
+        if let Some(v) = pick {
+            backend::set_view_monitor(v);
+            if let Some(id) = &self.own_target {
+                set_pc_monitor(id, v);
+            }
+        }
+    }
+}
+
+impl App {
+    /// Captura y clip (en el PC1): botones y el último resultado.
+    fn capture_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tx!("📷 Captura", "📷 Screenshot")).on_hover_text(tx!("Ctrl+Mayús+P dentro del juego · se guarda en Imágenes\\Puente", "Ctrl+Shift+P in game · saved in Pictures\\Puente")).clicked() {
+                backend::take_screenshot();
+            }
+            if ui.button(tx!("🎬 Guardar los últimos 30 s", "🎬 Save the last 30 s")).on_hover_text(tx!("Ctrl+Mayús+G dentro del juego · se guarda en Vídeos\\Puente", "Ctrl+Shift+G in game · saved in Videos\\Puente")).clicked() {
+                backend::save_clip();
+            }
+            if let Some((m, ok)) = backend::capture_result() {
+                ui.label(RichText::new(m).small().color(if ok { Color32::from_rgb(90, 200, 120) } else { Color32::LIGHT_RED }));
+            }
+        });
     }
 }

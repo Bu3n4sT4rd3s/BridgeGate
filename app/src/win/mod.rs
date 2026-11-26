@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod autostart;
 pub mod capture;
+pub mod clip;
 pub mod clipboard;
 pub mod cursor;
 pub mod decode;

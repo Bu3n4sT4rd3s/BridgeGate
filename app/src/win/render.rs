@@ -170,8 +170,34 @@ impl Renderer {
         };
         let src = RECT { left: 0, top: 0, right: fsize.0 as i32, bottom: fsize.1 as i32 };
         vproc.blt(&input, &output, src, letterbox(fsize, self.size))?;
+        // ¿se pidió una captura? lo que se va a ver, tal cual (antes de presentarlo)
+        if let Some(path) = super::clip::take_shot() {
+            if let Err(e) = self.read_back(&back, path) {
+                super::clip::set_result(format!("no se pudo hacer la captura: {e:#}"), false);
+            }
+        }
         let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
         unsafe { self.swap.Present(0, flags).ok().context("Present")? };
+        Ok(())
+    }
+
+    /// Copia el back buffer (BGRA) a memoria y lo guarda en PNG.
+    fn read_back(&self, back: &ID3D11Texture2D, path: std::path::PathBuf) -> Result<()> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { back.GetDesc(&mut d) };
+        let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+        let mut st = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut st))? };
+        let st = st.context("textura de lectura")?;
+        unsafe {
+            self.ctx.CopyResource(&st, back);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let pitch = m.RowPitch as usize;
+            let data = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize).to_vec();
+            self.ctx.Unmap(&st, 0);
+            super::clip::save_bgra_png(path, d.Width, d.Height, pitch, data);
+        }
         Ok(())
     }
 
@@ -284,6 +310,9 @@ impl GdiRenderer {
             let dc = GetDC(Some(self.hwnd));
             SetStretchBltMode(dc, HALFTONE);
             StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, 0, 0, w, h, Some(self.buf.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+            if let Some(path) = super::clip::take_shot() {
+                super::clip::save_bgra_png(path, w as u32, h as u32, w as usize * 4, self.buf.clone());
+            }
             ReleaseDC(Some(self.hwnd), dc);
         }
         Ok(())

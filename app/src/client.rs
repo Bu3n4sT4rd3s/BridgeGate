@@ -674,6 +674,7 @@ fn net_loop(
                 if configured.as_ref() != Some(&cfg) {
                     info!("configuración: {} ({}) {}x{} {} fps {} kbps", cfg.codec, cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps);
                     *stats.config.lock().unwrap() = Some(cfg.clone());
+                    crate::win::clip::configure(&cfg.codec, (cfg.width, cfg.height));
                     if !same_stream {
                         reasm = Reassembler::default();
                         let _ = render.send(RenderMsg::Config(cfg.clone()));
@@ -691,6 +692,7 @@ fn net_loop(
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
                     while let Some(f) = reasm.ready.pop_front() {
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
+                        crate::win::clip::push_video(f.key, &f.data);
                         let _ = render.send(RenderMsg::Frame(f));
                     }
                 }
@@ -718,7 +720,10 @@ fn net_loop(
                     stats.offset_us.store(offset, Ordering::Relaxed);
                 }
             }
-            kind::AUDIO => player.push(payload),
+            kind::AUDIO => {
+                crate::win::clip::push_audio(payload);
+                player.push(payload)
+            }
             kind::LIBRARY => {
                 lib.on_library(payload);
                 if let Some(sh) = &shared {
@@ -797,7 +802,9 @@ fn net_loop(
                     // El otro PC está bloqueado / sin sesión: se ve la biblioteca (al abrir un juego se
                     // desbloquea solo) y su pantalla de inicio con «Ver el escritorio».
                     if let Some(sh) = &shared {
-                        sh.lock().unwrap().locked = v["login"].as_bool() == Some(true);
+                        let mut g = sh.lock().unwrap();
+                        g.locked = v["login"].as_bool() == Some(true);
+                        g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     }
                     let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
                     if let Ok(st) = crate::store::Store::open() {
@@ -842,6 +849,9 @@ fn net_loop(
                     sh.lock().unwrap().status = lib.status.clone();
                 }
                 let st = &lib.status;
+                if st.state == "jugando" {
+                    set_current_game(&st.name);
+                }
                 *GAME_LINE.lock().unwrap() = match st.state.as_str() {
                     "abriendo" | "jugando" | "cerrando" => format!("{}: {}", st.state, st.name),
                     _ => String::new(),
@@ -1315,6 +1325,8 @@ const SC_V: u16 = 0x2f;
 const SC_N: u16 = 0x31;
 const SC_K: u16 = 0x25;
 const SC_O: u16 = 0x18;
+const SC_P: u16 = 0x19;
+const SC_G: u16 = 0x22;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
@@ -1585,6 +1597,15 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                     }
                     return;
                 }
+                // Ctrl+Mayús+P: captura · Ctrl+Mayús+G: guardar los últimos 30 s (no llegan al PC2).
+                if (sc == SC_P || sc == SC_G) && mods_ctrl_shift() && !combo_held(&st) {
+                    if sc == SC_P {
+                        take_screenshot();
+                    } else {
+                        save_clip();
+                    }
+                    return;
+                }
                 // Ctrl+Mayús+M (sin Alt): hablar / callar en el chat de voz de la partida.
                 if false && sc == SC_M && mods_ctrl_shift() && !combo_held(&st) {
                     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
@@ -1792,4 +1813,44 @@ pub fn test_send_voice(p: &[u8]) {
         st.tx.lock().unwrap().seal(kind::VOICE, p, &mut out);
         let _ = st.sock.send(&out);
     }
+}
+
+/// Qué monitor del PC2 se ve (net::VIEW_DEFAULT = automático, VIEW_ALL = todos, o su número desde 0).
+pub fn view_monitor() -> u8 {
+    VIEW_MONITOR.load(Ordering::Relaxed)
+}
+
+pub fn set_view_monitor(v: u8) {
+    VIEW_MONITOR.store(v, Ordering::SeqCst);
+}
+
+/// Juego que se está jugando (para el nombre de las capturas y clips).
+static CURRENT_GAME: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_current_game(name: &str) {
+    *CURRENT_GAME.lock().unwrap() = name.to_string();
+}
+
+/// Captura del fotograma que se ve (Imágenes\Puente). Devuelve la ruta donde quedará.
+pub fn take_screenshot() -> std::path::PathBuf {
+    let path = crate::win::clip::folder(false).join(crate::win::clip::file_name(&CURRENT_GAME.lock().unwrap(), "png"));
+    crate::win::clip::request_shot(path.clone());
+    path
+}
+
+/// Guarda los últimos 30 s (Vídeos\Puente) en otro hilo. Devuelve la ruta donde quedará.
+pub fn save_clip() -> std::path::PathBuf {
+    let path = crate::win::clip::folder(true).join(crate::win::clip::file_name(&CURRENT_GAME.lock().unwrap(), "mp4"));
+    let p = path.clone();
+    std::thread::spawn(move || match crate::win::clip::save(&p) {
+        Ok(secs) => {
+            info!("clip guardado ({secs:.0} s): {}", p.display());
+            crate::win::clip::set_result(format!("{} ({secs:.0} s)", p.display()), true);
+        }
+        Err(e) => {
+            warn!("clip: {e:#}");
+            crate::win::clip::set_result(format!("no se pudo guardar el clip: {e:#}"), false);
+        }
+    });
+    path
 }
