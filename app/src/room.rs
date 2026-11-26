@@ -19,6 +19,45 @@ pub fn display(user: &str, device: &str, pcs: usize) -> String {
     }
 }
 
+/// Qué se vota.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VoteKind {
+    /// Cambiar al juego `id`.
+    Game { id: String, name: String },
+    /// Echar al jugador `id`.
+    Kick { id: u32, name: String },
+}
+
+impl VoteKind {
+    pub fn text(&self) -> String {
+        match self {
+            VoteKind::Game { name, .. } => format!("cambiar a «{name}»"),
+            VoteKind::Kick { name, .. } => format!("echar a {name}"),
+        }
+    }
+}
+
+pub struct Vote {
+    pub kind: VoteKind,
+    pub by: u32,
+    pub yes: HashSet<u32>,
+    pub no: HashSet<u32>,
+    pub until: std::time::Instant,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct VoteView {
+    pub text: String,
+    pub by: String,
+    pub yes: u8,
+    pub no: u8,
+    pub needed: u8,
+    pub secs_left: u8,
+    /// Lo que he votado yo (None = aún no).
+    pub mine: Option<bool>,
+}
+
 /// De la sala a la sesión de un jugador.
 pub enum Relay {
     /// Voz de otro jugador (su id, paquete Opus).
@@ -83,6 +122,13 @@ pub struct Room {
     /// Últimos mensajes del chat (JSON), para quien entra tarde.
     pub chat: std::collections::VecDeque<String>,
     chat_seq: u64,
+    pub vote: Option<Vote>,
+    /// Resultado de la última votación.
+    pub last_vote: Option<String>,
+    /// Para el historial: cuándo empezó, quién ha estado y a qué se ha jugado.
+    pub started: u64,
+    pub players_seen: Vec<String>,
+    pub games_seen: Vec<String>,
 }
 
 /// Lo que ve cada PC1 de la sala.
@@ -97,6 +143,10 @@ pub struct RoomView {
     pub others_invite: bool,
     #[serde(default)]
     pub max_spectators: u8,
+    #[serde(default)]
+    pub vote: Option<VoteView>,
+    #[serde(default)]
+    pub last_vote: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -164,6 +214,10 @@ pub enum RoomCmd {
     Mute { id: u32, on: bool },
     /// Máximo de espectadores.
     MaxSpectators { max: u8 },
+    /// Empezar una votación (cualquier jugador).
+    StartVote { vote: VoteKind },
+    /// Votar sí o no en la votación en curso.
+    Cast { yes: bool },
     /// Los demás jugadores pueden invitar a sus amigos.
     OthersInvite { on: bool },
 }
@@ -221,6 +275,47 @@ impl Room {
         }
         for x in self.members.iter().filter(|x| x.id != from) {
             let _ = x.relay.send(Relay::Voice(from, packet.to_vec()));
+        }
+    }
+
+    /// Votantes: los jugadores (no espectadores), menos el afectado si se le quiere echar.
+    fn voters(&self, kind: &VoteKind) -> usize {
+        self.members.iter().filter(|m| !m.spectator && !matches!(kind, VoteKind::Kick { id, .. } if *id == m.id)).count()
+    }
+
+    fn vote_needed(&self, kind: &VoteKind) -> usize {
+        self.voters(kind) / 2 + 1
+    }
+
+    /// ¿Ya se ha decidido la votación? (o ha caducado: `tick`)
+    fn vote_outcome(&mut self) -> Applied {
+        let Some(v) = &self.vote else { return Applied::Nothing };
+        let (needed, voters) = (self.vote_needed(&v.kind), self.voters(&v.kind));
+        if v.yes.len() >= needed {
+            let kind = v.kind.clone();
+            self.last_vote = Some(format!("Aprobado: {}", kind.text()));
+            self.vote = None;
+            self.version += 1;
+            if let VoteKind::Kick { id, .. } = &kind {
+                if let Some(t) = self.get(*id) {
+                    *t.kick.lock().unwrap() = Some("la partida ha votado echarte".into());
+                    t.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            return Applied::VotePassed(kind);
+        }
+        if v.no.len() > voters.saturating_sub(needed) || std::time::Instant::now() > v.until {
+            self.last_vote = Some(format!("Rechazado: {}", v.kind.text()));
+            self.vote = None;
+            self.version += 1;
+        }
+        Applied::Nothing
+    }
+
+    /// Caducar la votación si pasó su tiempo (llamar a menudo).
+    pub fn tick(&mut self) {
+        if self.vote.as_ref().is_some_and(|v| std::time::Instant::now() > v.until) {
+            let _ = self.vote_outcome();
         }
     }
 
@@ -289,6 +384,15 @@ impl Room {
             m.keyboard = true;
         }
         let id = m.id;
+        if self.members.is_empty() {
+            self.started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            self.players_seen.clear();
+            self.games_seen.clear();
+        }
+        let l = m.label();
+        if !self.players_seen.contains(&l) {
+            self.players_seen.push(l);
+        }
         self.members.push(m);
         self.version += 1;
         id
@@ -309,6 +413,8 @@ impl Room {
             self.banned.clear();
             self.closed = false;
             self.chat.clear();
+            self.vote = None;
+            self.last_vote = None;
         }
         self.version += 1;
     }
@@ -326,6 +432,16 @@ impl Room {
             guests_launch,
             others_invite,
             max_spectators,
+            vote: self.vote.as_ref().map(|v| VoteView {
+                text: v.kind.text(),
+                by: self.get(v.by).map(|m| m.label()).unwrap_or_default(),
+                yes: v.yes.len() as u8,
+                no: v.no.len() as u8,
+                needed: self.vote_needed(&v.kind) as u8,
+                secs_left: v.until.saturating_duration_since(std::time::Instant::now()).as_secs().min(255) as u8,
+                mine: if v.yes.contains(&you) { Some(true) } else if v.no.contains(&you) { Some(false) } else { None },
+            }),
+            last_vote: self.last_vote.clone(),
         }
     }
 
@@ -455,6 +571,45 @@ impl Room {
                 need_admin()?;
                 Applied::MaxSpectators(max.min(16))
             }
+            RoomCmd::StartVote { ref vote } => {
+                let b = by.ok_or("el dueño del PC no vota: decide directamente")?;
+                if self.is_spectator(b) {
+                    return Err("los espectadores no votan".into());
+                }
+                if self.vote.is_some() {
+                    return Err("ya hay una votación en marcha".into());
+                }
+                if let VoteKind::Kick { id, .. } = vote {
+                    let t = self.get(*id).ok_or("ya no está")?;
+                    if t.admin {
+                        return Err("al admin no se le puede echar por votación".into());
+                    }
+                }
+                let mut yes = HashSet::new();
+                yes.insert(b);
+                self.vote = Some(Vote { kind: vote.clone(), by: b, yes, no: HashSet::new(), until: std::time::Instant::now() + std::time::Duration::from_secs(30) });
+                self.version += 1;
+                return Ok(self.vote_outcome());
+            }
+            RoomCmd::Cast { yes } => {
+                let b = by.ok_or("—")?;
+                if self.is_spectator(b) {
+                    return Err("los espectadores no votan".into());
+                }
+                let v = self.vote.as_mut().ok_or("no hay ninguna votación")?;
+                if matches!(v.kind, VoteKind::Kick { id, .. } if id == b) {
+                    return Err("no puedes votar sobre ti mismo".into());
+                }
+                v.yes.remove(&b);
+                v.no.remove(&b);
+                if yes {
+                    v.yes.insert(b);
+                } else {
+                    v.no.insert(b);
+                }
+                self.version += 1;
+                return Ok(self.vote_outcome());
+            }
             RoomCmd::OthersInvite { on } => {
                 need_admin()?;
                 Applied::OthersInvite(on)
@@ -476,6 +631,8 @@ pub enum Applied {
     Code(u32, u32, String, bool),
     OthersInvite(bool),
     MaxSpectators(u8),
+    /// La votación ha salido: hay que hacerlo.
+    VotePassed(VoteKind),
 }
 
 #[cfg(test)]
@@ -576,6 +733,31 @@ mod tests {
         r.relay_voice(a, &[9]);
         assert!(rx.try_recv().is_err(), "silenciado: no llega nada");
         assert_eq!(r.chat.len(), 1);
+    }
+
+    #[test]
+    fn votes() {
+        let mut r = Room::default();
+        let a = member(&mut r, "a");
+        let b = member(&mut r, "b");
+        let c = member(&mut r, "c");
+        let game = VoteKind::Game { id: "steam:1".into(), name: "Hades".into() };
+        // 3 jugadores: hacen falta 2 síes (b empieza y ya cuenta el suyo)
+        assert_eq!(r.apply(Some(b), &RoomCmd::StartVote { vote: game.clone() }).unwrap(), Applied::Nothing);
+        assert!(r.apply(Some(c), &RoomCmd::StartVote { vote: game.clone() }).is_err(), "una a la vez");
+        assert_eq!(r.view(a, 4, false, false, 4).vote.unwrap().needed, 2);
+        assert_eq!(r.apply(Some(a), &RoomCmd::Cast { yes: true }).unwrap(), Applied::VotePassed(game.clone()));
+        assert!(r.vote.is_none() && r.last_vote.as_deref().unwrap().starts_with("Aprobado"));
+        // echar a c: votan a y b (c no); con un no ya no sale
+        let kick = VoteKind::Kick { id: c, name: "c".into() };
+        r.apply(Some(b), &RoomCmd::StartVote { vote: kick.clone() }).unwrap();
+        assert!(r.apply(Some(c), &RoomCmd::Cast { yes: false }).is_err(), "no vota sobre sí mismo");
+        r.apply(Some(a), &RoomCmd::Cast { yes: false }).unwrap();
+        assert!(r.vote.is_none() && r.last_vote.as_deref().unwrap().starts_with("Rechazado"));
+        r.apply(Some(b), &RoomCmd::StartVote { vote: kick }).unwrap();
+        r.apply(Some(a), &RoomCmd::Cast { yes: true }).unwrap();
+        assert!(r.get(c).unwrap().stop.load(std::sync::atomic::Ordering::SeqCst), "echado por votación");
+        assert!(r.apply(Some(b), &RoomCmd::StartVote { vote: VoteKind::Kick { id: a, name: "a".into() } }).is_err(), "al admin no");
     }
 
     #[test]

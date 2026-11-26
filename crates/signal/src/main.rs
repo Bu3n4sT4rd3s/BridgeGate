@@ -649,6 +649,14 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
                 }
             }
         }
+        AccReq::SetGroup { name, members } => match a.set_group(me, &name, &members) {
+            Ok(()) => {
+                let acc = a.account_of(me).cloned().unwrap_or_default();
+                let devs: Vec<String> = a.devices_of(&acc);
+                devs.into_iter().filter(|d| online(d)).map(|d| (Some(d), AccResp::Refresh)).collect()
+            }
+            Err(e) => err("set_group", e),
+        },
         AccReq::Rename { device, label } => match a.rename(me, &device, &label) {
             Ok(acc) => refresh(&a, &[&acc]),
             Err(e) => err("rename", e),

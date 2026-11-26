@@ -169,6 +169,10 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
             steps.extend(res);
         }
     }
+    // J4: historial de partidas en el PC2
+    let hist: Vec<serde_json::Value> = std::fs::read(out.join("pc2").join("appdata").join("Puente").join("partidas.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    let with_b = hist.iter().any(|r| r["players"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str().is_some_and(|x| x.contains("zzprueba-b")))));
+    steps.push(Step { role: "pc2".into(), step: "historial: guarda las partidas con quién jugó".into(), ok: with_b, detail: format!("{} partidas", hist.len()), secs: started.elapsed().as_secs_f32() });
     // ¿Sigue vivo el PC2? (si se cerró de golpe, decirlo)
     match host.try_wait() {
         Ok(Some(st)) => steps.push(Step { role: "pc2".into(), step: "seguir funcionando hasta el final".into(), ok: false, detail: format!("se cerró de golpe ({st})"), secs: started.elapsed().as_secs_f32() }),
@@ -473,6 +477,17 @@ fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
         }
         let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Mute { id: guest, on: false }));
     }
+    // J4: votación (pc1b propone cambiar de juego; con el sí del admin sale) y grupos
+    if wait_flag(out, "b-voto", 40) {
+        let v = wait_for(Duration::from_secs(10), || room_of(s).and_then(|r| r.vote));
+        c.check("votación: llega la propuesta de otro jugador", v.is_some(), v.as_ref().map(|v| v.text.clone()).unwrap_or_default());
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Cast { yes: true }));
+        let done = wait_for(Duration::from_secs(10), || room_of(s).and_then(|r| r.last_vote).filter(|l| l.starts_with("Aprobado")));
+        c.check("votación: con mayoría se aprueba", done.is_some(), done.unwrap_or_default());
+    }
+    crate::account::send(puente_proto::AccReq::SetGroup { name: "Prueba".into(), members: vec![b.clone()] });
+    let g = wait_for(Duration::from_secs(15), || crate::account::info().filter(|i| i.groups.iter().any(|(n, m)| n == "Prueba" && m.contains(&b))));
+    c.check("grupos: crear un grupo de amigos", g.is_some(), "");
     if wait_flag(out, "b-sin-teclado", 60) {
         let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id: guest }));
         let moved = wait_for(Duration::from_secs(10), || room_of(s).filter(|r| r.members.iter().any(|m| m.id == guest && m.keyboard)));
@@ -595,6 +610,13 @@ fn guest_inner(c: &mut Client, out: &Path) -> Result<()> {
         }
     }
     touch(out, "b-voz2");
+    // J4: proponer cambiar de juego (no es admin: va por votación)
+    if let Some(game) = s.shared.lock().unwrap().games.first().cloned() {
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::StartVote { vote: crate::room::VoteKind::Game { id: game.id, name: game.name } }));
+    }
+    touch(out, "b-voto");
+    let done = wait_for(Duration::from_secs(20), || room_of(&s).and_then(|r| r.last_vote).filter(|l| l.starts_with("Aprobado")));
+    c.check("votación: ver el resultado", done.is_some(), done.unwrap_or_default());
     std::thread::sleep(Duration::from_secs(1));
     let before = game_log_lines(out).len();
     crate::client::test_input(InputEvent::Key { scancode: 0x30, down: true });

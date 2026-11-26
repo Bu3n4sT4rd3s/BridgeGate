@@ -256,6 +256,30 @@ pub fn add_history(r: SessionRec) {
     let _ = write("historial.json", &h);
 }
 
+/// Una partida en este PC (de que entra el primero a que sale el último).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RoomRec {
+    pub start: u64,
+    pub end: u64,
+    /// Quién estuvo («usuario» o «usuario-PC»).
+    pub players: Vec<String>,
+    pub games: Vec<String>,
+}
+
+pub fn room_history() -> Vec<RoomRec> {
+    read("partidas.json")
+}
+
+pub fn add_room_history(r: RoomRec) {
+    let mut h = room_history();
+    h.push(r);
+    let n = h.len();
+    if n > 100 {
+        h.drain(..n - 100);
+    }
+    let _ = write("partidas.json", &h);
+}
+
 /// "hace 5 min", "hace 3 h", "hace 2 días".
 pub fn ago(secs: u64) -> String {
     let now = crate::store::now_secs();

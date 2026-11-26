@@ -42,6 +42,9 @@ pub struct Account {
     /// PCs que piden pasar a esta cuenta.
     #[serde(default)]
     pub link_requests: Vec<Device>,
+    /// Grupos de amigos (nombre → usuarios en minúsculas).
+    #[serde(default)]
+    pub groups: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -240,6 +243,27 @@ impl Accounts {
         Ok(acc)
     }
 
+    /// Grupo de amigos (solo amigos; sin miembros, se borra).
+    pub fn set_group(&mut self, device: &str, name: &str, members: &[String]) -> Result<(), String> {
+        let acc = self.account_of(device).cloned().ok_or("este PC no tiene cuenta")?;
+        let name: String = name.chars().filter(|c| !c.is_control()).take(30).collect::<String>().trim().to_string();
+        if name.is_empty() {
+            return Err("el grupo necesita un nombre".into());
+        }
+        let a = self.store.accounts.get_mut(&acc).unwrap();
+        let set: BTreeSet<String> = members.iter().filter_map(|m| normalize_name(m).ok()).filter(|m| a.friends.contains(m)).collect();
+        if set.is_empty() {
+            a.groups.remove(&name);
+        } else {
+            if !a.groups.contains_key(&name) && a.groups.len() >= 30 {
+                return Err("demasiados grupos".into());
+            }
+            a.groups.insert(name, set);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
     pub fn link_code(&mut self, device: &str) -> Result<String, String> {
         let acc = self.account_of(device).cloned().ok_or("este PC no tiene usuario")?;
         self.link_codes.retain(|_, (_, t)| t.elapsed() < LINK_TTL);
@@ -333,6 +357,7 @@ impl Accounts {
             link_requests: a.link_requests.iter().map(|d| DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: online(&d.id), status: String::new() }).collect(),
             pending_link: None,
             has_password: !a.password.is_empty(),
+            groups: a.groups.iter().map(|(g, m)| (g.clone(), m.iter().filter_map(|k| self.store.accounts.get(k).map(|x| x.name.clone())).collect())).collect(),
         }
     }
 
@@ -512,6 +537,10 @@ mod tests {
         assert_eq!(a.info("PC1", &off).requests_in, vec!["marc"]);
         assert_eq!(a.info("PC3", &off).requests_out, vec!["Nova"]);
         a.friend_add("PC2", "marc").unwrap(); // aceptar desde el otro PC del mismo usuario
+        a.set_group("PC1", "Familia", &["marc".into(), "nadie".into()]).unwrap();
+        assert_eq!(a.info("PC2", &off).groups, vec![("Familia".to_string(), vec!["marc".to_string()])]);
+        a.set_group("PC1", "Familia", &[]).unwrap();
+        assert!(a.info("PC2", &off).groups.is_empty());
         assert_eq!(a.info("PC1", &off).friends[0].name, "marc");
         assert_eq!(a.info("PC3", &off).friends[0].devices.len(), 2);
         assert!(a.invite_targets("PC3", "nova").unwrap().1.contains(&"PC2".to_string()));

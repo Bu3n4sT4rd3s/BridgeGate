@@ -252,11 +252,16 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         error!("sesión: {e:#}");
                     }
                     // ¿Quedan más jugadores? Entonces el juego y el PC siguen como están.
-                    let empty = {
+                    let (empty, rec) = {
                         let mut room = active.lock().unwrap();
                         room.remove(my_id);
-                        room.is_empty()
+                        let rec = room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone() });
+                        (room.is_empty(), rec)
                     };
+                    // historial de partidas de este PC (al salir el último)
+                    if let Some(r) = rec.filter(|r| !win::desktop::is_agent() && r.end > r.start) {
+                        crate::profile::add_room_history(r);
+                    }
                     crate::account::forget_guest(&key);
                     if empty {
                         crate::account::drop_codes(); // (los códigos de la partida dejan de valer)
@@ -374,11 +379,15 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         let identity_for_status = identity.clone();
         std::thread::Builder::new().name("estado".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
+            let st = win::library::status();
             let (n, labels) = {
-                let r = active.lock().unwrap();
+                let mut r = active.lock().unwrap();
+                // (para el historial: a qué se juega en esta partida)
+                if !r.is_empty() && matches!(st.state.as_str(), "abriendo" | "jugando") && !st.name.is_empty() && !r.games_seen.contains(&st.name) {
+                    r.games_seen.push(st.name.clone());
+                }
                 (r.members.len(), r.labels())
             };
-            let st = win::library::status();
             let prof = crate::profile::profile_cached();
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
             // (datos para que mis otros PCs se conecten, y las MACs para encenderlo)
@@ -1002,7 +1011,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
                     s.asks.insert(ask.id, (j, ask.reply, Instant::now()));
                 }
-                s.spectator = link.room.lock().unwrap().is_spectator(link.id);
+                {
+                    let mut room = link.room.lock().unwrap();
+                    room.tick(); // (votaciones caducadas)
+                    s.spectator = room.is_spectator(link.id);
+                }
                 if resend {
                     s.room_resent = Instant::now();
                     s.asks.retain(|_, (_, _, t)| t.elapsed() < Duration::from_secs(45));
@@ -1421,7 +1434,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let may = s.admin || crate::profile::profile_cached().room_guests_launch;
                     match payload[4] {
                         crate::library::action::LAUNCH | crate::library::action::CLOSE if !may => {
-                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede abrir o cerrar juegos".as_bytes());
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede abrir o cerrar juegos (puedes proponer una votación)".as_bytes());
                         }
                         crate::library::action::LAUNCH if agent => agent_launch(&c_key, &id, &denied),
                         crate::library::action::CLOSE if agent => {
@@ -1474,6 +1487,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         }
                         Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                     },
+                    Ok(crate::room::Applied::VotePassed(crate::room::VoteKind::Game { id, name })) => {
+                        info!("la partida ha votado cambiar a «{name}»");
+                        win::library::launch_from(&id, true);
+                    }
                     Ok(a) => apply_room_effect(a),
                     Err(e) => send(&transport, &s.tx, kind::NOTICE, e.as_bytes()),
                 }

@@ -165,6 +165,7 @@ struct App {
     invite_spec: bool,
     /// Mensaje del chat que se está escribiendo.
     chat_input: String,
+    f_group: String,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -357,6 +358,7 @@ impl App {
             lock_wait: None,
             invite_spec: false,
             chat_input: String::new(),
+            f_group: String::new(),
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -566,7 +568,7 @@ impl App {
                             let tex = self.remote_texture(ctx, &g.id);
                             let r = card(ui, &g.name, tex.as_ref(), Vec2::new(90.0, 135.0)).on_hover_text(game_tip(g));
                             if r.clicked() {
-                                self.send(Cmd::LaunchId(g.id.clone()));
+                                self.launch_or_vote(g);
                             }
                         }
                     });
@@ -1715,7 +1717,7 @@ impl App {
                         }
                         let r = r.on_hover_text(game_tip(g));
                         if r.clicked() {
-                            self.send(Cmd::LaunchId(g.id.clone()));
+                            self.launch_or_vote(g);
                         }
                         ui.label(RichText::new(&g.name).small());
                     });
@@ -1760,6 +1762,22 @@ impl App {
         ui.add_space(8.0);
         ui.separator();
         self.owner_room_panel(ui);
+        egui::CollapsingHeader::new(tx!("🕘 Historial de partidas en este PC", "🕘 Game history on this PC")).id_salt("historial").show(ui, |ui| {
+            let h = profile::room_history();
+            if h.is_empty() {
+                ui.label(RichText::new(tx!("Aún no se ha jugado aquí desde otro PC.", "Nobody has played here from another PC yet.")).weak());
+            }
+            for r in h.iter().rev().take(15) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(profile::ago(r.start)).small().weak());
+                    ui.label(RichText::new(profile::duration_text(r.end.saturating_sub(r.start).max(60))).small());
+                    ui.label(r.players.join(", "));
+                    if !r.games.is_empty() {
+                        ui.label(RichText::new(format!("· {}", r.games.join(", "))).small().weak());
+                    }
+                });
+            }
+        });
         ui.add_space(10.0);
         ui.label(RichText::new(tx!("Mientras alguien juega en este PC:", "While someone plays on this PC:")).strong());
         let mut changed = ui.checkbox(&mut self.prof.privacy_screen, tx!("Poner sus monitores en negro (pantalla de privacidad; quien juega sigue viendo el juego)", "Black out its monitors (privacy screen; the player still sees the game)")).changed();
@@ -2982,7 +3000,28 @@ impl App {
                     if !admin && m.id == room.you && !m.keyboard && !m.wants_keyboard && ui.small_button(tx!("Pedir el teclado", "Ask for the keyboard")).clicked() {
                         cmd = Some(RoomCmd::RequestKeyboard);
                     }
+                    if !admin && m.id != room.you && !m.admin && room.vote.is_none() && !room.me().is_some_and(|x| x.spectator) && ui.small_button(tx!("🗳 Votar echarle", "🗳 Vote to kick")).clicked() {
+                        cmd = Some(RoomCmd::StartVote { vote: crate::room::VoteKind::Kick { id: m.id, name: m.label() } });
+                    }
                 });
+            }
+            // votación en curso
+            let me_spec = room.me().is_some_and(|m| m.spectator);
+            if let Some(v) = &room.vote {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tx!("🗳 {} propone {} · sí {}/{} · {} s", "🗳 {} proposes to {} · yes {}/{} · {} s", v.by, v.text, v.yes, v.needed, v.secs_left)).strong().color(Color32::from_rgb(110, 170, 255)));
+                    if !me_spec {
+                        if ui.add(egui::Button::new(tx!("Sí", "Yes")).selected(v.mine == Some(true))).clicked() {
+                            cmd = Some(RoomCmd::Cast { yes: true });
+                        }
+                        if ui.add(egui::Button::new("No").selected(v.mine == Some(false))).clicked() {
+                            cmd = Some(RoomCmd::Cast { yes: false });
+                        }
+                    }
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            } else if let Some(l) = &room.last_vote {
+                ui.label(RichText::new(format!("🗳 {l}")).small().weak());
             }
             ui.horizontal_wrapped(|ui| {
                 let mut v = backend::voice_on();
@@ -3195,6 +3234,8 @@ impl App {
                 guests_launch: false,
                 others_invite: true,
                 max_spectators: 4,
+                vote: Some(crate::room::VoteView { text: "cambiar a «Hades»".into(), by: "Marc".into(), yes: 1, no: 0, needed: 2, secs_left: 21, mine: None }),
+                last_vote: None,
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
             s.chat = vec![(1, "Marc".into(), "¿Una partida más?".into()), (2, "nova-PORTATIL".into(), "Venga, la última".into())];
@@ -3223,6 +3264,7 @@ impl App {
                 link_requests: vec![dev("E", "TELE-SALON", true, "")],
                 pending_link: None,
                 has_password: true,
+                groups: vec![("Familia".into(), vec!["laia".into()]), ("Cole".into(), vec!["marc".into()])],
             },
             vec![crate::account::Invite { from: "marc".into(), join, token: "t".into(), at: std::time::Instant::now() }],
         );
@@ -3313,6 +3355,26 @@ impl App {
                 ui.label(RichText::new(tx!("Invitar: ningún amigo conectado (pestaña Amigos)", "Invite: no friends online (Friends tab)")).small().weak());
             } else {
                 ui.menu_button(tx!("✉ Invitar a un amigo", "✉ Invite a friend"), |ui| {
+                    // grupos: a todos los suyos que estén conectados
+                    let groups = crate::account::info().map(|i| i.groups.clone()).unwrap_or_default();
+                    for (g, members) in &groups {
+                        let online: Vec<String> = members.iter().filter(|m| friends.contains(m)).cloned().collect();
+                        if !online.is_empty() && ui.button(tx!("👥 Todo «{g}» ({})", "👥 All «{g}» ({})", online.len())).clicked() {
+                            for f in &online {
+                                if on_pc2 {
+                                    if let Some(h) = &self.host {
+                                        let _ = h.invite_friend(f, self.invite_spec);
+                                    }
+                                } else {
+                                    self.send(Cmd::Room(RoomCmd::Invite { to: f.clone(), spectator: self.invite_spec }));
+                                }
+                            }
+                            ui.close();
+                        }
+                    }
+                    if !groups.is_empty() {
+                        ui.separator();
+                    }
                     for f in &friends {
                         if ui.button(f).clicked() {
                             if on_pc2 {
@@ -3462,6 +3524,48 @@ impl App {
                     crate::account::send(AccReq::FriendAdd { name: self.f_friend.trim().to_string() });
                     self.f_friend.clear();
                 }
+            });
+            // ---- grupos
+            ui.add_space(6.0);
+            ui.label(RichText::new(tx!("Grupos", "Groups")).strong());
+            let names: Vec<String> = info.friends.iter().map(|f| f.name.clone()).collect();
+            for (g, members) in &info.groups {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("👥 {g}:")).strong());
+                    for m in members {
+                        if ui.small_button(format!("{m} ✕")).on_hover_text(tx!("Quitar del grupo", "Remove from the group")).clicked() {
+                            let rest: Vec<String> = members.iter().filter(|x| *x != m).cloned().collect();
+                            crate::account::send(AccReq::SetGroup { name: g.clone(), members: rest });
+                        }
+                    }
+                    ui.menu_button("+", |ui| {
+                        for n in names.iter().filter(|n| !members.contains(n)) {
+                            if ui.button(n).clicked() {
+                                let mut all = members.clone();
+                                all.push(n.clone());
+                                crate::account::send(AccReq::SetGroup { name: g.clone(), members: all });
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.small_button(tx!("Borrar grupo", "Delete group")).clicked() {
+                        crate::account::send(AccReq::SetGroup { name: g.clone(), members: Vec::new() });
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.f_group).hint_text(tx!("nombre del grupo nuevo", "new group name")).desired_width(170.0));
+                ui.add_enabled_ui(!self.f_group.trim().is_empty() && !names.is_empty(), |ui| {
+                    ui.menu_button(tx!("Crear con…", "Create with…"), |ui| {
+                        for n in &names {
+                            if ui.button(n).clicked() {
+                                crate::account::send(AccReq::SetGroup { name: self.f_group.trim().to_string(), members: vec![n.clone()] });
+                                self.f_group.clear();
+                                ui.close();
+                            }
+                        }
+                    });
+                });
             });
             // ---- amigos
             ui.add_space(6.0);
@@ -3698,5 +3802,18 @@ impl App {
                 }
             });
         });
+    }
+}
+
+impl App {
+    /// Clic en un juego del otro PC: abrirlo, o proponer una votación si no puedo cambiar de juego.
+    fn launch_or_vote(&mut self, g: &Game) {
+        let room = self.shared.as_ref().and_then(|s| s.lock().unwrap().room.clone());
+        let must_vote = room.as_ref().is_some_and(|r| r.members.len() > 1 && !r.i_am_admin() && !r.guests_launch);
+        if must_vote {
+            self.send(Cmd::Room(crate::room::RoomCmd::StartVote { vote: crate::room::VoteKind::Game { id: g.id.clone(), name: g.name.clone() } }));
+        } else {
+            self.send(Cmd::LaunchId(g.id.clone()));
+        }
     }
 }
