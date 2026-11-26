@@ -35,7 +35,7 @@ jobs:
           Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
           "FFMPEG_DIR=C:\ffmpeg\$env:FFMPEG_BUILD" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - run: cargo build --release -p puente
+      - run: cargo build --release -p puente -p juego-prueba
         env:
           PUENTE_BUILD: ${{ github.run_number }}   # número de versión para las actualizaciones automáticas
       - name: Empaquetar (exe + DLLs de FFmpeg)
@@ -54,6 +54,26 @@ jobs:
           Invoke-WebRequest https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe -OutFile dist\puente\ViGEmBus_1.22.0_x64_x86_arm64.exe
           Get-ChildItem dist\puente | Format-Table Name, Length
           Copy-Item LEEME-PRUEBA.txt dist\puente\
+      # Autoprueba de punta a punta: un PC2 y PC1 simulados en este Windows, con el servidor real
+      # y un juego de prueba. Si falla, la versión NO se firma ni se publica.
+      - name: Autoprueba
+        id: autoprueba
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          New-Item -ItemType Directory -Force prueba | Out-Null
+          Copy-Item dist\puente\* prueba\ -Recurse
+          Set-Content prueba\no-actualizar.txt "autoprueba"
+          $p = Start-Process -FilePath prueba\puente.exe -ArgumentList "--autoprueba", "$PWD\autoprueba", "$PWD\target\release\juego-prueba.exe" -PassThru -Wait -NoNewWindow
+          Get-Content autoprueba\informe.md -ErrorAction SilentlyContinue
+          Copy-Item prueba\*.log autoprueba\ -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Write-Host "::error::la autoprueba ha fallado (código $($p.ExitCode))"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: autoprueba
+          path: autoprueba
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         with:
           name: puente-windows-${{ github.sha }}

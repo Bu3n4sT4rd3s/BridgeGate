@@ -1835,6 +1835,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "juego-prueba"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
