@@ -16,6 +16,19 @@ pub const MAX_MSG_BYTES: usize = 64 * 1024;
 /// Contexto de dominio que firma el host para registrarse (evita reutilizar firmas en otro sitio).
 pub const HOST_AUTH_CONTEXT: &[u8] = b"puente-signal-host-auth-v1";
 
+/// Subida de logs de diagnóstico (solo PCs autorizados en el servidor): se firma
+/// `LOG_UPLOAD_CONTEXT || ts (texto) || "|" || nombre || "|" || cuerpo`.
+pub const LOG_UPLOAD_CONTEXT: &[u8] = b"puente-log-upload-v1|";
+/// Logs que se pueden subir.
+pub const LOG_NAMES: &[&str] = &["puente.log", "puente-agente.log", "puente-servicio.log", "puente-servicio-instalar.log"];
+
+pub fn log_upload_message(ts: u64, name: &str, body: &[u8]) -> Vec<u8> {
+    let mut m = LOG_UPLOAD_CONTEXT.to_vec();
+    m.extend_from_slice(format!("{ts}|{name}|").as_bytes());
+    m.extend_from_slice(body);
+    m
+}
+
 /// Mensajes que envía un peer (host o cliente) al servidor.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "t", rename_all = "snake_case")]

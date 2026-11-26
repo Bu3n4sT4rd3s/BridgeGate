@@ -355,3 +355,69 @@ mod tests {
         public_key().unwrap().verify(json.as_bytes(), &sig).unwrap();
     }
 }
+
+// ---------- Logs de diagnóstico ----------
+
+/// POST al servidor propio; devuelve el código HTTP.
+fn http_post(path: &str, headers: &[(&str, String)], body: &[u8]) -> Result<u16> {
+    use crate::signal_client::{SIGNAL_ADDR, SIGNAL_CERT_SHA256, tls_stream};
+    let mut s = tls_stream(SIGNAL_ADDR, SIGNAL_CERT_SHA256, Duration::from_secs(20))?;
+    let mut req = format!("POST {path} HTTP/1.1\r\nHost: {SIGNAL_ADDR}\r\nConnection: close\r\nUser-Agent: puente\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n", body.len());
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    s.write_all(req.as_bytes())?;
+    s.write_all(body)?;
+    s.flush()?;
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n") {
+        if s.read(&mut b)? == 0 {
+            bail!("respuesta cortada");
+        }
+        head.push(b[0]);
+        anyhow::ensure!(head.len() < 1024, "respuesta rara");
+    }
+    let line = String::from_utf8_lossy(&head);
+    Ok(line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0))
+}
+
+/// Sube al servidor los logs de esta carpeta cuando cambian (cada minuto). El servidor solo los
+/// acepta de los PCs que el desarrollador tiene autorizados; si no, se deja de intentar.
+pub fn upload_logs_background(signing: SigningKey) {
+    if BUILD == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("logs".into()).spawn(move || {
+        let Some(dir) = exe_dir() else { return };
+        let mut seen: std::collections::HashMap<&str, (u64, std::time::SystemTime)> = Default::default();
+        loop {
+            std::thread::sleep(Duration::from_secs(20));
+            for &name in puente_proto::LOG_NAMES {
+                let path = dir.join(name);
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
+                if seen.get(name) == Some(&stamp) {
+                    continue;
+                }
+                let Ok(mut data) = std::fs::read(&path) else { continue };
+                if data.len() > 1_000_000 {
+                    data.drain(..data.len() - 1_000_000);
+                }
+                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+                let sig = signing.sign(&puente_proto::log_upload_message(ts, name, &data));
+                use base64::Engine;
+                let b64 = base64::engine::general_purpose::STANDARD;
+                let hdrs = [("X-Puente-Clave", b64.encode(signing.verifying_key().to_bytes())), ("X-Puente-Firma", b64.encode(sig.to_bytes())), ("X-Puente-Hora", ts.to_string())];
+                match http_post(&format!("/v1/registro/{name}"), &hdrs, &data) {
+                    Ok(204) => {
+                        seen.insert(name, stamp);
+                    }
+                    Ok(403) | Ok(404) => return, // este PC no está autorizado: nada más que hacer
+                    _ => {}
+                }
+            }
+        }
+    });
+}

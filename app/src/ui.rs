@@ -1833,6 +1833,10 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     if !backend::first_instance() {
         return Ok(());
     }
+    // logs de diagnóstico al servidor (solo si el desarrollador ha autorizado este PC)
+    if let Ok(k) = crate::store::Store::open().and_then(|s| s.identity()).and_then(|i| i.signing_key()) {
+        crate::update::upload_logs_background(k);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
         ..Default::default()
