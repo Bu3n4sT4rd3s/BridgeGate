@@ -254,6 +254,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                 }
                 let c = peer_cfg(key)?;
+                if win::desktop::is_agent() && !c.locked {
+                    info!("conexión de «{}» rechazada: sin permiso con el PC bloqueado", c.shown_name());
+                    return Some("el PC2 está bloqueado y no tienes permiso para entrar así (pídeselo a su dueño)".into());
+                }
                 if let Some(why) = locked_without_agent() {
                     info!("conexión de «{}» rechazada: {why}", c.shown_name());
                     return Some(why);
@@ -767,7 +771,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     send(&transport, &s.tx, kind::PROFILE, &p);
                 }
                 // login = es el agente (pantalla de bloqueo/inicio de sesión): el PC1 enseña el vídeo
-                let info = serde_json::json!({ "macs": my_macs(), "login": win::desktop::is_agent() }).to_string();
+                // (las MACs, para encenderlo a distancia, solo a quien puede entrar con el PC apagado)
+                let macs = if peer_cfg(&c_key).is_some_and(|p| p.locked) { my_macs() } else { Vec::new() };
+                let info = serde_json::json!({ "macs": macs, "login": win::desktop::is_agent() }).to_string();
                 send(&transport, &s.tx, kind::HOSTINFO, info.as_bytes());
                 s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
             }
