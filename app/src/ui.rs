@@ -3102,6 +3102,7 @@ impl App {
                 blocked: vec![],
                 link_requests: vec![dev("E", "TELE-SALON", true, "")],
                 pending_link: None,
+                has_password: true,
             },
             vec![crate::account::Invite { from: "marc".into(), join, token: "t".into(), at: std::time::Instant::now() }],
         );
@@ -3521,6 +3522,9 @@ impl App {
         };
         egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
             ui.label(RichText::new(tx!("Cuenta: {name}", "Account: {name}")).size(18.0).strong());
+            if !info.has_password {
+                ui.label(RichText::new(tx!("⚠ Tu cuenta no tiene contraseña: ponle una aquí abajo.", "⚠ Your account has no password: set one below.")).color(Color32::from_rgb(230, 180, 80)));
+            }
             if let Some((m, err)) = crate::account::message() {
                 ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
             }

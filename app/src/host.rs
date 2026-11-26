@@ -1007,7 +1007,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             if s.perm_at.elapsed() > Duration::from_secs(2) {
                 s.perm_at = Instant::now();
                 let cfg = peer_cfg(&c_key);
-                s.shared.game_only.store(!win::desktop::is_agent() && !cfg.as_ref().is_some_and(|p| p.desktop), Ordering::SeqCst);
+                // solo el juego, salvo que tenga permiso de escritorio y lo pida («Ver el escritorio»)
+                s.shared.game_only.store(!win::desktop::is_agent() && !(cfg.as_ref().is_some_and(|p| p.desktop) && s.want_desktop), Ordering::SeqCst);
                 s.clip_ok = cfg.as_ref().is_some_and(|p| p.clipboard);
                 s.files_ok = cfg.as_ref().is_some_and(|p| p.files);
                 let why = match &cfg {
@@ -1114,7 +1115,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     view_monitor: AtomicU8::new(net::VIEW_DEFAULT),
                     view_stretch: AtomicU8::new(0),
                     view_virtual: AtomicU8::new(0),
-                    game_only: AtomicBool::new(!win::desktop::is_agent() && !peer_cfg(&c_key).is_some_and(|p| p.desktop)),
+                    game_only: AtomicBool::new(!win::desktop::is_agent()),
                     input_ok: AtomicBool::new(true),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
@@ -1140,6 +1141,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     room_sent: 0,
                     room_resent: Instant::now(),
                     kb_ok: false,
+                    want_desktop: false,
                     admin: false,
                     asks: Default::default(),
                     random,
@@ -1236,6 +1238,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 // (la pantalla virtual solo la maneja el primero de la partida)
                 if payload.len() >= 3 && link.first {
                     s.shared.view_virtual.store(payload[2].min(1), Ordering::SeqCst);
+                }
+                if payload.len() >= 4 && (payload[3] == 1) != s.want_desktop {
+                    s.want_desktop = payload[3] == 1;
+                    s.perm_at = Instant::now() - Duration::from_secs(5); // aplicarlo ya
                 }
             }
             kind::PING if payload.len() >= 8 => {
@@ -1449,6 +1455,8 @@ struct Session {
     room_at: Instant,
     room_sent: u64,
     kb_ok: bool,
+    /// El PC1 quiere ver el escritorio («Ver el escritorio»).
+    want_desktop: bool,
     admin: bool,
     /// Peticiones para unirse pendientes de que este jugador (admin) responda (JSON, respuesta).
     asks: HashMap<u32, (String, mpsc::Sender<bool>, Instant)>,
