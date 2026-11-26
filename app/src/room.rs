@@ -29,6 +29,8 @@ pub struct Member {
     /// Ha pedido el teclado y el ratón.
     pub wants_keyboard: bool,
     pub joined: u64,
+    /// Invitado (entró con invitación o código): su nombre es el de su usuario, no el del perfil.
+    pub guest: bool,
     pub stop: Arc<AtomicBool>,
     /// Si se le echa: por qué (se le enseña antes de cortar).
     pub kick: Arc<Mutex<Option<String>>>,
@@ -123,7 +125,7 @@ impl Room {
     /// El nombre de usuario del PC1 (llega con su perfil, poco después de conectar).
     pub fn set_user(&mut self, id: u32, name: &str) {
         let name: String = name.chars().filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string();
-        if let Some(m) = self.get_mut(id).filter(|m| !name.is_empty() && m.user != name) {
+        if let Some(m) = self.get_mut(id).filter(|m| !m.guest && !name.is_empty() && m.user != name) {
             m.user = name;
             self.version += 1;
         }
@@ -353,6 +355,7 @@ mod tests {
             keyboard: false,
             wants_keyboard: false,
             joined: 0,
+            guest: false,
             stop: Arc::new(AtomicBool::new(false)),
             kick: Default::default(),
             ask: tx,

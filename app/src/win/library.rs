@@ -1039,6 +1039,10 @@ pub fn launch_from(id: &str, remote: bool) {
         set_status(&mut st, "bloqueado", &e.game.name, "este juego no se puede abrir desde Puente");
         return;
     }
+    // (lo lento —pantalla virtual, ShellExecute— sin el estado bloqueado: si no, la sesión y la
+    // captura, que lo consultan a menudo, se quedarían esperando)
+    set_status(&mut st, "abriendo", &e.game.name, "");
+    drop(st);
     // Opciones del juego (perfil): argumentos, administrador, pantalla virtual.
     let cfg = crate::profile::games_cfg().remove(&e.game.id).unwrap_or_default();
     let vdisp = if cfg.virtual_display {
@@ -1070,6 +1074,7 @@ pub fn launch_from(id: &str, remote: bool) {
             }
         }
     };
+    let mut st = STATE.lock().unwrap();
     if r.0 as isize <= 32 {
         set_status(&mut st, "error", &e.game.name, "Windows no pudo abrirlo");
         return;
