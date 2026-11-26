@@ -288,7 +288,8 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
 
     let pw = match sec.open(&s.next(Duration::from_secs(60))?)? {
         Ctrl::Password { password } => password,
-        _ => bail!("se esperaba la contraseña"),
+        // un PC emparejado del sistema antiguo que ahora entra por la cuenta (o como invitado)
+        other => return account_ctrl(ctx, s, sec, key, other),
     };
     // Argon2id tarda unos 50 ms: es intencionado (encarece la fuerza bruta).
     if !auth::verify_password(&pw, &client.password_hash) {
@@ -312,13 +313,19 @@ fn host_guest(ctx: &HostCtx, s: &mut HostSession, resp: IkResponder, key: String
     let (mut sec, m2) = resp.accept()?;
     s.send(&m2);
     s.accept();
+    let ctrl = sec.open(&s.next(Duration::from_secs(60))?)?;
+    account_ctrl(ctx, s, sec, key, ctrl)
+}
+
+/// PC de mi cuenta (`Ctrl::Owner`) o invitado (`Ctrl::Guest`), ya con el canal cifrado abierto.
+fn account_ctrl(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String, ctrl: Ctrl) -> Result<()> {
     let fail = |s: &mut HostSession, sec: &mut Secure, why: &str| -> Result<()> {
         warn!("invitado rechazado: {why}");
         s.send(&sec.seal(&Ctrl::AuthFail { reason: why.to_string() })?);
         std::thread::sleep(Duration::from_millis(300));
         Ok(())
     };
-    let (ed, sig, user, device, invite, code, password, pcs) = match sec.open(&s.next(Duration::from_secs(60))?)? {
+    let (ed, sig, user, device, invite, code, password, pcs) = match ctrl {
         Ctrl::Guest { ed, sig, user, device, invite, code, password, pcs } => (ed, sig, user, device, invite, code, password, pcs),
         // un PC de mi misma cuenta
         Ctrl::Owner { ed, sig, device } => {
