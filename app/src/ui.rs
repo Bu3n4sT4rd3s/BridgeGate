@@ -1931,7 +1931,7 @@ impl eframe::App for App {
                 if let Some(i) = self.last_host {
                     tracing::info!("conexión perdida o relevo del otro PC: reconecto");
                     let _ = i;
-                    self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
+                    self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1000));
                     self.reconnecting = true;
                     return;
                 }

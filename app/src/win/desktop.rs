@@ -107,7 +107,7 @@ pub fn agent_running() -> bool {
 
 /// En el agente: escribe el PIN / contraseña en la pantalla de bloqueo (quita la cortina con un
 /// clic, escribe y pulsa Intro). Se llama desde un hilo propio, sin ventanas.
-pub fn type_unlock(secret: &str) {
+pub fn type_unlock(secret: &str, retry: bool) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     fn send(i: &[INPUT]) {
         unsafe {
@@ -133,6 +133,12 @@ pub fn type_unlock(secret: &str) {
     send(&[mouse(32768, 32768, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE), mouse(0, 0, MOUSEEVENTF_LEFTDOWN), mouse(0, 0, MOUSEEVENTF_LEFTUP)]);
     ms(1000);
     attach_input_desktop();
+    if retry {
+        // (tras un intento fallido Windows enseña «PIN incorrecto» con un botón Aceptar)
+        let enter = unsafe { MapVirtualKeyW(VK_RETURN.0 as u32, MAPVK_VK_TO_VSC) } as u16;
+        send(&[key(enter, false, false), key(enter, true, false)]);
+        ms(700);
+    }
     // vaciar lo que hubiera escrito alguien en el PC (si no, el PIN saldría mal)
     let back = unsafe { MapVirtualKeyW(VK_BACK.0 as u32, MAPVK_VK_TO_VSC) } as u16;
     for _ in 0..24 {
