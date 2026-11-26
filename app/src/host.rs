@@ -207,6 +207,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         keyboard: false,
                         wants_keyboard: false,
                         joined: store::now_secs(),
+                        guest: crate::account::guest(&c.peer_key).is_some(),
                         stop: stop.clone(),
                         kick: kick.clone(),
                         ask: ask_tx,
