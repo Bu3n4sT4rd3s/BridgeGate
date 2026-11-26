@@ -982,7 +982,8 @@ fn cover_cache(id: &str) -> Option<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
     let h = data_encoding::HEXLOWER.encode(&Sha256::digest(id.as_bytes())[..8]);
-    Some(base.join("Puente").join("caratulas2").join(format!("{h}.img")) // (2: catálogo nuevo))
+    // (caratulas2: con el catálogo nuevo se vuelven a pedir)
+    Some(base.join("Puente").join("caratulas2").join(format!("{h}.img")))
 }
 
 impl CoverFetcher {
