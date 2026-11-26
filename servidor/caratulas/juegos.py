@@ -188,3 +188,14 @@ CONSOLE = [
     ("Pokémon X", "3ds", "Pokémon X and Y"),
     ("Mario Kart 7", "3ds", None),
 ]
+
+# Número de Steam fijado a mano (cuando la búsqueda no lo encuentra por el nombre).
+STEAM = {
+    "HELLDIVERS 2": 553850, "Rocket League": 252950, "Fall Guys": 1097150, "Overwatch 2": 2357570, "Overwatch": 2357570,
+    "Rainbow Six Siege": 359550, "EA SPORTS FC 25": 2669320, "EA SPORTS FC 26": 3405690, "Football Manager 2024": 2252570,
+    "Horizon Zero Dawn Remastered": 2561580, "Uncharted: Legacy of Thieves Collection": 1659420, "Yakuza 0": 638970,
+    "Wuthering Waves": 3513350, "Peak": 3527290, "HoloCure - Save the Fans!": 2420510, "Rec Room": 471710, "Ghost Recon Breakpoint": 2231380, "Kebab Chefs! - Restaurant Simulator": 1001270, "Five Nights at Freddy's": 319510, "Street Fighter 6": 1364780, "Monster Hunter Wilds": 2246340,
+}
+
+# Id de la Microsoft Store (póster vertical) para los que no están en Steam ni Epic.
+MS = {"Minecraft": "9NBLGGH2JHXJ"}

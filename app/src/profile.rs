@@ -397,7 +397,7 @@ pub fn catalog_key(s: &str) -> String {
             'ú' | 'ù' | 'û' | 'ü' => "u",
             'ñ' => "n",
             'ç' => "c",
-            '™' => "tm",
+            '™' | '®' | '©' => "",
             c if c.is_alphanumeric() => {
                 out.push(c);
                 continue;
@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn clave_catalogo() {
         assert_eq!(catalog_key("Pokémon Scarlet"), "pokemonscarlet");
-        assert_eq!(catalog_key("League of Legends™"), "leagueoflegendstm");
+        assert_eq!(catalog_key("HELLDIVERS™ 2"), "helldivers2");
         assert_eq!(catalog_key("Baldur's Gate 3"), "baldursgate3");
     }
 

@@ -11,7 +11,7 @@ import io, json, os, re, sys, time, unicodedata, urllib.parse, urllib.request
 from PIL import Image, ImageFilter, ImageEnhance
 
 sys.path.insert(0, os.path.dirname(__file__))
-from juegos import PC, ALIAS, CONSOLE
+from juegos import PC, ALIAS, CONSOLE, STEAM, MS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMG = os.path.join(HERE, "img")
@@ -21,12 +21,13 @@ os.makedirs(IMG, exist_ok=True)
 
 
 def norm(s):
-    s = unicodedata.normalize("NFKD", s)
+    s = unicodedata.normalize("NFKD", re.sub("[™®©]", "", s))
     return "".join(c for c in s.lower() if c.isalnum())
 
 
 def words(s):
-    stop = {"the", "a", "of", "and", "el", "la", "de"}
+    stop = {"the", "a", "of", "and", "el", "la", "de", "s"}
+    s = re.sub("[™®©]", "", s).replace("'", "")
     return [w for w in re.split(r"[^0-9a-z]+", unicodedata.normalize("NFKD", s).lower()) if w and w not in stop]
 
 
@@ -40,7 +41,10 @@ def similar(a, b):
     short, long_ = sorted([len(wa), len(wb)])
     extra = [w for w in (wa + wb) if not (w in wa and w in wb)]
     # «Path of Exile» ≠ «Path of Exile 2»: un número o «ii» de más es otro juego
-    if any((w.isdigit() and len(w) <= 2) or w in ("ii", "iii", "iv", "remake", "remastered", "hd") for w in extra):
+    # solo se toleran palabras de edición («Enhanced», «Director's Cut», «2025 Edition»…)
+    ok = {"edition", "enhanced", "complete", "ultimate", "definitive", "director", "directors", "cut", "goty", "game",
+          "year", "deluxe", "standard", "legacy", "online", "free", "trial", "tm", "season", "classic", "collection"}
+    if any(not (w in ok or (w.isdigit() and len(w) == 4)) for w in extra):
         return False
     return common == short and long_ - short <= 2
 
@@ -64,16 +68,107 @@ def get(url, params=None, binary=False, tries=3):
     return None
 
 
-def steam_id(name):
+def steam_capsule(appid):
+    """Portada vertical oficial de Steam (la ruta real sale de su API, que a veces lleva un hash)."""
+    q = {"ids": [{"appid": appid}], "context": {"language": "english", "country_code": "US"}, "data_request": {"include_assets": True}}
+    r = get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/", {"input_json": json.dumps(q)})
+    try:
+        it = r["response"]["store_items"][0]
+        assets = it["assets"]
+        fmt = assets["asset_url_format"]
+    except Exception:  # noqa
+        return None, None
+    for k in ("library_capsule_2x", "library_capsule"):
+        if assets.get(k):
+            d = get("https://shared.cloudflare.steamstatic.com/store_item_assets/" + fmt.replace("${FILENAME}", assets[k]), binary=True)
+            if d and len(d) > 5000:
+                return d, it.get("name")
+    return None, it.get("name")
+
+
+def steam_search(name):
     r = get("https://store.steampowered.com/api/storesearch/", {"term": name, "l": "english", "cc": "US"})
     items = (r or {}).get("items", [])
     items = sorted(items, key=lambda it: norm(it["name"]) != norm(name))  # primero el nombre exacto
     for it in items:
         if similar(it["name"], name):
-            # que tenga portada vertical
-            img = get(f"https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{it['id']}/library_600x900.jpg", binary=True)
-            if img and len(img) > 5000:
-                return it["id"], it["name"]
+            d, n = steam_capsule(it["id"])
+            if d:
+                return d, it["id"], n
+    return None
+
+
+def epic_cover(name):
+    """Portada vertical (1200x1600) de la tienda de Epic, por el «slug» del juego."""
+    base = re.sub(r"[™®©':!.,]", "", name.lower())
+    slugs = [re.sub(r"[^a-z0-9]+", "-", base).strip("-")]
+    for slug in slugs:
+        t = get(f"https://store-content-ipv4.ak.epicgames.com/api/en-US/content/products/{slug}", binary=True)
+        if not t:
+            continue
+        t = t.decode("utf-8", "replace")
+        urls = re.findall(r'https://cdn[0-9]*\.unrealengine\.com/[^"]+?\.(?:jpg|png|jpeg)', t)
+        tall = [u for u in urls if re.search(r"(?i)1200x1600|tall|portrait|vertical", u)]
+        for u in tall[:3]:
+            d = get(u, binary=True)
+            if d:
+                return d
+    return None
+
+
+def ms_store_cover(name, by_id=False):
+    """Póster vertical (720x1080) de la Microsoft Store (por nombre, o por su id si `by_id`)."""
+    r = {"Results": [{"Products": [{"Title": "", "ProductId": name}]}]} if by_id else get("https://displaycatalog.mp.microsoft.com/v7.0/productFamilies/autosuggest",
+            {"query": name, "market": "US", "languages": "en-US", "productFamilyNames": "apps,games"})
+    ids = []
+    for fam in (r or {}).get("Results", []):
+        for p in fam.get("Products", []):
+            t = re.sub(r"(?i)\s*(- xbox|for windows( 10)?|- windows|\(windows\)|pc)\s*$", "", p.get("Title", ""))
+            if (by_id or similar(t, name)) and p.get("ProductId"):
+                ids.append(p["ProductId"])
+    for pid in ids[:3]:
+        d = get("https://displaycatalog.mp.microsoft.com/v7.0/products", {"bigIds": pid, "market": "US", "languages": "en-US"})
+        try:
+            imgs = d["Products"][0]["LocalizedProperties"][0]["Images"]
+        except Exception:  # noqa
+            continue
+        posters = sorted((i for i in imgs if i.get("ImagePurpose") == "Poster"), key=lambda i: -i.get("Height", 0))
+        for i in posters[:1]:
+            u = i["Uri"]
+            img = get(("https:" + u) if u.startswith("//") else u, binary=True)
+            if img:
+                return img
+    return None
+
+
+TDB = {"switch": ("switchtdb", "switch"), "wii": ("wiitdb", "wii"), "gamecube": ("wiitdb", "wii"), "3ds": ("3dstdb", "3ds"), "wiiu": ("wiiutdb", "wiiu")}
+_tdb_cache = {}
+
+
+def gametdb_cover(name, plat):
+    """Portada de caja de GameTDB (consolas de Nintendo), buscando el juego en su lista de títulos."""
+    if plat not in TDB:
+        return None
+    db, art = TDB[plat]
+    if db not in _tdb_cache:
+        raw = get(f"https://www.gametdb.com/{db}.txt", {"LANG": "EN"}, binary=True) or b""
+        rows = []
+        for line in raw.decode("utf-8", "replace").splitlines():
+            if " = " in line:
+                gid, title = line.split(" = ", 1)
+                rows.append((gid.strip(), title.strip()))
+        _tdb_cache[db] = rows
+    rows = _tdb_cache[db]
+    want = norm(name)
+    exact = [g for g, t in rows if norm(t) == want]
+    near = [g for g, t in rows if g not in exact and similar(re.sub(r"\s*\[.*?\]", "", t), name)]
+    for gid in (exact + near)[:6]:
+        for kind in ("coverM", "coverHQ", "cover"):
+            for region in ("US", "EN", "EU", "ES"):
+                for ext in ("jpg", "png"):
+                    d = get(f"https://art.gametdb.com/{art}/{kind}/{region}/{gid}.{ext}", binary=True, tries=1)
+                    if d and len(d) > 3000:
+                        return d
     return None
 
 
@@ -126,7 +221,7 @@ def to_cover(data):
     w, h = im.size
     W, H = 600, 900
     ar = w / h
-    if ar > 0.9 or ar < 0.45 or h < 250:
+    if ar > 0.95 or ar < 0.45 or h < 200:
         raise ValueError(f"no es una portada vertical ({w}x{h})")
     target = W / H
     if ar > target:
@@ -157,19 +252,30 @@ def main():
         key = norm(name)
         if only_missing and key in index:
             continue
-        sid = steam_id(name)
-        if sid:
-            index[key] = {"steam": sid[0]}
-            print(f"steam  {name} → {sid[0]} ({sid[1]})")
+        if name in STEAM:
+            d, n = steam_capsule(STEAM[name])
+            found = (d, STEAM[name], n) if d else None
         else:
-            data = wiki_cover(name)
+            found = steam_search(name)
+        fn = save(key, found[0]) if found else None
+        if fn:
+            index[key] = {"file": fn}
+            print(f"steam  {name} → {found[1]} ({found[2]})")
+        else:
+            data = epic_cover(name) or ms_store_cover(MS.get(name, name), by_id=name in MS)
             fn = save(key, data) if data else None
             if fn:
                 index[key] = {"file": fn}
-                print(f"wiki   {name} → {fn}")
+                print(f"tienda {name} → {fn}")
             else:
-                missing.append(name)
-                print(f"FALTA  {name}")
+                data = wiki_cover(name)
+                fn = save(key, data) if data else None
+                if fn:
+                    index[key] = {"file": fn}
+                    print(f"wiki   {name} → {fn}")
+                else:
+                    missing.append(name)
+                    print(f"FALTA  {name}")
         for a in ALIAS.get(name, []):
             if key in index:
                 index[norm(a)] = index[key]
@@ -178,8 +284,11 @@ def main():
         key = f"{plat}:{norm(name)}"
         if only_missing and key in index:
             continue
-        data = wiki_cover(name, hints.get(plat, ""), title)
+        data = gametdb_cover(name, plat) or (gametdb_cover(title, plat) if title else None)
         fn = save(f"{plat}-{norm(name)}", data) if data else None
+        if not fn:
+            data = wiki_cover(name, hints.get(plat, ""), title)
+            fn = save(f"{plat}-{norm(name)}", data) if data else None
         if fn:
             index[key] = {"file": fn}
             print(f"wiki   [{plat}] {name} → {fn}")
