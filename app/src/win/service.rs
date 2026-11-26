@@ -192,7 +192,34 @@ pub fn wait_quit_signal(on_quit: impl FnOnce() + Send + 'static) {
 
 fn sc(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("sc").args(args).creation_flags(0x0800_0000).output().is_ok_and(|o| o.status.success())
+    match std::process::Command::new("sc").args(args).creation_flags(0x0800_0000).output() {
+        Ok(o) if o.status.success() => true,
+        Ok(o) => {
+            info!("sc {}: {}", args.join(" "), String::from_utf8_lossy(&o.stdout).trim());
+            false
+        }
+        Err(e) => {
+            warn!("sc {}: {e}", args.join(" "));
+            false
+        }
+    }
+}
+
+/// Estado del servicio para mostrarlo en la ventana.
+pub fn state_text() -> &'static str {
+    use windows_service::{
+        service::{ServiceAccess, ServiceState},
+        service_manager::{ServiceManager, ServiceManagerAccess},
+    };
+    let Ok(m) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) else { return "?" };
+    let Ok(s) = m.open_service(NAME, ServiceAccess::QUERY_STATUS) else { return "no instalado" };
+    match s.query_status().map(|st| st.current_state) {
+        Ok(ServiceState::Running) if crate::win::desktop::agent_running() => "en marcha (atendiendo la pantalla de bloqueo)",
+        Ok(ServiceState::Running) => "en marcha",
+        Ok(ServiceState::StartPending) => "arrancando",
+        Ok(_) => "detenido",
+        Err(_) => "?",
+    }
 }
 
 /// Instala (o quita) el servicio. Necesita administrador.
@@ -212,6 +239,7 @@ pub fn set_installed(on: bool) -> bool {
         sc(&["description", NAME, "Permite jugar con Puente aunque el PC esté bloqueado o sin sesión iniciada."]);
         sc(&["failure", NAME, "reset=", "86400", "actions=", "restart/5000"]);
         let _ = std::fs::write(dir.join("activo"), b"1");
+        info!("instalando el servicio: {bin}");
         let started = sc(&["start", NAME]);
         info!("servicio instalado: {ok}, en marcha: {started}");
         ok
