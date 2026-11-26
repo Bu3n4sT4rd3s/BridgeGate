@@ -28,6 +28,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{KeyInit, Mac};
+mod accounts;
 use puente_proto::*;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -80,6 +81,10 @@ struct AppState {
     host_ips: DashMap<String, IpAddr>,
     /// Peticiones de encendido por IP (anti-abuso).
     wakes: DashMap<IpAddr, VecDeque<Instant>>,
+    /// Usuarios y amigos (se guardan en PUENTE_DATA/cuentas.json).
+    acc: std::sync::Mutex<accounts::Accounts>,
+    /// Peticiones de cuentas por PC (anti-abuso).
+    acc_rate: DashMap<String, VecDeque<Instant>>,
 }
 
 type Shared = Arc<AppState>;
@@ -116,7 +121,26 @@ async fn main() {
         ips: DashMap::new(),
         host_ips: DashMap::new(),
         wakes: DashMap::new(),
+        acc: std::sync::Mutex::new(accounts::Accounts::load(std::env::var("PUENTE_DATA").ok().map(|d| std::path::PathBuf::from(d).join("cuentas.json")))),
+        acc_rate: DashMap::new(),
     });
+    // Guardar los usuarios (si cambiaron) y borrar los de la autoprueba antiguos.
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut n = 0u64;
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                n += 1;
+                let mut a = st.acc.lock().unwrap();
+                if n % 360 == 0 {
+                    a.cleanup_tests();
+                    st.acc_rate.retain(|_, q| !q.is_empty());
+                }
+                a.save();
+            }
+        });
+    }
 
     // Limpieza periódica de contadores por IP sin actividad.
     {
@@ -330,13 +354,46 @@ async fn handle_msg(
                     }
                     info!("host {host_id} registrado (conn {id})");
                     *my_host_id = Some(host_id.clone());
-                    reply(ServerMsg::Registered { host_id }).await;
+                    reply(ServerMsg::Registered { host_id: host_id.clone() }).await;
+                    // ajustes pendientes de otro PC de su usuario; y sus amigos ven que está encendido
+                    let (cfg, audience) = {
+                        let a = st.acc.lock().unwrap();
+                        (a.pending_config(&host_id), a.account_of(&host_id).map(|n| a.audience(n)).unwrap_or_default())
+                    };
+                    if let Some(item) = cfg {
+                        reply(ServerMsg::Acc { resp: AccResp::Config { item } }).await;
+                    }
+                    notify(st, &audience, &host_id);
                 }
                 None => {
                     st.ips.entry(ip).or_default().auth_fails.push_back(Instant::now());
                     warn!("firma de host inválida (conn {id})");
                     reply(ServerMsg::Error { code: ErrorCode::BadAuth }).await;
                     return false;
+                }
+            }
+        }
+
+        PeerMsg::Acc { req } => {
+            let Some(me) = my_host_id.clone() else {
+                reply(ServerMsg::Error { code: ErrorCode::NotAllowed }).await;
+                return true;
+            };
+            // como mucho 120 peticiones por minuto y PC
+            let ok = {
+                let mut q = st.acc_rate.entry(me.clone()).or_default();
+                prune(&mut q, Duration::from_secs(60));
+                q.push_back(Instant::now());
+                q.len() <= 120
+            };
+            if !ok {
+                reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await;
+                return true;
+            }
+            for (to, resp) in handle_acc(st, &me, req) {
+                match to {
+                    None => reply(ServerMsg::Acc { resp }).await,
+                    Some(dev) => send_to_device(st, &dev, ServerMsg::Acc { resp }),
                 }
             }
         }
@@ -508,6 +565,152 @@ fn turn_creds(cfg: &Config, session: u64) -> TurnCreds {
     }
 }
 
+/// Respuestas a una petición de cuentas: (None = a quien pregunta, Some(PC) = a otro PC).
+fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccResp)> {
+    let online = |d: &str| st.hosts.contains_key(d);
+    let mut a = st.acc.lock().unwrap();
+    let err = |what: &str, msg: String| vec![(None, AccResp::Err { what: what.into(), msg })];
+    // tras un cambio: Refresh a todos los afectados (también a mí)
+    let refresh = |a: &accounts::Accounts, names: &[&str]| -> Vec<(Option<String>, AccResp)> {
+        let mut devs: Vec<String> = names.iter().flat_map(|n| a.audience(n)).collect();
+        devs.sort();
+        devs.dedup();
+        devs.into_iter().filter(|d| online(d)).map(|d| (Some(d), AccResp::Refresh)).collect()
+    };
+    match req {
+        AccReq::Get => vec![(None, AccResp::Info { info: a.info(me, &online) })],
+        AccReq::Register { name, label } => match a.register(me, &name, &label) {
+            Ok(n) => {
+                info!("usuario «{n}» creado");
+                let mut v = vec![(None, AccResp::Ok { what: "register".into() })];
+                v.extend(refresh(&a, &[&n]));
+                v
+            }
+            Err(e) => err("register", e),
+        },
+        AccReq::LinkCode => match a.link_code(me) {
+            Ok(code) => vec![(None, AccResp::LinkCode { code })],
+            Err(e) => err("link_code", e),
+        },
+        AccReq::Link { code, label } => match a.link(me, &code, &label) {
+            Ok(n) => {
+                let mut v = vec![(None, AccResp::Ok { what: "link".into() })];
+                v.extend(refresh(&a, &[&n]));
+                v
+            }
+            Err(e) => err("link", e),
+        },
+        AccReq::Unlink { device } => {
+            let n = a.account_of(me).cloned().unwrap_or_default();
+            let audience = a.audience(&n);
+            match a.unlink(me, &device) {
+                Ok(()) => {
+                    let mut v: Vec<_> = audience.into_iter().filter(|d| online(d)).map(|d| (Some(d), AccResp::Refresh)).collect();
+                    v.push((None, AccResp::Ok { what: "unlink".into() }));
+                    v
+                }
+                Err(e) => err("unlink", e),
+            }
+        }
+        AccReq::Label { label } => match a.set_label(me, &label) {
+            Ok(()) => {
+                let n = a.account_of(me).cloned().unwrap_or_default();
+                refresh(&a, &[&n])
+            }
+            Err(e) => err("label", e),
+        },
+        AccReq::FriendAdd { name } => match a.friend_add(me, &name) {
+            Ok(other) => {
+                let mine = a.account_of(me).cloned().unwrap_or_default();
+                let mut v = vec![(None, AccResp::Ok { what: "friend_add".into() })];
+                v.extend(refresh(&a, &[&mine, &other]));
+                v
+            }
+            Err(e) => err("friend_add", e),
+        },
+        req @ (AccReq::FriendRemove { .. } | AccReq::Block { .. } | AccReq::Unblock { .. }) => {
+            let mine = a.account_of(me).cloned().unwrap_or_default();
+            let (what, r) = match &req {
+                AccReq::FriendRemove { name } => ("friend_remove", a.friend_remove(me, name)),
+                AccReq::Block { name } => ("block", a.block(me, name, true)),
+                AccReq::Unblock { name } => ("unblock", a.block(me, name, false)),
+                _ => unreachable!(),
+            };
+            match r {
+                Ok(other) => {
+                    let mut v = vec![(None, AccResp::Ok { what: what.into() })];
+                    v.extend(refresh(&a, &[&mine, &other]));
+                    v
+                }
+                Err(e) => err(what, e),
+            }
+        }
+        AccReq::Status { json } => {
+            if json.len() > 4096 {
+                return err("status", "estado demasiado grande".into());
+            }
+            if a.status.get(me) == Some(&json) {
+                return vec![];
+            }
+            a.status.insert(me.to_string(), json);
+            let n = a.account_of(me).cloned().unwrap_or_default();
+            refresh(&a, &[&n]).into_iter().filter(|(d, _)| d.as_deref() != Some(me)).collect()
+        }
+        AccReq::Invite { to, token, json } => match a.invite_targets(me, &to) {
+            Ok((from, devices)) => {
+                let mut v: Vec<_> = devices
+                    .into_iter()
+                    .filter(|d| online(d))
+                    .map(|d| (Some(d), AccResp::Invite { from: from.clone(), host_id: me.to_string(), token: token.clone(), json: json.clone() }))
+                    .collect();
+                let sent = !v.is_empty();
+                v.push((None, if sent { AccResp::Ok { what: "invite".into() } } else { AccResp::Err { what: "invite".into(), msg: "ese amigo no tiene ningún PC encendido".into() } }));
+                v
+            }
+            Err(e) => err("invite", e),
+        },
+        AccReq::PushConfig { device, json } => match a.push_config(me, &device, &json) {
+            Ok(item) => {
+                let mut v = vec![(None, AccResp::Ok { what: "push_config".into() })];
+                if online(&device) {
+                    v.push((Some(device), AccResp::Config { item }));
+                }
+                v
+            }
+            Err(e) => err("push_config", e),
+        },
+        AccReq::AckConfig { ts } => {
+            a.ack_config(me, ts);
+            vec![]
+        }
+        AccReq::RegisterCode { code, ttl_secs, json } => match a.register_code(me, &code, ttl_secs, &json) {
+            Ok(()) => vec![(None, AccResp::Ok { what: "register_code".into() })],
+            Err(e) => err("register_code", e),
+        },
+        AccReq::DropCode { code } => {
+            a.drop_code(me, &code);
+            vec![]
+        }
+        AccReq::ResolveCode { code } => {
+            let (host_id, json) = a.resolve_code(&code).map(|(h, j)| (Some(h), j)).unwrap_or_default();
+            vec![(None, AccResp::Code { code, host_id, json })]
+        }
+    }
+}
+
+/// Avisa (Refresh) a los PCs en `devices` que estén encendidos, salvo a `except`.
+fn notify(st: &Shared, devices: &[String], except: &str) {
+    for d in devices.iter().filter(|d| d.as_str() != except) {
+        send_to_device(st, d, ServerMsg::Acc { resp: AccResp::Refresh });
+    }
+}
+
+fn send_to_device(st: &Shared, device: &str, msg: ServerMsg) {
+    if let Some(c) = st.hosts.get(device).map(|c| *c) {
+        send_to(st, c, msg);
+    }
+}
+
 fn send_to(st: &Shared, conn: ConnId, msg: ServerMsg) {
     if let Some(c) = st.conns.get(&conn) {
         let _ = c.tx.try_send(msg);
@@ -530,6 +733,13 @@ fn disconnect(st: &Shared, id: ConnId, ip: IpAddr, host_id: Option<&str>) {
     if let Some(h) = host_id {
         if st.hosts.remove_if(h, |_, c| *c == id).is_some() {
             info!("host {h} desconectado");
+            // sus amigos ven que se ha apagado
+            let audience = {
+                let mut a = st.acc.lock().unwrap();
+                a.status.remove(h);
+                a.account_of(h).map(|n| a.audience(n)).unwrap_or_default()
+            };
+            notify(st, &audience, h);
         }
     }
     let mine: Vec<u64> = st

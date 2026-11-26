@@ -5,6 +5,7 @@
 //!   PC1:  puente --emparejar <ID_PC2> <CÓDIGO>  (solo la primera vez)
 //!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec auto|h264|hevc] [--relay]
 
+mod account;
 mod auth;
 mod cc;
 mod connect;
@@ -30,6 +31,11 @@ mod win;
 mod autoprueba;
 
 use anyhow::{Context, Result, bail};
+
+/// ¿Es este proceso el agente del servicio? (no maneja el usuario ni los amigos)
+pub fn win_agent() -> bool {
+    std::env::var_os("PUENTE_AGENTE").is_some()
+}
 
 const USO: &str = "\
 uso:

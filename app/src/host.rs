@@ -113,6 +113,19 @@ impl HostHandle {
         self.active.lock().unwrap().first().map(|a| a.label())
     }
 
+    /// El dueño del PC2 invita a un amigo suyo a la partida de este PC.
+    pub fn invite_friend(&self, to: &str) -> Result<()> {
+        let v: serde_json::Value = serde_json::from_str(&make_invite(to)?)?;
+        crate::account::send(puente_proto::AccReq::Invite { to: to.into(), token: v["token"].as_str().unwrap_or("").into(), json: v["join"].as_str().unwrap_or("").into() });
+        Ok(())
+    }
+
+    /// El dueño del PC2 crea un código para entrar a la partida.
+    pub fn new_code(&self, minutes: u32, uses: u32, password: &str) -> Result<String> {
+        let v: serde_json::Value = serde_json::from_str(&make_code(minutes, uses, password)?)?;
+        Ok(v["code"].as_str().unwrap_or("").to_string())
+    }
+
     /// Orden del dueño del PC2 sobre la sala (puede todo).
     pub fn room_cmd(&self, cmd: &crate::room::RoomCmd) -> Result<(), String> {
         let applied = self.active.lock().unwrap().apply(None, cmd)?;
@@ -232,6 +245,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         room.remove(my_id);
                         room.is_empty()
                     };
+                    crate::account::forget_guest(&key);
+                    if empty {
+                        crate::account::drop_codes(); // (los códigos de la partida dejan de valer)
+                    }
                     // Al desconectarse el PC1, su juego se cierra. Si solo se perdió la conexión, se
                     // espera un minuto por si vuelve (el PC1 reconecta solo).
                     let bye = SESSION_BYE.with(|b| b.replace(false));
@@ -287,8 +304,12 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 }
                 // Ya hay alguien jugando: ¿puede unirse a la partida?
                 let prof = crate::profile::profile();
+                let guest = crate::account::guest(key);
                 let (mode, admin_ask) = {
                     let room = active.lock().unwrap();
+                    if room.is_empty() && guest.is_some() {
+                        return Some("ahora no hay ninguna partida en curso en ese PC".into());
+                    }
                     if room.is_empty() || room.by_key(key).is_some() {
                         return None;
                     }
@@ -299,7 +320,8 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         info!("«{}» no puede unirse: {why}", c.shown_name());
                         return Some(why);
                     }
-                    (prof.room_approval, room.admin().map(|a| a.ask.clone()))
+                    // (por invitación ya está aprobado por quien invitó)
+                    (if guest.as_ref().is_some_and(|g| g.invited) { 0 } else { prof.room_approval }, room.admin().map(|a| a.ask.clone()))
                 };
                 let label = match c.profile_name.as_deref() {
                     Some(u) if u != c.name => format!("{u} · {}", c.name),
@@ -331,6 +353,23 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     });
     // Si este proceso deja de atender (PC bloqueado → agente), las sesiones en curso se cierran
     // pidiendo al PC1 que vuelva a conectar (lo atenderá el agente, y al revés).
+    if !win::desktop::is_agent() {
+        crate::account::set_config_hook(apply_remote_config);
+        // lo que ven mis amigos: a qué se juega aquí y cuántos hay
+        let active = active.clone();
+        std::thread::Builder::new().name("estado".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(3));
+            let (n, labels) = {
+                let r = active.lock().unwrap();
+                (r.members.len(), r.labels())
+            };
+            let st = win::library::status();
+            let prof = crate::profile::profile_cached();
+            let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
+            let json = serde_json::json!({ "pc": prof.name, "game": game, "players": n, "max": prof.room_max, "who": labels }).to_string();
+            crate::account::publish_status(&json);
+        })?;
+    }
     {
         let active = active.clone();
         std::thread::Builder::new().name("relevo".into()).spawn(move || loop {
@@ -775,14 +814,84 @@ fn apply_room_effect(a: crate::room::Applied) {
     match a {
         Applied::Max(m) => p.room_max = m,
         Applied::GuestsLaunch(on) => p.room_guests_launch = on,
+        Applied::OthersInvite(on) => p.room_others_invite = on,
         _ => return,
+    }
+    let _ = crate::profile::save_profile(&p);
+}
+
+/// Datos para entrar a la partida de este PC (los ve el invitado).
+fn join_info() -> Result<crate::account::JoinInfo> {
+    let id = Store::open()?.identity()?;
+    let pc = crate::profile::profile().name;
+    crate::account::JoinInfo::new(&id, &pc, &win::library::status().name)
+}
+
+/// Invitación para `to` → JSON para el PC1 que la pidió (la manda él a su amigo).
+pub fn make_invite(to: &str) -> Result<String> {
+    let join = join_info()?;
+    let token = crate::account::new_invite(to);
+    info!("invitación creada para «{to}»");
+    Ok(serde_json::json!({ "kind": "invite", "to": to, "token": token, "join": serde_json::to_string(&join)? }).to_string())
+}
+
+/// Código de partida → JSON con el código (para enseñarlo).
+pub fn make_code(minutes: u32, uses: u32, password: &str) -> Result<String> {
+    let code = crate::account::new_code(minutes, uses, Some(password), &join_info()?)?;
+    info!("código de partida creado ({minutes} min, {uses} personas, {})", if password.is_empty() { "sin contraseña" } else { "con contraseña" });
+    Ok(serde_json::json!({ "kind": "code", "code": code, "minutes": minutes, "uses": uses, "password": !password.is_empty() }).to_string())
+}
+
+/// Ajustes enviados desde otro PC de mi usuario (solo los que vengan).
+fn apply_remote_config(json: &str) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+    let mut p = crate::profile::profile();
+    if let Some(x) = v["room_max"].as_u64() {
+        p.room_max = (x as u8).clamp(1, 8);
+    }
+    if let Some(x) = v["room_approval"].as_u64() {
+        p.room_approval = (x as u8).min(2);
+    }
+    if let Some(x) = v["room_guests_launch"].as_bool() {
+        p.room_guests_launch = x;
+    }
+    if let Some(x) = v["room_others_invite"].as_bool() {
+        p.room_others_invite = x;
+    }
+    if let Some(x) = v["privacy_screen"].as_bool() {
+        p.privacy_screen = x;
+    }
+    if let Some(x) = v["mute_remote"].as_bool() {
+        p.mute_remote = x;
     }
     let _ = crate::profile::save_profile(&p);
 }
 
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
-    Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key)
+    if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
+        return Some(c);
+    }
+    // invitado (jugar juntos): solo el juego, con su mando; nada de escritorio, archivos ni apagar
+    crate::account::guest(key).map(|g| store::PairedClient {
+        name: g.device,
+        noise_public: key.to_string(),
+        password_hash: String::new(),
+        paired_at: 0,
+        alias: None,
+        profile_name: Some(g.user),
+        denied_games: Vec::new(),
+        desktop: false,
+        locked: false,
+        multi: true,
+        schedule: None,
+        daily_limit_min: None,
+        expires_at: None,
+        ask_each_time: false,
+        power: false,
+        clipboard: false,
+        files: false,
+    })
 }
 
 fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink) -> Result<()> {
@@ -838,7 +947,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let room = link.room.lock().unwrap();
                     s.kb_ok = room.has_keyboard(link.id);
                     s.admin = room.is_admin(link.id);
-                    (room.version, (room.version != s.room_sent).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch)))
+                    (room.version, (room.version != s.room_sent).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite)))
                 };
                 if let Some(v) = view {
                     s.room_sent = version;
@@ -1250,6 +1359,20 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                             let _ = reply.send(ok);
                         }
                     }
+                    Ok(crate::room::Applied::Invite(to, admin)) => {
+                        if admin || crate::profile::profile_cached().room_others_invite {
+                            match make_invite(&to) {
+                                Ok(j) => send(&transport, &s.tx, kind::INVITE, j.as_bytes()),
+                                Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
+                            }
+                        } else {
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede invitar".as_bytes());
+                        }
+                    }
+                    Ok(crate::room::Applied::Code(min, uses, pw)) => match make_code(min, uses, &pw) {
+                        Ok(j) => send(&transport, &s.tx, kind::INVITE, j.as_bytes()),
+                        Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
+                    },
                     Ok(a) => apply_room_effect(a),
                     Err(e) => send(&transport, &s.tx, kind::NOTICE, e.as_bytes()),
                 }
