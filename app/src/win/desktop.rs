@@ -74,3 +74,33 @@ pub fn session_locked() -> bool {
         user_empty || locked
     }
 }
+
+const AGENT_MUTEX: windows::core::PCWSTR = windows::core::w!("Global\\PuenteAgenteActivo");
+
+/// En el agente: anuncia que está atendiendo (el Puente del usuario le cede el sitio solo
+/// mientras esto exista; si el servicio falla, el Puente normal sigue atendiendo).
+pub fn announce_agent() {
+    unsafe {
+        if let Ok(h) = windows::Win32::System::Threading::CreateMutexW(None, false, AGENT_MUTEX) {
+            std::mem::forget(h); // vive lo que viva el proceso
+        }
+    }
+}
+
+/// ¿Hay un agente del servicio atendiendo ahora?
+pub fn agent_running() -> bool {
+    use windows::Win32::{
+        Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError},
+        System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
+    };
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, AGENT_MUTEX) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            // (existe pero es de SYSTEM: sin permiso para abrirlo, pero está)
+            Err(_) => GetLastError() == ERROR_ACCESS_DENIED,
+        }
+    }
+}

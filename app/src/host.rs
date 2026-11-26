@@ -231,6 +231,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                 }
                 let c = peer_cfg(key)?;
+                if let Some(why) = locked_without_agent() {
+                    info!("conexión de «{}» rechazada: {why}", c.shown_name());
+                    return Some(why);
+                }
                 if let Some(why) = access_denied(&c, 0) {
                     info!("conexión de «{}» rechazada: {why}", c.shown_name());
                     return Some(why);
@@ -605,7 +609,20 @@ static BYE_RECONNECT: AtomicBool = AtomicBool::new(false);
 /// ¿Atiende este proceso? El agente, siempre (el servicio decide cuándo existe); el Puente del
 /// usuario cede mientras el PC está bloqueado si el servicio está instalado.
 fn should_serve() -> bool {
-    win::desktop::is_agent() || !(store::service_enabled() && win::desktop::session_locked())
+    win::desktop::is_agent() || !(win::desktop::session_locked() && win::desktop::agent_running())
+}
+
+/// Con el PC bloqueado y sin agente, el Puente normal no puede enseñar ni manejar la pantalla de
+/// bloqueo (se vería negra y el ratón no respondería): mejor explicárselo al PC1.
+fn locked_without_agent() -> Option<String> {
+    if win::desktop::is_agent() || !win::desktop::session_locked() || win::desktop::agent_running() {
+        return None;
+    }
+    Some(if store::service_enabled() {
+        "el PC2 está bloqueado y el servicio de Puente no responde (en el PC2, desmarca y vuelve a marcar «Poder entrar con este PC bloqueado» en Mis conexiones)".into()
+    } else {
+        "el PC2 está bloqueado: desbloquéalo, o activa en el PC2 «Poder entrar con este PC bloqueado o recién encendido» (Mis conexiones)".into()
+    })
 }
 
 /// `puente --agente`: el host como SYSTEM para la pantalla de bloqueo / inicio de sesión.
@@ -613,6 +630,7 @@ pub fn run_agent() -> Result<()> {
     // (sin la copia de los datos del usuario no hay identidad: se crearía otra y otro ID)
     anyhow::ensure!(store::service_dir().join("identidad.bin").exists(), "falta la copia de los datos para el servicio (abre Puente con tu usuario una vez)");
     let h = start(0, Box::new(|_: &str, _: &str| false))?;
+    win::desktop::announce_agent();
     let active = h.active.clone();
     win::service::wait_quit_signal(move || {
         BYE_RECONNECT.store(true, Ordering::SeqCst);

@@ -1456,6 +1456,9 @@ impl App {
         {
             backend::set_service(svc);
         }
+        if svc {
+            ui.label(RichText::new(format!("{} {}", tx!("Servicio:", "Service:"), backend::service_state())).small().weak());
+        }
         let mut on = *self.autostart.get_or_insert_with(backend::autostart_enabled);
         if ui.checkbox(&mut on, tx!("Abrir Puente al encender el PC (minimizado junto al reloj) para compartir siempre", "Open Puente when the PC starts (minimized next to the clock) to always share")).changed() {
             backend::set_autostart(on);
@@ -2105,6 +2108,16 @@ mod backend {
         crate::store::service_enabled()
     }
 
+    /// Estado del servicio (consultado como mucho cada 3 s).
+    pub fn service_state() -> String {
+        static CACHE: std::sync::Mutex<Option<(std::time::Instant, &'static str)>> = std::sync::Mutex::new(None);
+        let mut c = CACHE.lock().unwrap();
+        if c.is_none_or(|(t, _)| t.elapsed().as_secs() >= 3) {
+            *c = Some((std::time::Instant::now(), crate::win::service::state_text()));
+        }
+        c.unwrap().1.to_string()
+    }
+
     pub fn set_service(on: bool) {
         if crate::win::service::request(on) && on {
             // copia de la identidad y los PCs autorizados para el servicio
@@ -2207,6 +2220,10 @@ mod backend {
         false
     }
     pub fn set_service(_on: bool) {}
+
+    pub fn service_state() -> String {
+        String::new()
+    }
     pub fn set_autostart(_on: bool) -> bool {
         false
     }
