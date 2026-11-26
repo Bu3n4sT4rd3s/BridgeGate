@@ -219,9 +219,9 @@ async fn usuarios_y_amigos() {
     let (mut b, b_id) = host(&srv.url, &key()).await;
     // sin usuario
     assert!(matches!(acc(&mut a, AccReq::Get).await, AccResp::Info { info } if info.name.is_none()));
-    assert!(matches!(acc(&mut a, AccReq::Register { name: "zzprueba-ana".into(), label: "PC-ANA".into() }).await, AccResp::Ok { .. }));
-    assert!(matches!(acc(&mut b, AccReq::Register { name: "ZZprueba-Ana".into(), label: "x".into() }).await, AccResp::Err { .. }));
-    assert!(matches!(acc(&mut b, AccReq::Register { name: "zzprueba-bea".into(), label: "PC-BEA".into() }).await, AccResp::Ok { .. }));
+    assert!(matches!(acc(&mut a, AccReq::Register { name: "zzprueba-ana".into(), label: "PC-ANA".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
+    assert!(matches!(acc(&mut b, AccReq::Register { name: "ZZprueba-Ana".into(), label: "x".into(), password: "clave".into() }).await, AccResp::Err { .. }));
+    assert!(matches!(acc(&mut b, AccReq::Register { name: "zzprueba-bea".into(), label: "PC-BEA".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
     // petición de amistad: a «a» le llega un aviso y la ve
     assert!(matches!(acc(&mut b, AccReq::FriendAdd { name: "zzprueba-ana".into() }).await, AccResp::Ok { .. }));
     let info = match acc(&mut a, AccReq::Get).await {

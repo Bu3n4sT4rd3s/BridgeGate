@@ -9,6 +9,16 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
 };
 
+pub fn display(user: &str, device: &str, pcs: usize) -> String {
+    if user.is_empty() || user == device {
+        device.to_string()
+    } else if pcs > 1 && !device.is_empty() {
+        format!("{user}-{device}")
+    } else {
+        user.to_string()
+    }
+}
+
 /// Alguien pide unirse: el admin decide (respuesta por `reply`).
 pub struct JoinAsk {
     pub id: u32,
@@ -31,6 +41,8 @@ pub struct Member {
     pub joined: u64,
     /// Invitado (entró con invitación o código): su nombre es el de su usuario, no el del perfil.
     pub guest: bool,
+    /// Cuántos PCs tiene su cuenta (1 → se le ve solo por el usuario).
+    pub pcs: usize,
     pub stop: Arc<AtomicBool>,
     /// Si se le echa: por qué (se le enseña antes de cortar).
     pub kick: Arc<Mutex<Option<String>>>,
@@ -38,8 +50,9 @@ pub struct Member {
 }
 
 impl Member {
+    /// «usuario» (un solo PC) o «usuario-PC» (varios).
     pub fn label(&self) -> String {
-        if self.user.is_empty() || self.user == self.device { self.device.clone() } else { format!("{} · {}", self.user, self.device) }
+        display(&self.user, &self.device, self.pcs)
     }
 }
 
@@ -76,6 +89,14 @@ pub struct MemberView {
     pub keyboard: bool,
     #[serde(default)]
     pub wants_keyboard: bool,
+    #[serde(default)]
+    pub pcs: u8,
+}
+
+impl MemberView {
+    pub fn label(&self) -> String {
+        display(&self.user, &self.device, self.pcs as usize)
+    }
 }
 
 impl RoomView {
@@ -221,7 +242,7 @@ impl Room {
             members: self
                 .members
                 .iter()
-                .map(|m| MemberView { id: m.id, user: m.user.clone(), device: m.device.clone(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard })
+                .map(|m| MemberView { id: m.id, user: m.user.clone(), device: m.device.clone(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard, pcs: m.pcs.min(255) as u8 })
                 .collect(),
             max,
             closed: self.closed,
@@ -356,6 +377,7 @@ mod tests {
             wants_keyboard: false,
             joined: 0,
             guest: false,
+            pcs: 1,
             stop: Arc::new(AtomicBool::new(false)),
             kick: Default::default(),
             ask: tx,

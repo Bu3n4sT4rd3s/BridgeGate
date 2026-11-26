@@ -43,6 +43,8 @@ struct State {
     code_waiters: HashMap<String, mpsc::Sender<Option<JoinInfo>>>,
     online: bool,
     last_status: String,
+    /// Resultado de la última comprobación de contraseña (abrir Puente).
+    pw_check: Option<bool>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -168,7 +170,10 @@ pub fn set_config_hook(f: impl Fn(&str) + Send + 'static) {
 /// (la sesión de señalización) respuesta o aviso del servidor
 pub fn on_resp(resp: AccResp) {
     match resp {
-        AccResp::Info { info } => with(|s| s.info = Some(info)),
+        AccResp::Info { info } => {
+            save_my_devices(&info);
+            with(|s| s.info = Some(info))
+        }
         AccResp::Refresh => send(AccReq::Get),
         AccResp::LinkCode { code } => with(|s| s.link_code = Some((code, Instant::now()))),
         AccResp::Ok { what } => {
@@ -181,15 +186,28 @@ pub fn on_resp(resp: AccResp) {
                 "block" => "Usuario bloqueado",
                 "unblock" => "Usuario desbloqueado",
                 "invite" => "Invitación enviada",
+                "link_request" => "Petición enviada: acéptala desde un PC de esa cuenta",
+                "link_accept" => "PC aceptado en tu cuenta",
+                "link_reject" => "Petición rechazada",
+                "change_password" => "Contraseña cambiada",
                 "push_config" => "Ajustes enviados (se aplican cuando ese PC esté encendido)",
                 _ => "",
             };
+            if what == "check_password" {
+                with(|s| s.pw_check = Some(true));
+                return;
+            }
             if !m.is_empty() {
                 set_message(m, false);
             }
             send(AccReq::Get);
         }
-        AccResp::Err { msg, .. } => set_message(&msg, true),
+        AccResp::Err { what, msg } => {
+            if what == "check_password" {
+                with(|s| s.pw_check = Some(false));
+            }
+            set_message(&msg, true)
+        }
         AccResp::Invite { from, token, json, .. } => match serde_json::from_str::<JoinInfo>(&json) {
             Ok(join) if join.verify().is_ok() => {
                 tracing::info!("invitación de «{from}» a una partida en «{}»", join.pc);
@@ -303,6 +321,8 @@ struct CodeRule {
 pub struct Guest {
     pub user: String,
     pub device: String,
+    /// Cuántos PCs tiene su cuenta (para enseñar «usuario» o «usuario-PC»).
+    pub pcs: usize,
     /// Entró por invitación (ya aprobado por quien invitó).
     pub invited: bool,
 }
@@ -348,7 +368,7 @@ pub fn drop_codes() {
 }
 
 /// (PC2) ¿Puede entrar este invitado? Gasta la invitación o un uso del código.
-pub fn admit(noise_key: &str, user: &str, device_label: &str, invite: Option<&str>, code: Option<&str>, password: Option<&str>) -> Result<Guest, String> {
+pub fn admit(noise_key: &str, user: &str, device_label: &str, pcs: usize, invite: Option<&str>, code: Option<&str>, password: Option<&str>) -> Result<Guest, String> {
     let user: String = user.chars().filter(|c| !c.is_control()).take(40).collect();
     let device: String = device_label.chars().filter(|c| !c.is_control()).take(40).collect();
     let invited = if let Some(t) = invite {
@@ -379,7 +399,7 @@ pub fn admit(noise_key: &str, user: &str, device_label: &str, invite: Option<&st
     } else {
         return Err("hace falta una invitación o un código".into());
     };
-    let guest = Guest { user, device, invited };
+    let guest = Guest { user, device, pcs: pcs.clamp(1, 8), invited };
     GUESTS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), guest.clone());
     Ok(guest)
 }
@@ -417,19 +437,190 @@ mod tests {
     #[test]
     fn invites_and_codes() {
         let t = new_invite("Marc");
-        assert!(admit("k1", "ana", "PC", Some(&t), None, None).is_err(), "para otra persona");
+        assert!(admit("k1", "ana", "PC", 1, Some(&t), None, None).is_err(), "para otra persona");
         let t = new_invite("marc");
-        assert!(admit("k1", "Marc", "PC-MARC", Some(&t), None, None).unwrap().invited);
-        assert!(admit("k1", "Marc", "PC-MARC", Some(&t), None, None).is_err(), "un solo uso");
+        assert!(admit("k1", "Marc", "PC-MARC", 1, Some(&t), None, None).unwrap().invited);
+        assert!(admit("k1", "Marc", "PC-MARC", 1, Some(&t), None, None).is_err(), "un solo uso");
         assert_eq!(guest("k1").unwrap().device, "PC-MARC");
         let id = crate::store::Identity::generate().unwrap();
         let j = JoinInfo::new(&id, "PC", "").unwrap();
         let c = new_code(10, 2, Some("secreta1"), &j).unwrap();
-        assert!(admit("k2", "x", "y", None, Some(&c), Some("mala")).is_err());
-        assert!(admit("k2", "x", "y", None, Some(&c.to_lowercase()), Some("secreta1")).is_ok());
-        assert!(admit("k3", "x", "y", None, Some(&c), Some("secreta1")).is_ok());
-        assert!(admit("k4", "x", "y", None, Some(&c), Some("secreta1")).is_err(), "sin usos");
+        assert!(admit("k2", "x", "y", 1, None, Some(&c), Some("mala")).is_err());
+        assert!(admit("k2", "x", "y", 1, None, Some(&c.to_lowercase()), Some("secreta1")).is_ok());
+        assert!(admit("k3", "x", "y", 1, None, Some(&c), Some("secreta1")).is_ok());
+        assert!(admit("k4", "x", "y", 1, None, Some(&c), Some("secreta1")).is_err(), "sin usos");
         let c2 = new_code(10, 1, None, &j).unwrap();
-        assert!(admit("k5", "x", "y", None, Some(&c2), None).is_ok());
+        assert!(admit("k5", "x", "y", 1, None, Some(&c2), None).is_ok());
     }
+}
+
+// ---------------------------------------------------------------- cuenta: mis PCs
+
+/// Uno de los PCs de mi cuenta, como lo ve este PC.
+#[derive(Clone, Debug)]
+pub struct MyPc {
+    pub id: String,
+    pub label: String,
+    pub online: bool,
+    /// Datos para conectar (si está encendido y los publicó).
+    pub join: Option<JoinInfo>,
+    pub game: String,
+    pub players: u64,
+    pub macs: Vec<String>,
+}
+
+/// Mis PCs (menos este).
+pub fn my_pcs() -> Vec<MyPc> {
+    let me = my_device_id();
+    let Some(info) = info() else { return Vec::new() };
+    let macs = known_macs();
+    info.devices
+        .iter()
+        .filter(|d| Some(&d.id) != me.as_ref())
+        .map(|d| {
+            let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
+            let join = v["join"].as_str().and_then(|j| serde_json::from_str::<JoinInfo>(j).ok()).filter(|j| j.host == d.id && j.verify().is_ok());
+            MyPc {
+                id: d.id.clone(),
+                label: d.label.clone(),
+                online: d.online,
+                join,
+                game: v["game"].as_str().unwrap_or("").to_string(),
+                players: v["players"].as_u64().unwrap_or(0),
+                macs: macs.get(&d.id).cloned().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// Nombre con el que se ve a alguien: «usuario» si tiene un solo PC, «usuario-PC» si tiene varios.
+pub fn display(user: &str, device: &str, pcs: usize) -> String {
+    if user.is_empty() {
+        device.to_string()
+    } else if pcs > 1 && !device.is_empty() {
+        format!("{user}-{device}")
+    } else {
+        user.to_string()
+    }
+}
+
+/// Cómo se llama este PC dentro de mi cuenta (o su nombre de Windows).
+pub fn my_label() -> String {
+    let me = my_device_id();
+    info().and_then(|i| i.devices.iter().find(|d| Some(&d.id) == me.as_ref()).map(|d| d.label.clone())).unwrap_or_else(|| crate::profile::profile().name)
+}
+
+/// Número de PCs de mi cuenta.
+pub fn my_pc_count() -> usize {
+    info().map(|i| i.devices.len()).unwrap_or(1).max(1)
+}
+
+pub fn my_device_id() -> Option<String> {
+    static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ID.get_or_init(|| crate::store::Store::open().ok().and_then(|s| s.identity().ok()).and_then(|i| i.host_id().ok())).clone()
+}
+
+/// ¿Es este PC (ID) uno de mi cuenta? (también sin conexión: copia guardada)
+pub fn is_my_device(id: &str) -> bool {
+    if let Some(i) = info() {
+        if i.name.is_some() {
+            return i.devices.iter().any(|d| d.id == id);
+        }
+    }
+    saved_devices().0.iter().any(|d| d == id)
+}
+
+/// Nombre de mi cuenta y número de PCs (también sin conexión).
+pub fn my_account() -> Option<(String, usize)> {
+    if let Some(i) = info() {
+        return i.name.clone().map(|n| (n, i.devices.len().max(1)));
+    }
+    let (devs, name) = saved_devices();
+    name.map(|n| (n, devs.len().max(1)))
+}
+
+fn devices_file() -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(s) = crate::store::Store::open() {
+        v.push(s.dir().join("cuenta.json"));
+    }
+    // copia para el agente del servicio (PC bloqueado), si existe la carpeta
+    let sd = crate::store::service_dir();
+    if sd.exists() {
+        v.push(sd.join("cuenta.json"));
+    }
+    v
+}
+
+fn save_my_devices(info: &AccountInfo) {
+    let ids: Vec<String> = info.devices.iter().map(|d| d.id.clone()).collect();
+    let j = serde_json::json!({ "name": info.name, "devices": ids }).to_string();
+    for p in devices_file() {
+        let _ = std::fs::write(p, &j);
+    }
+}
+
+fn saved_devices() -> (Vec<String>, Option<String>) {
+    for p in devices_file() {
+        if let Ok(d) = std::fs::read(&p) {
+            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&d) {
+                let devs = v["devices"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                return (devs, v["name"].as_str().map(String::from));
+            }
+        }
+    }
+    (Vec::new(), None)
+}
+
+/// MACs conocidas de mis PCs (para encenderlos): las publica cada PC con su estado.
+fn known_macs() -> HashMap<String, Vec<String>> {
+    let path = crate::store::Store::open().map(|s| s.dir().join("macs.json")).ok();
+    let mut m: HashMap<String, Vec<String>> = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    let mut changed = false;
+    if let Some(i) = info() {
+        for d in &i.devices {
+            let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
+            if let Some(a) = v["macs"].as_array() {
+                let macs: Vec<String> = a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                if !macs.is_empty() && m.get(&d.id) != Some(&macs) {
+                    m.insert(d.id.clone(), macs);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        if let Some(p) = path {
+            let _ = std::fs::write(p, serde_json::to_vec(&m).unwrap_or_default());
+        }
+    }
+    m
+}
+
+/// Comprobar la contraseña de la cuenta (para abrir Puente): None = aún sin respuesta.
+pub fn check_password(pw: &str) {
+    with(|s| s.pw_check = None);
+    send(AccReq::CheckPassword { password: pw.to_string() });
+}
+
+pub fn password_result() -> Option<bool> {
+    with(|s| s.pw_check)
+}
+
+/// (PC2) Mis propios PCs que se conectan (por la cuenta, sin emparejar): clave Noise → (usuario, PC, nº de PCs).
+static OWNERS: Mutex<Option<HashMap<String, (String, String, usize)>>> = Mutex::new(None);
+
+pub fn admit_owner(noise_key: &str, device_id: &str, device_label: &str) -> Result<(String, String, usize), String> {
+    if !is_my_device(device_id) {
+        return Err("ese PC no es de la cuenta de este PC".into());
+    }
+    let (user, n) = my_account().ok_or("este PC no tiene cuenta")?;
+    let label = info().and_then(|i| i.devices.iter().find(|d| d.id == device_id).map(|d| d.label.clone())).unwrap_or_else(|| device_label.to_string());
+    let v = (user, label, n);
+    OWNERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), v.clone());
+    Ok(v)
+}
+
+pub fn owner(noise_key: &str) -> Option<(String, String, usize)> {
+    OWNERS.lock().unwrap().as_ref()?.get(noise_key).cloned()
 }
