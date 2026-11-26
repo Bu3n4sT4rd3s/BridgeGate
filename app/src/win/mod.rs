@@ -35,7 +35,7 @@ use windows::{
     Win32::{
         Foundation::HMODULE,
         Graphics::{
-            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
+            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::{
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
                 D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
@@ -64,25 +64,26 @@ pub fn high_res_timer() {
 /// Crea un dispositivo D3D11 con soporte de vídeo, protegido para uso multihilo
 /// (FFmpeg y nuestro código lo usan a la vez).
 pub fn create_device(adapter: Option<&IDXGIAdapter1>) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
-    let mut device = None;
-    let mut ctx = None;
     let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     let adapter: Option<IDXGIAdapter> = adapter.map(|a| a.cast()).transpose()?;
     let driver = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-    unsafe {
-        D3D11CreateDevice(
-            adapter.as_ref(),
-            driver,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut ctx),
-        )
-        .context("D3D11CreateDevice")?;
-    }
+    let try_create = |adapter: Option<&IDXGIAdapter>, driver, flags| -> windows::core::Result<(Option<ID3D11Device>, Option<ID3D11DeviceContext>)> {
+        let (mut device, mut ctx) = (None, None);
+        unsafe { D3D11CreateDevice(adapter, driver, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut ctx))? };
+        Ok((device, ctx))
+    };
+    let video = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    // Lo normal: la GPU con soporte de vídeo. Si no hay (PC sin GPU, el Windows de la autoprueba):
+    // WARP (por CPU) con vídeo y, en último caso, sin vídeo.
+    let (device, ctx) = match try_create(adapter.as_ref(), driver, video) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("D3D11 con vídeo no disponible en esta GPU ({e}); pruebo WARP");
+            try_create(None, D3D_DRIVER_TYPE_WARP, video)
+                .or_else(|_| try_create(adapter.as_ref(), driver, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
+                .context("D3D11CreateDevice")?
+        }
+    };
     let device: ID3D11Device = device.context("sin dispositivo D3D11")?;
     let ctx: ID3D11DeviceContext = ctx.context("sin contexto D3D11")?;
     if let Ok(mt) = ctx.cast::<ID3D11Multithread>() {
