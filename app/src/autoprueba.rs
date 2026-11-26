@@ -446,7 +446,7 @@ fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
         touch(out, "a-fin-b");
         return;
     }
-    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: b.clone() }));
+    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: b.clone(), spectator: false }));
     let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == b)));
     if !c.check("jugar juntos: el amigo invitado entra a la partida", joined.is_some(), room_of(s).map(|r| r.members.iter().map(|m| m.label()).collect::<Vec<_>>().join(", ")).unwrap_or_default()) {
         touch(out, "a-fin-b");
@@ -485,7 +485,7 @@ fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
         c.check("jugar juntos: bloquear a un jugador", gone.is_some(), "");
         c.check("jugar juntos: el teclado vuelve al admin", gone.as_ref().is_some_and(|r| r.me().is_some_and(|m| m.keyboard)), "");
         // otra invitación: el bloqueado no puede volver a entrar
-        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: b.clone() }));
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: b.clone(), spectator: false }));
         touch(out, "a-bloqueado");
     }
     wait_flag(out, "b-fin", 60);
@@ -499,7 +499,7 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     if !wait_flag(out, "c-amistad", 90) || !accept_friend(c, &cname) {
         return;
     }
-    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: cname.clone() }));
+    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: cname.clone(), spectator: false }));
     let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname)));
     c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), "");
     wait_flag(out, "c-fuera-1", 40);
