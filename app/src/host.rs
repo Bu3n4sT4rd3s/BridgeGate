@@ -201,6 +201,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                 }
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
+                    crate::update::BUSY_HOST.store(true, Ordering::SeqCst);
                     let start = store::now_secs();
                     let _ = win::library::take_session_games();
                     let prof = crate::profile::profile();
@@ -227,6 +228,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                             }
                         });
                     }
+                    crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
                     crate::profile::add_history(crate::profile::SessionRec {
                         key: key.clone(),
                         name: shown,
@@ -296,7 +298,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     }
     {
         let active = active.clone();
-        crate::update::host_background(move || active.lock().unwrap().is_none(), vdisplay::restore_pending);
+        crate::update::host_background(move || active.lock().unwrap().is_none() && crate::update::idle(), vdisplay::restore_pending);
     }
     {
         let ctx = ctx.clone();

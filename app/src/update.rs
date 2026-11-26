@@ -65,7 +65,7 @@ pub fn version_text() -> String {
 }
 
 fn disabled() -> bool {
-    BUILD == 0 || std::env::var_os(ENV_UPDATED).is_some() || std::env::args().any(|a| a == "--sin-actualizar") || exe_dir().is_some_and(|d| d.join("no-actualizar.txt").exists())
+    BUILD == 0 || std::env::args().any(|a| a == "--sin-actualizar") || exe_dir().is_some_and(|d| d.join("no-actualizar.txt").exists())
 }
 
 fn exe_dir() -> Option<PathBuf> {
@@ -241,6 +241,12 @@ fn relaunch() -> std::io::Result<std::process::Child> {
 /// al nuevo y sale con su código, así la ventana sigue igual). No vuelve si se actualizó.
 pub fn at_startup() {
     cleanup();
+    // recién actualizado: no volver a comprobar al arrancar (las comprobaciones en segundo plano
+    // siguen funcionando; antes este aviso las apagaba para siempre)
+    if std::env::var_os(ENV_UPDATED).is_some() {
+        unsafe { std::env::remove_var(ENV_UPDATED) };
+        return;
+    }
     let Some(m) = available() else { return };
     println!("  Hay una versión nueva de Puente (compilación {}, tienes la {BUILD}). Actualizando…", m.build);
     match install(&m) {
@@ -266,7 +272,9 @@ pub fn at_startup() {
 /// Host: comprueba cada 3 min (o en cuanto se pida) y, si nadie está jugando, se actualiza y se
 /// reinicia solo. `idle()` dice si no hay sesión; `before_exit` deja todo en orden.
 pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: impl Fn() + Send + 'static) {
-    if disabled() {
+    // (una sola vez por proceso: la llaman la ventana y el host)
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if disabled() || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
     let _ = std::thread::Builder::new().name("actualizaciones".into()).spawn(move || {
@@ -420,4 +428,12 @@ pub fn upload_logs_background(signing: SigningKey) {
             }
         }
     });
+}
+
+/// Hay una sesión de juego en curso en este proceso (como host o como cliente): no actualizar.
+pub static BUSY_HOST: AtomicBool = AtomicBool::new(false);
+pub static BUSY_CLIENT: AtomicBool = AtomicBool::new(false);
+
+pub fn idle() -> bool {
+    !BUSY_HOST.load(Ordering::SeqCst) && !BUSY_CLIENT.load(Ordering::SeqCst)
 }

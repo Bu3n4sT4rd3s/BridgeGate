@@ -1277,6 +1277,10 @@ impl App {
             None => (false, None, Vec::new(), Default::default()),
         };
         if !running {
+            // (si se perdió o el otro PC pidió reconectar, lo gestiona update(): no salir antes)
+            if matches!(self.conn, Conn::Playing) {
+                return;
+            }
             self.conn = Conn::Idle;
             self.msg = err.map(|e| tx!("La conexión terminó: {e}", "The connection ended: {e}")).unwrap_or_else(|| tx!("Conexión terminada.", "Connection ended.").into());
             self.screen = Screen::Hosts;
@@ -1858,6 +1862,8 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     if !backend::first_instance() {
         return Ok(());
     }
+    // actualizaciones también sin compartir este PC (p. ej. el PC1), cuando no se está jugando
+    crate::update::host_background(crate::update::idle, backend::before_update);
     // logs de diagnóstico al servidor (solo si el desarrollador ha autorizado este PC)
     if let Ok(k) = crate::store::Store::open().and_then(|s| s.identity()).and_then(|i| i.signing_key()) {
         crate::update::upload_logs_background(k);
@@ -2142,6 +2148,11 @@ mod backend {
         crate::store::has_unlock_pin()
     }
 
+    /// Antes de reiniciarse para actualizar: las pantallas como estaban.
+    pub fn before_update() {
+        crate::win::vdisplay::restore_pending();
+    }
+
     pub fn set_unlock_pin(pin: Option<&str>) {
         if let Err(e) = crate::store::save_unlock_pin(pin) {
             tracing::warn!("no se pudo guardar el PIN: {e:#}");
@@ -2267,6 +2278,8 @@ mod backend {
     pub fn has_unlock_pin() -> bool {
         false
     }
+
+    pub fn before_update() {}
 
     pub fn set_unlock_pin(_pin: Option<&str>) {}
     pub fn set_autostart(_on: bool) -> bool {

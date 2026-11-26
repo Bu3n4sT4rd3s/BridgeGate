@@ -298,7 +298,9 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
             if let Some(s) = &sh {
                 s.lock().unwrap().running = true;
             }
+            crate::update::BUSY_CLIENT.store(true, Ordering::SeqCst);
             let r = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx, shared, peer_key);
+            crate::update::BUSY_CLIENT.store(false, Ordering::SeqCst);
             if let Err(e) = &r {
                 error!("red: {e:#}");
             }
