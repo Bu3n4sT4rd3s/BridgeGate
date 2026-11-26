@@ -215,6 +215,9 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         }
     }
     STREAM_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
+    // ventana nueva: no está a pantalla completa (lo de la anterior no vale)
+    *FULLSCREEN.lock().unwrap() = None;
+    O_DOWN.store(false, Ordering::SeqCst);
     let _ = INPUT.set(Mutex::new(InputState {
         sock: sock.clone(),
         tx: tx.clone(),
@@ -1319,6 +1322,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut st = input.lock().unwrap();
                 // (las teclas que se soltaron con el menú abierto no llegaron aquí)
                 st.pressed.clear();
+                O_DOWN.store(false, Ordering::SeqCst);
                 set_captured(hwnd, &mut st, true);
                 LRESULT(0)
             }

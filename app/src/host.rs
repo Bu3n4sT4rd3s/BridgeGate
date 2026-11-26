@@ -655,8 +655,14 @@ static BYE_RECONNECT: AtomicBool = AtomicBool::new(false);
 
 /// ¿Atiende este proceso? El agente, siempre (el servicio decide cuándo existe); el Puente del
 /// usuario cede mientras el PC está bloqueado si el servicio está instalado.
+/// El agente se está cerrando: deja de atender ya.
+static AGENT_QUITTING: AtomicBool = AtomicBool::new(false);
+
 fn should_serve() -> bool {
-    win::desktop::is_agent() || !(win::desktop::session_locked() && win::desktop::agent_running())
+    if win::desktop::is_agent() {
+        return !AGENT_QUITTING.load(Ordering::SeqCst);
+    }
+    !(win::desktop::session_locked() && win::desktop::agent_running())
 }
 
 /// Con el PC bloqueado y sin agente, el Puente normal no puede enseñar ni manejar la pantalla de
@@ -682,6 +688,7 @@ pub fn run_agent() -> Result<()> {
     let active = h.active.clone();
     win::service::wait_quit_signal(move || {
         info!("agente: el servicio pide cerrar (PC desbloqueado)");
+        AGENT_QUITTING.store(true, Ordering::SeqCst); // deja el servidor libre para el Puente del usuario
         // el PC1 estaba aquí: al salir de sus juegos, el PC vuelve a bloquearse
         if let Some(a) = &*active.lock().unwrap() {
             store::set_marker("rebloquear.json", &a.peer_key, "");
@@ -1201,27 +1208,44 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
         warn!("el PC1 pidió un juego al que no tiene acceso: {id}");
         return;
     };
-    store::set_marker("pendiente.json", peer, id);
-    let pin = store::unlock_pin();
-    let msg = if pin.is_some() { "Desbloqueando el PC…" } else { "El PC está bloqueado: escribe tu PIN o contraseña" };
-    info!("juego pedido con el PC bloqueado: {} ({})", g.name, if pin.is_some() { "desbloqueo automático" } else { "sin PIN guardado" });
-    // con PIN, «desbloqueando»: el PC1 no enseña la pantalla de bloqueo; sin PIN (o si falla),
-    // «abriendo»: la ve para escribirlo
-    let state = if pin.is_some() { "desbloqueando" } else { "abriendo" };
-    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: state.into(), name: g.name, msg: msg.into() });
-    if let Some(pin) = pin {
-        std::thread::spawn(move || {
-            win::desktop::type_unlock(&pin);
-            std::thread::sleep(Duration::from_secs(6));
-            if win::desktop::session_locked() {
-                warn!("el PIN guardado no ha desbloqueado el PC");
-                if let Some(st) = &mut *UNLOCK_STATUS.lock().unwrap() {
-                    st.msg = "No se pudo desbloquear con el PIN guardado: escríbelo tú".into();
-                    st.state = "abriendo".into();
-                }
-            }
-        });
+    // (un desbloqueo a la vez: dos a la vez mezclarían las teclas del PIN)
+    static UNLOCKING: AtomicBool = AtomicBool::new(false);
+    static ATTEMPTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if UNLOCKING.load(Ordering::SeqCst) {
+        return;
     }
+    store::set_marker("pendiente.json", peer, id);
+    // Nunca se enseña la pantalla de bloqueo sin que el PC1 lo pida («Ver el escritorio»).
+    let Some(pin) = store::unlock_pin() else {
+        info!("juego pedido con el PC bloqueado: {} (sin PIN guardado)", g.name);
+        *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus {
+            state: "error".into(),
+            name: g.name,
+            msg: "el PC está bloqueado y no tiene PIN guardado: desbloquéalo con «Ver el escritorio» y se abrirá el juego".into(),
+        });
+        return;
+    };
+    let retry = ATTEMPTS.fetch_add(1, Ordering::SeqCst) > 0;
+    info!("juego pedido con el PC bloqueado: {} (desbloqueo automático{})", g.name, if retry { ", reintento" } else { "" });
+    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "desbloqueando".into(), name: g.name, msg: "Desbloqueando el PC…".into() });
+    UNLOCKING.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        win::desktop::type_unlock(&pin, retry);
+        for _ in 0..12 {
+            std::thread::sleep(Duration::from_millis(500));
+            if !win::desktop::session_locked() {
+                break;
+            }
+        }
+        if win::desktop::session_locked() {
+            warn!("el PIN guardado no ha desbloqueado el PC");
+            if let Some(st) = &mut *UNLOCK_STATUS.lock().unwrap() {
+                st.msg = "no se pudo desbloquear con el PIN guardado: pulsa el juego para reintentar (o desbloquéalo con «Ver el escritorio»)".into();
+                st.state = "error".into();
+            }
+        }
+        UNLOCKING.store(false, Ordering::SeqCst);
+    });
 }
 
 /// Envía el estado del juego al PC1 si cambió, cada 2 s, o si `now`.
