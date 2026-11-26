@@ -898,10 +898,8 @@ fn apply_remote_config(json: &str) {
 
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
-    if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
-        return Some(c);
-    }
-    // uno de mis PCs (misma cuenta): todo permitido, es su dueño
+    // uno de mis PCs (misma cuenta): todo permitido, es su dueño (antes que un emparejamiento
+    // antiguo del mismo PC, que tendría sus permisos de entonces)
     if let Some((user, device, _)) = crate::account::owner(key) {
         return Some(store::PairedClient {
             name: device,
@@ -922,6 +920,9 @@ fn peer_cfg(key: &str) -> Option<store::PairedClient> {
             clipboard: true,
             files: true,
         });
+    }
+    if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
+        return Some(c);
     }
     // invitado (jugar juntos): solo el juego, con su mando; nada de escritorio, archivos ni apagar
     crate::account::guest(key).map(|g| store::PairedClient {

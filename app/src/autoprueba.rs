@@ -223,6 +223,16 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     let dir = out.join("pc2");
     let game_log = out.join("juego.log");
     crate::win::library::save_customs(&[crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) }])?;
+    // un emulador de mentira (el juego de prueba con el nombre de Eden), su configuración y una ROM
+    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        let emu_dir = appdata.join("Eden");
+        let roms = out.join("roms");
+        let _ = std::fs::create_dir_all(emu_dir.join("config"));
+        let _ = std::fs::create_dir_all(&roms);
+        let _ = std::fs::copy(game_exe, emu_dir.join("eden.exe"));
+        let _ = std::fs::write(emu_dir.join("config").join("qt-config.ini"), format!("[UI]\nPaths\\gamedirs\\1\\deep_scan=true\nPaths\\gamedirs\\1\\path={}\nPaths\\gamedirs\\size=1\n", roms.display().to_string().replace('\\', "/")));
+        let _ = std::fs::write(roms.join("Juego Emulado [0100000000000000][v0].nsp"), vec![0u8; 100 * 1024]);
+    }
     let h = crate::host::start(0, Box::new(|_: &str, _: &str| true))?;
     info!("autoprueba PC2: {} listo", h.host_id);
     // latido (comprueba la sala y el estado del juego: si se cuelga, se nota)
@@ -431,6 +441,21 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             let _ = s.cmds.send(Cmd::Close);
             let closed = wait_for(Duration::from_secs(20), || (game_log_lines(out).iter().filter(|x| *x == "Q").count() > q_before).then_some(()));
             c.check("cerrar el juego desde el PC1", closed.is_some(), "");
+            // emuladores: el juego del emulador está en la biblioteca y se abre con él
+            wait_for(Duration::from_secs(10), || (s.shared.lock().unwrap().status.state != "jugando").then_some(()));
+            let emu_game = s.shared.lock().unwrap().games.iter().find(|g| g.source == "Eden").cloned();
+            c.check("emuladores: detectar los juegos del emulador", emu_game.as_ref().is_some_and(|g| g.name == "Juego Emulado"), emu_game.as_ref().map(|g| g.name.clone()).unwrap_or_else(|| "no aparece".into()));
+            if let Some(g) = emu_game {
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = s.cmds.send(Cmd::LaunchId(g.id.clone()));
+                let playing = wait_for(Duration::from_secs(40), || {
+                    let st = s.shared.lock().unwrap().status.clone();
+                    (st.state == "jugando" && st.name == "Juego Emulado").then_some(())
+                });
+                c.check("emuladores: abrir un juego con su emulador", playing.is_some(), "");
+                let _ = s.cmds.send(Cmd::Close);
+                wait_for(Duration::from_secs(20), || (s.shared.lock().unwrap().status.state != "jugando").then_some(()));
+            }
             s.shared.lock().unwrap().quit = true;
             wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
         }
