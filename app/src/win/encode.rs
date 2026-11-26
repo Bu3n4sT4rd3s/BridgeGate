@@ -72,6 +72,75 @@ fn low_latency_opts(name: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 impl Encoder {
+    /// Con GPU (`hw`) o, si no hay, por CPU.
+    pub fn open_any(hw: Option<&HwDevice>, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        match hw {
+            Some(hw) => Self::open(hw, codec, size, fps, kbps),
+            None => Self::open_cpu(codec, size, fps, kbps),
+        }
+    }
+
+    /// Sin GPU de vídeo: codificador por software con frames NV12 en memoria.
+    pub fn open_cpu(codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        let names: &[&str] = match codec {
+            "h264" => &["libx264", "h264_mf"],
+            _ => bail!("sin GPU solo hay H.264"),
+        };
+        let mut errors = Vec::new();
+        for name in names {
+            let fake = HwDevice { buf: std::ptr::null_mut() };
+            let r = unsafe { Self::try_open(&fake, std::ptr::null_mut(), name, codec, size, fps, kbps, true) };
+            std::mem::forget(fake); // (no es un dispositivo de verdad: no se libera)
+            match r {
+                Ok(e) => {
+                    info!("codificador: {name} (CPU) {}x{} {fps} fps {kbps} kbps", size.0, size.1);
+                    return Ok(e);
+                }
+                Err(e) => errors.push(format!("{name}: {e:#}")),
+            }
+        }
+        bail!("ningún codificador por CPU:\n  {}", errors.join("\n  "))
+    }
+
+    /// Codifica un frame NV12 en memoria (ruta CPU). El frame sigue siendo de quien llama.
+    pub fn encode_frame(&mut self, frame: *mut ff::AVFrame, force_key: bool) -> Result<Vec<EncodedPacket>> {
+        unsafe {
+            (*frame).pts = self.pts;
+            self.pts += self.pts_step;
+            (*frame).pict_type = if force_key { ff::AVPictureType::AV_PICTURE_TYPE_I } else { ff::AVPictureType::AV_PICTURE_TYPE_NONE };
+            if force_key {
+                (*frame).flags |= ff::AV_FRAME_FLAG_KEY as i32;
+            } else {
+                (*frame).flags &= !(ff::AV_FRAME_FLAG_KEY as i32);
+            }
+            let r = ff::avcodec_send_frame(self.ctx, frame);
+            if r < 0 && r != AVERROR_EAGAIN {
+                bail!("avcodec_send_frame: {}", av_err(r));
+            }
+            self.receive()
+        }
+    }
+
+    unsafe fn receive(&mut self) -> Result<Vec<EncodedPacket>> {
+        let mut out = Vec::new();
+        unsafe {
+            loop {
+                let r = ff::avcodec_receive_packet(self.ctx, self.pkt);
+                if r == AVERROR_EAGAIN || r == ff::AVERROR_EOF {
+                    break;
+                }
+                if r < 0 {
+                    warn!("avcodec_receive_packet: {}", av_err(r));
+                    break;
+                }
+                let p = &*self.pkt;
+                out.push(EncodedPacket { data: std::slice::from_raw_parts(p.data, p.size as usize).to_vec(), key: p.flags & ff::AV_PKT_FLAG_KEY as i32 != 0 });
+                ff::av_packet_unref(self.pkt);
+            }
+        }
+        Ok(out)
+    }
+
     /// Prueba los codificadores en orden y se queda con el primero que abra.
     pub fn open(hw: &HwDevice, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
         let frames = unsafe { make_frames(hw, size)? };
@@ -116,7 +185,7 @@ impl Encoder {
             if enc.is_null() {
                 bail!("no incluido en esta build de FFmpeg");
             }
-            let frames = ff::av_buffer_ref(frames);
+            let frames = if frames.is_null() { frames } else { ff::av_buffer_ref(frames) };
             let ctx = ff::avcodec_alloc_context3(enc);
             let c = &mut *ctx;
             c.width = size.0 as i32;
@@ -142,6 +211,9 @@ impl Encoder {
             } else {
                 c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_D3D11;
                 c.sw_pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_NV12;
+                if frames.is_null() || hw.buf.is_null() {
+                    bail!("sin superficies de GPU");
+                }
                 c.hw_frames_ctx = ff::av_buffer_ref(frames);
                 c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
             }
@@ -154,7 +226,9 @@ impl Encoder {
                 let mut cx = ctx;
                 ff::avcodec_free_context(&mut cx);
                 let mut f = frames;
-                ff::av_buffer_unref(&mut f);
+                if !f.is_null() {
+                    ff::av_buffer_unref(&mut f);
+                }
                 bail!("avcodec_open2: {}", av_err(r));
             }
             Ok(Self {
@@ -297,6 +371,101 @@ impl Drop for Encoder {
             ff::avcodec_free_context(&mut self.ctx);
             ff::av_buffer_unref(&mut self.frames);
             ff::av_packet_free(&mut self.pkt);
+        }
+    }
+}
+
+/// Ruta CPU: textura BGRA capturada → memoria → NV12 del tamaño del vídeo (swscale).
+pub struct CpuConv {
+    staging: Option<(ID3D11Texture2D, (u32, u32))>,
+    sws: *mut ff::SwsContext,
+    frame: *mut ff::AVFrame,
+    frame_size: (u32, u32),
+}
+
+unsafe impl Send for CpuConv {}
+
+impl Default for CpuConv {
+    fn default() -> Self {
+        Self { staging: None, sws: std::ptr::null_mut(), frame: std::ptr::null_mut(), frame_size: (0, 0) }
+    }
+}
+
+impl CpuConv {
+    pub fn convert(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext, src: &ID3D11Texture2D, src_size: (u32, u32), out: (u32, u32)) -> Result<*mut ff::AVFrame> {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        unsafe {
+            if self.staging.as_ref().is_none_or(|(_, s)| *s != src_size) {
+                let mut sd = D3D11_TEXTURE2D_DESC::default();
+                src.GetDesc(&mut sd);
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: src_size.0,
+                    Height: src_size.1,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: sd.Format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut t = None;
+                device.CreateTexture2D(&desc, None, Some(&mut t))?;
+                self.staging = Some((t.ok_or_else(|| anyhow::anyhow!("textura de lectura"))?, src_size));
+            }
+            if self.frame.is_null() || self.frame_size != out {
+                if !self.frame.is_null() {
+                    ff::av_frame_free(&mut self.frame);
+                }
+                self.frame = ff::av_frame_alloc();
+                (*self.frame).format = ff::AVPixelFormat::AV_PIX_FMT_NV12 as i32;
+                (*self.frame).width = out.0 as i32;
+                (*self.frame).height = out.1 as i32;
+                if ff::av_frame_get_buffer(self.frame, 32) < 0 {
+                    bail!("av_frame_get_buffer");
+                }
+                self.frame_size = out;
+            }
+            let st = &self.staging.as_ref().unwrap().0;
+            let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: src_size.0, bottom: src_size.1, back: 1 };
+            ctx.CopySubresourceRegion(st, 0, 0, 0, 0, src, 0, Some(&bx));
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            self.sws = ff::sws_getCachedContext(
+                self.sws,
+                src_size.0 as i32,
+                src_size.1 as i32,
+                ff::AVPixelFormat::AV_PIX_FMT_BGRA,
+                out.0 as i32,
+                out.1 as i32,
+                ff::AVPixelFormat::AV_PIX_FMT_NV12,
+                ff::SwsFlags::SWS_FAST_BILINEAR as i32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            if self.sws.is_null() {
+                ctx.Unmap(st, 0);
+                bail!("sws_getCachedContext");
+            }
+            let _ = ff::av_frame_make_writable(self.frame);
+            let src_data = [m.pData as *const u8, std::ptr::null(), std::ptr::null(), std::ptr::null()];
+            let src_stride = [m.RowPitch as i32, 0, 0, 0];
+            ff::sws_scale(self.sws, src_data.as_ptr(), src_stride.as_ptr(), 0, src_size.1 as i32, (*self.frame).data.as_ptr(), (*self.frame).linesize.as_ptr());
+            ctx.Unmap(st, 0);
+            Ok(self.frame)
+        }
+    }
+}
+
+impl Drop for CpuConv {
+    fn drop(&mut self) {
+        unsafe {
+            ff::sws_freeContext(self.sws);
+            if !self.frame.is_null() {
+                ff::av_frame_free(&mut self.frame);
+            }
         }
     }
 }
