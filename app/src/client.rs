@@ -115,7 +115,8 @@ pub fn stats_text() -> String {
 
 /// Ventana del vídeo (para cerrarla si la UI lo pide).
 static STREAM_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static STATS: OnceLock<Arc<Stats>> = OnceLock::new();
+/// Estadísticas de la conexión de ahora (se sustituyen en cada conexión).
+static STATS: Mutex<Option<Arc<Stats>>> = Mutex::new(None);
 
 /// Intervalo mínimo entre envíos de movimiento de ratón (los ratones de 1000 Hz saturarían la Wi-Fi
 /// de paquetes; 4 ms es imperceptible y agrupa el movimiento).
@@ -202,7 +203,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     let sock = conn.transport.clone();
     let peer_key = conn.peer_key.clone();
     let stats = Arc::new(Stats::default());
-    let _ = STATS.set(stats.clone());
+    *STATS.lock().unwrap() = Some(stats.clone());
     let running = Arc::new(AtomicBool::new(true));
 
     // Wi-Fi en modo "media streaming": menos escaneos en segundo plano = menos picos de latencia.
@@ -218,7 +219,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     // ventana nueva: no está a pantalla completa (lo de la anterior no vale)
     *FULLSCREEN.lock().unwrap() = None;
     O_DOWN.store(false, Ordering::SeqCst);
-    let _ = INPUT.set(Mutex::new(InputState {
+    let state = InputState {
         sock: sock.clone(),
         tx: tx.clone(),
         sender: InputSender::default(),
@@ -228,7 +229,14 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         pending_dy: 0,
         pending_abs: None,
         last_send: Instant::now(),
-    }));
+    };
+    // (en la misma ventana de Puente puede haber varias conexiones seguidas, p. ej. el relevo al
+    // bloquear/desbloquear: el teclado y el ratón van siempre por la conexión de ahora)
+    if let Err(m) = INPUT.set(Mutex::new(state)) {
+        if let Some(cur) = INPUT.get() {
+            *cur.lock().unwrap() = m.into_inner().unwrap();
+        }
+    }
     register_raw_input(hwnd, false);
 
     let (rtx, rrx) = mpsc::channel::<RenderMsg>();
@@ -1080,7 +1088,8 @@ fn apply_mouse_mode(hwnd: HWND) {
 
 /// Posición del ratón (cliente) → coordenadas normalizadas sobre la imagen del vídeo.
 fn video_coords(hwnd: HWND, mx: i32, my: i32) -> Option<(u16, u16)> {
-    let cfg = STATS.get()?.config.lock().unwrap().clone()?;
+    let st = STATS.lock().unwrap().clone()?;
+    let cfg = st.config.lock().unwrap().clone()?;
     let mut r = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut r);
@@ -1476,13 +1485,17 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
 
 fn update_title(hwnd: HWND) {
     static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));
-    let Some(s) = STATS.get() else { return };
+    let Some(s) = STATS.lock().unwrap().clone() else { return };
     let presented = s.presented.load(Ordering::Relaxed);
     let bytes = s.bytes.load(Ordering::Relaxed);
     let e2e_sum = s.e2e_sum.load(Ordering::Relaxed);
     let e2e_n = s.e2e_n.load(Ordering::Relaxed);
     let dec_sum = s.dec_sum.load(Ordering::Relaxed);
     let mut p = PREV.lock().unwrap();
+    // (conexión nueva: los contadores vuelven a empezar)
+    if presented < p.0 || bytes < p.1 || e2e_sum < p.2 || e2e_n < p.3 || dec_sum < p.4 {
+        *p = (0, 0, 0, 0, 0);
+    }
     let fps = presented - p.0;
     let mbps = (bytes - p.1) as f64 * 8.0 / 1e6;
     let e2e = if e2e_n > p.3 { (e2e_sum - p.2) as f64 / (e2e_n - p.3) as f64 / 1000.0 } else { 0.0 };
