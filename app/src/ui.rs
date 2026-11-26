@@ -126,6 +126,10 @@ struct App {
     session_pw: String,
     /// Reconexión programada (el otro PC pidió relevo o se perdió la conexión).
     reconnect_at: Option<std::time::Instant>,
+    /// Reconectando sin salir de la pantalla de juegos (relevo al bloquear/desbloquear).
+    reconnecting: bool,
+    /// Juego en curso y desde cuándo (para el tiempo de la partida).
+    play_started: Option<(String, std::time::Instant)>,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -293,6 +297,8 @@ impl App {
             user_quit: false,
             session_pw: String::new(),
             reconnect_at: None,
+            reconnecting: false,
+            play_started: None,
             reconnects: 0,
             wake_res: Arc::new(Mutex::new(None)),
         };
@@ -439,19 +445,30 @@ impl App {
         let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
         let mut close = close_keys || click_out;
         let mut close_game = false;
+        let mut open_full = false;
+        ctx.request_repaint_after(std::time::Duration::from_secs(1)); // (el tiempo de la partida)
         let to = self.connected_to.clone().unwrap_or_default();
         // Barra superior
         egui::Area::new(egui::Id::new("ov_top")).anchor(egui::Align2::CENTER_TOP, [0.0, 24.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let tex = self.avatar_tex(ctx);
-                    avatar_circle(ui, &self.prof.name, tex.as_ref(), 36.0);
+                    let playing = games.iter().find(|g| matches!(status.state.as_str(), "abriendo" | "jugando") && g.name == status.name).map(|g| g.id.clone());
+                    if let Some(id) = playing {
+                        let tex = self.remote_texture(ctx, &id);
+                        card(ui, "", tex.as_ref(), Vec2::new(48.0, 72.0));
+                    } else {
+                        let tex = self.avatar_tex(ctx);
+                        avatar_circle(ui, &self.prof.name, tex.as_ref(), 36.0);
+                    }
                     ui.vertical(|ui| {
                         let title = match status.state.as_str() {
                             "abriendo" | "jugando" => tx!("Jugando a «{}»", "Playing «{}»", status.name),
                             _ => tx!("Conectado", "Connected"),
                         };
                         ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
+                        if let Some(t) = self.play_times_text(&games) {
+                            ui.label(RichText::new(t).color(Color32::LIGHT_GRAY));
+                        }
                         ui.label(RichText::new(tx!("en «{to}» · Esc para volver", "on «{to}» · Esc to go back")).small().color(Color32::GRAY));
                     });
                     ui.add_space(24.0);
@@ -461,6 +478,9 @@ impl App {
                     if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         self.send(Cmd::Close);
                         close_game = true;
+                    }
+                    if ui.add(egui::Button::new(tx!("☰ Abrir Puente", "☰ Open Puente")).min_size(Vec2::new(0.0, 34.0))).on_hover_text(tx!("El programa completo (el juego sigue abierto)", "The full program (the game keeps running)")).clicked() {
+                        open_full = true;
                     }
                     if ui.add(egui::Button::new(tx!("Desconectar", "Disconnect")).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         if let Some(s) = &self.shared {
@@ -567,7 +587,7 @@ impl App {
                 }
             });
         });
-        if close_game {
+        if close_game || open_full {
             self.overlay_to_window(ctx);
         } else if close {
             self.set_overlay(ctx, false);
@@ -582,6 +602,62 @@ impl App {
             ctx.request_repaint();
         }
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// «12 min en esta partida · 34 h 10 min en total» del juego en curso.
+    fn play_times_text(&self, games: &[Game]) -> Option<String> {
+        let (name, since) = self.play_started.as_ref()?;
+        let session = since.elapsed().as_secs();
+        let before = games.iter().find(|g| &g.name == name).map(|g| g.played).unwrap_or(0);
+        let mut t = tx!("⏱ {} en esta partida", "⏱ {} this session", profile::duration_text(session.max(1)));
+        if before > 0 {
+            t += &tx!(" · {} en total", " · {} in total", profile::duration_text(before + session));
+        }
+        Some(t)
+    }
+
+    /// Tarjeta del juego en curso (pantalla de juegos del otro PC).
+    fn now_playing_card(&mut self, ui: &mut egui::Ui, games: &[Game], status: &crate::library::GameStatus) {
+        if !matches!(status.state.as_str(), "abriendo" | "jugando") {
+            return;
+        }
+        let game = games.iter().find(|g| g.name == status.name).cloned();
+        let ctx = ui.ctx().clone();
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let tex = game.as_ref().and_then(|g| self.remote_texture(&ctx, &g.id));
+                card(ui, &status.name, tex.as_ref(), Vec2::new(64.0, 96.0));
+                ui.vertical(|ui| {
+                    let title = if status.state == "jugando" { tx!("Jugando a «{}»", "Playing «{}»", status.name) } else { tx!("Abriendo «{}»…", "Opening «{}»…", status.name) };
+                    ui.label(RichText::new(title).size(18.0).strong());
+                    if let Some(t) = self.play_times_text(games) {
+                        ui.label(t);
+                    }
+                    if let Some(g) = &game {
+                        let mut extra = g.source.clone();
+                        if g.last > 0 {
+                            extra += &tx!(" · jugado antes: {}", " · played before: {}", profile::ago(g.last));
+                        }
+                        ui.label(RichText::new(extra).small().weak());
+                    }
+                    ui.label(RichText::new(tx!("Ctrl+Mayús+O dentro del juego abre el menú", "Ctrl+Shift+O in the game opens the menu")).small().weak());
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).strong()).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            std::thread::spawn(|| {
+                                std::thread::sleep(Duration::from_millis(150));
+                                backend::focus_video();
+                            });
+                        }
+                        if ui.button(tx!("Cerrar juego", "Close game")).clicked() {
+                            self.send(Cmd::Close);
+                        }
+                    });
+                });
+            });
+        });
+        ui.add_space(6.0);
     }
 
     /// Del overlay a la ventana normal de Puente (p. ej. al cerrar el juego), sin volver al vídeo.
@@ -1078,7 +1154,7 @@ impl App {
                 }
                 Ok(Err(e)) => {
                     self.conn = Conn::Idle;
-                    if (1..3).contains(&self.reconnects) && !self.user_quit {
+                    if (1..5).contains(&self.reconnects) && !self.user_quit && !self.reconnecting {
                         tracing::info!("reconexión fallida ({e}); reintento");
                         self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
                     }
@@ -1175,6 +1251,17 @@ impl App {
             }
         }
         let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
+        if self.reconnecting {
+            // (se sigue viendo la biblioteca mientras tanto, sin parpadeos)
+            if let Some(old) = &self.shared {
+                let o = old.lock().unwrap();
+                let mut n = shared.lock().unwrap();
+                n.games = o.games.clone();
+                n.covers = o.covers.clone();
+                n.status = o.status.clone();
+                n.clipboard = o.clipboard;
+            }
+        }
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (res_tx, res_rx) = mpsc::channel();
         let (pw, mbps) = (self.pw.clone(), self.mbps);
@@ -1185,7 +1272,9 @@ impl App {
         self.cmd_tx = Some(cmd_tx);
         self.remote_tex.clear();
         self.conn = Conn::Connecting(res_rx);
-        self.msg = tx!("Conectando…", "Connecting…").into();
+        if !self.reconnecting {
+            self.msg = tx!("Conectando…", "Connecting…").into();
+        }
     }
 
     fn send(&self, c: Cmd) {
@@ -1289,7 +1378,7 @@ impl App {
             }
             None => (false, None, Vec::new(), Default::default()),
         };
-        if !running {
+        if !running && !self.reconnecting {
             // (si se perdió o el otro PC pidió reconectar, lo gestiona update(): no salir antes)
             if matches!(self.conn, Conn::Playing) {
                 return;
@@ -1299,6 +1388,13 @@ impl App {
             self.screen = Screen::Hosts;
             return;
         }
+        if self.reconnecting {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tx!("Reconectando con el otro PC…", "Reconnecting to the other PC…"));
+            });
+        }
+        self.now_playing_card(ui, &games, &status);
         ui.horizontal(|ui| {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
@@ -1780,8 +1876,49 @@ impl eframe::App for App {
                     self.reconnects += 1;
                     self.pw = self.session_pw.clone();
                     self.connect(h);
-                    self.msg = tx!("Reconectando ({}/3)…", "Reconnecting ({}/3)…", self.reconnects);
                 }
+            }
+        }
+        // Resultado de la reconexión (sin cambiar de pantalla).
+        if self.reconnecting {
+            if let Conn::Connecting(rx) = &self.conn {
+                match rx.try_recv() {
+                    Ok(Ok(())) => {
+                        tracing::info!("reconectado");
+                        self.conn = Conn::Playing;
+                        self.reconnecting = false;
+                        self.reconnects = 0;
+                    }
+                    Ok(Err(e)) => {
+                        self.conn = Conn::Idle;
+                        if self.reconnects < 5 && !self.user_quit {
+                            tracing::info!("reconexión fallida ({e}); reintento");
+                            self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+                        } else {
+                            self.reconnecting = false;
+                            self.msg = tx!("No se pudo reconectar: {e}", "Couldn't reconnect: {e}");
+                            if let Some(i) = self.last_host {
+                                self.screen = Screen::Password(i);
+                            }
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.conn = Conn::Idle;
+                        self.reconnecting = false;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
+        // Tiempo de la partida en curso.
+        {
+            let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+            if matches!(st.state.as_str(), "abriendo" | "jugando") {
+                if self.play_started.as_ref().is_none_or(|(n, _)| *n != st.name) {
+                    self.play_started = Some((st.name.clone(), std::time::Instant::now()));
+                }
+            } else if !self.reconnecting {
+                self.play_started = None;
             }
         }
         // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
@@ -1790,13 +1927,12 @@ impl eframe::App for App {
             let lost = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().lost);
             // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
             // (con la contraseña de esta conexión, aunque no esté recordada)
-            if lost && !self.user_quit && self.reconnects < 3 && !self.session_pw.is_empty() {
+            if lost && !self.user_quit && self.reconnects < 5 && !self.session_pw.is_empty() {
                 if let Some(i) = self.last_host {
                     tracing::info!("conexión perdida o relevo del otro PC: reconecto");
-                    self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1500));
-                    self.msg = tx!("Reconectando…", "Reconnecting…").into();
-                    self.screen = Screen::Password(i);
-                    self.set_overlay(&ctx, false);
+                    let _ = i;
+                    self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(400));
+                    self.reconnecting = true;
                     return;
                 }
             }

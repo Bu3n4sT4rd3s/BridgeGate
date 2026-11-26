@@ -193,7 +193,7 @@ fn supervise(stop: &AtomicBool) {
             (None, true) => agent = spawn(session),
             (None, false) => {}
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(400));
     }
     if let Some(a) = agent.take() {
         stop_agent(a, quit);

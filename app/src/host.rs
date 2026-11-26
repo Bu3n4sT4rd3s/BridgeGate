@@ -194,10 +194,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                     if let Some(id) = store::take_marker("pendiente.json", &key, 120) {
                         info!("abro el juego que se pidió con el PC bloqueado");
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(1500));
-                            win::library::launch_from(&id, true);
-                        });
+                        std::thread::spawn(move || win::library::launch_from(&id, true));
                     }
                 }
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
@@ -281,7 +278,14 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     {
         let active = active.clone();
         std::thread::Builder::new().name("relevo".into()).spawn(move || loop {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(250));
+            // Recién desbloqueado para abrir un juego: abrirlo ya, sin esperar a que el PC1 reconecte.
+            if !win::desktop::is_agent() && store::marker_age("pendiente.json").is_some() && !win::desktop::session_locked() {
+                if let Some(id) = store::take_any_marker("pendiente.json", 120) {
+                    info!("abro el juego que se pidió con el PC bloqueado");
+                    win::library::launch_from(&id, true);
+                }
+            }
             if !should_serve() {
                 if let Some(a) = &*active.lock().unwrap() {
                     BYE_RECONNECT.store(true, Ordering::SeqCst);
@@ -686,7 +690,7 @@ pub fn run_agent() -> Result<()> {
         if let Some(a) = &*active.lock().unwrap() {
             a.stop.store(true, Ordering::SeqCst);
         }
-        std::thread::sleep(Duration::from_millis(800));
+        std::thread::sleep(Duration::from_millis(300));
         std::process::exit(0);
     });
     loop {
