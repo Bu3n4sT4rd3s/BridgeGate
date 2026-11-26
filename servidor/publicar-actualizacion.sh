@@ -15,7 +15,7 @@ gh run download "$ID" -R "$REPO" -n puente-actualizacion -D "$TMP" 2>/dev/null |
 [ -f "$TMP/ultima.txt" ] && [ -f "$TMP/puente-$NUM.zip" ] || exit 0
 mv "$TMP/puente-$NUM.zip" "$DIR/"
 mv "$TMP/ultima.txt" "$DIR/ultima.txt.tmp" && mv "$DIR/ultima.txt.tmp" "$DIR/ultima.txt"
-chmod 644 "$DIR"/*
+find "$DIR" -maxdepth 1 -type f -exec chmod 644 {} +
 # Conservar solo los 3 últimos paquetes
 ls -1t "$DIR"/puente-*.zip | tail -n +4 | xargs -r rm -f
 echo "$(date -Is) publicada la compilación $NUM"

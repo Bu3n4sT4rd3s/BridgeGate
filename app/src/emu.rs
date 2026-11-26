@@ -262,6 +262,21 @@ pub fn platform(emulator: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// Claves de consola del catálogo de carátulas del servidor ("switch:nombre").
+pub fn catalog_tags(emulator: &str) -> &'static [&'static str] {
+    match EMULATORS.iter().find(|e| e.name == emulator).map(|e| e.kind) {
+        Some(Kind::YuzuLike | Kind::Ryujinx) => &["switch"],
+        Some(Kind::Cemu) => &["wiiu"],
+        Some(Kind::Dolphin) => &["gamecube", "wii"],
+        Some(Kind::Pcsx2) => &["ps2"],
+        Some(Kind::DuckStation) => &["ps1"],
+        Some(Kind::Rpcs3) => &["ps3"],
+        Some(Kind::CitraLike) => &["3ds"],
+        Some(Kind::Ppsspp) => &["psp"],
+        None => &[],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

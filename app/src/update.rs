@@ -132,6 +132,11 @@ fn public_key() -> Result<VerifyingKey> {
     Ok(VerifyingKey::from_bytes(&b.try_into().map_err(|_| anyhow::anyhow!("clave pública inválida"))?)?)
 }
 
+/// Un archivo publicado junto a las actualizaciones (p. ej. el catálogo de carátulas).
+pub fn get_file(rel: &str, out: &mut Vec<u8>, max: u64) -> Result<u64> {
+    http_get(&format!("{BASE}/{rel}"), out, max, |_, _| {})
+}
+
 /// Lee y verifica `ultima.txt`.
 fn fetch_manifest() -> Result<Manifest> {
     let mut body = Vec::new();
