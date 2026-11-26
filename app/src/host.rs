@@ -1186,7 +1186,10 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
     let pin = store::unlock_pin();
     let msg = if pin.is_some() { "Desbloqueando el PC…" } else { "El PC está bloqueado: escribe tu PIN o contraseña" };
     info!("juego pedido con el PC bloqueado: {} ({})", g.name, if pin.is_some() { "desbloqueo automático" } else { "sin PIN guardado" });
-    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "abriendo".into(), name: g.name, msg: msg.into() });
+    // con PIN, «desbloqueando»: el PC1 no enseña la pantalla de bloqueo; sin PIN (o si falla),
+    // «abriendo»: la ve para escribirlo
+    let state = if pin.is_some() { "desbloqueando" } else { "abriendo" };
+    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: state.into(), name: g.name, msg: msg.into() });
     if let Some(pin) = pin {
         std::thread::spawn(move || {
             win::desktop::type_unlock(&pin);
@@ -1195,6 +1198,7 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
                 warn!("el PIN guardado no ha desbloqueado el PC");
                 if let Some(st) = &mut *UNLOCK_STATUS.lock().unwrap() {
                     st.msg = "No se pudo desbloquear con el PIN guardado: escríbelo tú".into();
+                    st.state = "abriendo".into();
                 }
             }
         });
