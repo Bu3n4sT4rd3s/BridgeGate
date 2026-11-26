@@ -46,8 +46,11 @@ pub struct HostArgs {
 /// Espera un poco por si es el relevo de una actualización.
 fn single_instance() -> Result<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::{Foundation::{ERROR_ALREADY_EXISTS, GetLastError, CloseHandle}, System::Threading::CreateMutexW};
+    // (el agente del servicio vive en la misma sesión que el Puente del usuario: otro nombre;
+    // entre los dos se turnan con should_serve)
+    let name = if win::desktop::is_agent() { windows::core::w!("Local\\PuenteHostAgente") } else { windows::core::w!("Local\\PuenteHost") };
     for _ in 0..30 {
-        let h = unsafe { CreateMutexW(None, true, windows::core::w!("Local\\PuenteHost"))? };
+        let h = unsafe { CreateMutexW(None, true, name)? };
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
             return Ok(h);
         }
@@ -631,6 +634,7 @@ pub fn run_agent() -> Result<()> {
     anyhow::ensure!(store::service_dir().join("identidad.bin").exists(), "falta la copia de los datos para el servicio (abre Puente con tu usuario una vez)");
     let h = start(0, Box::new(|_: &str, _: &str| false))?;
     win::desktop::announce_agent();
+    info!("agente listo: atiende mientras el PC esté bloqueado");
     let active = h.active.clone();
     win::service::wait_quit_signal(move || {
         BYE_RECONNECT.store(true, Ordering::SeqCst);
