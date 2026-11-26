@@ -135,6 +135,7 @@ async fn main() {
 
     let app = Router::new()
         .route("/v1/ws", get(ws_handler))
+        .route("/v1/registro/{name}", axum::routing::post(log_upload).layer(axum::extract::DefaultBodyLimit::max(1_100_000)))
         .route("/health", get(|| async { "ok" }))
         .with_state(state);
     // Actualizaciones de Puente (paquetes firmados por GitHub; el servidor solo los sirve).
@@ -444,6 +445,42 @@ async fn handle_msg(
         }
     }
     true
+}
+
+/// Logs de diagnóstico: solo de los PCs listados en `PUENTE_LOGS/permitidos.txt` (un ID por
+/// línea); se guardan en `PUENTE_LOGS/<ID>/<nombre>`.
+async fn log_upload(axum::extract::Path(name): axum::extract::Path<String>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    let Ok(dir) = std::env::var("PUENTE_LOGS") else { return StatusCode::NOT_FOUND };
+    if !LOG_NAMES.contains(&name.as_str()) {
+        return StatusCode::BAD_REQUEST;
+    }
+    let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let (Some(pk), Some(sig), Some(ts)) = (h("x-puente-clave"), h("x-puente-firma"), h("x-puente-hora")) else { return StatusCode::BAD_REQUEST };
+    let Ok(ts) = ts.parse::<u64>() else { return StatusCode::BAD_REQUEST };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    if now.abs_diff(ts) > 600 {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let id = (|| {
+        let pk: [u8; 32] = B64.decode(&pk).ok()?.try_into().ok()?;
+        let sig: [u8; 64] = B64.decode(&sig).ok()?.try_into().ok()?;
+        let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).ok()?;
+        vk.verify_strict(&log_upload_message(ts, &name, &body), &ed25519_dalek::Signature::from_bytes(&sig)).ok()?;
+        Some(host_id_from_pubkey(&pk))
+    })();
+    let Some(id) = id else { return StatusCode::UNAUTHORIZED };
+    let dir = std::path::PathBuf::from(dir);
+    let allowed = std::fs::read_to_string(dir.join("permitidos.txt")).unwrap_or_default();
+    if !allowed.lines().any(|l| l.split('#').next().unwrap_or("").trim() == id) {
+        info!("logs de {id} rechazados (no está en permitidos.txt)");
+        return StatusCode::FORBIDDEN;
+    }
+    let d = dir.join(&id);
+    if std::fs::create_dir_all(&d).and_then(|_| std::fs::write(d.join(&name), &body)).is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
+    StatusCode::NO_CONTENT
 }
 
 fn verify_host(pubkey_b64: &str, sig_b64: &str, nonce: &[u8; 32]) -> Option<String> {

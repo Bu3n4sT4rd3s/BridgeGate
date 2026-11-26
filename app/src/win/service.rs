@@ -19,7 +19,7 @@ use windows::{
         System::{
             RemoteDesktop::{WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx},
             Threading::{
-                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW, SetEvent,
+                CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken, PROCESS_INFORMATION, ResetEvent, STARTUPINFOW, SetEvent,
                 TerminateProcess, WaitForSingleObject,
             },
         },
@@ -147,6 +147,7 @@ fn stop_agent(a: Agent, quit_event: HANDLE) {
         if WaitForSingleObject(a.process, 3000) != WAIT_OBJECT_0 {
             let _ = TerminateProcess(a.process, 0);
         }
+        let _ = ResetEvent(quit_event);
         let _ = CloseHandle(a.process);
     }
     info!("agente cerrado");
@@ -159,15 +160,27 @@ fn supervise(stop: &AtomicBool) {
     while !stop.load(Ordering::SeqCst) {
         let session = unsafe { WTSGetActiveConsoleSessionId() };
         let want = session != u32::MAX && needs_agent(session);
+        // (el evento es de reinicio automático: si se avisó sin nadie esperando se queda puesto, y
+        // el agente nuevo se cerraría nada más abrirse; se limpia antes de cada arranque)
+        let spawn = |s| {
+            unsafe {
+                let _ = ResetEvent(quit);
+            }
+            spawn_agent(s)
+        };
         match (&agent, want) {
             (Some(a), true) if a.session == session && alive(a) => {}
-            (Some(_), _) => {
+            (Some(a), _) => {
+                if !alive(a) {
+                    warn!("el agente se cerró solo (mira puente-agente.log)");
+                }
                 stop_agent(agent.take().unwrap(), quit);
                 if want {
-                    agent = spawn_agent(session);
+                    std::thread::sleep(Duration::from_secs(1));
+                    agent = spawn(session);
                 }
             }
-            (None, true) => agent = spawn_agent(session),
+            (None, true) => agent = spawn(session),
             (None, false) => {}
         }
         std::thread::sleep(Duration::from_secs(2));

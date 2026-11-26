@@ -5,3 +5,4 @@
 /servidor/certs/key.pem
 /servidor/actualizaciones/
 /servidor/actualizaciones.log
+/servidor/registros/

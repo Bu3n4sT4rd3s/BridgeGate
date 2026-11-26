@@ -637,6 +637,7 @@ pub fn run_agent() -> Result<()> {
     info!("agente listo: atiende mientras el PC esté bloqueado");
     let active = h.active.clone();
     win::service::wait_quit_signal(move || {
+        info!("agente: el servicio pide cerrar (PC desbloqueado)");
         BYE_RECONNECT.store(true, Ordering::SeqCst);
         if let Some(a) = &*active.lock().unwrap() {
             a.stop.store(true, Ordering::SeqCst);
