@@ -3130,9 +3130,12 @@ impl App {
             let _ = std::fs::write(c.out.join("capturas.txt"), c.saved.join("\n"));
             std::process::exit(if c.saved.len() == c.shots.len() { 0 } else { 1 });
         }
+        // (que nada la oculte: oculta, egui deja de pintar y la captura no llegaría)
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         if c.frames == 0 {
             // preparar la pantalla
             let (s, en, light) = c.shots[c.idx];
+            tracing::info!("captura {}: {:?} {} {}", c.idx + 1, s, if en { "en" } else { "es" }, if light { "claro" } else { "oscuro" });
             self.prof.lang = if en { "en".into() } else { "es".into() };
             let theme = if light { "claro" } else { "oscuro" };
             self.prof.theme = theme.into();
