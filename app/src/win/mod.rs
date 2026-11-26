@@ -8,6 +8,7 @@ pub mod clipboard;
 pub mod cursor;
 pub mod decode;
 pub mod desktop;
+pub mod diag;
 pub mod encode;
 pub mod firewall;
 pub mod icon;

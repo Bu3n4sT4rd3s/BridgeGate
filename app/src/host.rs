@@ -990,21 +990,25 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                 }
             }
             kind::LIBRARY_REQ => {
+                // (buscar los juegos puede tardar la primera vez: en otro hilo, sin parar la sesión)
                 let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
-                let (version, games) = if win::desktop::is_agent() {
-                    // (SYSTEM no ve los juegos del usuario: la copia que deja su Puente)
-                    let (v, all) = store::exported_library();
-                    (v, all.into_iter().filter(|g| !denied.contains(&g.id)).collect())
-                } else {
-                    if store::service_enabled() {
-                        let (v, all) = win::library::list_for(&[]);
-                        store::export_library(v, &all);
+                let (t, tx) = (transport.clone(), s.tx.clone());
+                std::thread::spawn(move || {
+                    let (version, games) = if win::desktop::is_agent() {
+                        // (SYSTEM no ve los juegos del usuario: la copia que deja su Puente)
+                        let (v, all) = store::exported_library();
+                        (v, all.into_iter().filter(|g| !denied.contains(&g.id)).collect())
+                    } else {
+                        if store::service_enabled() {
+                            let (v, all) = win::library::list_for(&[]);
+                            store::export_library(v, &all);
+                        }
+                        win::library::list_for(&denied)
+                    };
+                    for part in crate::library::split(&games, version) {
+                        send(&t, &tx, kind::LIBRARY, &part);
                     }
-                    win::library::list_for(&denied)
-                };
-                for part in crate::library::split(&games, version) {
-                    send(&transport, &s.tx, kind::LIBRARY, &part);
-                }
+                });
             }
             kind::POWER if !payload.is_empty() && !s.power_done => {
                 if peer_cfg(&c_key).is_some_and(|p| p.power) && (1..=3).contains(&payload[0]) {

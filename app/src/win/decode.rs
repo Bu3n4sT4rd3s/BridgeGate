@@ -48,7 +48,8 @@ pub fn hw_supports(codec: &str) -> bool {
 }
 
 impl Decoder {
-    pub fn new(hw: &HwDevice, codec: &str) -> Result<Self> {
+    /// `hw` = None: decodificación por CPU (sin GPU de vídeo).
+    pub fn new(hw: Option<&HwDevice>, codec: &str) -> Result<Self> {
         let id = match codec {
             "hevc" => ff::AVCodecID::AV_CODEC_ID_HEVC,
             "av1" => ff::AVCodecID::AV_CODEC_ID_AV1,
@@ -61,12 +62,14 @@ impl Decoder {
             }
             let ctx = ff::avcodec_alloc_context3(dec);
             let c = &mut *ctx;
-            c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
-            c.get_format = Some(pick_d3d11);
+            if let Some(hw) = hw {
+                c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
+                c.get_format = Some(pick_d3d11);
+                c.extra_hw_frames = 2;
+            }
             c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
             c.flags2 |= ff::AV_CODEC_FLAG2_FAST as i32;
             c.thread_count = 1; // con hardware, más hilos solo añaden frames de retraso
-            c.extra_hw_frames = 2;
             let r = ff::avcodec_open2(ctx, dec, std::ptr::null_mut());
             if r < 0 {
                 let mut cx = ctx;
