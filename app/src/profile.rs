@@ -385,6 +385,42 @@ pub fn store_cover(name: &str) -> Option<Vec<u8>> {
     store_cover_for(name, None)
 }
 
+/// Deja una imagen cuadrada o apaisada como portada vertical 600x900 sin ampliarla de más:
+/// la imagen entera al ancho, centrada, sobre su color de borde. Las verticales y los iconos
+/// pequeños (que la ventana pinta aparte) se quedan como están.
+pub fn fit_vertical(data: &[u8]) -> Vec<u8> {
+    let Ok(img) = image::load_from_memory(data) else { return data.to_vec() };
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    let ar = w as f32 / h as f32;
+    if (0.55..=0.8).contains(&ar) || w.min(h) < 150 {
+        return data.to_vec();
+    }
+    let rgb = img.to_rgb8();
+    // color medio del borde (arriba y abajo, que es lo que se ve alrededor)
+    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
+    for x in 0..w {
+        for y in [0, 1, h - 2, h - 1] {
+            let p = rgb.get_pixel(x, y.min(h - 1));
+            r += p[0] as u64;
+            g += p[1] as u64;
+            b += p[2] as u64;
+            n += 1;
+        }
+    }
+    let bg = image::Rgb([(r / n) as u8, (g / n) as u8, (b / n) as u8]);
+    let (cw, ch) = (600u32, 900u32);
+    let k = (cw as f32 / w as f32).min(ch as f32 / h as f32);
+    let (nw, nh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+    let small = image::imageops::resize(&rgb, nw, nh, image::imageops::FilterType::Lanczos3);
+    let mut canvas = image::RgbImage::from_pixel(cw, ch, bg);
+    image::imageops::overlay(&mut canvas, &small, ((cw - nw) / 2) as i64, ((ch - nh) / 2) as i64);
+    let mut out = std::io::Cursor::new(Vec::new());
+    if image::DynamicImage::ImageRgb8(canvas).write_to(&mut out, image::ImageFormat::Png).is_err() {
+        return data.to_vec();
+    }
+    out.into_inner()
+}
+
 /// Clave del catálogo: minúsculas, sin tildes ni símbolos (igual que `norm` de construir.py).
 pub fn catalog_key(s: &str) -> String {
     let mut out = String::new();
@@ -418,10 +454,10 @@ fn catalog_index() -> Option<serde_json::Map<String, serde_json::Value>> {
             return Some(m.clone());
         }
     }
-    let dir = base().join("caratulas_catalogo");
+    let dir = base().join("caratulas_catalogo2");
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("indice.json");
-    let fresh = std::fs::metadata(&file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 86400);
+    let fresh = std::fs::metadata(&file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 6 * 3600);
     if !fresh {
         let mut body = Vec::new();
         if crate::update::get_file("caratulas/indice.json", &mut body, 4_000_000).is_ok() && serde_json::from_slice::<serde_json::Value>(&body).is_ok() {
@@ -448,7 +484,7 @@ pub fn catalog_cover(name: &str, tags: &[&str]) -> Option<Vec<u8>> {
         keys.push(k);
     }
     let entry = keys.iter().find_map(|k| index.get(k))?;
-    let dir = base().join("caratulas_catalogo");
+    let dir = base().join("caratulas_catalogo2");
     if let Some(id) = entry["steam"].as_u64() {
         let f = dir.join(format!("steam-{id}.jpg"));
         if let Ok(d) = std::fs::read(&f) {
@@ -589,7 +625,9 @@ pub fn similar_title(a: &str, b: &str) -> bool {
     let common = wa.iter().filter(|w| wb.contains(w)).count();
     // todas las palabras del más corto en el otro, y que no sobren muchas
     let (short, long) = if wa.len() <= wb.len() { (wa.len(), wb.len()) } else { (wb.len(), wa.len()) };
-    common == short && long - short <= 2 && wa[0] == wb[0]
+    let extra = wa.iter().filter(|w| !wb.contains(w)).chain(wb.iter().filter(|w| !wa.contains(w)));
+    let sequel = extra.clone().any(|w| (w.len() <= 2 && w.chars().all(|c| c.is_ascii_digit())) || ["ii", "iii", "iv"].contains(&w.as_str()));
+    common == short && long - short <= 2 && wa[0] == wb[0] && !sequel
 }
 
 /// Carátula de la colección libre de libretro (RetroArch) para consolas.
@@ -663,7 +701,8 @@ fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
     let want = norm(name);
     let item = resp.items.into_iter().find(|i| {
         let n = norm(&i.name);
-        n == want || (want.len() >= 3 && n.len() >= 3 && (n.starts_with(&want) || want.starts_with(&n)))
+        // (no basta con que empiece igual: «Touhou» no es «Touhou 6 - The Embodiment…»)
+        n == want || similar_title(&i.name, name)
     })?;
     for url in [
         format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{}/library_600x900.jpg", item.id),
@@ -739,6 +778,18 @@ mod tests {
         assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "FortniteLogo.svg");
         let w = "|logo=[[File:Osu! logo.png|200px]]";
         assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "Osu! logo.png");
+    }
+
+    #[test]
+    fn ajuste_vertical() {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(300, 300, image::Rgb([200, 30, 30]))).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        let v = image::load_from_memory(&fit_vertical(out.get_ref())).unwrap();
+        assert_eq!((v.width(), v.height()), (600, 900));
+        // un icono pequeño no se toca
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(64, 64)).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        assert_eq!(image::load_from_memory(&fit_vertical(out.get_ref())).unwrap().width(), 64);
     }
 
     #[test]

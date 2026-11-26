@@ -903,23 +903,28 @@ fn entries() -> (u32, Vec<Entry>) {
 /// Carátula de un juego: la elegida por el usuario, la de la caché de Steam o, si no, la de la
 /// tienda de Steam buscando por el nombre (puede tardar: llamar fuera del hilo de red).
 pub fn cover(id: &str) -> Option<Vec<u8>> {
+    // (las cuadradas o apaisadas se ajustan a portada vertical, sin ampliarlas de más)
+    cover_raw(id).map(|c| crate::profile::fit_vertical(&c))
+}
+
+fn cover_raw(id: &str) -> Option<Vec<u8>> {
     if let Some(c) = crate::profile::own_cover(id) {
+        return Some(c);
+    }
+    let e = entries().1.into_iter().find(|e| e.game.id == id)?;
+    // catálogo de Puente (portadas revisadas, verticales): antes que lo que haya en el PC
+    let tags = if id.starts_with("emu:") { crate::emu::catalog_tags(&e.game.source) } else { &[] };
+    if let Some(c) = crate::profile::catalog_cover(&e.game.name, tags) {
         return Some(c);
     }
     if let Some(c) = steam_cache_cover(id) {
         return Some(c);
     }
-    let e = entries().1.into_iter().find(|e| e.game.id == id)?;
     // Juegos de Xbox: su propio logo (MicrosoftGame.config → ShellVisuals).
     if id.starts_with("xbox:") {
         if let Some(c) = e.dir.as_deref().and_then(xbox_logo) {
             return Some(c);
         }
-    }
-    // catálogo de Puente (portadas revisadas, verticales)
-    let tags = if id.starts_with("emu:") { crate::emu::catalog_tags(&e.game.source) } else { &[] };
-    if let Some(c) = crate::profile::catalog_cover(&e.game.name, tags) {
-        return Some(c);
     }
     // juegos de emulador: con la plataforma (colección de carátulas de consola, Wikipedia)
     let platform = if id.starts_with("emu:") { crate::emu::platform(&e.game.source) } else { None };
