@@ -14,6 +14,7 @@ pub mod icon;
 pub mod inject;
 pub mod install;
 pub mod library;
+pub mod mouse;
 pub mod pads_client;
 pub mod pads_host;
 pub mod privacy;

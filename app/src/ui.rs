@@ -545,6 +545,7 @@ impl App {
                         backend::set_video_fullscreen(false);
                     }
                 });
+                self.sensitivity_slider(ui);
                 if let Some(sh) = &self.shared {
                     let mut g = sh.lock().unwrap();
                     ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard"));
@@ -602,6 +603,38 @@ impl App {
             ctx.request_repaint();
         }
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// Sensibilidad del ratón para este PC2 (se guarda con el PC).
+    fn sensitivity_slider(&mut self, ui: &mut egui::Ui) {
+        let mut k = backend::sensitivity() as f32;
+        ui.horizontal(|ui| {
+            ui.label(tx!("🖱 Sensibilidad", "🖱 Sensitivity"));
+            let r = ui.add(egui::Slider::new(&mut k, 0.2..=5.0).logarithmic(true).fixed_decimals(2).suffix("×"));
+            if r.changed() {
+                backend::set_sensitivity(k as f64);
+            }
+            if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                self.save_sensitivity(k);
+            }
+            if ui.small_button("1×").on_hover_text(tx!("Igual que en este PC", "Same as on this PC")).clicked() {
+                backend::set_sensitivity(1.0);
+                self.save_sensitivity(1.0);
+            }
+        });
+    }
+
+    fn save_sensitivity(&mut self, k: f32) {
+        let (Some(st), Some(i)) = (&self.store, self.last_host) else { return };
+        let Some(id) = self.hosts.get(i).map(|h| h.host_id.clone()) else { return };
+        let mut hs = st.hosts().unwrap_or_default();
+        if let Some(h) = hs.iter_mut().find(|h| h.host_id == id) {
+            h.sens = Some(k);
+            let _ = st.save_hosts(&hs);
+        }
+        if let Some(h) = self.hosts.get_mut(i) {
+            h.sens = Some(k);
+        }
     }
 
     /// «12 min en esta partida · 34 h 10 min en total» del juego en curso.
@@ -1240,6 +1273,7 @@ impl App {
 
     fn connect(&mut self, mut host: PairedHost) {
         self.user_quit = false;
+        backend::set_sensitivity(host.sens.unwrap_or(1.0) as f64);
         self.session_pw = self.pw.clone();
         if let Some(st) = &self.store {
             let _ = st.save_password(&host.host_id, self.remember.then_some(self.pw.as_str()));
@@ -1451,6 +1485,7 @@ impl App {
                 ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard")).on_hover_text(tx!("Necesita también el permiso en el otro PC", "Also needs permission on the other PC"));
                 drop(g);
             }
+            self.sensitivity_slider(ui);
             if ui.button(tx!("Enviar archivo…", "Send file…")).clicked() {
                 if let Some(f) = rfd::FileDialog::new().pick_file() {
                     self.send(Cmd::SendFile(f));
@@ -2084,6 +2119,14 @@ mod backend {
         crate::client::stats_text()
     }
 
+    pub fn sensitivity() -> f64 {
+        crate::client::sensitivity()
+    }
+
+    pub fn set_sensitivity(k: f64) {
+        crate::client::set_sensitivity(k)
+    }
+
     pub fn take_overlay_request() -> bool {
         crate::client::take_overlay_request()
     }
@@ -2389,6 +2432,10 @@ mod backend {
     pub fn stats_text() -> String {
         String::new()
     }
+    pub fn sensitivity() -> f64 {
+        1.0
+    }
+    pub fn set_sensitivity(_k: f64) {}
     pub fn take_overlay_request() -> bool {
         false
     }

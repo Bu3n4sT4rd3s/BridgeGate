@@ -138,6 +138,9 @@ pub struct PairedHost {
     /// Direcciones MAC del PC2 (para encenderlo con Wake-on-LAN).
     #[serde(default)]
     pub macs: Vec<String>,
+    /// Sensibilidad del ratón con este PC2 (multiplicador; None = 1).
+    #[serde(default)]
+    pub sens: Option<f32>,
 }
 
 impl PairedHost {

@@ -480,7 +480,7 @@ pub fn pair(store: &Store, server: &ServerInfo, host_id: &str, code: &str, passw
     }
     cs.close();
     let host_key = B64.encode(sec.remote_static().context("sin clave del PC2")?);
-    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs(), alias: None, profile_name: None, fps: None, mbps: None, codec: None, res: None, macs: Vec::new() };
+    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs(), alias: None, profile_name: None, fps: None, mbps: None, codec: None, res: None, macs: Vec::new(), sens: None };
     let mut hosts = store.hosts()?;
     hosts.retain(|h| h.host_id != host_id);
     hosts.push(ph.clone());
