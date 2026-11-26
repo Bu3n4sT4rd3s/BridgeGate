@@ -138,6 +138,12 @@ impl HostHandle {
 /// `approver(nombre, huella)` decide los emparejamientos.
 pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> Result<HostHandle> {
     let instance = single_instance()?;
+    // El apartamento MTA de COM vive mientras viva Puente: si no, al acabar todas las sesiones
+    // Windows descarga la captura de ventanas y la siguiente sesión usaría una fábrica ya
+    // descargada (acceso inválido en el hilo de captura).
+    unsafe {
+        let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
+    }
     let approver: Arc<dyn Fn(&str, &str) -> bool + Send + Sync> = Arc::from(approver);
     win::high_res_timer();
     win::firewall::ensure_in_background();
