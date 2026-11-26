@@ -647,11 +647,13 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 fn add_unique(all: &mut Vec<Entry>, more: Vec<Entry>) {
     let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     for e in more {
-        if e.game.source != "Personalizado" && is_not_a_game(&e.game.name) {
+        // (juegos de emulador: todos comparten la carpeta del emulador; solo cuenta su id)
+        let emu = e.game.id.starts_with("emu:");
+        if !emu && e.game.source != "Personalizado" && is_not_a_game(&e.game.name) {
             continue;
         }
         let same_name = e.game.source == "Otros" && all.iter().any(|x| norm(&x.game.name) == norm(&e.game.name));
-        let dup = same_name || all.iter().any(|x| x.game.id == e.game.id || matches!((&x.dir, &e.dir), (Some(a), Some(b)) if overlaps(a, b)));
+        let dup = same_name || all.iter().any(|x| x.game.id == e.game.id || (!emu && matches!((&x.dir, &e.dir), (Some(a), Some(b)) if overlaps(a, b))));
         if !dup {
             all.push(e);
         }
@@ -728,6 +730,132 @@ fn custom() -> Vec<Entry> {
         .collect()
 }
 
+// ---------------------------------------------------------------- emuladores
+
+/// Emuladores instalados (por sus accesos directos y carpetas habituales) y los juegos de las
+/// carpetas configuradas en cada uno: se abren directamente con el emulador.
+fn emulators() -> Vec<Entry> {
+    use crate::emu;
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let mut exes: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if emu::by_exe(&p).is_some() && p.exists() && !exes.iter().any(|x| x.eq(&p)) {
+            exes.push(p);
+        }
+    };
+    // 1) accesos directos (menú Inicio y escritorio)
+    let mut lnk_dirs: Vec<PathBuf> = Vec::new();
+    for k in ["PROGRAMDATA", "APPDATA"] {
+        if let Some(p) = env(k) {
+            lnk_dirs.push(p.join(r"Microsoft\Windows\Start Menu\Programs"));
+        }
+    }
+    for k in ["USERPROFILE", "OneDrive", "PUBLIC"] {
+        if let Some(p) = env(k) {
+            lnk_dirs.push(p.join("Desktop"));
+            lnk_dirs.push(p.join("Escritorio"));
+        }
+    }
+    for d in &lnk_dirs {
+        for (rel, _) in walk(d, 3) {
+            if rel.to_lowercase().ends_with(".lnk") {
+                if let Some(t) = lnk_target(&d.join(&rel)) {
+                    add(t);
+                }
+            }
+        }
+    }
+    // 2) carpetas habituales (portables descomprimidos incluidos)
+    let mut roots: Vec<(PathBuf, usize)> = Vec::new();
+    for k in ["LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(p) = env(k) {
+            roots.push((p, 2));
+        }
+    }
+    if let Some(p) = env("LOCALAPPDATA") {
+        roots.push((p.join("Programs"), 2));
+    }
+    if let Some(home) = env("USERPROFILE") {
+        for sub in ["Desktop", "Escritorio", "Downloads", "Descargas", "Documents", "Documentos", "Games", "Juegos", "Emulators", "Emuladores"] {
+            roots.push((home.join(sub), 3));
+        }
+    }
+    for l in b'C'..=b'Z' {
+        let drive = PathBuf::from(format!("{}:\\", l as char));
+        if drive.exists() {
+            for sub in ["Emulators", "Emuladores", "Emulación", "Emulacion", "Emus", "Games", "Juegos"] {
+                roots.push((drive.join(sub), 3));
+            }
+        }
+    }
+    for (r, depth) in roots {
+        if !r.exists() {
+            continue;
+        }
+        for (rel, _) in walk(&r, depth) {
+            if rel.to_lowercase().ends_with(".exe") {
+                add(r.join(&rel));
+            }
+        }
+    }
+    // 3) los juegos de cada emulador
+    let appdata = env("APPDATA");
+    let documents = env("USERPROFILE").map(|h| h.join("Documents"));
+    let mut out = Vec::new();
+    for exe in exes {
+        let Some(e) = emu::by_exe(&exe) else { continue };
+        let Some(exe_dir) = exe.parent().map(Path::to_path_buf) else { continue };
+        let mut dirs: Vec<(PathBuf, bool)> = Vec::new();
+        for cfg in emu::config_files(e, &exe_dir, appdata.as_deref(), documents.as_deref()) {
+            if let Ok(t) = std::fs::read_to_string(&cfg) {
+                dirs.extend(emu::game_dirs(e.kind, &t));
+            }
+        }
+        dirs.sort();
+        dirs.dedup();
+        let mut found = 0;
+        for (d, deep) in dirs {
+            if !d.exists() {
+                continue;
+            }
+            let roms: Vec<PathBuf> = if e.kind == emu::Kind::Rpcs3 {
+                // la carpeta del juego: se abre su EBOOT.BIN si está
+                let eboot = d.join("PS3_GAME").join("USRDIR").join("EBOOT.BIN");
+                vec![if eboot.exists() { eboot } else { d.clone() }]
+            } else {
+                walk(&d, if deep { 4 } else { 0 })
+                    .into_iter()
+                    .filter(|(rel, size)| {
+                        let l = rel.to_lowercase();
+                        *size > 64 * 1024 && e.exts.iter().any(|x| l.ends_with(&format!(".{x}")))
+                    })
+                    .map(|(rel, _)| d.join(rel))
+                    .collect()
+            };
+            for rom in roms.into_iter().take(500) {
+                let name = if e.kind == emu::Kind::Rpcs3 {
+                    d.file_name().map(|n| emu::clean_name(&n.to_string_lossy())).unwrap_or_default()
+                } else {
+                    rom.file_name().map(|n| emu::clean_name(&n.to_string_lossy())).unwrap_or_default()
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                use sha2::{Digest, Sha256};
+                let h = Sha256::digest(rom.to_string_lossy().to_lowercase().as_bytes());
+                out.push(Entry {
+                    game: Game { id: format!("emu:{}", data_encoding::HEXLOWER.encode(&h[..6])), name, source: e.name.into(), ..Default::default() },
+                    launch: Launch::Exe { path: exe.clone(), args: emu::launch_args(e.kind, &rom) },
+                    dir: Some(exe_dir.clone()),
+                });
+                found += 1;
+            }
+        }
+        info!("emulador {}: {} juegos ({})", e.name, found, exe.display());
+    }
+    out
+}
+
 // ---------------------------------------------------------------- lista (en caché)
 
 struct Cache {
@@ -751,7 +879,7 @@ fn entries() -> (u32, Vec<Entry>) {
     }
     let t = Instant::now();
     let mut all: Vec<Entry> = Vec::new();
-    for part in [custom(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()] {
+    for part in [custom(), emulators(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()] {
         let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists())).collect();
         add_unique(&mut all, part);
     }

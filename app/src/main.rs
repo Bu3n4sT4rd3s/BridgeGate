@@ -15,6 +15,7 @@ mod net;
 mod pacer;
 mod profile;
 mod room;
+mod emu;
 mod signal_client;
 mod store;
 mod stun;

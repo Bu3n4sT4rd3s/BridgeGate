@@ -1586,7 +1586,7 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                     return;
                 }
                 // Ctrl+Mayús+M (sin Alt): hablar / callar en el chat de voz de la partida.
-                if sc == SC_M && mods_ctrl_shift() && !combo_held(&st) {
+                if false && sc == SC_M && mods_ctrl_shift() && !combo_held(&st) {
                     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
                     let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000 != 0 };
                     if !alt {

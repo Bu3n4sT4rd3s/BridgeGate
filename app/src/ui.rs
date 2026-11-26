@@ -166,6 +166,8 @@ struct App {
     /// Mensaje del chat que se está escribiendo.
     chat_input: String,
     f_group: String,
+    /// PC de mi cuenta cuyo nombre se está cambiando (id, texto).
+    renaming: Option<(String, String)>,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -359,6 +361,7 @@ impl App {
             invite_spec: false,
             chat_input: String::new(),
             f_group: String::new(),
+            renaming: None,
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -864,7 +867,18 @@ impl App {
             if avatar_circle(ui, &self.prof.name, tex.as_ref(), 40.0).on_hover_text(tx!("Tu perfil", "Your profile")).clicked() {
                 self.screen = Screen::Profile;
             }
-            if ui.add(egui::Label::new(RichText::new(&self.prof.name).size(18.0).strong()).sense(Sense::click())).clicked() {
+            // usuario (de la cuenta) y, debajo, en qué PC estoy
+            let user = crate::account::my_name().unwrap_or_else(|| self.prof.name.clone());
+            let pc = crate::account::my_label();
+            let r = ui
+                .vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let a = ui.add(egui::Label::new(RichText::new(&user).size(18.0).strong()).sense(Sense::click()));
+                    let b = ui.add(egui::Label::new(RichText::new(tx!("en {pc}", "on {pc}")).small().weak()).sense(Sense::click()));
+                    a.clicked() || b.clicked()
+                })
+                .inner;
+            if r {
                 self.screen = Screen::Profile;
             }
             ui.add_space(20.0);
@@ -2957,14 +2971,14 @@ impl App {
                         t += &tx!(" (tú)", " (you)");
                     }
                     let talking = speaking.get(&m.id).is_some_and(|t| t.elapsed() < Duration::from_millis(400) || *t > std::time::Instant::now());
-                    if talking {
+                    if talking && VOICE_UI {
                         t += " 🔊";
                     }
                     if m.muted {
                         t += " 🔇";
                     }
                     ui.label(t);
-                    if m.id != room.you {
+                    if m.id != room.you && VOICE_UI {
                         let local = muted_local.contains(&m.id);
                         if ui.small_button(if local { "🔈" } else { "🔕" }).on_hover_text(if local { tx!("Volver a oírle", "Hear them again") } else { tx!("No oírle (solo tú)", "Don't hear them (only you)") }).clicked() {
                             let mut g = sh.lock().unwrap();
@@ -2988,7 +3002,7 @@ impl App {
                         if ui.small_button(if m.spectator { tx!("🎮 Jugador", "🎮 Player") } else { tx!("👁 Espectador", "👁 Spectator") }).clicked() {
                             cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
                         }
-                        if ui.small_button(if m.muted { tx!("Quitar silencio", "Unmute") } else { tx!("Silenciar", "Mute") }).on_hover_text(tx!("Su chat y su voz no llegan a nadie", "Their chat and voice reach nobody")).clicked() {
+                        if ui.small_button(if m.muted { tx!("Quitar silencio", "Unmute") } else { tx!("Silenciar", "Mute") }).on_hover_text(tx!("Su chat no llega a nadie", "Their chat reaches nobody")).clicked() {
                             cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
                         }
                         if ui.small_button(tx!("Expulsar", "Kick")).clicked() {
@@ -3031,12 +3045,14 @@ impl App {
             } else if let Some(l) = &room.last_vote {
                 ui.label(RichText::new(format!("🗳 {l}")).small().weak());
             }
-            ui.horizontal_wrapped(|ui| {
-                let mut v = backend::voice_on();
-                if ui.checkbox(&mut v, tx!("🎤 Hablar con los demás (Ctrl+Mayús+M)", "🎤 Talk to the others (Ctrl+Shift+M)")).changed() {
-                    backend::set_voice(v);
-                }
-            });
+            if VOICE_UI {
+                ui.horizontal_wrapped(|ui| {
+                    let mut v = backend::voice_on();
+                    if ui.checkbox(&mut v, tx!("🎤 Hablar con los demás (Ctrl+Mayús+M)", "🎤 Talk to the others (Ctrl+Shift+M)")).changed() {
+                        backend::set_voice(v);
+                    }
+                });
+            }
             if admin || room.others_invite {
                 self.invite_controls(ui, admin);
             }
@@ -3145,6 +3161,9 @@ impl App {
 }
 
 // ---------------------------------------------------------------- autoprueba: capturas de la ventana
+
+/// El chat de voz está oculto por ahora (el usuario lo pidió así; el código sigue).
+const VOICE_UI: bool = false;
 
 fn capture_mode() -> bool {
     std::env::var_os("PUENTE_CAPTURAS").is_some()
@@ -3770,7 +3789,21 @@ impl App {
             for d in &info.devices {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(if d.online { RichText::new("●").color(Color32::from_rgb(90, 200, 120)) } else { RichText::new("○").weak() });
-                    ui.label(format!("{}{}", d.label, if d.id == me { tx!(" (este PC)", " (this PC)") } else { String::new() }));
+                    if self.renaming.as_ref().is_some_and(|(id, _)| *id == d.id) {
+                        let (_, text) = self.renaming.as_mut().unwrap();
+                        let r = ui.add(egui::TextEdit::singleline(text).desired_width(160.0));
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.small_button(tx!("Guardar", "Save")).clicked() || enter) && !text.trim().is_empty() {
+                            crate::account::send(AccReq::Rename { device: d.id.clone(), label: text.trim().to_string() });
+                            self.renaming = None;
+                            self.pc_label.clear();
+                        }
+                    } else {
+                        ui.label(format!("{}{}", d.label, if d.id == me { tx!(" (este PC)", " (this PC)") } else { String::new() }));
+                        if ui.small_button("✏").on_hover_text(tx!("Cambiar el nombre de este PC", "Rename this PC")).clicked() {
+                            self.renaming = Some((d.id.clone(), d.label.clone()));
+                        }
+                    }
                     if d.id != me && ui.small_button(tx!("Ajustes", "Settings")).on_hover_text(tx!("Se aplican aunque esté apagado (al encenderse)", "Applied even if it's off (when it starts)")).clicked() {
                         self.dev_cfg = None;
                         self.screen = Screen::DeviceCfg(d.id.clone());
