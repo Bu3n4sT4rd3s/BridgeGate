@@ -683,11 +683,15 @@ impl App {
                     ui.label(RichText::new(tx!("Ctrl+Mayús+O dentro del juego abre el menú", "Ctrl+Shift+O in the game opens the menu")).small().weak());
                     ui.horizontal(|ui| {
                         if ui.button(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).strong()).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                            std::thread::spawn(|| {
-                                std::thread::sleep(Duration::from_millis(150));
-                                backend::focus_video();
-                            });
+                            if self.overlay {
+                                self.set_overlay(&ctx, false);
+                            } else {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(150));
+                                    backend::focus_video();
+                                });
+                            }
                         }
                         if ui.button(tx!("Cerrar juego", "Close game")).clicked() {
                             self.send(Cmd::Close);
@@ -1392,9 +1396,10 @@ impl App {
     }
 
     fn remote_screen(&mut self, ui: &mut egui::Ui) {
+        // (con un juego abierto lo dice la tarjeta del juego; esta barra es para «Ver el escritorio»)
         let in_game = self.shared.as_ref().is_some_and(|s| {
             let g = s.lock().unwrap();
-            g.show_video || matches!(g.status.state.as_str(), "abriendo" | "jugando")
+            g.show_video && !matches!(g.status.state.as_str(), "abriendo" | "jugando")
         });
         if in_game {
             ui.horizontal(|ui| {
@@ -1441,15 +1446,11 @@ impl App {
             match status.state.as_str() {
                 "desbloqueando" => ui.label(format!("«{}»: {}", status.name, status.msg)),
                 "abriendo" if !status.msg.is_empty() => ui.label(format!("«{}»: {}", status.name, status.msg)),
-                "abriendo" => ui.label(tx!("Abriendo «{}»…", "Opening «{}»…", status.name)),
-                "jugando" => ui.label(RichText::new(tx!("Jugando a «{}»", "Playing «{}»", status.name)).strong()),
+                "abriendo" | "jugando" => ui.label(""), // (la tarjeta de arriba)
                 "cerrando" => ui.label(tx!("Cerrando «{}»…", "Closing «{}»…", status.name)),
                 "bloqueado" | "error" => ui.label(RichText::new(format!("«{}»: {}", status.name, status.msg)).color(Color32::LIGHT_RED)),
                 _ => ui.label(RichText::new(tx!("Clic en un juego para jugarlo", "Click a game to play it")).weak()),
             };
-            if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.button(tx!("Cerrar juego", "Close game")).clicked() {
-                self.send(Cmd::Close);
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("PC ⏻", |ui| {
                     if ui.button(tx!("Apagar el otro PC", "Shut down the other PC")).clicked() {
@@ -2069,6 +2070,21 @@ impl eframe::App for App {
 }
 
 /// Abre la ventana de Puente (bloquea hasta salir). `hidden`: empezar minimizado junto al reloj.
+/// Fuentes de Windows de respaldo: símbolos (▶ ⏱ ⏻ ☰ 🖱…) que no trae la fuente de egui.
+fn setup_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let dir = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("Fonts");
+    for (name, file) in [("segoe-symbol", "seguisym.ttf"), ("segoe-emoji", "seguiemj.ttf")] {
+        if let Ok(data) = std::fs::read(dir.join(file)) {
+            fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(data)));
+            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts.families.entry(fam).or_default().push(name.into());
+            }
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn run(hidden: bool) -> anyhow::Result<()> {
     // Una sola ventana de Puente: si ya hay una (quizá junto al reloj), se muestra esa.
     if !backend::first_instance() {
@@ -2088,7 +2104,15 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
-    eframe::run_native("Puente", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, tray))))).map_err(|e| anyhow::anyhow!("ventana: {e}"))
+    eframe::run_native(
+        "Puente",
+        options,
+        Box::new(move |cc| {
+            setup_fonts(&cc.egui_ctx);
+            Ok(Box::new(App::new(&cc.egui_ctx, tray)))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("ventana: {e}"))
 }
 
 #[cfg(windows)]
@@ -2562,6 +2586,7 @@ pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
         "Puente",
         options,
         Box::new(move |cc| {
+            setup_fonts(&cc.egui_ctx);
             let mut a = App::new(&cc.egui_ctx, tray);
             use Shot::*;
             let mut shots: Vec<(Shot, bool, bool)> = [Home, Profile, Hosts, AddHost, Password, Clients, AddClient, ClientCfg, Remote, Overlay].iter().map(|&s| (s, false, false)).collect();

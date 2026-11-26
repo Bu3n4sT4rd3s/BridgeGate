@@ -1421,7 +1421,15 @@ fn stream(
         let _ = unsafe { d.SetGPUThreadPriority(7) };
     }
     win::raise_gpu_priority(&device);
-    let hw = HwDevice::new(&device)?;
+    // Sin vídeo por GPU (PC sin GPU o el Windows de la autoprueba): conversión y códec por CPU.
+    let hw = match HwDevice::new(&device) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            warn!("sin codificación por GPU ({e:#}): uso la CPU (más lento)");
+            None
+        }
+    };
+    let mut cpu_conv = win::encode::CpuConv::default();
     let agent = win::desktop::is_agent();
     if agent {
         win::desktop::attach_input_desktop();
@@ -1455,7 +1463,7 @@ fn stream(
     let mut out = base_out;
     let mut enc = None;
     for codec in hello.codecs.iter().map(String::as_str).chain(["h264"]) {
-        match Encoder::open(&hw, codec, out, fps, kbps) {
+        match Encoder::open_any(hw.as_ref(), codec, out, fps, kbps) {
             Ok(e) => {
                 enc = Some(e);
                 break;
@@ -1513,7 +1521,7 @@ fn stream(
                 info!("red: resolución {}x{} → {}x{} ({} kbps)", out.0, out.1, size.0, size.1, d.kbps);
                 let codec = enc.codec.clone();
                 drop(enc);
-                enc = Encoder::open(&hw, &codec, size, fps, d.kbps)?;
+                enc = Encoder::open_any(hw.as_ref(), &codec, size, fps, d.kbps)?;
                 out = size;
                 vp = None;
                 announce(&enc, out, d.kbps)?;
@@ -1523,7 +1531,7 @@ fn stream(
                 if d.kbps.abs_diff(decision.kbps) * 100 > decision.kbps * 15 {
                     let codec = enc.codec.clone();
                     drop(enc);
-                    enc = Encoder::open(&hw, &codec, out, fps, d.kbps)?;
+                    enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, d.kbps)?;
                     vp = None;
                     first = true;
                 } else {
@@ -1742,7 +1750,23 @@ fn stream(
         let cap_size = cap.size();
 
         // (Re)crear el conversor si cambió la resolución capturada (p. ej. el juego pasa a 1440x1080).
-        if vp.as_ref().is_none_or(|v| v.in_size != cap_size) {
+        let mut cpu_packets = None;
+        if hw.is_none() {
+            // ruta CPU: estirado a todo el vídeo, sin procesador de vídeo de la GPU
+            if picture.right == 0 {
+                picture = RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 };
+                *inject::ABS_MAP.lock().unwrap() = Some(inject::AbsMap { desktop: cap.desktop, out, picture });
+            }
+            let t0 = win::now_us();
+            last_encode = t0;
+            let frame = cpu_conv.convert(&device, &ctx, &src_tex, cap_size, out)?;
+            let packets = enc.encode_frame(frame, idr)?;
+            let enc_us = (win::now_us() - t0) as u32;
+            let capture_us = if dirty { captured_at } else { t0 };
+            dirty = false;
+            first = false;
+            cpu_packets = Some((packets, enc_us, capture_us));
+        } else if vp.as_ref().is_none_or(|v| v.in_size != cap_size) {
             let stretch = match view.1 {
                 1 => true,
                 2 => false,
@@ -1765,36 +1789,41 @@ fn stream(
             *inject::ABS_MAP.lock().unwrap() =
                 Some(inject::AbsMap { desktop: cap.desktop, out, picture });
         }
-        let v = vp.as_ref().unwrap();
+        let (packets, enc_us, capture_us) = if let Some(x) = cpu_packets.take() {
+            x
+        } else {
+            let v = vp.as_ref().unwrap();
 
-        // Cursor del host encima de la imagen (solo en modo juego).
-        let src_tex = match painter.as_mut() {
-            Some(p) if shared.draw_cursor.load(Ordering::Relaxed) => p.compose(&src_tex, cap_size, cap.cursor())?,
-            _ => src_tex,
-        };
-        let in_key = windows::core::Interface::as_raw(&src_tex) as usize;
-        if !in_views.contains_key(&in_key) {
-            in_views.insert(in_key, v.input_view(&src_tex, 0)?);
-        }
-
-        let t0 = win::now_us();
-        last_encode = t0;
-        let surface = enc.surface()?;
-        let key = (windows::core::Interface::as_raw(&surface.texture) as usize, surface.slice);
-        let ov = match out_views.get(&key) {
-            Some(o) => o,
-            None => {
-                let o = v.output_view(&surface.texture, surface.slice)?;
-                out_views.entry(key).or_insert(o)
+            // Cursor del host encima de la imagen (solo en modo juego).
+            let src_tex = match painter.as_mut() {
+                Some(p) if shared.draw_cursor.load(Ordering::Relaxed) => p.compose(&src_tex, cap_size, cap.cursor())?,
+                _ => src_tex,
+            };
+            let in_key = windows::core::Interface::as_raw(&src_tex) as usize;
+            if !in_views.contains_key(&in_key) {
+                in_views.insert(in_key, v.input_view(&src_tex, 0)?);
             }
+
+            let t0 = win::now_us();
+            last_encode = t0;
+            let surface = enc.surface()?;
+            let key = (windows::core::Interface::as_raw(&surface.texture) as usize, surface.slice);
+            let ov = match out_views.get(&key) {
+                Some(o) => o,
+                None => {
+                    let o = v.output_view(&surface.texture, surface.slice)?;
+                    out_views.entry(key).or_insert(o)
+                }
+            };
+            let src = RECT { left: 0, top: 0, right: cap_size.0 as i32, bottom: cap_size.1 as i32 };
+            v.blt(&in_views[&in_key], ov, src, picture)?;
+            let packets = enc.encode(surface, idr)?;
+            let enc_us = (win::now_us() - t0) as u32;
+            let capture_us = if dirty { captured_at } else { t0 };
+            dirty = false;
+            first = false;
+            (packets, enc_us, capture_us)
         };
-        let src = RECT { left: 0, top: 0, right: cap_size.0 as i32, bottom: cap_size.1 as i32 };
-        v.blt(&in_views[&in_key], ov, src, picture)?;
-        let packets = enc.encode(surface, idr)?;
-        let enc_us = (win::now_us() - t0) as u32;
-        let capture_us = if dirty { captured_at } else { t0 };
-        dirty = false;
-        first = false;
 
         // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
         // Ritmo de envío: 2,5× lo que de verdad sale del codificador (que a veces se pasa del objetivo)
