@@ -74,6 +74,9 @@ pub struct Profile {
     /// Pedir la contraseña de la cuenta al abrir Puente en este PC.
     #[serde(default)]
     pub lock_on_open: bool,
+    /// Jugar juntos: máximo de espectadores.
+    #[serde(default = "default_room_max")]
+    pub room_spectators: u8,
 }
 
 impl Default for Profile {
@@ -89,6 +92,7 @@ impl Default for Profile {
             room_guests_launch: false,
             room_others_invite: false,
             lock_on_open: false,
+            room_spectators: default_room_max(),
         }
     }
 }

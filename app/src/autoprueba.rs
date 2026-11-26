@@ -455,6 +455,24 @@ fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
     let room = joined.unwrap();
     c.check("jugar juntos: el primero es admin y tiene el teclado", room.i_am_admin() && room.me().is_some_and(|m| m.keyboard), "");
     let guest = room.members.iter().find(|m| m.user == b).map(|m| m.id).unwrap_or(0);
+    // J3: chat y voz
+    let got = wait_for(Duration::from_secs(20), || s.shared.lock().unwrap().chat.iter().any(|c| c.2 == "hola desde b").then_some(()));
+    c.check("chat: llega el mensaje de otro jugador", got.is_some(), "");
+    let _ = s.cmds.send(Cmd::Chat("hola b".into()));
+    if wait_flag(out, "b-voz", 40) {
+        let n = wait_for(Duration::from_secs(10), || s.shared.lock().unwrap().voice_rx.get(&guest).copied().filter(|&n| n > 0));
+        c.check("voz: llega la voz de otro jugador", n.is_some(), format!("{} paquetes", n.unwrap_or(0)));
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Mute { id: guest, on: true }));
+        std::thread::sleep(Duration::from_secs(2));
+        let before = s.shared.lock().unwrap().voice_rx.get(&guest).copied().unwrap_or(0);
+        touch(out, "a-silencio");
+        if wait_flag(out, "b-voz2", 30) {
+            std::thread::sleep(Duration::from_secs(2));
+            let after = s.shared.lock().unwrap().voice_rx.get(&guest).copied().unwrap_or(0);
+            c.check("voz: silenciado por el admin, no se le oye", after == before, format!("{before} → {after}"));
+        }
+        let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Mute { id: guest, on: false }));
+    }
     if wait_flag(out, "b-sin-teclado", 60) {
         let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id: guest }));
         let moved = wait_for(Duration::from_secs(10), || room_of(s).filter(|r| r.members.iter().any(|m| m.id == guest && m.keyboard)));
@@ -486,7 +504,7 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), "");
     wait_flag(out, "c-fuera-1", 40);
     wait_for(Duration::from_secs(20), || room_of(s).filter(|r| !r.members.iter().any(|m| m.user == cname)));
-    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Code { minutes: 10, uses: 2, password: "clave-123".into() }));
+    let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Code { minutes: 10, uses: 2, password: "clave-123".into(), spectator: true }));
     let code = wait_for(Duration::from_secs(15), || s.shared.lock().unwrap().room_code.clone());
     c.check("invitados: crear un código con contraseña", code.is_some(), code.clone().unwrap_or_default());
     if let Some(code) = code {
@@ -502,6 +520,16 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
             room_of(s).filter(|r| approved && r.members.iter().any(|m| m.user == cname))
         });
         c.check("invitados: entrar con código (con aprobación del admin)", joined.is_some(), "");
+        if let Some(r) = joined {
+            let spec = r.members.iter().find(|m| m.user == cname);
+            c.check("espectadores: entra como espectador", spec.is_some_and(|m| m.spectator), "");
+            if let Some(id) = spec.map(|m| m.id) {
+                let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id }));
+                std::thread::sleep(Duration::from_secs(2));
+                let kb = room_of(s).is_some_and(|r| r.me().is_some_and(|m| m.keyboard));
+                c.check("espectadores: no puede tener el teclado", kb, "");
+            }
+        }
     }
     wait_flag(out, "c-fin", 60);
 }
@@ -551,6 +579,22 @@ fn guest_inner(c: &mut Client, out: &Path) -> Result<()> {
     let shot = out.join("pc1b-video.png");
     let ratio = wait_for(Duration::from_secs(25), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
     c.check("jugar juntos: el invitado ve el juego", ratio.is_some(), format!("{:.0} %", ratio.unwrap_or(0.0) * 100.0));
+    // J3: chat y voz (paquetes de voz de prueba: aquí no hay micrófono)
+    let _ = s.cmds.send(Cmd::Chat("hola desde b".into()));
+    let got = wait_for(Duration::from_secs(20), || s.shared.lock().unwrap().chat.iter().any(|c| c.2 == "hola b").then_some(()));
+    c.check("chat: recibir la respuesta", got.is_some(), "");
+    for _ in 0..20 {
+        crate::client::test_send_voice(&[0, 0, 0, 0, 3, 0, 0xf8, 0xff, 0xfe]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    touch(out, "b-voz");
+    if wait_flag(out, "a-silencio", 30) {
+        for _ in 0..20 {
+            crate::client::test_send_voice(&[1, 0, 0, 0, 3, 0, 0xf8, 0xff, 0xfe]);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    touch(out, "b-voz2");
     std::thread::sleep(Duration::from_secs(1));
     let before = game_log_lines(out).len();
     crate::client::test_input(InputEvent::Key { scancode: 0x30, down: true });
@@ -639,7 +683,7 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
     match crate::connect::connect_guest(&st, &crate::connect::ServerInfo::default(), &join, &crate::account::GuestVia::Code { code, password: "clave-123".into() }) {
         Ok(conn) => {
             let s = run_session(conn);
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(8));
             c.check("invitados: con el código y la contraseña entra", true, "");
             s.shared.lock().unwrap().quit = true;
             wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));

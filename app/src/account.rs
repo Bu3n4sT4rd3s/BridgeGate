@@ -312,6 +312,7 @@ pub fn verify_guest_proof(noise_public_b64: &str, ed: &str, sig: &str) -> Result
 struct CodeRule {
     expires: Instant,
     uses: u32,
+    spectator: bool,
     /// Hash Argon2id de la contraseña (None = sin contraseña).
     password: Option<String>,
 }
@@ -325,9 +326,11 @@ pub struct Guest {
     pub pcs: usize,
     /// Entró por invitación (ya aprobado por quien invitó).
     pub invited: bool,
+    /// Entra como espectador (solo ve).
+    pub spectator: bool,
 }
 
-static INVITES: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(None);
+static INVITES: Mutex<Option<HashMap<String, (String, Instant, bool)>>> = Mutex::new(None);
 static CODES: Mutex<Option<HashMap<String, CodeRule>>> = Mutex::new(None);
 static GUESTS: Mutex<Option<HashMap<String, Guest>>> = Mutex::new(None);
 
@@ -336,25 +339,25 @@ fn random_code(n: usize) -> String {
 }
 
 /// (PC2) Invitación de un uso (10 min) para `to`.
-pub fn new_invite(to: &str) -> String {
+pub fn new_invite(to: &str, spectator: bool) -> String {
     let token = B64.encode(rand::random::<[u8; 18]>());
     let mut g = INVITES.lock().unwrap();
     let m = g.get_or_insert_with(HashMap::new);
-    m.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(600));
-    m.insert(token.clone(), (to.to_ascii_lowercase(), Instant::now()));
+    m.retain(|_, (_, t, _)| t.elapsed() < Duration::from_secs(600));
+    m.insert(token.clone(), (to.to_ascii_lowercase(), Instant::now(), spectator));
     token
 }
 
 /// (PC2) Código de partida: `ttl` minutos, `uses` personas, contraseña opcional. Se registra en el
 /// servidor para que otros encuentren este PC con él.
-pub fn new_code(ttl_min: u32, uses: u32, password: Option<&str>, join: &JoinInfo) -> Result<String> {
+pub fn new_code(ttl_min: u32, uses: u32, password: Option<&str>, join: &JoinInfo, spectator: bool) -> Result<String> {
     let code = random_code(6);
     let password = match password.filter(|p| !p.is_empty()) {
         Some(p) => Some(crate::auth::hash_password(p)?),
         None => None,
     };
     let ttl = Duration::from_secs(ttl_min.clamp(1, 24 * 60) as u64 * 60);
-    CODES.lock().unwrap().get_or_insert_with(HashMap::new).insert(code.clone(), CodeRule { expires: Instant::now() + ttl, uses: uses.max(1), password });
+    CODES.lock().unwrap().get_or_insert_with(HashMap::new).insert(code.clone(), CodeRule { expires: Instant::now() + ttl, uses: uses.max(1), password, spectator });
     send(AccReq::RegisterCode { code: code.clone(), ttl_secs: ttl.as_secs() as u32, json: serde_json::to_string(join)? });
     Ok(code)
 }
@@ -371,15 +374,15 @@ pub fn drop_codes() {
 pub fn admit(noise_key: &str, user: &str, device_label: &str, pcs: usize, invite: Option<&str>, code: Option<&str>, password: Option<&str>) -> Result<Guest, String> {
     let user: String = user.chars().filter(|c| !c.is_control()).take(40).collect();
     let device: String = device_label.chars().filter(|c| !c.is_control()).take(40).collect();
-    let invited = if let Some(t) = invite {
+    let (invited, spectator) = if let Some(t) = invite {
         let mut g = INVITES.lock().unwrap();
         let m = g.get_or_insert_with(HashMap::new);
         match m.remove(t) {
-            Some((to, at)) if at.elapsed() < Duration::from_secs(600) => {
+            Some((to, at, spec)) if at.elapsed() < Duration::from_secs(600) => {
                 if !to.is_empty() && to != user.to_ascii_lowercase() {
                     return Err("esa invitación es para otra persona".into());
                 }
-                true
+                (true, spec)
             }
             _ => return Err("la invitación ha caducado o ya se usó".into()),
         }
@@ -395,11 +398,11 @@ pub fn admit(noise_key: &str, user: &str, device_label: &str, pcs: usize, invite
             }
         }
         rule.uses -= 1;
-        false
+        (false, rule.spectator)
     } else {
         return Err("hace falta una invitación o un código".into());
     };
-    let guest = Guest { user, device, pcs: pcs.clamp(1, 8), invited };
+    let guest = Guest { user, device, pcs: pcs.clamp(1, 8), invited, spectator };
     GUESTS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), guest.clone());
     Ok(guest)
 }
@@ -436,20 +439,20 @@ mod tests {
 
     #[test]
     fn invites_and_codes() {
-        let t = new_invite("Marc");
+        let t = new_invite("Marc", false);
         assert!(admit("k1", "ana", "PC", 1, Some(&t), None, None).is_err(), "para otra persona");
-        let t = new_invite("marc");
+        let t = new_invite("marc", false);
         assert!(admit("k1", "Marc", "PC-MARC", 1, Some(&t), None, None).unwrap().invited);
         assert!(admit("k1", "Marc", "PC-MARC", 1, Some(&t), None, None).is_err(), "un solo uso");
         assert_eq!(guest("k1").unwrap().device, "PC-MARC");
         let id = crate::store::Identity::generate().unwrap();
         let j = JoinInfo::new(&id, "PC", "").unwrap();
-        let c = new_code(10, 2, Some("secreta1"), &j).unwrap();
+        let c = new_code(10, 2, Some("secreta1"), &j, false).unwrap();
         assert!(admit("k2", "x", "y", 1, None, Some(&c), Some("mala")).is_err());
         assert!(admit("k2", "x", "y", 1, None, Some(&c.to_lowercase()), Some("secreta1")).is_ok());
         assert!(admit("k3", "x", "y", 1, None, Some(&c), Some("secreta1")).is_ok());
         assert!(admit("k4", "x", "y", 1, None, Some(&c), Some("secreta1")).is_err(), "sin usos");
-        let c2 = new_code(10, 1, None, &j).unwrap();
+        let c2 = new_code(10, 1, None, &j, true).unwrap();
         assert!(admit("k5", "x", "y", 1, None, Some(&c2), None).is_ok());
     }
 }

@@ -19,6 +19,14 @@ pub fn display(user: &str, device: &str, pcs: usize) -> String {
     }
 }
 
+/// De la sala a la sesión de un jugador.
+pub enum Relay {
+    /// Voz de otro jugador (su id, paquete Opus).
+    Voice(u32, Vec<u8>),
+    /// Mensaje de chat (JSON para el PC1).
+    Chat(String),
+}
+
 /// Alguien pide unirse: el admin decide (respuesta por `reply`).
 pub struct JoinAsk {
     pub id: u32,
@@ -43,6 +51,12 @@ pub struct Member {
     pub guest: bool,
     /// Cuántos PCs tiene su cuenta (1 → se le ve solo por el usuario).
     pub pcs: usize,
+    /// Espectador: solo ve (sin mando, teclado ni ratón).
+    pub spectator: bool,
+    /// Silenciado por el admin (su chat y su voz no llegan a nadie).
+    pub muted: bool,
+    /// Lo que hay que mandarle desde la sala (chat, voz de los demás).
+    pub relay: mpsc::Sender<Relay>,
     pub stop: Arc<AtomicBool>,
     /// Si se le echa: por qué (se le enseña antes de cortar).
     pub kick: Arc<Mutex<Option<String>>>,
@@ -66,6 +80,9 @@ pub struct Room {
     next_id: u32,
     /// Sube con cada cambio (para reenviar el estado a los PC1).
     pub version: u64,
+    /// Últimos mensajes del chat (JSON), para quien entra tarde.
+    pub chat: std::collections::VecDeque<String>,
+    chat_seq: u64,
 }
 
 /// Lo que ve cada PC1 de la sala.
@@ -78,6 +95,8 @@ pub struct RoomView {
     pub guests_launch: bool,
     #[serde(default)]
     pub others_invite: bool,
+    #[serde(default)]
+    pub max_spectators: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -91,6 +110,10 @@ pub struct MemberView {
     pub wants_keyboard: bool,
     #[serde(default)]
     pub pcs: u8,
+    #[serde(default)]
+    pub spectator: bool,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 impl MemberView {
@@ -122,9 +145,25 @@ pub enum RoomCmd {
     GuestsLaunch { on: bool },
     Approve { id: u32, ok: bool },
     /// Invitar a un amigo (usuario): el PC2 da la invitación y quien la pide la manda a su amigo.
-    Invite { to: String },
+    Invite {
+        to: String,
+        #[serde(default)]
+        spectator: bool,
+    },
     /// Código para entrar: minutos, personas, contraseña (vacía = sin contraseña).
-    Code { minutes: u32, uses: u32, password: String },
+    Code {
+        minutes: u32,
+        uses: u32,
+        password: String,
+        #[serde(default)]
+        spectator: bool,
+    },
+    /// Pasar a alguien a espectador o a jugador.
+    Role { id: u32, spectator: bool },
+    /// Silenciar (chat y voz) a alguien para todos.
+    Mute { id: u32, on: bool },
+    /// Máximo de espectadores.
+    MaxSpectators { max: u8 },
     /// Los demás jugadores pueden invitar a sus amigos.
     OthersInvite { on: bool },
 }
@@ -150,6 +189,43 @@ impl Room {
             m.user = name;
             self.version += 1;
         }
+    }
+
+    /// Mensaje de chat de `from` (id): lo reparte a todos (también a quien lo escribe) y lo guarda.
+    pub fn post_chat(&mut self, from: u32, text: &str) -> Result<(), String> {
+        let m = self.get(from).ok_or("—")?;
+        if m.muted {
+            return Err("el admin te ha silenciado".into());
+        }
+        let label = m.label();
+        let text: String = text.chars().filter(|c| !c.is_control()).take(300).collect();
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        self.chat_seq += 1;
+        let j = serde_json::json!({ "seq": self.chat_seq, "from": label, "id": from, "text": text.trim() }).to_string();
+        for x in &self.members {
+            let _ = x.relay.send(Relay::Chat(j.clone()));
+        }
+        self.chat.push_back(j);
+        while self.chat.len() > 30 {
+            self.chat.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Voz de `from` a los demás (si no está silenciado).
+    pub fn relay_voice(&self, from: u32, packet: &[u8]) {
+        if self.get(from).is_none_or(|m| m.muted) {
+            return;
+        }
+        for x in self.members.iter().filter(|x| x.id != from) {
+            let _ = x.relay.send(Relay::Voice(from, packet.to_vec()));
+        }
+    }
+
+    pub fn is_spectator(&self, id: u32) -> bool {
+        self.get(id).is_some_and(|m| m.spectator)
     }
 
     /// Corta a todos.
@@ -232,27 +308,34 @@ impl Room {
         if self.members.is_empty() {
             self.banned.clear();
             self.closed = false;
+            self.chat.clear();
         }
         self.version += 1;
     }
 
-    pub fn view(&self, you: u32, max: u8, guests_launch: bool, others_invite: bool) -> RoomView {
+    pub fn view(&self, you: u32, max: u8, guests_launch: bool, others_invite: bool, max_spectators: u8) -> RoomView {
         RoomView {
             you,
             members: self
                 .members
                 .iter()
-                .map(|m| MemberView { id: m.id, user: m.user.clone(), device: m.device.clone(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard, pcs: m.pcs.min(255) as u8 })
+                .map(|m| MemberView { id: m.id, user: m.user.clone(), device: m.device.clone(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard, pcs: m.pcs.min(255) as u8, spectator: m.spectator, muted: m.muted })
                 .collect(),
             max,
             closed: self.closed,
             guests_launch,
             others_invite,
+            max_spectators,
         }
     }
 
     /// ¿Puede entrar este PC1? `max` = plazas de jugador.
     pub fn can_join(&self, key: &str, max: u8) -> Result<(), String> {
+        self.can_join_as(key, max, false, 0)
+    }
+
+    /// Como `can_join`, contando jugadores y espectadores por separado.
+    pub fn can_join_as(&self, key: &str, max: u8, spectator: bool, max_spectators: u8) -> Result<(), String> {
         if self.members.is_empty() || self.members.iter().any(|m| m.peer_key == key) {
             return Ok(());
         }
@@ -262,8 +345,16 @@ impl Room {
         if self.closed {
             return Err("la partida está cerrada: no entra nadie más".into());
         }
-        if self.members.len() >= max.max(1) as usize {
-            return Err(format!("la partida está llena ({}/{})", self.members.len(), max.max(1)));
+        if spectator {
+            let n = self.members.iter().filter(|m| m.spectator).count();
+            if n >= max_spectators as usize {
+                return Err(format!("no caben más espectadores ({n}/{max_spectators})"));
+            }
+            return Ok(());
+        }
+        let players = self.members.iter().filter(|m| !m.spectator).count();
+        if players >= max.max(1) as usize {
+            return Err(format!("la partida está llena ({}/{})", players, max.max(1)));
         }
         Ok(())
     }
@@ -299,7 +390,9 @@ impl Room {
             }
             RoomCmd::Keyboard { id } => {
                 need_admin()?;
-                self.get(id).ok_or("ya no está")?;
+                if self.get(id).ok_or("ya no está")?.spectator {
+                    return Err("un espectador no puede tener el teclado (pásalo antes a jugador)".into());
+                }
                 for m in &mut self.members {
                     m.keyboard = m.id == id;
                     if m.keyboard {
@@ -333,10 +426,34 @@ impl Room {
                 need_admin()?;
                 Applied::Approve(id, ok)
             }
-            RoomCmd::Invite { ref to } => Applied::Invite(to.clone(), admin),
-            RoomCmd::Code { minutes, uses, ref password } => {
+            RoomCmd::Invite { ref to, spectator } => Applied::Invite(to.clone(), admin, spectator),
+            RoomCmd::Code { minutes, uses, ref password, spectator } => {
                 need_admin()?;
-                Applied::Code(minutes, uses, password.clone())
+                Applied::Code(minutes, uses, password.clone(), spectator)
+            }
+            RoomCmd::Role { id, spectator } => {
+                need_admin()?;
+                let m = self.get_mut(id).ok_or("ya no está")?;
+                m.spectator = spectator;
+                if spectator {
+                    let had = m.keyboard;
+                    m.keyboard = false;
+                    m.wants_keyboard = false;
+                    // el teclado vuelve al admin
+                    if had && let Some(a) = self.members.iter_mut().find(|x| x.admin) {
+                        a.keyboard = true;
+                    }
+                }
+                Applied::Nothing
+            }
+            RoomCmd::Mute { id, on } => {
+                need_admin()?;
+                self.get_mut(id).ok_or("ya no está")?.muted = on;
+                Applied::Nothing
+            }
+            RoomCmd::MaxSpectators { max } => {
+                need_admin()?;
+                Applied::MaxSpectators(max.min(16))
             }
             RoomCmd::OthersInvite { on } => {
                 need_admin()?;
@@ -354,10 +471,11 @@ pub enum Applied {
     Max(u8),
     GuestsLaunch(bool),
     Approve(u32, bool),
-    /// (a quién, ¿lo pide el admin?)
-    Invite(String, bool),
-    Code(u32, u32, String),
+    /// (a quién, ¿lo pide el admin?, ¿como espectador?)
+    Invite(String, bool, bool),
+    Code(u32, u32, String, bool),
     OthersInvite(bool),
+    MaxSpectators(u8),
 }
 
 #[cfg(test)]
@@ -378,6 +496,9 @@ mod tests {
             joined: 0,
             guest: false,
             pcs: 1,
+            spectator: false,
+            muted: false,
+            relay: mpsc::channel().0,
             stop: Arc::new(AtomicBool::new(false)),
             kick: Default::default(),
             ask: tx,
@@ -430,6 +551,31 @@ mod tests {
         assert!(!r.is_admin(a) && r.get(a).unwrap().stop.load(std::sync::atomic::Ordering::SeqCst));
         r.remove(a);
         assert!(r.is_admin(a2));
+    }
+
+    #[test]
+    fn spectators_chat_voice() {
+        let mut r = Room::default();
+        let a = member(&mut r, "a");
+        let (tx, rx) = mpsc::channel();
+        let b = member(&mut r, "b");
+        r.members.iter_mut().find(|m| m.id == b).unwrap().relay = tx;
+        r.apply(Some(a), &RoomCmd::Role { id: b, spectator: true }).unwrap();
+        assert!(r.is_spectator(b));
+        assert!(r.apply(Some(a), &RoomCmd::Keyboard { id: b }).is_err(), "un espectador no coge el teclado");
+        assert!(r.can_join_as("c", 1, false, 0).is_err(), "1 jugador como máximo: a ya está");
+        assert!(r.can_join_as("c", 1, true, 1).is_err(), "ya hay 1 espectador de 1");
+        assert!(r.can_join_as("c", 1, true, 2).is_ok());
+        r.post_chat(a, "hola").unwrap();
+        r.relay_voice(a, &[1, 2, 3]);
+        let got: Vec<Relay> = rx.try_iter().collect();
+        assert!(matches!(&got[0], Relay::Chat(j) if j.contains("hola")));
+        assert!(matches!(&got[1], Relay::Voice(id, p) if *id == a && p == &[1, 2, 3]));
+        r.apply(Some(a), &RoomCmd::Mute { id: a, on: true }).unwrap();
+        assert!(r.post_chat(a, "x").is_err());
+        r.relay_voice(a, &[9]);
+        assert!(rx.try_recv().is_err(), "silenciado: no llega nada");
+        assert_eq!(r.chat.len(), 1);
     }
 
     #[test]

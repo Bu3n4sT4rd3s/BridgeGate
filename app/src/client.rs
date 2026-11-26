@@ -16,7 +16,7 @@ use crate::net::{self, Config, Crypto, Dir, Frame, Hello, InputEvent, InputSende
 use crate::win::{self, HwDevice, decode::Decoder, render::Renderer};
 use anyhow::Result;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering},
@@ -114,6 +114,8 @@ static VIEW_STRETCH: AtomicU8 = AtomicU8::new(0);
 static VIEW_VIRTUAL: AtomicU8 = AtomicU8::new(0);
 /// Enviar el micrófono al PC2 (apagado por defecto: privacidad).
 static MIC_ON: AtomicBool = AtomicBool::new(false);
+/// Hablar en la partida (micrófono abierto al chat de voz). Ctrl+Mayús+M lo activa o silencia.
+pub static VOICE_ON: AtomicBool = AtomicBool::new(false);
 /// Ctrl+Alt+Mayús+K: cerrar el juego abierto en el PC2.
 static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
 /// Juego del PC2 para el título de la ventana.
@@ -287,19 +289,27 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         // Micrófono → PC2 (solo mientras esté activado: Ctrl+Alt+Mayús+N).
         {
             let (sock, tx, running) = (sock.clone(), tx.clone(), running.clone());
+            // (el mismo micrófono sirve para el juego —MIC— y para hablar con los demás —VOICE—)
             std::thread::Builder::new().name("micro".into()).spawn(move || {
+                let any = || MIC_ON.load(Ordering::Relaxed) || VOICE_ON.load(Ordering::Relaxed);
                 while running.load(Ordering::Relaxed) {
-                    if !MIC_ON.load(Ordering::Relaxed) {
+                    if !any() {
                         std::thread::sleep(Duration::from_millis(100));
                         continue;
                     }
                     crate::win::audio::capture_loop(
                         crate::win::audio::Source::Microphone,
-                        || !MIC_ON.load(Ordering::Relaxed) || !running.load(Ordering::Relaxed),
+                        || !any() || !running.load(Ordering::Relaxed),
                         |p| {
                             let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
-                            tx.lock().unwrap().seal(kind::MIC, p, &mut out);
-                            let _ = sock.send(&out);
+                            if MIC_ON.load(Ordering::Relaxed) {
+                                tx.lock().unwrap().seal(kind::MIC, p, &mut out);
+                                let _ = sock.send(&out);
+                            }
+                            if VOICE_ON.load(Ordering::Relaxed) {
+                                tx.lock().unwrap().seal(kind::VOICE, p, &mut out);
+                                let _ = sock.send(&out);
+                            }
                         },
                     );
                 }
@@ -417,6 +427,8 @@ fn net_loop(
     peer_key: String,
 ) -> Result<()> {
     let mut lib = crate::library::LibClient::default();
+    // voz de los demás jugadores: un reproductor por cada uno (Windows los mezcla)
+    let mut voices: HashMap<u32, crate::win::audio::Player> = HashMap::new();
     // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
     let mut profile_sent: (u8, Instant) = (0, Instant::now());
     let mut profile_asm = crate::library::BlobAssembler::default();
@@ -523,6 +535,11 @@ fn net_loop(
                 let _ = sock.send(&out);
             }
             while let Ok(c) = cmd_rx.try_recv() {
+                if let crate::library::Cmd::Chat(t) = &c {
+                    tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
+                    let _ = sock.send(&out);
+                    continue;
+                }
                 if let crate::library::Cmd::Room(rc) = &c {
                     tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(rc).unwrap_or_default(), &mut out);
                     let _ = sock.send(&out);
@@ -724,6 +741,32 @@ fn net_loop(
                         crate::win::tray::balloon("Puente", &format!("«{label}» quiere unirse a tu partida (Ctrl+Mayús+O para responder)"));
                         g.join_asks.push((id, label, Instant::now()));
                     }
+                }
+            }
+            kind::CHAT => {
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<serde_json::Value>(payload)) {
+                    let seq = v["seq"].as_u64().unwrap_or(0);
+                    let mut g = sh.lock().unwrap();
+                    if !g.chat.iter().any(|(n, _, _)| *n == seq) {
+                        g.chat.push((seq, v["from"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()));
+                        g.chat.sort_by_key(|c| c.0);
+                        if g.chat.len() > 100 {
+                            g.chat.remove(0);
+                        }
+                        g.chat_unread += 1;
+                    }
+                }
+            }
+            kind::VOICE if payload.len() > 4 => {
+                let from = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let muted = shared.as_ref().is_some_and(|sh| {
+                    let mut g = sh.lock().unwrap();
+                    g.speaking.insert(from, Instant::now());
+                    *g.voice_rx.entry(from).or_default() += 1;
+                    g.muted_local.contains(&from)
+                });
+                if !muted {
+                    voices.entry(from).or_insert_with(|| crate::win::audio::Player::spawn(crate::win::audio::Target::Speakers)).push(&payload[4..]);
                 }
             }
             kind::INVITE => {
@@ -1542,6 +1585,17 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                     }
                     return;
                 }
+                // Ctrl+Mayús+M (sin Alt): hablar / callar en el chat de voz de la partida.
+                if sc == SC_M && mods_ctrl_shift() && !combo_held(&st) {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
+                    let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000 != 0 };
+                    if !alt {
+                        let on = !VOICE_ON.load(Ordering::SeqCst);
+                        VOICE_ON.store(on, Ordering::SeqCst);
+                        info!("chat de voz: {}", if on { "hablando" } else { "callado" });
+                        return;
+                    }
+                }
                 // Atajos locales (no llegan al host).
                 if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V | SC_N | SC_K) || (SC_1..=SC_0).contains(&sc)) {
                     match sc {
@@ -1727,5 +1781,15 @@ pub fn test_screenshot(path: &std::path::Path) -> Option<f32> {
             let _ = img.save(path);
         }
         Some(magenta as f32 / (w * hh) as f32)
+    }
+}
+
+/// Autoprueba: manda un paquete de voz como si viniera del micrófono.
+pub fn test_send_voice(p: &[u8]) {
+    if let Some(i) = INPUT.get() {
+        let st = i.lock().unwrap();
+        let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+        st.tx.lock().unwrap().seal(kind::VOICE, p, &mut out);
+        let _ = st.sock.send(&out);
     }
 }

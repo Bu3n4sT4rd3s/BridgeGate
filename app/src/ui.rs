@@ -161,6 +161,10 @@ struct App {
     locked: bool,
     lock_pw: String,
     lock_wait: Option<std::time::Instant>,
+    /// Invitar / crear código como espectador.
+    invite_spec: bool,
+    /// Mensaje del chat que se está escribiendo.
+    chat_input: String,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
 }
@@ -351,6 +355,8 @@ impl App {
             locked: profile::profile().lock_on_open && !capture_mode(),
             lock_pw: String::new(),
             lock_wait: None,
+            invite_spec: false,
+            chat_input: String::new(),
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
@@ -601,6 +607,8 @@ impl App {
                 self.sensitivity_slider(ui);
                 ui.separator();
                 self.room_panel(ui, false);
+                ui.separator();
+                self.chat_panel(ui, 8);
                 ui.separator();
                 if let Some(sh) = &self.shared {
                     let mut g = sh.lock().unwrap();
@@ -1586,6 +1594,7 @@ impl App {
         }
         self.now_playing_card(ui, &games, &status);
         self.room_panel(ui, true);
+        self.chat_panel(ui, 5);
         ui.horizontal(|ui| {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
@@ -2314,7 +2323,7 @@ mod backend {
                 .unwrap()
                 .members
                 .iter()
-                .map(|m| RoomMember { id: m.id, key: m.peer_key.clone(), label: m.label(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard })
+                .map(|m| RoomMember { id: m.id, key: m.peer_key.clone(), label: m.label(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard, spectator: m.spectator, muted: m.muted })
                 .collect()
         }
         pub fn room_cmd(&self, c: crate::room::RoomCmd) {
@@ -2355,6 +2364,14 @@ mod backend {
 
     pub fn sensitivity() -> f64 {
         crate::client::sensitivity()
+    }
+
+    pub fn voice_on() -> bool {
+        crate::client::VOICE_ON.load(Ordering::Relaxed)
+    }
+
+    pub fn set_voice(on: bool) {
+        crate::client::VOICE_ON.store(on, Ordering::Relaxed)
     }
 
     pub fn set_sensitivity(k: f64) {
@@ -2698,10 +2715,10 @@ mod backend {
             Vec::new()
         }
         pub fn room_cmd(&self, _c: crate::room::RoomCmd) {}
-        pub fn invite_friend(&self, _to: &str) -> anyhow::Result<()> {
+        pub fn invite_friend(&self, _to: &str, _s: bool) -> anyhow::Result<()> {
             Ok(())
         }
-        pub fn new_code(&self, _m: u32, _u: u32, _p: &str) -> anyhow::Result<String> {
+        pub fn new_code(&self, _m: u32, _u: u32, _p: &str, _s: bool) -> anyhow::Result<String> {
             Ok(String::new())
         }
         pub fn pairing_code(&self) -> String {
@@ -2725,6 +2742,10 @@ mod backend {
     pub fn sensitivity() -> f64 {
         1.0
     }
+    pub fn voice_on() -> bool {
+        false
+    }
+    pub fn set_voice(_on: bool) {}
     pub fn set_sensitivity(_k: f64) {}
     pub fn take_overlay_request() -> bool {
         false
@@ -2814,9 +2835,40 @@ pub struct RoomMember {
     pub admin: bool,
     pub keyboard: bool,
     pub wants_keyboard: bool,
+    pub spectator: bool,
+    pub muted: bool,
 }
 
 impl App {
+    /// Chat de la partida: los últimos `n` mensajes y la caja para escribir.
+    fn chat_panel(&mut self, ui: &mut egui::Ui, n: usize) {
+        let Some(sh) = self.shared.clone() else { return };
+        let msgs = {
+            let mut g = sh.lock().unwrap();
+            if g.room.is_none() {
+                return;
+            }
+            g.chat_unread = 0;
+            g.chat.iter().rev().take(n).rev().cloned().collect::<Vec<_>>()
+        };
+        ui.label(RichText::new(tx!("💬 Chat", "💬 Chat")).strong());
+        for (_, from, text) in &msgs {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{from}:")).strong().small());
+                ui.label(RichText::new(text).small());
+            });
+        }
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.chat_input).hint_text(tx!("Escribe un mensaje…", "Write a message…")).desired_width(220.0).char_limit(300));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button(tx!("Enviar", "Send")).clicked() || enter) && !self.chat_input.trim().is_empty() {
+                let t = std::mem::take(&mut self.chat_input);
+                self.send(Cmd::Chat(t));
+                r.request_focus();
+            }
+        });
+    }
+
     /// PC1: quién está en la partida y, si soy el admin, sus botones y ajustes.
     fn room_panel(&mut self, ui: &mut egui::Ui, compact: bool) {
         use crate::room::RoomCmd;
@@ -2835,6 +2887,10 @@ impl App {
         let Some(room) = room else { return };
         let admin = room.i_am_admin();
         let mut cmd: Option<RoomCmd> = None;
+        let (speaking, muted_local) = {
+            let g = sh.lock().unwrap();
+            (g.speaking.clone(), g.muted_local.clone())
+        };
         for (id, label, _) in &asks {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(tx!("«{label}» quiere unirse a la partida", "«{label}» wants to join the game")).strong());
@@ -2862,11 +2918,32 @@ impl App {
                     if m.keyboard {
                         t += "⌨ ";
                     }
+                    if m.spectator {
+                        t += "👁 ";
+                    }
                     t += &m.label();
                     if m.id == room.you {
                         t += &tx!(" (tú)", " (you)");
                     }
+                    let talking = speaking.get(&m.id).is_some_and(|t| t.elapsed() < Duration::from_millis(400) || *t > std::time::Instant::now());
+                    if talking {
+                        t += " 🔊";
+                    }
+                    if m.muted {
+                        t += " 🔇";
+                    }
                     ui.label(t);
+                    if m.id != room.you {
+                        let local = muted_local.contains(&m.id);
+                        if ui.small_button(if local { "🔈" } else { "🔕" }).on_hover_text(if local { tx!("Volver a oírle", "Hear them again") } else { tx!("No oírle (solo tú)", "Don't hear them (only you)") }).clicked() {
+                            let mut g = sh.lock().unwrap();
+                            if local {
+                                g.muted_local.remove(&m.id);
+                            } else {
+                                g.muted_local.insert(m.id);
+                            }
+                        }
+                    }
                     if m.wants_keyboard {
                         ui.label(RichText::new(tx!("pide el teclado", "asks for the keyboard")).small().color(Color32::from_rgb(230, 180, 80)));
                     }
@@ -2876,6 +2953,12 @@ impl App {
                         }
                         if ui.small_button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
                             cmd = Some(RoomCmd::Admin { id: m.id });
+                        }
+                        if ui.small_button(if m.spectator { tx!("🎮 Jugador", "🎮 Player") } else { tx!("👁 Espectador", "👁 Spectator") }).clicked() {
+                            cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
+                        }
+                        if ui.small_button(if m.muted { tx!("Quitar silencio", "Unmute") } else { tx!("Silenciar", "Mute") }).on_hover_text(tx!("Su chat y su voz no llegan a nadie", "Their chat and voice reach nobody")).clicked() {
+                            cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
                         }
                         if ui.small_button(tx!("Expulsar", "Kick")).clicked() {
                             cmd = Some(RoomCmd::Kick { id: m.id });
@@ -2892,6 +2975,12 @@ impl App {
                     }
                 });
             }
+            ui.horizontal_wrapped(|ui| {
+                let mut v = backend::voice_on();
+                if ui.checkbox(&mut v, tx!("🎤 Hablar con los demás (Ctrl+Mayús+M)", "🎤 Talk to the others (Ctrl+Shift+M)")).changed() {
+                    backend::set_voice(v);
+                }
+            });
             if admin || room.others_invite {
                 self.invite_controls(ui, admin);
             }
@@ -2911,6 +3000,11 @@ impl App {
                     ui.label(tx!("Máx.:", "Max:"));
                     if ui.add(egui::DragValue::new(&mut max).range(1..=8)).changed() {
                         cmd = Some(RoomCmd::Max { max: max as u8 });
+                    }
+                    ui.label(tx!("Espectadores máx.:", "Max spectators:"));
+                    let mut ms = room.max_spectators as u32;
+                    if ui.add(egui::DragValue::new(&mut ms).range(0..=16)).changed() {
+                        cmd = Some(RoomCmd::MaxSpectators { max: ms as u8 });
                     }
                     let mut gl = room.guests_launch;
                     if ui.checkbox(&mut gl, tx!("Los demás pueden cambiar de juego", "Others can change the game")).changed() {
@@ -2944,6 +3038,14 @@ impl App {
             changed |= ui.radio_value(&mut self.prof.room_approval, 2, tx!("lo apruebo yo", "I approve")).changed();
             changed |= ui.radio_value(&mut self.prof.room_approval, 0, tx!("entra directamente", "joins directly")).changed();
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(tx!("Espectadores como máximo:", "Max spectators:"));
+            let mut m = self.prof.room_spectators as u32;
+            if ui.add(egui::DragValue::new(&mut m).range(0..=16)).changed() {
+                self.prof.room_spectators = m as u8;
+                changed = true;
+            }
+        });
         changed |= ui.checkbox(&mut self.prof.room_guests_launch, tx!("Los que no son admin pueden abrir y cerrar juegos", "Non-admins can open and close games")).changed();
         if changed {
             let _ = profile::save_profile(&self.prof);
@@ -2957,6 +3059,12 @@ impl App {
         for m in &members {
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{}{}{}", if m.admin { "👑 " } else { "" }, if m.keyboard { "⌨ " } else { "" }, m.label));
+                if ui.small_button(tx!("👁/🎮", "👁/🎮")).on_hover_text(tx!("Pasar a espectador o a jugador", "Switch between spectator and player")).clicked() {
+                    cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
+                }
+                if ui.small_button(tx!("Silenciar", "Mute")).clicked() {
+                    cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
+                }
                 if m.wants_keyboard {
                     ui.label(RichText::new(tx!("pide el teclado", "asks for the keyboard")).small());
                 }
@@ -3069,7 +3177,7 @@ impl App {
             s.games = games;
             s.running = true;
             s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new() };
-            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 } };
+            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false };
             s.room = Some(crate::room::RoomView {
                 you: 1,
                 members: vec![mv(1, "Nova", "PORTATIL", true, true, false), mv(2, "Marc", "PC-MARC", false, false, true), mv(3, "Laia", "SOBREMESA", false, false, false)],
@@ -3077,8 +3185,11 @@ impl App {
                 closed: false,
                 guests_launch: false,
                 others_invite: true,
+                max_spectators: 4,
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
+            s.chat = vec![(1, "Marc".into(), "¿Una partida más?".into()), (2, "nova-PORTATIL".into(), "Venga, la última".into())];
+            s.speaking.insert(2, std::time::Instant::now() + Duration::from_secs(3600));
         }
         self.shared = Some(sh);
         self.connected_to = Some("PC del salón".into());
@@ -3197,12 +3308,12 @@ impl App {
                         if ui.button(f).clicked() {
                             if on_pc2 {
                                 if let Some(h) = &self.host {
-                                    if let Err(e) = h.invite_friend(f) {
+                                    if let Err(e) = h.invite_friend(f, self.invite_spec) {
                                         crate::account::set_message(&format!("{e:#}"), true);
                                     }
                                 }
                             } else {
-                                self.send(Cmd::Room(RoomCmd::Invite { to: f.clone() }));
+                                self.send(Cmd::Room(RoomCmd::Invite { to: f.clone(), spectator: self.invite_spec }));
                             }
                             ui.close();
                         }
@@ -3226,19 +3337,20 @@ impl App {
                     if ui.button(tx!("Crear", "Create")).clicked() {
                         if on_pc2 {
                             if let Some(h) = &self.host {
-                                match h.new_code(self.c_min, self.c_uses, &self.c_pw) {
+                                match h.new_code(self.c_min, self.c_uses, &self.c_pw, self.invite_spec) {
                                     Ok(c) => self.my_code = Some(c),
                                     Err(e) => crate::account::set_message(&format!("{e:#}"), true),
                                 }
                             }
                         } else {
-                            self.send(Cmd::Room(RoomCmd::Code { minutes: self.c_min, uses: self.c_uses, password: self.c_pw.clone() }));
+                            self.send(Cmd::Room(RoomCmd::Code { minutes: self.c_min, uses: self.c_uses, password: self.c_pw.clone(), spectator: self.invite_spec }));
                         }
                         self.c_pw.clear();
                         ui.close();
                     }
                 });
             }
+            ui.checkbox(&mut self.invite_spec, tx!("como espectador", "as spectator")).on_hover_text(tx!("Solo verá la partida, sin mando ni teclado", "They'll only watch, without controller or keyboard"));
             let code = if on_pc2 { self.my_code.clone() } else { self.shared.as_ref().and_then(|s| s.lock().unwrap().room_code.clone()) };
             if let Some(c) = code {
                 ui.label(RichText::new(tx!("Código: {c}", "Code: {c}")).strong().color(Color32::from_rgb(110, 170, 255)));

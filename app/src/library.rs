@@ -466,6 +466,16 @@ pub struct LibShared {
     pub join_asks: Vec<(u32, String, std::time::Instant)>,
     /// Código de partida creado (para enseñarlo y pasarlo).
     pub room_code: Option<String>,
+    /// Chat de la partida: (número, de quién, texto).
+    pub chat: Vec<(u64, String, String)>,
+    /// Mensajes sin leer (se pone a 0 al verlos).
+    pub chat_unread: usize,
+    /// Quién está hablando (id → último paquete de voz).
+    pub speaking: std::collections::HashMap<u32, std::time::Instant>,
+    /// Jugadores silenciados solo para mí.
+    pub muted_local: std::collections::HashSet<u32>,
+    /// Paquetes de voz recibidos por jugador (para la autoprueba).
+    pub voice_rx: std::collections::HashMap<u32, u64>,
     /// Aviso del PC2 para enseñar (p. ej. «solo el admin puede…»).
     pub notice: Option<(String, std::time::Instant)>,
     /// Por qué terminó (error) si terminó mal.
@@ -627,6 +637,8 @@ pub enum Cmd {
     SendFile(std::path::PathBuf),
     /// Orden sobre la partida compartida (jugar juntos).
     Room(crate::room::RoomCmd),
+    /// Mensaje para el chat de la partida.
+    Chat(String),
 }
 
 pub fn parse_cmd(line: &str) -> Option<Cmd> {
@@ -700,7 +712,7 @@ impl LibClient {
                 self.power = Some((a, 0));
                 return;
             }
-            Cmd::SendFile(_) | Cmd::Room(_) => return, // (lo atiende la sesión)
+            Cmd::SendFile(_) | Cmd::Room(_) | Cmd::Chat(_) => return, // (lo atiende la sesión)
             Cmd::HideId(id) => (action::HIDE, id),
             Cmd::Hide(n) => match self.games.get(n - 1) {
                 Some(g) => {
