@@ -19,7 +19,7 @@ use std::{
     collections::HashSet,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -85,6 +85,18 @@ struct InputState {
     pending_dy: i32,
     pending_abs: Option<(u16, u16)>,
     last_send: Instant,
+    frac: (f64, f64),
+}
+
+/// Multiplicador de sensibilidad del ratón (×100), elegido por PC2.
+static SENS: AtomicU32 = AtomicU32::new(100);
+
+pub fn sensitivity() -> f64 {
+    SENS.load(Ordering::Relaxed) as f64 / 100.0
+}
+
+pub fn set_sensitivity(k: f64) {
+    SENS.store((k.clamp(0.2, 5.0) * 100.0).round() as u32, Ordering::Relaxed);
 }
 
 static INPUT: OnceLock<Mutex<InputState>> = OnceLock::new();
@@ -143,6 +155,17 @@ impl InputState {
     }
 
     fn mouse_move(&mut self, dx: i32, dy: i32) {
+        // sensibilidad elegida para este PC2 (los restos de píxel se guardan para no perderlos)
+        let k = sensitivity();
+        let (dx, dy) = if (k - 1.0).abs() < 0.01 {
+            (dx, dy)
+        } else {
+            self.frac.0 += dx as f64 * k;
+            self.frac.1 += dy as f64 * k;
+            let (ix, iy) = (self.frac.0.trunc(), self.frac.1.trunc());
+            self.frac = (self.frac.0 - ix, self.frac.1 - iy);
+            (ix as i32, iy as i32)
+        };
         self.pending_dx += dx;
         self.pending_dy += dy;
         if self.last_send.elapsed() >= MOUSE_FLUSH {
@@ -229,6 +252,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         pending_dy: 0,
         pending_abs: None,
         last_send: Instant::now(),
+        frac: (0.0, 0.0),
     };
     // (en la misma ventana de Puente puede haber varias conexiones seguidas, p. ej. el relevo al
     // bloquear/desbloquear: el teclado y el ratón van siempre por la conexión de ahora)
@@ -615,6 +639,14 @@ fn net_loop(
                 // Solo un cambio de códec o de codificador obliga a recrear el decodificador; un cambio
                 // de resolución lo resuelve el propio flujo (el nuevo keyframe trae los parámetros).
                 let same_stream = configured.as_ref().is_some_and(|c| c.codec == cfg.codec && c.encoder == cfg.encoder);
+                if configured.is_none() {
+                    // el ratón del PC2 se ajusta como el de este PC (velocidad y aceleración)
+                    if let Some(m) = crate::win::mouse::get() {
+                        let mut o = Vec::new();
+                        tx.lock().unwrap().seal(kind::MOUSECFG, &m, &mut o);
+                        let _ = sock.send(&o);
+                    }
+                }
                 if configured.as_ref() != Some(&cfg) {
                     info!("configuración: {} ({}) {}x{} {} fps {} kbps", cfg.codec, cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps);
                     *stats.config.lock().unwrap() = Some(cfg.clone());

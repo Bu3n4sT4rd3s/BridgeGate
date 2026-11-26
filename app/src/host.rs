@@ -882,6 +882,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     win::pads_host::Pads::new(move |r| send(&t, &tx, kind::RUMBLE, &r))
                 };
                 session = Some(Session {
+                    mouse: None,
                     random,
                     rx,
                     tx: tx.clone(),
@@ -1015,6 +1016,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
                     win::library::notice("No tienes permiso para apagar este PC");
                 }
             }
+            kind::MOUSECFG if payload.len() >= 4 && s.mouse.is_none() && !win::desktop::is_agent() => {
+                s.mouse = win::mouse::Adopted::new([payload[0], payload[1], payload[2], payload[3]]);
+            }
             kind::CLIPBOARD if s.clip_ok => {
                 if let Some(crate::library::Blob::Done(_, d)) = s.clip_asm.push(payload) {
                     let t = String::from_utf8_lossy(&d).into_owned();
@@ -1125,6 +1129,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>) -> Result<()> 
 }
 
 struct Session {
+    /// Ajustes del ratón del PC1 aplicados en este PC mientras dure la sesión.
+    mouse: Option<win::mouse::Adopted>,
     random: [u8; 32],
     rx: Crypto,
     tx: Arc<Mutex<Crypto>>,
