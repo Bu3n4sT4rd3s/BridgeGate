@@ -79,6 +79,9 @@ struct Shared {
     game_only: AtomicBool,
     /// Se aceptan teclado y ratón del PC1 (en «solo el juego», solo si hay un juego en pantalla).
     input_ok: AtomicBool,
+    /// Este PC1 tiene el teclado y el ratón (solo entonces se encierra el ratón en el juego: con
+    /// el dueño jugando delante, o con otro jugador al mando, no).
+    has_keyboard: AtomicBool,
     config: Mutex<Option<Config>>,
     /// Informes de red del cliente pendientes de procesar (control de congestión).
     feedback: Mutex<Vec<net::Feedback>>,
@@ -86,6 +89,17 @@ struct Shared {
 
 /// La sala: quién está jugando en este PC (varios a la vez con «jugar juntos»).
 pub use crate::room::{Member, Room};
+
+/// Sesión local: el dueño juega en su propio PC y los demás se unen a su partida.
+struct LocalSession {
+    id: u32,
+    stop: Arc<AtomicBool>,
+    asks: mpsc::Receiver<crate::room::JoinAsk>,
+    pending: Vec<crate::room::JoinAsk>,
+    relay: mpsc::Receiver<crate::room::Relay>,
+}
+
+static LOCAL: Mutex<Option<LocalSession>> = Mutex::new(None);
 
 /// Petición de aprobación pendiente de respuesta en la consola.
 type Approval = (String, String, mpsc::Sender<bool>);
@@ -124,6 +138,124 @@ impl HostHandle {
     pub fn new_code(&self, minutes: u32, uses: u32, password: &str, spectator: bool) -> Result<String> {
         let v: serde_json::Value = serde_json::from_str(&make_code(minutes, uses, password, spectator)?)?;
         Ok(v["code"].as_str().unwrap_or("").to_string())
+    }
+
+    /// Empieza una sesión en este PC: el dueño entra en la partida (admin y con el teclado) y sigue
+    /// usando el PC; amigos e invitados pueden unirse con los permisos de siempre.
+    pub fn local_start(&self) {
+        let mut l = LOCAL.lock().unwrap();
+        if l.is_some() {
+            return;
+        }
+        let (ask_tx, asks) = mpsc::channel();
+        let (relay_tx, relay) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut room = self.active.lock().unwrap();
+        let id = room.next_id();
+        let user = crate::account::my_account().map(|a| a.0).unwrap_or_else(|| self.name.clone());
+        room.add(Member {
+            id,
+            peer_key: crate::room::LOCAL_KEY.into(),
+            user,
+            device: crate::account::my_label(),
+            admin: false,
+            keyboard: false,
+            wants_keyboard: false,
+            joined: store::now_secs(),
+            guest: false,
+            pcs: crate::account::my_pc_count().max(1),
+            spectator: false,
+            muted: false,
+            relay: relay_tx,
+            stop: stop.clone(),
+            kick: Default::default(),
+            ask: ask_tx,
+        });
+        // (si ya había alguien conectado, el dueño manda en su PC)
+        let _ = room.apply(None, &crate::room::RoomCmd::Admin { id });
+        let _ = room.apply(None, &crate::room::RoomCmd::Keyboard { id });
+        crate::update::BUSY_HOST.store(true, Ordering::SeqCst);
+        info!("sesión local empezada");
+        *l = Some(LocalSession { id, stop, asks, pending: Vec::new(), relay });
+    }
+
+    /// Termina la sesión local: los que se habían unido salen también.
+    pub fn local_stop(&self) {
+        let Some(l) = LOCAL.lock().unwrap().take() else { return };
+        for a in l.pending {
+            let _ = a.reply.send(false);
+        }
+        let rec = {
+            let mut room = self.active.lock().unwrap();
+            for m in room.members.iter().filter(|m| m.id != l.id) {
+                *m.kick.lock().unwrap() = Some("el dueño del PC ha terminado la sesión".into());
+                m.stop.store(true, Ordering::SeqCst);
+            }
+            room.remove(l.id);
+            room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone() })
+        };
+        if let Some(r) = rec {
+            if r.players.len() > 1 {
+                crate::profile::add_room_history(r);
+            }
+            crate::account::drop_codes();
+            crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
+        }
+        info!("sesión local terminada");
+    }
+
+    /// Id del dueño en la partida (None = no hay sesión local).
+    pub fn local_id(&self) -> Option<u32> {
+        let stopped = LOCAL.lock().unwrap().as_ref().map(|l| (l.id, l.stop.load(Ordering::SeqCst)));
+        match stopped {
+            // (cortada desde fuera: PC bloqueado, etc.)
+            Some((_, true)) => {
+                self.local_stop();
+                None
+            }
+            Some((id, false)) => Some(id),
+            None => None,
+        }
+    }
+
+    /// El dueño escribe en el chat de la partida.
+    pub fn local_chat(&self, text: &str) -> Result<(), String> {
+        let id = self.local_id().ok_or("no hay sesión")?;
+        self.active.lock().unwrap().post_chat(id, text)
+    }
+
+    /// Chat de la partida: (de quién, texto).
+    pub fn chat_lines(&self) -> Vec<(String, String)> {
+        if let Some(l) = LOCAL.lock().unwrap().as_ref() {
+            while l.relay.try_recv().is_ok() {} // (lo que le llega al dueño ya está en `chat`)
+        }
+        self.active
+            .lock()
+            .unwrap()
+            .chat
+            .iter()
+            .filter_map(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+            .map(|v| (v["from"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()))
+            .collect()
+    }
+
+    /// Quien pide unirse (el dueño es el admin): (id, «usuario · PC»).
+    pub fn join_asks(&self) -> Vec<(u32, String)> {
+        let mut l = LOCAL.lock().unwrap();
+        let Some(l) = l.as_mut() else { return Vec::new() };
+        while let Ok(a) = l.asks.try_recv() {
+            l.pending.push(a);
+        }
+        // (las que ya caducaron al otro lado no molestan: su respuesta no llega a nadie)
+        l.pending.iter().map(|a| (a.id, if a.user.is_empty() || a.user == a.device { a.device.clone() } else { format!("{} · {}", a.user, a.device) })).collect()
+    }
+
+    pub fn answer_ask(&self, id: u32, ok: bool) {
+        if let Some(l) = LOCAL.lock().unwrap().as_mut() {
+            if let Some(i) = l.pending.iter().position(|a| a.id == id) {
+                let _ = l.pending.remove(i).reply.send(ok);
+            }
+        }
     }
 
     /// Orden del dueño del PC2 sobre la sala (puede todo).
@@ -245,8 +377,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     let start = store::now_secs();
                     let _ = win::library::take_session_games();
                     let prof = crate::profile::profile();
-                    let _privacy = if prof.privacy_screen { win::privacy::show() } else { None };
-                    let _mute = if prof.mute_remote { win::audio::MuteGuard::new() } else { None };
+                    // (con el dueño jugando aquí mismo, ni pantalla de privacidad ni silencio)
+                    let local = active.lock().unwrap().by_key(crate::room::LOCAL_KEY).is_some();
+                    let _privacy = if prof.privacy_screen && !local { win::privacy::show() } else { None };
+                    let _mute = if prof.mute_remote && !local { win::audio::MuteGuard::new() } else { None };
                     let link = RoomLink { room: active.clone(), id: my_id, kick, asks: ask_rx, relay: relay_rx, first: first_in_room };
                     if let Err(e) = serve(c, monitor, stop, link) {
                         error!("sesión: {e:#}");
@@ -1000,6 +1134,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 let (version, view) = {
                     let room = link.room.lock().unwrap();
                     s.kb_ok = room.has_keyboard(link.id);
+                    s.shared.has_keyboard.store(s.kb_ok, Ordering::Relaxed);
                     s.admin = room.is_admin(link.id);
                     (room.version, (room.version != s.room_sent || resend).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite, prof.room_spectators)))
                 };
@@ -1156,6 +1291,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     view_virtual: AtomicU8::new(0),
                     game_only: AtomicBool::new(!win::desktop::is_agent()),
                     input_ok: AtomicBool::new(true),
+                    has_keyboard: AtomicBool::new(true),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                 });
@@ -1829,6 +1965,7 @@ fn stream(
     let mut desk_check = Instant::now();
     let mut cursor_on = shared.draw_cursor.load(Ordering::Relaxed);
     let mut cap = if game_only { game_view(&device, &ctx, base_out, cursor_on)? } else { open_view(&device, &ctx, &mons, Some(monitor), dev_luid)? };
+    let mut clipped = false;
     let _unclip = Unclip;
     let mut last_game_check = Instant::now();
     let mut last_follow = Instant::now();
@@ -1998,7 +2135,14 @@ fn stream(
                         Err(e) => warn!("solo el juego: {e:#}"),
                     }
                 }
-                clip_cursor(cap.is_window().map(|_| cap.desktop));
+                // (solo quien tiene el teclado encierra el ratón; si deja de tenerlo, lo suelta)
+                if cap.is_window().is_some() && shared.has_keyboard.load(Ordering::Relaxed) {
+                    clip_cursor(Some(cap.desktop));
+                    clipped = true;
+                } else if clipped {
+                    clip_cursor(None);
+                    clipped = false;
+                }
                 // sin juego en pantalla, el PC1 no controla nada (ni el escritorio un instante)
                 shared.input_ok.store(cap.is_window().is_some(), Ordering::Relaxed);
                 let want_cursor = shared.draw_cursor.load(Ordering::Relaxed);

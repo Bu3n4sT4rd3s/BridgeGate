@@ -77,6 +77,9 @@ pub struct JoinAsk {
     pub reply: mpsc::Sender<bool>,
 }
 
+/// Clave del dueño jugando en su propio PC (sesión local: no hay conexión, está delante).
+pub const LOCAL_KEY: &str = "#local";
+
 pub struct Member {
     pub id: u32,
     pub peer_key: String,
@@ -503,6 +506,9 @@ impl Room {
             RoomCmd::Kick { id } | RoomCmd::Ban { id } => {
                 need_admin()?;
                 let target = self.get(id).ok_or("ya no está")?;
+                if target.peer_key == LOCAL_KEY {
+                    return Err("al dueño del PC no se le puede echar de su propio PC".into());
+                }
                 if target.admin && !owner && by != Some(id) {
                     return Err("al admin solo lo puede echar el dueño del PC".into());
                 }
@@ -560,6 +566,9 @@ impl Room {
             }
             RoomCmd::Role { id, spectator } => {
                 need_admin()?;
+                if self.get(id).is_some_and(|m| m.peer_key == LOCAL_KEY) {
+                    return Err("el dueño del PC está delante: no puede ser espectador".into());
+                }
                 let m = self.get_mut(id).ok_or("ya no está")?;
                 m.spectator = spectator;
                 if spectator {
@@ -592,6 +601,9 @@ impl Room {
                 }
                 if let VoteKind::Kick { id, .. } = vote {
                     let t = self.get(*id).ok_or("ya no está")?;
+                    if t.peer_key == LOCAL_KEY {
+                        return Err("al dueño del PC no se le puede echar de su propio PC".into());
+                    }
                     if t.admin {
                         return Err("al admin no se le puede echar por votación".into());
                     }
@@ -671,6 +683,25 @@ mod tests {
             kick: Default::default(),
             ask: tx,
         })
+    }
+
+    #[test]
+    fn sesion_local() {
+        let mut r = Room::default();
+        let me = member(&mut r, LOCAL_KEY);
+        let g = member(&mut r, "amigo");
+        assert!(r.is_admin(me) && r.has_keyboard(me) && !r.has_keyboard(g));
+        // el admin pasa a ser el amigo: aun así no puede echar ni hacer espectador al dueño
+        r.apply(None, &RoomCmd::Admin { id: g }).unwrap();
+        assert!(r.apply(Some(g), &RoomCmd::Kick { id: me }).is_err());
+        assert!(r.apply(Some(g), &RoomCmd::Ban { id: me }).is_err());
+        assert!(r.apply(Some(g), &RoomCmd::Role { id: me, spectator: true }).is_err());
+        assert!(r.apply(Some(g), &RoomCmd::StartVote { vote: VoteKind::Kick { id: me, name: "yo".into() } }).is_err());
+        // sí puede darle el teclado al amigo y recuperarlo el dueño
+        r.apply(Some(g), &RoomCmd::Keyboard { id: g }).unwrap();
+        assert!(r.has_keyboard(g));
+        r.apply(None, &RoomCmd::Keyboard { id: me }).unwrap();
+        assert!(r.has_keyboard(me));
     }
 
     #[test]
