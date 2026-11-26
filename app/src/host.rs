@@ -333,6 +333,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let cfg = peer_cfg(&c.peer_key);
                 let user = cfg.as_ref().and_then(|p| p.profile_name.clone()).unwrap_or_default();
                 let device = cfg.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| c.peer_name.clone());
+                // (un PC de mi cuenta nunca entra como invitado, aunque quede una invitación vieja)
+                if crate::account::owner(&c.peer_key).is_some() {
+                    crate::account::forget_guest(&c.peer_key);
+                }
                 let (my_id, first_in_room) = {
                     let mut room = active.lock().unwrap();
                     let first = room.members.iter().all(|m| m.peer_key == c.peer_key);
@@ -437,6 +441,11 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let approver = approver.clone();
             Box::new(move |key: &str| {
                 let c = peer_cfg(key)?;
+                // (este PC está jugando en otro: no se le puede usar a la vez)
+                if crate::update::BUSY_CLIENT.load(Ordering::SeqCst) {
+                    info!("conexión de «{}» rechazada: este PC está en otra sesión", c.shown_name());
+                    return Some("ese PC está ahora en otra sesión (jugando en otro PC): no se puede entrar".into());
+                }
                 if win::desktop::is_agent() && !c.locked {
                     info!("conexión de «{}» rechazada: sin permiso con el PC bloqueado", c.shown_name());
                     return Some("el PC2 está bloqueado y no tienes permiso para entrar así (pídeselo a su dueño)".into());
@@ -514,19 +523,20 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         std::thread::Builder::new().name("estado".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
             let st = win::library::status();
-            let (n, labels) = {
+            let (n, labels, local) = {
                 let mut r = active.lock().unwrap();
                 // (para el historial: a qué se juega en esta partida)
                 if !r.is_empty() && matches!(st.state.as_str(), "abriendo" | "jugando") && !st.name.is_empty() && !r.games_seen.contains(&st.name) {
                     r.games_seen.push(st.name.clone());
                 }
-                (r.members.len(), r.labels())
+                (r.members.len(), r.labels(), r.by_key(crate::room::LOCAL_KEY).is_some())
             };
+            let away = crate::update::BUSY_CLIENT.load(Ordering::SeqCst);
             let prof = crate::profile::profile_cached();
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
             // (datos para que mis otros PCs se conecten, y las MACs para encenderlo)
             let join = crate::account::JoinInfo::new(&identity_for_status, &crate::account::my_label(), &game).ok().and_then(|j| serde_json::to_string(&j).ok()).unwrap_or_default();
-            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs() }).to_string();
+            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs(), "local": local, "away": away }).to_string();
             crate::account::publish_status(&json);
         })?;
     }
@@ -1125,6 +1135,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
                 s.failed = Some(msg);
             }
+            // (el stick del ratón del mando del teclado vuelve al centro al dejar de moverlo)
+            if let Some(st) = s.keypad.take_change() {
+                s.pads.update(&st);
+            }
             // La partida compartida: quién está, quién tiene el teclado, peticiones para unirse.
             if s.room_at.elapsed() > Duration::from_millis(250) {
                 s.room_at = Instant::now();
@@ -1134,6 +1148,12 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 let (version, view) = {
                     let room = link.room.lock().unwrap();
                     s.kb_ok = room.has_keyboard(link.id);
+                    // (con el teclado de verdad, fuera el mando del teclado)
+                    if s.kb_ok || room.is_spectator(link.id) {
+                        if let Some(st) = s.keypad.release() {
+                            s.pads.update(&st);
+                        }
+                    }
                     s.shared.has_keyboard.store(s.kb_ok, Ordering::Relaxed);
                     s.admin = room.is_admin(link.id);
                     (room.version, (room.version != s.room_sent || resend).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite, prof.room_spectators)))
@@ -1180,7 +1200,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 s.perm_at = Instant::now();
                 let cfg = peer_cfg(&c_key);
                 // solo el juego, salvo que tenga permiso de escritorio y lo pida («Ver el escritorio»)
-                s.shared.game_only.store(!win::desktop::is_agent() && !(cfg.as_ref().is_some_and(|p| p.desktop) && s.want_desktop), Ordering::SeqCst);
+                // (en la sesión propia del dueño, los demás solo ven el juego mientras no tengan el teclado)
+                let local_guest = !s.kb_ok && link.room.lock().unwrap().by_key(crate::room::LOCAL_KEY).is_some();
+                s.shared.game_only.store(!win::desktop::is_agent() && (local_guest || !(cfg.as_ref().is_some_and(|p| p.desktop) && s.want_desktop)), Ordering::SeqCst);
                 s.clip_ok = cfg.as_ref().is_some_and(|p| p.clipboard);
                 s.files_ok = cfg.as_ref().is_some_and(|p| p.files);
                 let why = match &cfg {
@@ -1329,6 +1351,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     rx,
                     tx: tx.clone(),
                     pads,
+                    keypad: Default::default(),
                     mic: None,
                     shared,
                     inputs: InputReceiver::default(),
@@ -1378,7 +1401,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
         s.last_rx = Instant::now();
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
-            kind::INPUT if !s.kb_ok || s.spectator => {} // el teclado y el ratón los tiene otro jugador
+            kind::INPUT if s.spectator => {} // un espectador solo mira
+            kind::INPUT if !s.kb_ok => {
+                // el teclado y el ratón del PC los tiene otro: los suyos van a un mando virtual
+                // propio (el juego lo ve como otro jugador)
+                let kp = &mut s.keypad;
+                s.inputs.receive(payload, |e| kp.event(&e));
+                if let Some(st) = kp.take_change() {
+                    s.pads.update(&st);
+                }
+            }
             kind::PAD | kind::MIC if s.spectator => {} // un espectador solo mira
             kind::CHAT if !payload.is_empty() => {
                 let text = String::from_utf8_lossy(&payload[..payload.len().min(1200)]).into_owned();
@@ -1669,6 +1701,8 @@ struct Session {
     shared: Arc<Shared>,
     inputs: InputReceiver,
     pads: win::pads_host::Pads,
+    /// Teclado y ratón de este PC1 cuando no tiene el teclado de verdad → mando virtual.
+    keypad: crate::keypad::KeyPad,
     /// Micrófono del PC1 → micrófono virtual del PC2 (se crea con el primer paquete).
     mic: Option<win::audio::Player>,
     last_rx: Instant,

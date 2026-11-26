@@ -608,9 +608,9 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
             c.check("espectadores: entra como espectador", spec.is_some_and(|m| m.spectator), "");
             if let Some(id) = spec.map(|m| m.id) {
                 let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id }));
-                std::thread::sleep(Duration::from_secs(2));
-                let kb = room_of(s).is_some_and(|r| r.me().is_some_and(|m| m.keyboard));
-                c.check("espectadores: no puede tener el teclado", kb, "");
+                let now = wait_for(Duration::from_secs(8), || room_of(s).filter(|r| r.members.iter().any(|m| m.id == id && m.keyboard && !m.spectator)));
+                c.check("espectadores: darle el teclado lo pasa a jugador", now.is_some(), "");
+                let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Keyboard { id: room_of(s).and_then(|r| r.me().map(|m| m.id)).unwrap_or(0) }));
             }
         }
     }

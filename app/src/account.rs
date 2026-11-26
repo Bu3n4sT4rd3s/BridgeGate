@@ -470,6 +470,10 @@ pub struct MyPc {
     pub game: String,
     pub players: u64,
     pub macs: Vec<String>,
+    /// Está en una sesión propia (su dueño juega delante): se entra como un jugador más.
+    pub local: bool,
+    /// Está conectado a otra sesión (jugando en otro PC): no se puede entrar.
+    pub away: bool,
 }
 
 /// Mis PCs (menos este).
@@ -491,6 +495,8 @@ pub fn my_pcs() -> Vec<MyPc> {
                 game: v["game"].as_str().unwrap_or("").to_string(),
                 players: v["players"].as_u64().unwrap_or(0),
                 macs: macs.get(&d.id).cloned().unwrap_or_default(),
+                local: v["local"].as_bool().unwrap_or(false),
+                away: v["away"].as_bool().unwrap_or(false),
             }
         })
         .collect()
