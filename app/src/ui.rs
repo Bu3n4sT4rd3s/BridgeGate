@@ -574,9 +574,11 @@ impl App {
             });
         });
         // Derecha: la partida
-        egui::Area::new(egui::Id::new("ov_side")).anchor(egui::Align2::RIGHT_CENTER, [-24.0, 20.0]).show(ctx, |ui| {
+        // (debajo de la barra de arriba y con desplazamiento: con jugadores y chat puede ser alto)
+        egui::Area::new(egui::Id::new("ov_side")).anchor(egui::Align2::RIGHT_TOP, [-24.0, 140.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
                 ui.set_width(320.0);
+                egui::ScrollArea::vertical().max_height((screen.height() - 180.0).max(200.0)).show(ui, |ui| {
                 ui.label(RichText::new(tx!("Partida", "Session")).size(16.0).strong().color(Color32::WHITE));
                 let stats = backend::stats_text();
                 for part in stats.split(" · ").take(6) {
@@ -650,6 +652,7 @@ impl App {
                         }
                     });
                 }
+                });
             });
         });
         if close_game || open_full {
@@ -1593,8 +1596,14 @@ impl App {
             });
         }
         self.now_playing_card(ui, &games, &status);
-        self.room_panel(ui, true);
-        self.chat_panel(ui, 5);
+        // la partida (jugadores, invitar, chat), plegable para que no tape los juegos
+        let several = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().room.as_ref().is_some_and(|r| r.members.len() > 1));
+        let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
+        let title = if unread > 0 { tx!("👥 Partida · 💬 {unread} sin leer", "👥 Game · 💬 {unread} unread") } else { tx!("👥 Partida (jugadores, invitar, chat)", "👥 Game (players, invite, chat)") };
+        egui::CollapsingHeader::new(title).id_salt("partida").default_open(several).show(ui, |ui| {
+            self.room_panel(ui, true);
+            self.chat_panel(ui, 5);
+        });
         ui.horizontal(|ui| {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
