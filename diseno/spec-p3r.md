@@ -87,7 +87,7 @@ Dirección: la BASE es la lógica y el estilo de los menús de P3R. Steins;Gate 
 - **Duraciones:** `instant 0`, `micro 100ms`, `exit 150ms`, `enter 280ms`, `hero 500ms`, `stagger 45ms/fila`.
 - **Curvas:** `enter cubic-bezier(.2,.9,.1,1)`, `exit cubic-bezier(.5,0,.9,.4)`, `pop` con overshoot de 1.06.
 - **Ángulo:** `skew -12°` (títulos y acentos), 0° en los datos.
-- **Paleta DECIDIDA (2026-11-26): SIN AZUL.** Como el opening de SG con los valores invertidos: dominante negro/gris muy oscuro (#0B0B0D, #16161A, #24242A), blanco (#F2F2F0) para paneles y texto de foco, y **rojo Kurisu** (pelo, ~#B3262E / #D8434A) como único acento: selección, etiquetas y estados. Sin violeta. Grises medios (#6B6B72) para el texto secundario. Las texturas de SG (esquemas, engranajes, relojes) en gris sobre negro, a baja opacidad.
+- **Paleta DECIDIDA (2026-11-26): SIN AZUL.** Como el opening de SG con los valores invertidos: dominante negro/gris muy oscuro (#0B0B0D, #16161A, #24242A), blanco (#F2F2F0) para paneles y texto de foco, y **rojo Kurisu** (pelo #B23A2C; selección de UI #C4372D; corbata #8E1F22) como único acento: selección, etiquetas y estados. Sin violeta. Grises medios (#6B6B72) para el texto secundario. Las texturas de SG (esquemas, engranajes, relojes) en gris sobre negro, a baja opacidad.
 - **Tipografía:** display condensada oblicua pesada (licencia libre, p. ej. «Barlow Condensed ExtraBold Italic») + texto «Inter» / «Noto Sans».
 
 ## 7. Decisiones pendientes
@@ -96,7 +96,5 @@ Dirección: la BASE es la lógica y el estilo de los menús de P3R. Steins;Gate 
 - Tecnología UI de Puente y coste real de las animaciones (revisar al aplicar).
 - Mapear las pantallas de Puente (inicio, Conectarme, Mis conexiones, perfil, ajustes, overlay) a los patrones de §2.1.
 
-## 8. Kurisu (figura recurrente): plan propuesto
-- Referencias: `diseno/kurisu/ref/` (pendiente de que el usuario las suba).
-- Tratamiento: escala de grises con cel-shading duro + pelo rojo como único color (técnica de los retratos de P3R).
-- Opciones: (A) 2.5D por capas a partir de las ilustraciones (recomendada); (B) modelo 3D VRoid → VRM con shader toon; (C) generación con IA local para las vistas que faltan. Detalle en la conversación del 2026-11-26.
+## 8. Kurisu
+Plan A+C decidido (2026-11-26), con dos atuendos: chaqueta + camisa y bata de laboratorio; pelo más rojo, como en el anime. Todo en `diseno/kurisu/plan.md`.

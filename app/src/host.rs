@@ -1084,7 +1084,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 // login = es el agente (pantalla de bloqueo/inicio de sesión): el PC1 enseña el vídeo
                 // (las MACs, para encenderlo a distancia, solo a quien puede entrar con el PC apagado)
                 let macs = if peer_cfg(&c_key).is_some_and(|p| p.locked) { my_macs() } else { Vec::new() };
-                let info = serde_json::json!({ "macs": macs, "login": win::desktop::is_agent() }).to_string();
+                // (y sus monitores: el PC1 deja elegir cuál ver con el escritorio)
+                let monitors: Vec<String> = capture::monitors().map(|ms| ms.iter().map(|m| format!("{}x{}", m.width, m.height)).collect()).unwrap_or_default();
+                let info = serde_json::json!({ "macs": macs, "login": win::desktop::is_agent(), "monitors": monitors }).to_string();
                 send(&transport, &s.tx, kind::HOSTINFO, info.as_bytes());
                 s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
             }

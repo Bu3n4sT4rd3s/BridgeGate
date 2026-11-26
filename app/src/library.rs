@@ -474,6 +474,8 @@ pub struct LibShared {
     pub speaking: std::collections::HashMap<u32, std::time::Instant>,
     /// Jugadores silenciados solo para mí.
     pub muted_local: std::collections::HashSet<u32>,
+    /// Monitores del PC2 («1920x1080», …) para elegir cuál ver con el escritorio.
+    pub monitors: Vec<String>,
     /// Paquetes de voz recibidos por jugador (para la autoprueba).
     pub voice_rx: std::collections::HashMap<u32, u64>,
     /// Aviso del PC2 para enseñar (p. ej. «solo el admin puede…»).

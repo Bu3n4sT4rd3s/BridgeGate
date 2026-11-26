@@ -436,6 +436,7 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         if round == 1 {
             admin_room_steps(c, out, &s);
             admin_j2_steps(c, out, &s);
+            capture_steps(c, out);
             s.shared.lock().unwrap().quit = true;
             let closed = wait_for(Duration::from_secs(15), || game_log_lines(out).iter().any(|x| x == "Q").then_some(()));
             c.check("desconectar cierra el juego", closed.is_some(), "");
@@ -752,4 +753,26 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Captura del fotograma y clip de los últimos segundos (comprobado con ffprobe si está).
+fn capture_steps(c: &mut Client, out: &Path) {
+    let shot = crate::client::take_screenshot();
+    let ok = wait_for(Duration::from_secs(10), || std::fs::metadata(&shot).ok().filter(|m| m.len() > 1000).map(|m| m.len()));
+    c.check("capturas: guardar una captura de lo que se ve", ok.is_some(), format!("{} bytes", ok.unwrap_or(0)));
+    let _ = std::fs::copy(&shot, out.join("captura.png"));
+    let clip = crate::client::save_clip();
+    let size = wait_for(Duration::from_secs(20), || std::fs::metadata(&clip).ok().filter(|m| m.len() > 10_000).map(|m| m.len()));
+    let mut detail = format!("{} KB", size.unwrap_or(0) / 1024);
+    let mut good = size.is_some();
+    if let (true, Some(dir)) = (good, std::env::var_os("FFMPEG_DIR")) {
+        let probe = std::path::PathBuf::from(dir).join("bin").join("ffprobe.exe");
+        if let Ok(o) = Command::new(probe).args(["-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "csv=p=0"]).arg(&clip).output() {
+            let txt = String::from_utf8_lossy(&o.stdout).replace(['\r', '\n'], " ");
+            good = txt.contains("h264") || txt.contains("hevc");
+            detail = format!("{detail} · ffprobe: {txt}");
+        }
+    }
+    let _ = std::fs::copy(&clip, out.join("clip.mp4"));
+    c.check("capturas: guardar los últimos segundos en MP4 (y que se pueda abrir)", good, detail);
 }

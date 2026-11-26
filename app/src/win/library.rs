@@ -1260,6 +1260,22 @@ pub fn close() {
                     let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
+            // Emuladores: preguntan «¿seguro que quieres parar?» y no se cierran solos → al poco,
+            // se cierra el proceso (la partida guardada del juego no se toca).
+            if r.game.id.starts_with("emu:") {
+                let d = d.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    for pid in pids_in(&d) {
+                        unsafe {
+                            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                                let _ = TerminateProcess(h, 0);
+                                let _ = CloseHandle(h);
+                            }
+                        }
+                    }
+                });
+            }
         }
         let name = r.game.name.clone();
         set_status(&mut st, "cerrando", &name, "");
