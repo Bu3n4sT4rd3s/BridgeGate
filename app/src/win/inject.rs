@@ -50,6 +50,25 @@ fn absolute(x: u16, y: u16) -> Option<INPUT> {
     Some(mouse(nx, ny, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK))
 }
 
+/// Marca de lo que inyecta Puente (las teclas de los PC1, los remapeos): el gancho de los
+/// controles del dueño no lo vuelve a tocar.
+pub const MARK: usize = 0x5055_454E; // "PUEN"
+
+/// Tecla «física» simulada, sin la marca de Puente (solo la autoprueba: hace de teclado del dueño).
+pub fn physical_key(scancode: u16, down: bool) {
+    let mut flags = KEYEVENTF_SCANCODE;
+    if scancode & 0x100 != 0 {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if !down {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    let i = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scancode & 0xff, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    unsafe {
+        SendInput(&[i], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 pub fn apply(ev: InputEvent) {
     let input = match ev {
         InputEvent::Key { scancode, down } => {
@@ -68,7 +87,7 @@ pub fn apply(ev: InputEvent) {
                         wScan: scancode & 0xff,
                         dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: MARK,
                     },
                 },
             }
@@ -106,7 +125,7 @@ fn mouse(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
-            mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: MARK },
         },
     }
 }

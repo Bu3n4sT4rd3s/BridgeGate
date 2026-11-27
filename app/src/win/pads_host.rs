@@ -166,3 +166,15 @@ fn install() {
         info!("mandos: instalador de ViGEmBus abierto; los mandos funcionarán al terminar");
     }
 }
+
+/// Mandos XInput conectados en este PC ahora: (índice, botones, gatillo izq., gatillo der., stick izq. X).
+/// (para la autoprueba y el registro)
+pub fn xinput_snapshot() -> Vec<(u32, u16, u8, u8, i16)> {
+    use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+    (0..4)
+        .filter_map(|i| {
+            let mut st = XINPUT_STATE::default();
+            (unsafe { XInputGetState(i, &mut st) } == 0).then(|| (i, st.Gamepad.wButtons.0, st.Gamepad.bLeftTrigger, st.Gamepad.bRightTrigger, st.Gamepad.sThumbLX))
+        })
+        .collect()
+}

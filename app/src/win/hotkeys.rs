@@ -16,7 +16,7 @@ use windows::Win32::{
     UI::{
         Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey},
         WindowsAndMessaging::{
-            CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
+            CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
             UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP, WM_TIMER,
         },
     },
@@ -59,7 +59,8 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 && GAME_FG.load(Ordering::Relaxed) {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-            if k.flags.0 & LLKHF_INJECTED.0 == 0 {
+            // (lo que inyecta Puente lleva su marca: ni las teclas de los PC1 ni sus propios remapeos)
+            if k.dwExtraInfo != crate::win::inject::MARK {
                 let sc = (k.scanCode as u16 & 0xff) | if k.flags.0 & LLKHF_EXTENDED.0 != 0 { 0x100 } else { 0 };
                 let to = MAP.lock().ok().and_then(|m| m.iter().find(|(f, _)| *f == sc).map(|(_, t)| *t));
                 if let Some(to) = to {

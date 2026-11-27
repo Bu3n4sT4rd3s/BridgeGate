@@ -1034,7 +1034,7 @@ impl App {
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.ctl.as_ref().is_none_or(|c| c.wait.is_none());
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
         // (sigue a la ventana del juego si se mueve)
-        if let Some(r) = backend::local_overlay_rect() {
+        if let Some(r) = backend::local_overlay_rect().filter(|_| self.capture.is_none()) {
             if Some(r) != self.overlay_rect {
                 let ppp = ctx.pixels_per_point();
                 self.overlay_rect = Some(r);
@@ -1089,7 +1089,7 @@ impl App {
                 ui.label(RichText::new(tx!("Juegos de este PC", "Games on this PC")).size(16.0).strong().color(Color32::WHITE));
                 ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(300.0));
                 let filter = self.search.to_lowercase();
-                let mut games = backend::local_games();
+                let mut games = self.local.clone();
                 crate::library::sort_games(&mut games, 1);
                 egui::ScrollArea::vertical().id_salt("lov_games_sc").max_height(screen.height() * 0.55).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -3953,6 +3953,8 @@ enum Shot {
     Remote,
     Overlay,
     Friends,
+    LocalOverlay,
+    Controls,
 }
 
 struct Capture {
@@ -3980,7 +3982,7 @@ pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
             setup_fonts(&cc.egui_ctx);
             let mut a = App::new(&cc.egui_ctx, tray);
             use Shot::*;
-            let mut shots: Vec<(Shot, bool, bool)> = [Home, Profile, Hosts, Clients, Remote, Overlay, Friends].iter().map(|&s| (s, false, false)).collect();
+            let mut shots: Vec<(Shot, bool, bool)> = [Home, Profile, Hosts, Clients, Remote, Overlay, Friends, LocalOverlay, Controls].iter().map(|&s| (s, false, false)).collect();
             shots.extend([Home, Profile, Hosts, Remote, Overlay, Friends].iter().map(|&s| (s, true, true)));
             a.capture = Some(Capture { out, shots, idx: 0, frames: 0, requested: false, saved: Vec::new(), image: Default::default() });
             a.fake_data();
@@ -4103,6 +4105,8 @@ impl App {
             self.prof.theme = theme.into();
             self.applied_theme = None;
             self.overlay = false;
+            self.overlay_local = false;
+            self.ctl = None;
             self.conn = Conn::Idle;
             self.screen = match s {
                 Shot::Home => Screen::Home,
@@ -4116,6 +4120,27 @@ impl App {
                 Shot::Friends => Screen::Friends,
                 Shot::Remote | Shot::Overlay => {
                     self.conn = Conn::Playing;
+                    Screen::Remote
+                }
+                Shot::LocalOverlay => {
+                    self.overlay = true;
+                    self.overlay_local = true;
+                    self.overlay_since = std::time::Instant::now() - Duration::from_secs(5);
+                    Screen::Clients
+                }
+                Shot::Controls => {
+                    self.conn = Conn::Playing;
+                    let mut choice = crate::controls::Choice { custom: true, layout: Default::default() };
+                    choice.layout.assign(0x21, crate::controls::Out::Button(crate::controls::A));
+                    let acc = [("A", "Saltar"), ("X", "Ataque ligero"), ("B", "Ataque pesado"), ("Y", "Coger / lanzar arma"), ("RT", "Esquivar"), ("Start", "Menú / unirse")];
+                    let info = crate::controls::GameInfo {
+                        mando: "parcial".into(),
+                        local: true,
+                        acciones: acc.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+                        teclado: Default::default(),
+                        nota: "Cada mando nuevo es un jugador: el J2 entra pulsando un botón en la selección de personaje.".into(),
+                    };
+                    self.ctl = Some(CtlEdit { game: "Brawlhalla".into(), choice, info: Arc::new(Mutex::new(Some(Some(info)))), tab: 0, wait: None, mods: egui::Modifiers::NONE, saved: false });
                     Screen::Remote
                 }
             };

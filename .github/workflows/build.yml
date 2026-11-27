@@ -69,6 +69,14 @@ jobs:
           7z x mesa.7z -omesa | Out-Null
           Get-ChildItem mesa\x64 -Filter *.dll | ForEach-Object { Copy-Item $_.FullName prueba\ }
           Get-ChildItem prueba -Filter *.dll | Format-Table Name, Length
+          # Mandos virtuales (ViGEmBus) para probar el mando del J2 de verdad (XInput)
+          foreach ($args_ in @(@("/quiet","/norestart"), @("/exenoui","/qn"))) {
+            if (Get-Service ViGEmBus -ErrorAction SilentlyContinue) { break }
+            $v = Start-Process -FilePath dist\puente\ViGEmBus_1.22.0_x64_x86_arm64.exe -ArgumentList $args_ -PassThru
+            if (-not $v.WaitForExit(120000)) { $v.Kill() }
+            Write-Host "ViGEmBus ($($args_ -join ' ')): código $($v.ExitCode)"
+          }
+          Get-Service ViGEmBus -ErrorAction SilentlyContinue | Format-Table Name, Status
           $p = Start-Process -FilePath prueba\puente.exe -ArgumentList "--autoprueba", "$PWD\autoprueba", "$PWD\target\release\juego-prueba.exe" -PassThru -Wait -NoNewWindow
           Get-Content autoprueba\informe.md -ErrorAction SilentlyContinue
           Copy-Item prueba\*.log autoprueba\ -ErrorAction SilentlyContinue
