@@ -1139,6 +1139,14 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             if let Some(st) = s.keypad.take_change() {
                 s.pads.update(&st);
             }
+            // (registro: qué le llega al mando del teclado, cada 10 s mientras se usa)
+            if s.kp_log.elapsed() > Duration::from_secs(10) {
+                s.kp_log = Instant::now();
+                let st = std::mem::take(&mut s.keypad.stats);
+                if st != [0; 3] {
+                    info!("mando del teclado de «{}»: {} teclas, {} clics, {} movimientos de ratón en 10 s; pulsado ahora: [{}]; mandos virtuales de esta sesión: {}", s.who, st[0], st[1], st[2], s.keypad.held(), s.pads.count());
+                }
+            }
             // La partida compartida: quién está, quién tiene el teclado, peticiones para unirse.
             if s.room_at.elapsed() > Duration::from_millis(250) {
                 s.room_at = Instant::now();
@@ -1147,10 +1155,24 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 let resend = s.room_resent.elapsed() > Duration::from_secs(2);
                 let (version, view) = {
                     let room = link.room.lock().unwrap();
-                    s.kb_ok = room.has_keyboard(link.id);
-                    // (con el teclado de verdad, fuera el mando del teclado)
-                    if s.kb_ok || room.is_spectator(link.id) {
+                    let kb = room.has_keyboard(link.id);
+                    let spec = room.is_spectator(link.id);
+                    if let Some(m) = room.get(link.id) {
+                        s.who = m.label();
+                    }
+                    if kb != s.kb_ok {
+                        info!("«{}» {} (el teclado lo tiene: {})", s.who, if kb { "tiene ahora el teclado y el ratón de verdad" } else { "ya no tiene el teclado: lo suyo va a un mando virtual" }, room.keyboard_label());
+                    }
+                    s.kb_ok = kb;
+                    // (con el teclado de verdad, el mando del teclado se queda quieto pero
+                    // enchufado: quitarlo y volverlo a crear sería un jugador nuevo en el juego)
+                    if spec {
                         if let Some(st) = s.keypad.release() {
+                            info!("«{}» es espectador: fuera su mando del teclado", s.who);
+                            s.pads.update(&st);
+                        }
+                    } else if s.kb_ok {
+                        if let Some(st) = s.keypad.neutral() {
                             s.pads.update(&st);
                         }
                     }
@@ -1352,6 +1374,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     tx: tx.clone(),
                     pads,
                     keypad: Default::default(),
+                    real_pad: false,
+                    kp_log: Instant::now(),
+                    who: String::new(),
                     mic: None,
                     shared,
                     inputs: InputReceiver::default(),
@@ -1402,11 +1427,17 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
             kind::INPUT if s.spectator => {} // un espectador solo mira
+            // (juega con un mando de verdad: su teclado no crea otro jugador)
+            kind::INPUT if !s.kb_ok && s.real_pad => s.inputs.receive(payload, |_| {}),
             kind::INPUT if !s.kb_ok => {
                 // el teclado y el ratón del PC los tiene otro: los suyos van a un mando virtual
                 // propio (el juego lo ve como otro jugador)
                 let kp = &mut s.keypad;
-                s.inputs.receive(payload, |e| kp.event(&e));
+                let mut started = false;
+                s.inputs.receive(payload, |e| started |= kp.event(&e));
+                if started {
+                    info!("«{}» juega con teclado y ratón sin tener el teclado: van a su mando virtual {}", s.who, crate::keypad::SLOT + 1);
+                }
                 if let Some(st) = kp.take_change() {
                     s.pads.update(&st);
                 }
@@ -1455,7 +1486,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             kind::MIC => s.mic.get_or_insert_with(|| win::audio::Player::spawn(win::audio::Target::VirtualMic)).push(payload),
             kind::PAD => {
                 if let Some(st) = net::PadState::decode(payload) {
-                    s.pads.update(&st);
+                    if st.connected && !s.real_pad && st.slot != crate::keypad::SLOT {
+                        s.real_pad = true;
+                        info!("«{}» usa un mando de verdad (hueco {}): su teclado ya no hace de mando", s.who, st.slot + 1);
+                        if let Some(off) = s.keypad.release() {
+                            s.pads.update(&off);
+                        }
+                    }
+                    if st.slot != crate::keypad::SLOT {
+                        s.pads.update(&st);
+                    }
                 }
             }
             kind::VIEW if payload.len() >= 2 => {
@@ -1703,6 +1743,12 @@ struct Session {
     pads: win::pads_host::Pads,
     /// Teclado y ratón de este PC1 cuando no tiene el teclado de verdad → mando virtual.
     keypad: crate::keypad::KeyPad,
+    /// Este PC1 usa un mando de verdad: su teclado no crea otro mando (sería un jugador de más).
+    real_pad: bool,
+    /// Último resumen del mando del teclado en el registro.
+    kp_log: Instant,
+    /// Nombre del jugador para el registro.
+    who: String,
     /// Micrófono del PC1 → micrófono virtual del PC2 (se crea con el primer paquete).
     mic: Option<win::audio::Player>,
     last_rx: Instant,

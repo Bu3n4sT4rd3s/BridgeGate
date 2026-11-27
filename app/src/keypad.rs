@@ -33,27 +33,66 @@ pub struct KeyPad {
     last_move: Option<Instant>,
     sent: Option<PadState>,
     active: bool,
+    /// Para el registro: eventos recibidos desde el último resumen.
+    pub stats: [u32; 3],
 }
 
 impl KeyPad {
-    pub fn event(&mut self, e: &InputEvent) {
+    /// Procesa un evento. Devuelve true si es el que ha creado el mando (para el registro).
+    /// El mando solo se crea al pulsar algo (mover el ratón no basta: no queremos un jugador
+    /// de más porque alguien mueva el ratón por el menú de Puente).
+    pub fn event(&mut self, e: &InputEvent) -> bool {
+        let press = matches!(*e, InputEvent::Key { down: true, .. } | InputEvent::MouseButton { down: true, .. });
         match *e {
             InputEvent::Key { scancode, down } => {
+                self.stats[0] += 1;
                 if down {
                     self.keys.insert(scancode);
                 } else {
                     self.keys.remove(&scancode);
                 }
             }
-            InputEvent::MouseButton { button, down } if (button as usize) < 5 => self.mouse[button as usize] = down,
+            InputEvent::MouseButton { button, down } if (button as usize) < 5 => {
+                self.stats[1] += 1;
+                self.mouse[button as usize] = down
+            }
             InputEvent::MouseMove { dx, dy } => {
+                self.stats[2] += 1;
                 self.look.0 = (self.look.0 * 0.5 + dx as f32 * 0.08).clamp(-1.0, 1.0);
                 self.look.1 = (self.look.1 * 0.5 + dy as f32 * 0.08).clamp(-1.0, 1.0);
                 self.last_move = Some(Instant::now());
             }
             _ => {}
         }
-        self.active = true;
+        let started = press && !self.active;
+        self.active |= press;
+        started
+    }
+
+    /// Teclas pulsadas ahora (para el registro).
+    pub fn held(&self) -> String {
+        let mut k: Vec<String> = self.keys.iter().map(|c| format!("{c:#x}")).collect();
+        k.sort();
+        for (i, b) in self.mouse.iter().enumerate() {
+            if *b {
+                k.push(format!("clic{i}"));
+            }
+        }
+        k.join(" ")
+    }
+
+    /// Suelta todo pero deja el mando enchufado (al recibir el teclado de verdad): si se quitara
+    /// y volviera a crear, el juego lo vería como un jugador nuevo y los emuladores perderían
+    /// la asignación.
+    pub fn neutral(&mut self) -> Option<PadState> {
+        if !self.active {
+            return None;
+        }
+        self.keys.clear();
+        self.mouse = [false; 5];
+        self.look = (0.0, 0.0);
+        self.last_move = None;
+        self.take_change()
     }
 
     fn state(&self) -> PadState {
@@ -114,7 +153,7 @@ impl KeyPad {
         Some(st)
     }
 
-    /// Quita el mando (al recibir el teclado de verdad, o al salir).
+    /// Quita el mando (al pasar a espectador, o si el jugador usa un mando de verdad).
     pub fn release(&mut self) -> Option<PadState> {
         if !self.active {
             return None;
@@ -132,7 +171,9 @@ mod tests {
     fn teclas_a_mando() {
         let mut p = KeyPad::default();
         assert!(p.take_change().is_none(), "sin usarlo no hay mando");
-        p.event(&InputEvent::Key { scancode: 0x20, down: true }); // D
+        p.event(&InputEvent::MouseMove { dx: 5, dy: 0 });
+        assert!(p.take_change().is_none(), "mover el ratón no crea el mando");
+        assert!(p.event(&InputEvent::Key { scancode: 0x20, down: true }), "la primera tecla lo crea"); // D
         p.event(&InputEvent::Key { scancode: 0x39, down: true }); // espacio
         let st = p.take_change().unwrap();
         assert_eq!((st.slot, st.lx, st.ly, st.buttons & A), (SLOT, i16::MAX, 0, A));
@@ -141,6 +182,9 @@ mod tests {
         p.event(&InputEvent::MouseButton { button: 1, down: true });
         let st = p.take_change().unwrap();
         assert_eq!((st.ly, st.buttons & B), (i16::MAX, B));
+        let st = p.neutral().unwrap();
+        assert!(st.connected && st.buttons == 0 && st.ly == 0, "con el teclado de verdad queda enchufado y quieto");
+        assert!(p.neutral().is_none());
         assert!(!p.release().unwrap().connected);
     }
 }

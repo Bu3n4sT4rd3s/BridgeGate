@@ -354,6 +354,11 @@ impl Room {
         self.members.iter().map(|m| m.label()).collect::<Vec<_>>().join(", ")
     }
 
+    /// Quién tiene el teclado (para el registro).
+    pub fn keyboard_label(&self) -> String {
+        self.members.iter().find(|m| m.keyboard).map(|m| m.label()).unwrap_or_else(|| "nadie".into())
+    }
+
     pub fn get(&self, id: u32) -> Option<&Member> {
         self.members.iter().find(|m| m.id == id)
     }
