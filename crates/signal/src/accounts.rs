@@ -70,6 +70,9 @@ pub struct PublicProfile {
     pub avatar: String,
     #[serde(default)]
     pub banner: String,
+    /// Marco propio del avatar (PNG con transparencia).
+    #[serde(default)]
+    pub frame: String,
 }
 
 /// Tamaño máximo de cada imagen del perfil (base64): cabe holgada en un mensaje.
@@ -305,6 +308,7 @@ impl Accounts {
         match kind {
             "avatar" => p.avatar = b64.to_string(),
             "banner" => p.banner = b64.to_string(),
+            "frame" => p.frame = b64.to_string(),
             _ => return Err("tipo de imagen desconocido".into()),
         }
         self.dirty = true;

@@ -86,6 +86,9 @@ pub struct Profile {
     /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
     #[serde(default)]
     pub stats_overlay: bool,
+    /// Respuestas del soporte ya vistas en cada ticket (ID → cuántas).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub tickets_seen: HashMap<String, usize>,
     /// Tarjeta del perfil público (la ve cualquiera con quien coincidas).
     #[serde(default)]
     pub card: Card,
@@ -147,6 +150,7 @@ impl Default for Profile {
             wake_on: true,
             wake_friends: false,
             stats_overlay: false,
+            tickets_seen: HashMap::new(),
             card: Card::default(),
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
@@ -1185,9 +1189,12 @@ pub struct Card {
     /// Color de acento (RGB).
     #[serde(default = "default_accent")]
     pub accent: [u8; 3],
-    /// Marco del avatar: 0 ninguno · 1 de mi color · 2 dorado · 3 neón.
+    /// Marco del avatar: 0 ninguno · 1 de mi color · 2 dorado · 3 neón · 4 colores de mi foto · 5 imagen propia.
     #[serde(default)]
     pub frame: u8,
+    /// Estadísticas que NO se enseñan: "hours", "games", "sessions", "partners", "fav_game".
+    #[serde(default)]
+    pub hide: Vec<String>,
     /// Juego favorito (nombre).
     #[serde(default)]
     pub fav_game: String,
@@ -1202,7 +1209,7 @@ fn default_accent() -> [u8; 3] {
 
 impl Default for Card {
     fn default() -> Self {
-        Self { phrase: String::new(), accent: default_accent(), frame: 0, fav_game: String::new(), show_game: true }
+        Self { phrase: String::new(), accent: default_accent(), frame: 0, hide: Vec::new(), fav_game: String::new(), show_game: true }
     }
 }
 
@@ -1254,16 +1261,103 @@ pub fn stats_json(me: &str) -> serde_json::Value {
     serde_json::json!({ "hours": secs / 3600, "games": games, "sessions": h.len(), "partners": top.into_iter().take(3).map(|t| t.0).collect::<Vec<_>>() })
 }
 
-/// Mi perfil público (JSON para el servidor).
+/// Mi perfil público (JSON para el servidor): sin lo que el usuario ha decidido ocultar.
 pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
+    let hidden = |k: &str| p.card.hide.iter().any(|h| h == k);
+    let mut stats = stats_json(me);
+    if let Some(o) = stats.as_object_mut() {
+        o.retain(|k, _| !hidden(k));
+    }
     serde_json::json!({
         "name": p.name,
         "phrase": p.card.phrase.chars().take(80).collect::<String>(),
         "accent": p.card.accent,
         "frame": p.card.frame,
-        "fav_game": p.card.fav_game,
+        "fav_game": if hidden("fav_game") { "" } else { p.card.fav_game.as_str() },
         "playing": if p.card.show_game { playing } else { "" },
-        "stats": stats_json(me),
+        "stats": stats,
     })
     .to_string()
+}
+
+fn frame_path() -> PathBuf {
+    base().join("perfil_marco.png")
+}
+
+/// Marco propio del avatar (PNG 160x160 con transparencia).
+pub fn frame_image() -> Option<Vec<u8>> {
+    std::fs::read(frame_path()).ok()
+}
+
+pub fn set_frame_image(image: &[u8]) -> anyhow::Result<()> {
+    let png = shrink_image(image, 160, 160)?;
+    if png.len() > 34_000 {
+        anyhow::bail!("la imagen es demasiado detallada para un marco (prueba con una más sencilla)");
+    }
+    std::fs::create_dir_all(base())?;
+    std::fs::write(frame_path(), png)?;
+    Ok(())
+}
+
+pub fn clear_frame_image() {
+    let _ = std::fs::remove_file(frame_path());
+}
+
+/// Los 3 colores más llamativos de una imagen (para el marco degradado). Por zonas de tono,
+/// dando más peso a lo saturado y luminoso.
+pub fn palette(image: &[u8]) -> Vec<[u8; 3]> {
+    let Ok(img) = image::load_from_memory(image) else { return Vec::new() };
+    let img = img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgb8();
+    let mut buckets = [(0f32, [0f32; 3]); 12];
+    for p in img.pixels() {
+        let [r, g, b] = p.0.map(|x| x as f32 / 255.0);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        if mx < 0.12 {
+            continue;
+        }
+        let h = if mx == mn {
+            0.0
+        } else if mx == r {
+            ((g - b) / (mx - mn)).rem_euclid(6.0)
+        } else if mx == g {
+            (b - r) / (mx - mn) + 2.0
+        } else {
+            (r - g) / (mx - mn) + 4.0
+        };
+        let i = ((h / 6.0 * 12.0) as usize).min(11);
+        let w = 0.15 + sat * mx;
+        buckets[i].0 += w;
+        for (c, v) in buckets[i].1.iter_mut().zip([r, g, b]) {
+            *c += v * w;
+        }
+    }
+    let mut idx: Vec<usize> = (0..12).filter(|i| buckets[*i].0 > 0.0).collect();
+    idx.sort_by(|a, b| buckets[*b].0.partial_cmp(&buckets[*a].0).unwrap_or(std::cmp::Ordering::Equal));
+    idx.into_iter()
+        .take(3)
+        .map(|i| {
+            let (w, c) = buckets[i];
+            // (un poco más vivos que la media, para que el marco luzca)
+            c.map(|v| ((v / w).powf(0.8) * 255.0).clamp(0.0, 255.0) as u8)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests_paleta {
+    #[test]
+    fn paleta_de_la_foto() {
+        // mitad roja, mitad azul → dos colores dominantes: rojo y azul
+        let mut img = image::RgbImage::new(16, 16);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = if x < 8 { image::Rgb([220, 30, 30]) } else { image::Rgb([30, 60, 220]) };
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let p = super::palette(png.get_ref());
+        assert!(p.len() >= 2);
+        let top = &p[..2];
+        assert!(top.iter().any(|c| c[0] > 150 && c[2] < 100) && top.iter().any(|c| c[2] > 150 && c[0] < 100), "{p:?}");
+    }
 }

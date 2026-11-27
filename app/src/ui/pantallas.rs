@@ -51,7 +51,7 @@ fn pending_count() -> usize {
 impl App {
     /// Avisos pendientes (puntito de la foto y «Mi perfil»).
     fn notice_count(&self) -> usize {
-        pending_count() + self.update_notice.is_some() as usize + self.host.as_ref().map(|h| h.join_asks().len()).unwrap_or(0)
+        pending_count() + self.update_notice.is_some() as usize + self.ticket_notice.is_some() as usize + self.host.as_ref().map(|h| h.join_asks().len()).unwrap_or(0)
     }
 
     // ------------------------------------------------------------ barra superior
@@ -306,6 +306,14 @@ impl App {
         ui.label(RichText::new(if n > 0 { tx!("🔔 Avisos ({n})", "🔔 Notifications ({n})") } else { tx!("🔔 Avisos", "🔔 Notifications") }).strong());
         if let Some((m, err)) = crate::account::message() {
             ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
+        }
+        if let Some(t) = self.ticket_notice.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("💬 {t}")).color(BLUE));
+                if ui.small_button(tx!("Ver", "View")).clicked() {
+                    self.screen = Screen::Settings(7);
+                }
+            });
         }
         if let Some(u) = self.update_notice.clone() {
             ui.horizontal_wrapped(|ui| {
@@ -1011,6 +1019,8 @@ impl App {
     // ------------------------------------------------------------ P-80 · ayuda
 
     pub(super) fn help_screen(&mut self, ui: &mut egui::Ui) {
+        self.tickets_ui(ui);
+        ui.add_space(10.0);
         ui.label(RichText::new(tx!("Conceptos", "Concepts")).size(17.0).strong());
         let concepts = [
             (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),

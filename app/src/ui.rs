@@ -235,6 +235,17 @@ struct App {
     profile_dirty: bool,
     /// Sube al cambiar el fondo del perfil (para refrescar su textura).
     banner_rev: u32,
+    /// Colores de las fotos de perfil (marco degradado).
+    palettes: HashMap<String, Vec<[u8; 3]>>,
+    /// Tickets: categoría, texto, adjuntar diagnóstico, enviando, respuestas a medias.
+    t_cat: usize,
+    t_text: String,
+    t_diag: bool,
+    t_sending: Arc<AtomicBool>,
+    t_reply: HashMap<String, String>,
+    /// «El soporte ha respondido» (aviso) y cuándo se miró por última vez.
+    ticket_notice: Option<String>,
+    tickets_at: Option<std::time::Instant>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -478,6 +489,14 @@ impl App {
             profile_pub: None,
             profile_dirty: true,
             banner_rev: 0,
+            palettes: HashMap::new(),
+            t_cat: 0,
+            t_text: String::new(),
+            t_diag: true,
+            t_sending: Default::default(),
+            t_reply: HashMap::new(),
+            ticket_notice: None,
+            tickets_at: None,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
