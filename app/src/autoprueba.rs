@@ -240,18 +240,30 @@ fn get_result(out: &Path, name: &str, secs: u64) -> (bool, String) {
     }
 }
 
-/// Mandos XInput del PC2 en texto (para el informe).
+/// Mandos del PC2 en texto (para el informe): lo que ve XInput y lo que aceptó el driver.
 fn pads_text() -> String {
     let p = crate::win::pads_host::xinput_snapshot();
-    if p.is_empty() {
-        return "ningún mando XInput en el PC2 (¿ViGEmBus instalado?)".into();
-    }
-    p.iter().map(|(i, b, lt, rt, lx)| format!("XInput {}: botones {b:#06x} LT {lt} RT {rt} LX {lx}", i + 1)).collect::<Vec<_>>().join(" · ")
+    let x = if p.is_empty() {
+        "XInput: ninguno (Windows Server no trae el driver de mandos Xbox)".to_string()
+    } else {
+        p.iter().map(|(i, b, lt, rt, lx)| format!("XInput {}: botones {b:#06x} LT {lt} RT {rt} LX {lx}", i + 1)).collect::<Vec<_>>().join(" · ")
+    };
+    let sent: Vec<String> = crate::win::pads_host::SENT.lock().unwrap().iter().enumerate().filter_map(|(i, b)| b.map(|b| format!("mando {}: botones {b:#06x}", i + 1))).collect();
+    format!("{x} · enviado al driver: {}", if sent.is_empty() { "nada".into() } else { sent.join(" · ") })
+}
+
+/// ¿Hay un mando virtual en el PC2? (XInput o, si no lo ve, aceptado por el driver)
+fn pad_exists() -> bool {
+    !crate::win::pads_host::xinput_snapshot().is_empty() || crate::win::pads_host::SENT.lock().unwrap().iter().any(|b| b.is_some())
 }
 
 /// ¿Algún mando del PC2 tiene pulsado este botón?
 fn pad_has(bit: u16) -> bool {
-    crate::win::pads_host::xinput_snapshot().iter().any(|(_, b, ..)| b & bit != 0)
+    let x = crate::win::pads_host::xinput_snapshot();
+    if !x.is_empty() {
+        return x.iter().any(|(_, b, ..)| b & bit != 0);
+    }
+    crate::win::pads_host::SENT.lock().unwrap().iter().any(|b| b.is_some_and(|b| b & bit != 0))
 }
 
 /// El dueño abre el juego en su PC y se pone controles personalizados (su F → G del juego).
@@ -292,7 +304,7 @@ impl PadSteps {
         if !self.space && flag(out, "c-j2-espacio") {
             self.space = true;
             std::thread::sleep(Duration::from_millis(1500));
-            let ok = !pad_has(0x1000) && !crate::win::pads_host::xinput_snapshot().is_empty();
+            let ok = !pad_has(0x1000) && pad_exists();
             put_result(out, "h-r-espacio", ok, &pads_text());
         }
         if !self.lock && flag(out, "c-j2-bloqueo-pide") {
@@ -304,8 +316,7 @@ impl PadSteps {
         if !self.lock_check && flag(out, "c-j2-a2") {
             self.lock_check = true;
             std::thread::sleep(Duration::from_millis(1500));
-            let n = crate::win::pads_host::xinput_snapshot().len();
-            put_result(out, "h-r-bloqueo", n > 0 && !pad_has(0x1000), &pads_text());
+            put_result(out, "h-r-bloqueo", pad_exists() && !pad_has(0x1000), &pads_text());
             h.room_cmd(&crate::room::RoomCmd::LockPads { on: false }).ok();
         }
     }

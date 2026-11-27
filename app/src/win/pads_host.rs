@@ -68,6 +68,7 @@ impl Pads {
             return;
         }
         if !st.connected {
+            SENT.lock().unwrap()[i] = None;
             if let Some(mut t) = self.targets[i].take() {
                 let r = t.unplug();
                 info!("mando {} retirado ({})", i + 1, if r.is_ok() { "ok".to_string() } else { format!("{r:?}") });
@@ -112,7 +113,10 @@ impl Pads {
         };
         if let Some(t) = self.targets[i].as_mut() {
             match t.update(&g) {
-                Ok(()) => self.fails[i] = 0,
+                Ok(()) => {
+                    self.fails[i] = 0;
+                    SENT.lock().unwrap()[i] = Some(st.buttons);
+                }
                 // recién creado: aún no está listo; se queda y lo coge el siguiente estado
                 Err(vigem_client::Error::TargetNotReady) if self.fails[i] < 200 => self.fails[i] += 1,
                 Err(e) => {
@@ -166,6 +170,10 @@ fn install() {
         info!("mandos: instalador de ViGEmBus abierto; los mandos funcionarán al terminar");
     }
 }
+
+/// Lo último que el driver aceptó para cada mando virtual (botones), para la autoprueba: en
+/// Windows Server no hay driver de mandos Xbox y XInput no los ve aunque ViGEm los cree.
+pub static SENT: std::sync::Mutex<[Option<u16>; MAX_PADS]> = std::sync::Mutex::new([None; MAX_PADS]);
 
 /// Mandos XInput conectados en este PC ahora: (índice, botones, gatillo izq., gatillo der., stick izq. X).
 /// (para la autoprueba y el registro)
