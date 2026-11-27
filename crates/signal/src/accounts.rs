@@ -53,6 +53,24 @@ pub struct Store {
     pub accounts: BTreeMap<String, Account>,
     /// PC → ajustes pendientes (el más reciente)
     pub configs: BTreeMap<String, ConfigItem>,
+    /// PC → lo necesario para encenderlo a distancia (se guarda: el PC estará apagado)
+    #[serde(default)]
+    pub wake: BTreeMap<String, WakeEntry>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct WakeEntry {
+    /// JSON del PC: {"macs":[..], "port":u16, "ipv6":[..], "friends":bool}
+    pub json: String,
+    /// Su IP pública cuando lo mandó.
+    pub ip: String,
+    pub ts: u64,
+}
+
+impl WakeEntry {
+    pub fn friends(&self) -> bool {
+        serde_json::from_str::<serde_json::Value>(&self.json).ok().and_then(|v| v["friends"].as_bool()).unwrap_or(false)
+    }
 }
 
 /// Estado completo: lo guardado + lo que solo vive en memoria.
@@ -334,9 +352,49 @@ impl Accounts {
         Ok(())
     }
 
-    fn device_info(&self, d: &Device, online: &dyn Fn(&str) -> bool) -> DeviceInfo {
+    fn device_info(&self, d: &Device, online: &dyn Fn(&str) -> bool, friend: bool) -> DeviceInfo {
         let on = online(&d.id);
-        DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: on, status: if on { self.status.get(&d.id).cloned().unwrap_or_default() } else { String::new() } }
+        let wake = self.store.wake.get(&d.id).is_some_and(|w| !friend || w.friends());
+        DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: on, status: if on { self.status.get(&d.id).cloned().unwrap_or_default() } else { String::new() }, wake }
+    }
+
+    /// (PC2) guarda cómo encenderlo.
+    pub fn set_wake(&mut self, device: &str, json: &str, ip: &str) -> Result<(), String> {
+        if self.account_of(device).is_none() {
+            return Err("este PC no tiene usuario".into());
+        }
+        if json.len() > 2048 || serde_json::from_str::<serde_json::Value>(json).is_err() {
+            return Err("datos de encendido no válidos".into());
+        }
+        let changed = self.store.wake.get(device).is_none_or(|w| w.json != json || w.ip != ip);
+        if changed {
+            self.store.wake.insert(device.to_string(), WakeEntry { json: json.to_string(), ip: ip.to_string(), ts: now() });
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
+    /// ¿Puede `me` encender `device`? Devuelve sus datos y su usuario.
+    pub fn wake_target(&self, me: &str, device: &str) -> Result<(WakeEntry, String), String> {
+        let mine = self.account_of(me).ok_or("este PC no tiene usuario")?;
+        let owner = self.account_of(device).ok_or("ese PC no existe")?.clone();
+        let w = self.store.wake.get(device).cloned().ok_or("ese PC no está preparado para encenderse a distancia (en él: Este PC → Encendido a distancia)")?;
+        if *mine == owner {
+            return Ok((w, owner));
+        }
+        let friends = self.store.accounts.get(mine).is_some_and(|a| a.friends.contains(&owner));
+        if friends && w.friends() {
+            return Ok((w, owner));
+        }
+        Err("no tienes permiso para encender ese PC".into())
+    }
+
+    /// Usuarios cuyos PCs pueden hacer de relevo para encender un PC de `owner`: el propio
+    /// usuario y sus amigos (deben estar en la misma red, eso lo mira quien llama).
+    pub fn relay_accounts(&self, owner: &str) -> BTreeSet<String> {
+        let mut s: BTreeSet<String> = self.store.accounts.get(owner).map(|a| a.friends.clone()).unwrap_or_default();
+        s.insert(owner.to_string());
+        s
     }
 
     pub fn info(&self, device: &str, online: &dyn Fn(&str) -> bool) -> AccountInfo {
@@ -345,16 +403,16 @@ impl Accounts {
         let display = |k: &str| self.store.accounts.get(k).map(|x| x.name.clone()).unwrap_or_else(|| k.to_string());
         AccountInfo {
             name: Some(a.name.clone()),
-            devices: a.devices.iter().map(|d| self.device_info(d, online)).collect(),
+            devices: a.devices.iter().map(|d| self.device_info(d, online, false)).collect(),
             friends: a
                 .friends
                 .iter()
-                .filter_map(|f| self.store.accounts.get(f).map(|fa| FriendInfo { name: fa.name.clone(), devices: fa.devices.iter().map(|d| self.device_info(d, online)).collect() }))
+                .filter_map(|f| self.store.accounts.get(f).map(|fa| FriendInfo { name: fa.name.clone(), devices: fa.devices.iter().map(|d| self.device_info(d, online, true)).collect() }))
                 .collect(),
             requests_in: a.requests_in.iter().map(|k| display(k)).collect(),
             requests_out: self.store.accounts.iter().filter(|(_, x)| x.requests_in.contains(acc)).map(|(_, x)| x.name.clone()).collect(),
             blocked: a.blocked.iter().map(|k| display(k)).collect(),
-            link_requests: a.link_requests.iter().map(|d| DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: online(&d.id), status: String::new() }).collect(),
+            link_requests: a.link_requests.iter().map(|d| DeviceInfo { id: d.id.clone(), label: d.label.clone(), online: online(&d.id), status: String::new(), wake: false }).collect(),
             pending_link: None,
             has_password: !a.password.is_empty(),
             groups: a.groups.iter().map(|(g, m)| (g.clone(), m.iter().filter_map(|k| self.store.accounts.get(k).map(|x| x.name.clone())).collect())).collect(),
@@ -504,6 +562,30 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encendido_a_distancia() {
+        let mut a = Accounts::default();
+        let off = |_: &str| false;
+        a.register("PC1", "nova", "Portátil", "clave").unwrap();
+        let code = a.link_code("PC1").unwrap();
+        a.link("PC2", &code, "Sobremesa").unwrap();
+        a.register("PCM", "marc", "PC-MARC", "clave").unwrap();
+        assert!(a.wake_target("PC1", "PC2").is_err(), "sin preparar no se puede");
+        a.set_wake("PC2", r#"{"macs":["AA-BB-CC-DD-EE-FF"],"port":40009,"friends":false}"#, "83.40.1.2").unwrap();
+        assert!(a.info("PC1", &off).devices.iter().any(|d| d.id == "PC2" && d.wake));
+        assert_eq!(a.wake_target("PC1", "PC2").unwrap().1, "nova");
+        assert!(a.wake_target("PCM", "PC2").is_err(), "un extraño no");
+        // amigos: solo si el PC lo permite
+        a.friend_add("PCM", "nova").unwrap();
+        a.friend_add("PC1", "marc").unwrap();
+        assert!(a.wake_target("PCM", "PC2").is_err());
+        assert!(!a.info("PCM", &off).friends[0].devices.iter().any(|d| d.wake));
+        a.set_wake("PC2", r#"{"macs":["AA-BB-CC-DD-EE-FF"],"friends":true}"#, "83.40.1.2").unwrap();
+        assert!(a.wake_target("PCM", "PC2").is_ok());
+        assert!(a.relay_accounts("nova").contains("marc"));
+        assert!(a.set_wake("PC2", "no es json", "x").is_err());
+    }
 
     #[test]
     fn users_links_friends() {

@@ -76,6 +76,10 @@ pub fn run() -> String {
     r.line(Some(!audio.is_empty()), "Tarjetas de sonido", if audio.is_empty() { "ninguna".into() } else { audio });
     let vigem = reg_string(r"HKLM\SYSTEM\CurrentControlSet\Services\ViGEmBus", "Start").is_some();
     r.line(None, "Mandos virtuales (ViGEmBus, para PC2)", if vigem { "instalado" } else { "no instalado (se instala al primer mando)" });
+    // encendido a distancia: placa base, tarjetas de red, suspensiones (sin el router: tarda)
+    for (ok, line) in super::wake::verdict(&super::wake::analyze()) {
+        r.line(ok, "Encendido a distancia", line);
+    }
     let pads = super::pads_client::pads();
     r.line(None, "Mandos conectados (como PC1)", if pads.is_empty() { "ninguno".into() } else { pads.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ") });
     if let Some(m) = super::mouse::get() {

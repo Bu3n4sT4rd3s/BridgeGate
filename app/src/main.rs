@@ -18,12 +18,14 @@ mod pacer;
 mod profile;
 mod room;
 mod emu;
+mod encendido;
 mod signal_client;
 mod store;
 mod stun;
 mod turn;
 mod ui;
 mod update;
+mod upnp;
 #[cfg(windows)]
 mod client;
 #[cfg(windows)]
@@ -159,6 +161,12 @@ fn main() {
                     std::process::exit(2);
                 }
             }
+        }
+        Some("--encendido-preparar") => {
+            unsafe { std::env::set_var("PUENTE_LOG_NAME", "puente-encendido.log") };
+            init_logging();
+            let _ = win::wake::prepare_admin();
+            std::process::exit(0);
         }
         Some("--servicio-instalar") => {
             unsafe { std::env::set_var("PUENTE_LOG_NAME", "puente-servicio-instalar.log") };

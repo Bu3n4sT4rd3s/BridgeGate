@@ -28,6 +28,7 @@ pub mod service;
 pub mod tray;
 pub mod vdisplay;
 pub mod vproc;
+pub mod wake;
 pub mod wgc;
 pub mod wlan;
 
