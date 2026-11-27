@@ -175,3 +175,26 @@ Leyenda de veredictos: **MANTENER** · **MOVER** · **FUSIONAR** · **CAMBIAR** 
 6. **Notificaciones de Windows** para aceptar/rechazar (F-63, F-91): ¿ok aunque Puente esté minimizado?
 7. **Asistente de primera vez** (F-01): ¿sí?
 8. ¿Algo que eches en falta o que te moleste que no esté aquí?
+
+---
+
+## 4. Decisiones del debate de la fase 1 (2026-11-27)
+
+1. Emparejamiento antiguo (F-27, F-72): **QUITAR** de la interfaz; todo con cuenta, amigos y códigos de partida.
+2. Chat de voz (F-57): **QUITAR de la interfaz** (sin interés por ahora; el código puede quedar apagado).
+3. Ajustes: **una pantalla Ajustes** bien ordenada, nombres claros y breve explicación donde haga falta.
+4. Accesos (F-64): **niveles con excepciones por persona**.
+5. Atajos: **sistema de atajos configurables**; muchas acciones disponibles, no todas con tecla por defecto (ver F-120).
+6. Notificaciones de Windows con Aceptar/Rechazar: **sí**.
+7. Asistente de primera vez (F-01): **después** de todo el diseño; de momento nada.
+
+### Nuevas funciones pedidas por el usuario (punto 8)
+
+| ID | Función | Propuesta inicial |
+|---|---|---|
+| F-100 | Chat en pantalla sin abrir el overlay | Mensajes que aparecen unos segundos sobre el vídeo (esquina, semitransparente, se desvanecen) + atajo para escribir sin abrir el overlay. |
+| F-101 | Indicador claro de mi papel | Insignia pequeña sobre el vídeo: «🎮 Jugador 2», «👁 Espectador», «⌨ Tienes el teclado», «🔒 Mandos bloqueados»; grande unos segundos al cambiar, luego mínima. |
+| F-102 | Lobby de jugadores (lógica) | Ver sección 5. |
+| F-103 | Puente dentro del overlay | «Abrir Puente» desde el overlay abre la app completa DENTRO del overlay (como el perfil en el overlay de Steam), no otra ventana. |
+| F-104 | Perfiles más personalizables | Ver sección 6. |
+| F-120 | Atajos configurables | Ajustes › Atajos: lista de acciones con tecla asignable (y «sin asignar»); detecta choques; restablecer. |
