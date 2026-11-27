@@ -566,3 +566,8 @@ R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles 
   P-30 con interruptor Compartir (Profile.sharing; host::access_denied lo respeta), P-80 Ayuda. Quitado el
   emparejamiento antiguo (AddHost/Password/AddClient, select_host, connect, play). Título del vídeo corto.
   Código: app/src/ui/pantallas.rs (hijo de ui.rs). Pendiente para R3/R6: quitar atajos Ctrl+Alt+Mayús (faltan botones).
+- **R2 hecha (2026-11-27)**: Profile.access (mine/friends/guests: Perms) + Profile.access_ex (usuario → PermsOver,
+  con `blocked`); profile::effective(); host::peer_cfg aplica nivel (owner → Mine; invitado amigo → Friend; si no →
+  Guest) + excepción; emparejamientos antiguos con sus permisos. UI app/src/ui/accesos.rs: P-32 (niveles editables,
+  personas, «poner una excepción» por usuario, conexiones antiguas) y P-33 (permitir/bloquear, Sí/No/Como su nivel,
+  horario, límite, juegos, historial). Test profile::tests_accesos.

@@ -56,7 +56,7 @@ impl App {
             Screen::Profile => tx!("Mi perfil", "My profile"),
             Screen::Hosts | Screen::PcCfg(_) | Screen::AddPc => tx!("Jugar en otro PC", "Play on another PC"),
             Screen::Remote => self.connected_to.clone().unwrap_or_else(|| tx!("Jugar en otro PC", "Play on another PC")),
-            Screen::Clients | Screen::ClientCfg(_) => tx!("Compartir este PC", "Share this PC"),
+            Screen::Clients | Screen::ClientCfg(_) | Screen::Access | Screen::Person(_) => tx!("Compartir este PC", "Share this PC"),
             Screen::Friends => tx!("Amigos", "Friends"),
             Screen::GameCfg(_) => tx!("Mis juegos", "My games"),
             Screen::Settings(_) => tx!("Ajustes", "Settings"),
@@ -69,7 +69,8 @@ impl App {
         match &self.screen {
             Screen::GameCfg(_) => Screen::Home,
             Screen::PcCfg(_) | Screen::AddPc => Screen::Hosts,
-            Screen::ClientCfg(_) => Screen::Clients,
+            Screen::Access => Screen::Clients,
+            Screen::ClientCfg(_) | Screen::Person(_) => Screen::Access,
             _ => Screen::Menu,
         }
     }
