@@ -86,6 +86,9 @@ pub struct Profile {
     /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
     #[serde(default)]
     pub stats_overlay: bool,
+    /// Tarjeta del perfil público (la ve cualquiera con quien coincidas).
+    #[serde(default)]
+    pub card: Card,
     /// Atajos cambiados por el usuario: acción → combinación («» = sin tecla). Ver atajos.rs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub shortcuts: HashMap<String, String>,
@@ -144,6 +147,7 @@ impl Default for Profile {
             wake_on: true,
             wake_friends: false,
             stats_overlay: false,
+            card: Card::default(),
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
             last_build: 0,
@@ -1168,4 +1172,98 @@ mod tests_accesos {
         p.access_ex.insert("yo".into(), PermsOver { blocked: true, ..Default::default() });
         assert!(effective(&p, Level::Mine, "yo").is_some());
     }
+}
+
+// ---------------------------------------------------------------- perfil público (tarjeta)
+
+/// Lo personalizable del perfil (además del nombre y la foto).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Card {
+    /// Frase o estado (80 caracteres como mucho).
+    #[serde(default)]
+    pub phrase: String,
+    /// Color de acento (RGB).
+    #[serde(default = "default_accent")]
+    pub accent: [u8; 3],
+    /// Marco del avatar: 0 ninguno · 1 de mi color · 2 dorado · 3 neón.
+    #[serde(default)]
+    pub frame: u8,
+    /// Juego favorito (nombre).
+    #[serde(default)]
+    pub fav_game: String,
+    /// Enseñar a qué estoy jugando.
+    #[serde(default = "default_true")]
+    pub show_game: bool,
+}
+
+fn default_accent() -> [u8; 3] {
+    [110, 170, 255]
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self { phrase: String::new(), accent: default_accent(), frame: 0, fav_game: String::new(), show_game: true }
+    }
+}
+
+fn banner_path() -> PathBuf {
+    base().join("perfil_banner.jpg")
+}
+
+/// Banner del perfil (JPEG 600x200).
+pub fn banner() -> Option<Vec<u8>> {
+    std::fs::read(banner_path()).ok()
+}
+
+pub fn set_banner(image: &[u8]) -> anyhow::Result<()> {
+    let jpg = to_jpeg(image, 600, 200, 75)?;
+    std::fs::create_dir_all(base())?;
+    std::fs::write(banner_path(), jpg)?;
+    Ok(())
+}
+
+pub fn clear_banner() {
+    let _ = std::fs::remove_file(banner_path());
+}
+
+/// Imagen recortada al tamaño y en JPEG (para el servidor: cabe en un mensaje).
+pub fn to_jpeg(data: &[u8], w: u32, h: u32, quality: u8) -> anyhow::Result<Vec<u8>> {
+    let img = image::load_from_memory(data)?.resize_to_fill(w, h, image::imageops::FilterType::Triangle).to_rgb8();
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&img)?;
+    Ok(out.into_inner())
+}
+
+/// Estadísticas para el perfil: horas jugadas, juegos, partidas compartidas y con quién juegas más.
+pub fn stats_json(me: &str) -> serde_json::Value {
+    let m: HashMap<String, (u64, u64)> = read("tiempo_juego.json");
+    let secs: u64 = m.values().map(|v| v.0).sum();
+    let games = m.values().filter(|v| v.0 > 60).count();
+    let h = room_history();
+    let mut partners: HashMap<String, usize> = HashMap::new();
+    for r in &h {
+        for p in &r.players {
+            let n = p.split(['-', ' ']).next().unwrap_or(p).to_string();
+            if !n.eq_ignore_ascii_case(me) && !n.is_empty() {
+                *partners.entry(n).or_default() += 1;
+            }
+        }
+    }
+    let mut top: Vec<(String, usize)> = partners.into_iter().collect();
+    top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    serde_json::json!({ "hours": secs / 3600, "games": games, "sessions": h.len(), "partners": top.into_iter().take(3).map(|t| t.0).collect::<Vec<_>>() })
+}
+
+/// Mi perfil público (JSON para el servidor).
+pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
+    serde_json::json!({
+        "name": p.name,
+        "phrase": p.card.phrase.chars().take(80).collect::<String>(),
+        "accent": p.card.accent,
+        "frame": p.card.frame,
+        "fav_game": p.card.fav_game,
+        "playing": if p.card.show_game { playing } else { "" },
+        "stats": stats_json(me),
+    })
+    .to_string()
 }

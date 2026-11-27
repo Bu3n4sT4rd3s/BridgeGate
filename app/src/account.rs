@@ -138,6 +138,18 @@ pub fn link_code() -> Option<String> {
 
 /// Estado que ven los amigos (solo se manda si cambia).
 pub fn publish_status(json: &str) {
+    // (si el usuario no quiere que se vea a qué juega, sin el juego)
+    let owned;
+    let json = if crate::profile::profile_cached().card.show_game {
+        json
+    } else {
+        let mut v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        if v.get("game").is_some() {
+            v["game"] = serde_json::Value::String(String::new());
+        }
+        owned = v.to_string();
+        owned.as_str()
+    };
     let changed = with(|s| {
         if s.last_status == json {
             false
@@ -234,6 +246,74 @@ pub fn on_resp(resp: AccResp) {
             std::thread::spawn(move || crate::encendido::relay(&macs));
         }
         AccResp::Woken => crate::encendido::mark_woken(),
+        AccResp::Profile { user, json } => {
+            let mut g = PROFILES.lock().unwrap();
+            let m = g.get_or_insert_with(HashMap::new);
+            let e = m.entry(user.to_lowercase()).or_insert_with(|| PublicProfile { json: serde_json::Value::Null, avatar: None, banner: None, at: Instant::now(), version: 0 });
+            e.json = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            e.at = Instant::now();
+            e.version += 1;
+        }
+        AccResp::ProfileImage { user, kind, b64 } => {
+            let mut g = PROFILES.lock().unwrap();
+            let m = g.get_or_insert_with(HashMap::new);
+            if let Some(e) = m.get_mut(&user.to_lowercase()) {
+                let img = B64.decode(b64).ok();
+                if kind == "avatar" {
+                    e.avatar = img;
+                } else {
+                    e.banner = img;
+                }
+                e.version += 1;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- perfiles públicos
+
+/// Perfil público de un usuario (lo que guarda el servidor).
+#[derive(Clone)]
+pub struct PublicProfile {
+    pub json: serde_json::Value,
+    pub avatar: Option<Vec<u8>>,
+    pub banner: Option<Vec<u8>>,
+    pub at: Instant,
+    /// Sube con cada cambio (para refrescar las imágenes).
+    pub version: u64,
+}
+
+static PROFILES: Mutex<Option<HashMap<String, PublicProfile>>> = Mutex::new(None);
+static PROFILE_ASKED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// Perfil de un usuario: el que hay en caché, y lo pide al servidor si no está o tiene más de 1 min.
+pub fn public_profile(user: &str) -> Option<PublicProfile> {
+    let key = user.to_lowercase();
+    let cur = PROFILES.lock().unwrap().get_or_insert_with(HashMap::new).get(&key).cloned();
+    if cur.as_ref().is_none_or(|p| p.at.elapsed() > Duration::from_secs(60)) {
+        let mut asked = PROFILE_ASKED.lock().unwrap();
+        let m = asked.get_or_insert_with(HashMap::new);
+        if m.get(&key).is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
+            m.insert(key, Instant::now());
+            send(AccReq::GetProfile { user: user.to_string() });
+        }
+    }
+    cur
+}
+
+/// Publica mi perfil (texto e imágenes; None = no tocar esa imagen, Some(vacío) = quitarla).
+pub fn publish_profile(json: String, avatar: Option<Vec<u8>>, banner: Option<Vec<u8>>) {
+    send(AccReq::SetProfile { json });
+    if let Some(a) = avatar {
+        send(AccReq::SetProfileImage { kind: "avatar".into(), b64: B64.encode(a) });
+    }
+    if let Some(b) = banner {
+        send(AccReq::SetProfileImage { kind: "banner".into(), b64: B64.encode(b) });
+    }
+    if let Some(me) = my_name() {
+        if let Some(m) = PROFILES.lock().unwrap().as_mut() {
+            m.remove(&me.to_lowercase());
+        }
     }
 }
 

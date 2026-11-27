@@ -657,6 +657,24 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
                 }
             }
         }
+        AccReq::SetProfile { json } => match a.set_profile(me, &json) {
+            Ok(()) => vec![],
+            Err(e) => err("set_profile", e),
+        },
+        AccReq::SetProfileImage { kind, b64 } => match a.set_profile_image(me, &kind, &b64) {
+            Ok(()) => vec![],
+            Err(e) => err("set_profile", e),
+        },
+        AccReq::GetProfile { user } => {
+            let p = a.profile(&user).cloned().unwrap_or_default();
+            let mut v = vec![(None, AccResp::Profile { user: user.clone(), json: p.json })];
+            for (kind, b64) in [("avatar", p.avatar), ("banner", p.banner)] {
+                if !b64.is_empty() {
+                    v.push((None, AccResp::ProfileImage { user: user.clone(), kind: kind.into(), b64 }));
+                }
+            }
+            v
+        }
         AccReq::SetGroup { name, members } => match a.set_group(me, &name, &members) {
             Ok(()) => {
                 let acc = a.account_of(me).cloned().unwrap_or_default();

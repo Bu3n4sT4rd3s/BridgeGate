@@ -72,6 +72,8 @@ enum Screen {
     Access,
     /// P-33 · Excepciones de una persona (usuario).
     Person(String),
+    /// P-51 · Perfil de otra persona (usuario).
+    UserProfile(String),
 }
 
 mod accesos;
@@ -79,6 +81,7 @@ mod avisos;
 mod lobby;
 mod overlay;
 mod pantallas;
+mod perfil;
 
 enum Conn {
     Idle,
@@ -227,6 +230,11 @@ struct App {
     update_notice: Option<String>,
     /// Ajustes › Atajos: acción cuya combinación se está esperando.
     sc_wait: Option<&'static str>,
+    /// Mi perfil público: cuándo se publicó y si hay que volver a mandarlo (con imágenes).
+    profile_pub: Option<std::time::Instant>,
+    profile_dirty: bool,
+    /// Sube al cambiar el fondo del perfil (para refrescar su textura).
+    banner_rev: u32,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -467,6 +475,9 @@ impl App {
             toasted: Default::default(),
             update_notice: None,
             sc_wait: None,
+            profile_pub: None,
+            profile_dirty: true,
+            banner_rev: 0,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
@@ -1469,41 +1480,6 @@ impl App {
 
     // ------------------------------------------------------------ perfil
 
-    fn profile_screen(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        ui.heading(tx!("Mi perfil", "My profile"));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let tex = self.avatar_tex(&ctx);
-            avatar_circle(ui, &self.prof.name, tex.as_ref(), 72.0);
-            ui.vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tx!("Nombre:", "Name:"));
-                    if ui.add(egui::TextEdit::singleline(&mut self.prof.name).desired_width(220.0)).lost_focus() {
-                        let _ = profile::save_profile(&self.prof);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button(tx!("Cambiar foto…", "Change photo…")).clicked() {
-                        if let Some(d) = pick_image() {
-                            match profile::set_avatar(&d) {
-                                Ok(()) => self.avatar = None,
-                                Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
-                            }
-                        }
-                    }
-                    if ui.button(tx!("Quitar foto", "Remove photo")).clicked() {
-                        profile::clear_avatar();
-                        self.avatar = None;
-                    }
-                });
-                ui.label(RichText::new(tx!("Tu nombre y tu foto los ve cualquiera con quien coincidas en Puente.", "Anyone you meet on Puente sees your name and photo.")).weak());
-            });
-        });
-        if !self.msg.is_empty() {
-            ui.label(&self.msg);
-        }
-    }
 
     // ------------------------------------------------------------ conectarme a un PC (PC2)
 
@@ -2478,6 +2454,7 @@ impl eframe::App for App {
             backend::tray(ctx.clone(), self.tray.clone());
         }
         self.notifications(&ctx);
+        self.publish_profile_maybe();
         if backend::take_controls_request() && matches!(self.conn, Conn::Playing) {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
             if matches!(st.state.as_str(), "abriendo" | "jugando") {
@@ -3434,8 +3411,12 @@ impl App {
         if compact && room.members.len() <= 1 && asks.is_empty() {
             ui.label(RichText::new(tx!("👥 Solo tú en la partida · otros PCs con permiso pueden unirse", "👥 Only you in the game · other PCs with permission can join")).small().weak());
         } else {
-            if let Some(c) = lobby::lobby(ui, &room, admin, false, &mut self.kick_confirm) {
+            let mut view = None;
+            if let Some(c) = lobby::lobby(ui, &room, admin, false, &mut self.kick_confirm, &mut view) {
                 cmd = Some(c);
+            }
+            if let Some(u) = view {
+                self.open_profile(u);
             }
             let _ = (&speaking, &muted_local);
             // votación en curso
@@ -3643,7 +3624,11 @@ impl App {
         self.invite_controls(ui, true);
         let mut cmd: Option<RoomCmd> = None;
         if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
-            cmd = lobby::lobby(ui, &view, true, true, &mut self.kick_confirm);
+            let mut prof = None;
+            cmd = lobby::lobby(ui, &view, true, true, &mut self.kick_confirm, &mut prof);
+            if let Some(u) = prof {
+                self.open_profile(u);
+            }
         }
         if let (Some(c), Some(h)) = (cmd, &self.host) {
             h.room_cmd(c);
@@ -4120,11 +4105,14 @@ impl App {
             ui.label(RichText::new(tx!("Tus amigos ({})", "Your friends ({})", info.friends.len())).strong());
             let mut friends = info.friends.clone();
             friends.sort_by_key(|f| !f.devices.iter().any(|d| d.online));
+            let mut open_prof: Option<String> = None;
             for f in &friends {
                 ui.horizontal_wrapped(|ui| {
                     let on = f.devices.iter().any(|d| d.online);
                     ui.label(if on { RichText::new("●").color(Color32::from_rgb(90, 200, 120)) } else { RichText::new("○").weak() });
-                    ui.label(RichText::new(&f.name).strong());
+                    if ui.add(egui::Label::new(RichText::new(&f.name).strong().underline()).sense(Sense::click())).on_hover_text(tx!("Ver su perfil", "See their profile")).clicked() {
+                        open_prof = Some(f.name.clone());
+                    }
                     for d in f.devices.iter().filter(|d| d.online) {
                         let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
                         let game = v["game"].as_str().unwrap_or("");
@@ -4148,6 +4136,9 @@ impl App {
                         crate::account::send(AccReq::Block { name: f.name.clone() });
                     }
                 });
+            }
+            if let Some(u) = open_prof {
+                self.open_profile(u);
             }
             if !info.blocked.is_empty() {
                 ui.add_space(6.0);
