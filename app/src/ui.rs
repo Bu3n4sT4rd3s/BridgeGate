@@ -2775,7 +2775,7 @@ impl eframe::App for App {
                 h.room_cmd(crate::room::RoomCmd::LockPads { on: !h.pads_locked() });
             }
         }
-        if self.overlay_local && !local_on {
+        if self.overlay_local && !local_on && self.capture.is_none() {
             self.overlay_to_window(&ctx);
         }
         // Si se cierra el juego con el menú abierto, el menú se queda como ventana normal.
