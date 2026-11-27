@@ -29,6 +29,7 @@ use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{KeyInit, Mac};
 mod accounts;
+mod tickets;
 use puente_proto::*;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -665,10 +666,44 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
             Ok(()) => vec![],
             Err(e) => err("set_profile", e),
         },
+        AccReq::TicketNew { category, text, diag } => {
+            let user = a.account_of(me).cloned().unwrap_or_else(|| me.to_string());
+            // (como mucho 3 tickets nuevos cada hora por PC)
+            let recent = st.acc_rate.entry(format!("ticket:{me}")).or_default().iter().filter(|t| t.elapsed() < Duration::from_secs(3600)).count();
+            if recent >= 3 {
+                return err("ticket", "espera un poco antes de abrir otro ticket".into());
+            }
+            match tickets::create(&user, me, &category, &text, &diag) {
+                Ok(id) => {
+                    st.acc_rate.entry(format!("ticket:{me}")).or_default().push_back(Instant::now());
+                    info!("ticket {id} de «{user}» ({category})");
+                    vec![(None, AccResp::Ok { what: format!("ticket:{id}") }), (None, AccResp::Tickets { json: serde_json::to_string(&tickets::list(&user)).unwrap_or_default() })]
+                }
+                Err(e) => err("ticket", e),
+            }
+        }
+        AccReq::TicketReply { id, text } => {
+            let user = a.account_of(me).cloned().unwrap_or_else(|| me.to_string());
+            match tickets::reply(&user, &id, &text) {
+                Ok(()) => vec![(None, AccResp::Tickets { json: serde_json::to_string(&tickets::list(&user)).unwrap_or_default() })],
+                Err(e) => err("ticket", e),
+            }
+        }
+        AccReq::TicketClose { id } => {
+            let user = a.account_of(me).cloned().unwrap_or_else(|| me.to_string());
+            match tickets::close(&user, &id) {
+                Ok(()) => vec![(None, AccResp::Tickets { json: serde_json::to_string(&tickets::list(&user)).unwrap_or_default() })],
+                Err(e) => err("ticket", e),
+            }
+        }
+        AccReq::TicketList => {
+            let user = a.account_of(me).cloned().unwrap_or_else(|| me.to_string());
+            vec![(None, AccResp::Tickets { json: serde_json::to_string(&tickets::list(&user)).unwrap_or_default() })]
+        }
         AccReq::GetProfile { user } => {
             let p = a.profile(&user).cloned().unwrap_or_default();
             let mut v = vec![(None, AccResp::Profile { user: user.clone(), json: p.json })];
-            for (kind, b64) in [("avatar", p.avatar), ("banner", p.banner)] {
+            for (kind, b64) in [("avatar", p.avatar), ("banner", p.banner), ("frame", p.frame)] {
                 if !b64.is_empty() {
                     v.push((None, AccResp::ProfileImage { user: user.clone(), kind: kind.into(), b64 }));
                 }

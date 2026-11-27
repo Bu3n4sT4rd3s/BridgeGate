@@ -79,6 +79,13 @@ pub enum AccReq {
     SetProfileImage { kind: String, b64: String },
     /// Perfil público de un usuario.
     GetProfile { user: String },
+    /// Abrir un ticket de soporte (con el diagnóstico y el final del registro).
+    TicketNew { category: String, text: String, #[serde(default)] diag: String },
+    /// Responder en uno de mis tickets.
+    TicketReply { id: String, text: String },
+    TicketClose { id: String },
+    /// Mis tickets.
+    TicketList,
     /// Cambia el nombre de uno de mis PCs (None = este).
     Rename { device: String, label: String },
     /// Crea o cambia un grupo de amigos (nombre → miembros). Sin miembros, se borra.
@@ -206,6 +213,8 @@ pub enum AccResp {
     Profile { user: String, json: String },
     /// Una imagen de su perfil (va aparte: cabe en un mensaje).
     ProfileImage { user: String, kind: String, b64: String },
+    /// Mis tickets de soporte (JSON: lista con sus mensajes).
+    Tickets { json: String },
 }
 
 /// Mensajes que envía el servidor a un peer.

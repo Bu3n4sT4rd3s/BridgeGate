@@ -249,7 +249,7 @@ pub fn on_resp(resp: AccResp) {
         AccResp::Profile { user, json } => {
             let mut g = PROFILES.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);
-            let e = m.entry(user.to_lowercase()).or_insert_with(|| PublicProfile { json: serde_json::Value::Null, avatar: None, banner: None, at: Instant::now(), version: 0 });
+            let e = m.entry(user.to_lowercase()).or_insert_with(|| PublicProfile { json: serde_json::Value::Null, avatar: None, banner: None, frame: None, at: Instant::now(), version: 0 });
             e.json = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
             e.at = Instant::now();
             e.version += 1;
@@ -259,15 +259,36 @@ pub fn on_resp(resp: AccResp) {
             let m = g.get_or_insert_with(HashMap::new);
             if let Some(e) = m.get_mut(&user.to_lowercase()) {
                 let img = B64.decode(b64).ok();
-                if kind == "avatar" {
-                    e.avatar = img;
-                } else {
-                    e.banner = img;
+                match kind.as_str() {
+                    "avatar" => e.avatar = img,
+                    "frame" => e.frame = img,
+                    _ => e.banner = img,
                 }
                 e.version += 1;
             }
         }
+        AccResp::Tickets { json } => {
+            *TICKETS.lock().unwrap() = Some((serde_json::from_str(&json).unwrap_or_default(), Instant::now()));
+        }
     }
+}
+
+// ---------------------------------------------------------------- tickets de soporte
+
+static TICKETS: Mutex<Option<(Vec<serde_json::Value>, Instant)>> = Mutex::new(None);
+static TICKETS_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Mis tickets (los pide al servidor si no hay o tienen más de `max_age`).
+pub fn tickets(max_age: Duration) -> Option<Vec<serde_json::Value>> {
+    let cur = TICKETS.lock().unwrap().clone();
+    if cur.as_ref().is_none_or(|(_, t)| t.elapsed() > max_age) && online() {
+        let mut a = TICKETS_ASKED.lock().unwrap();
+        if a.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+            *a = Some(Instant::now());
+            send(AccReq::TicketList);
+        }
+    }
+    cur.map(|c| c.0)
 }
 
 // ---------------------------------------------------------------- perfiles públicos
@@ -278,6 +299,8 @@ pub struct PublicProfile {
     pub json: serde_json::Value,
     pub avatar: Option<Vec<u8>>,
     pub banner: Option<Vec<u8>>,
+    /// Marco propio (PNG con transparencia).
+    pub frame: Option<Vec<u8>>,
     pub at: Instant,
     /// Sube con cada cambio (para refrescar las imágenes).
     pub version: u64,
@@ -302,13 +325,16 @@ pub fn public_profile(user: &str) -> Option<PublicProfile> {
 }
 
 /// Publica mi perfil (texto e imágenes; None = no tocar esa imagen, Some(vacío) = quitarla).
-pub fn publish_profile(json: String, avatar: Option<Vec<u8>>, banner: Option<Vec<u8>>) {
+pub fn publish_profile(json: String, avatar: Option<Vec<u8>>, banner: Option<Vec<u8>>, frame: Option<Vec<u8>>) {
     send(AccReq::SetProfile { json });
     if let Some(a) = avatar {
         send(AccReq::SetProfileImage { kind: "avatar".into(), b64: B64.encode(a) });
     }
     if let Some(b) = banner {
         send(AccReq::SetProfileImage { kind: "banner".into(), b64: B64.encode(b) });
+    }
+    if let Some(f) = frame {
+        send(AccReq::SetProfileImage { kind: "frame".into(), b64: B64.encode(f) });
     }
     if let Some(me) = my_name() {
         if let Some(m) = PROFILES.lock().unwrap().as_mut() {

@@ -87,6 +87,13 @@ impl App {
                 }
             }
         }
+        // ---- respuestas del soporte
+        if self.tickets_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+            self.tickets_at = Some(std::time::Instant::now());
+            self.check_tickets();
+        } else if crate::account::tickets(Duration::from_secs(3600)).is_some() && self.ticket_notice.is_none() {
+            self.check_tickets();
+        }
         // ---- botones pulsados
         for ev in backend::toast_events() {
             let parts: Vec<&str> = ev.split('|').collect();
@@ -118,6 +125,11 @@ impl App {
                 }
                 ["friend", name] => crate::account::send(puente_proto::AccReq::FriendAdd { name: name.to_string() }),
                 ["cancelshutdown"] => backend::wake_cancel_shutdown(),
+                ["tickets"] => {
+                    self.screen = Screen::Settings(7);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 ["open", path] => {
                     let _ = std::process::Command::new("explorer").arg(path).spawn();
                 }
@@ -158,4 +170,129 @@ impl App {
             backend::toast("prueba", "Puente", &tx!("Así se ven los avisos de Puente.", "This is what Puente's notices look like."), &[]);
         }
     }
+}
+
+/// Categorías de los tickets.
+fn ticket_categories() -> Vec<String> {
+    vec![
+        tx!("No se ve / pantalla negra", "Nothing shows / black screen"),
+        tx!("Va a tirones o con retraso", "Stutters or lags"),
+        tx!("Sonido o micrófono", "Sound or microphone"),
+        tx!("Mandos o teclado", "Controllers or keyboard"),
+        tx!("No conecta", "Can't connect"),
+        tx!("Cuenta o amigos", "Account or friends"),
+        tx!("Otra cosa", "Something else"),
+    ]
+}
+
+impl App {
+    /// Ajustes › Ayuda: abrir un ticket y ver mis tickets.
+    pub(super) fn tickets_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(tx!("¿Tienes un problema?", "Got a problem?")).size(17.0).strong());
+        ui.label(RichText::new(tx!("Cuéntalo aquí y te responderemos en esta misma pantalla (y con un aviso).", "Tell us here and we'll answer on this same screen (and with a notice).")).small().weak());
+        let cats = ticket_categories();
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(620.0));
+            egui::ComboBox::from_id_salt("ticket_cat").selected_text(cats[self.t_cat.min(cats.len() - 1)].clone()).show_ui(ui, |ui| {
+                for (i, c) in cats.iter().enumerate() {
+                    ui.selectable_value(&mut self.t_cat, i, c.clone());
+                }
+            });
+            ui.add(egui::TextEdit::multiline(&mut self.t_text).hint_text(tx!("¿Qué pasa? ¿Cuándo empezó? ¿Qué estabas haciendo?", "What happens? When did it start? What were you doing?")).desired_rows(4).desired_width(f32::INFINITY));
+            ui.checkbox(&mut self.t_diag, tx!("Adjuntar el diagnóstico y el registro de Puente", "Attach Puente's diagnostics and log"));
+            ui.label(RichText::new(tx!("Ayuda mucho a encontrar el fallo. No incluye contraseñas ni tus archivos.", "It helps a lot to find the problem. It doesn't include passwords or your files.")).small().weak());
+            let busy = self.t_sending.load(Ordering::SeqCst);
+            if ui.add_enabled(!busy && !self.t_text.trim().is_empty(), egui::Button::new(if busy { tx!("Enviando…", "Sending…") } else { tx!("Enviar ticket", "Send ticket") })).clicked() {
+                let (cat, text, diag, flag) = (cats[self.t_cat.min(cats.len() - 1)].clone(), self.t_text.trim().to_string(), self.t_diag, self.t_sending.clone());
+                flag.store(true, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let d = if diag { ticket_diag() } else { String::new() };
+                    crate::account::send(puente_proto::AccReq::TicketNew { category: cat, text, diag: d });
+                    flag.store(false, Ordering::SeqCst);
+                });
+                self.t_text.clear();
+            }
+        });
+        if let Some((m, err)) = crate::account::message() {
+            ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
+        }
+        // mis tickets
+        let list = crate::account::tickets(Duration::from_secs(30)).unwrap_or_default();
+        if list.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new(tx!("Mis tickets", "My tickets")).strong());
+        for t in &list {
+            let id = t["id"].as_str().unwrap_or("").to_string();
+            let status = t["status"].as_str().unwrap_or("");
+            let msgs = t["messages"].as_array().cloned().unwrap_or_default();
+            // (al verlos, quedan como leídos)
+            let support = msgs.iter().filter(|m| m["from"] == "soporte").count();
+            if self.prof.tickets_seen.get(&id).copied().unwrap_or(0) != support {
+                self.prof.tickets_seen.insert(id.clone(), support);
+                let _ = profile::save_profile(&self.prof);
+                self.ticket_notice = None;
+            }
+            let st = match status {
+                "respondido" => RichText::new(tx!("respondido", "answered")).color(Color32::from_rgb(90, 200, 120)),
+                "cerrado" => RichText::new(tx!("cerrado", "closed")).weak(),
+                _ => RichText::new(tx!("abierto", "open")).color(Color32::from_rgb(230, 180, 80)),
+            };
+            egui::CollapsingHeader::new(format!("{id} · {} · {}", t["category"].as_str().unwrap_or(""), st.text())).id_salt(("ticket", &id)).default_open(status == "respondido").show(ui, |ui| {
+                for m in &msgs {
+                    let mine = m["from"] != "soporte";
+                    let who = if mine { tx!("Tú", "You") } else { tx!("Soporte", "Support") };
+                    ui.label(RichText::new(format!("{who} · {}", profile::ago(m["ts"].as_u64().unwrap_or(0)))).small().weak());
+                    ui.label(if mine { RichText::new(m["text"].as_str().unwrap_or("")) } else { RichText::new(m["text"].as_str().unwrap_or("")).color(Color32::from_rgb(110, 170, 255)) });
+                    ui.add_space(4.0);
+                }
+                if status != "cerrado" {
+                    let r = self.t_reply.entry(id.clone()).or_default();
+                    ui.add(egui::TextEdit::multiline(r).hint_text(tx!("Responder…", "Reply…")).desired_rows(2).desired_width(f32::INFINITY));
+                    ui.horizontal(|ui| {
+                        let text = self.t_reply.get(&id).cloned().unwrap_or_default();
+                        if ui.add_enabled(!text.trim().is_empty(), egui::Button::new(tx!("Responder", "Reply"))).clicked() {
+                            crate::account::send(puente_proto::AccReq::TicketReply { id: id.clone(), text: text.trim().to_string() });
+                            self.t_reply.remove(&id);
+                        }
+                        if ui.button(tx!("Ya está resuelto (cerrar)", "It's solved (close)")).clicked() {
+                            crate::account::send(puente_proto::AccReq::TicketClose { id: id.clone() });
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    /// Cada 5 min: ¿ha respondido el soporte a alguno de mis tickets?
+    pub(super) fn check_tickets(&mut self) {
+        let Some(list) = crate::account::tickets(Duration::from_secs(300)) else { return };
+        for t in list {
+            let id = t["id"].as_str().unwrap_or("").to_string();
+            let support = t["messages"].as_array().map(|a| a.iter().filter(|m| m["from"] == "soporte").count()).unwrap_or(0);
+            if support > self.prof.tickets_seen.get(&id).copied().unwrap_or(0) {
+                let text = tx!("El soporte ha respondido a tu ticket {id}.", "Support has answered your ticket {id}.");
+                self.ticket_notice = Some(text.clone());
+                self.toast_once("actualizacion", format!("ticket:{id}:{support}"), tx!("Soporte de Puente", "Puente support"), text, &[("tickets".to_string(), tx!("Ver", "View"))]);
+            }
+        }
+    }
+}
+
+/// Lo que se adjunta a un ticket: el autodiagnóstico y el final del registro.
+fn ticket_diag() -> String {
+    #[cfg(windows)]
+    let mut d = crate::win::diag::run();
+    #[cfg(not(windows))]
+    let mut d = String::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        if let Ok(b) = std::fs::read(dir.join("puente.log")) {
+            let b: Vec<u8> = b.into_iter().filter(|c| *c != 0).collect();
+            let tail = &b[b.len().saturating_sub(30_000)..];
+            d += "\n---- puente.log (final)\n";
+            d += &String::from_utf8_lossy(tail);
+        }
+    }
+    d.chars().take(45_000).collect()
 }

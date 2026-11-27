@@ -22,6 +22,33 @@ struct CardData {
     json: serde_json::Value,
     avatar: Option<egui::TextureHandle>,
     banner: Option<egui::TextureHandle>,
+    /// Colores de la foto (marco degradado).
+    palette: Vec<[u8; 3]>,
+    /// Marco propio (imagen).
+    frame_img: Option<egui::TextureHandle>,
+}
+
+/// Anillo degradado alrededor del avatar con los colores de la foto.
+fn gradient_ring(p: &egui::Painter, center: Pos2, radius: f32, width: f32, colors: &[Color32]) {
+    if colors.is_empty() {
+        return;
+    }
+    let n = 96;
+    let col = |t: f32| {
+        // recorre los colores y vuelve al primero (sin salto)
+        let k = colors.len() as f32;
+        let x = (t * k).rem_euclid(k);
+        let (i, f) = (x.floor() as usize % colors.len(), x.fract());
+        let (a, b) = (colors[i], colors[(i + 1) % colors.len()]);
+        Color32::from_rgb(egui::lerp(a.r() as f32..=b.r() as f32, f) as u8, egui::lerp(a.g() as f32..=b.g() as f32, f) as u8, egui::lerp(a.b() as f32..=b.b() as f32, f) as u8)
+    };
+    for i in 0..n {
+        let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+        let (a0, a1) = (t0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2, t1 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2);
+        let p0 = center + Vec2::angled(a0) * radius;
+        let p1 = center + Vec2::angled(a1) * radius;
+        p.line_segment([p0, p1], egui::Stroke::new(width, col((t0 + t1) / 2.0)));
+    }
 }
 
 /// Tarjeta del perfil: banner, avatar con marco, nombre, frase, juego favorito, estadísticas.
@@ -52,6 +79,10 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
                 ui.painter().circle_stroke(center, r + 3.0, egui::Stroke::new(3.0, Color32::from_rgb(80, 240, 255)));
                 ui.painter().circle_stroke(center, r + 8.0, egui::Stroke::new(2.0, Color32::from_rgb(255, 80, 220)));
             }
+            4 => {
+                let cols: Vec<Color32> = if c.palette.is_empty() { vec![accent] } else { c.palette.iter().map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect() };
+                gradient_ring(ui.painter(), center, r + 5.0, 7.0, &cols);
+            }
             _ => {}
         }
         if let Some(a) = &c.avatar {
@@ -61,6 +92,13 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
             ui.painter().circle_filled(center, r, color_for(&c.name));
             let ini: String = c.name.chars().take(1).collect::<String>().to_uppercase();
             ui.painter().text(center, egui::Align2::CENTER_CENTER, ini, FontId::proportional(36.0), Color32::WHITE);
+        }
+        // marco propio: encima de la foto, algo más grande
+        if c.json["frame"].as_u64() == Some(5) {
+            if let Some(f) = &c.frame_img {
+                let fr = Rect::from_center_size(center, Vec2::splat((r + 16.0) * 2.0));
+                ui.painter().image(f.id(), fr, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -85,13 +123,19 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
             }
             let st = &c.json["stats"];
             if st.is_object() {
-                ui.label(tx!(
-                    "⏱ {} h jugadas · {} juegos · {} partidas compartidas",
-                    "⏱ {} h played · {} games · {} shared sessions",
-                    st["hours"].as_u64().unwrap_or(0),
-                    st["games"].as_u64().unwrap_or(0),
-                    st["sessions"].as_u64().unwrap_or(0)
-                ));
+                let mut parts = Vec::new();
+                if let Some(h) = st["hours"].as_u64() {
+                    parts.push(tx!("⏱ {h} h jugadas", "⏱ {h} h played"));
+                }
+                if let Some(g) = st["games"].as_u64() {
+                    parts.push(tx!("🎮 {g} juegos", "🎮 {g} games"));
+                }
+                if let Some(n) = st["sessions"].as_u64() {
+                    parts.push(tx!("👥 {n} partidas compartidas", "👥 {n} shared sessions"));
+                }
+                if !parts.is_empty() {
+                    ui.label(parts.join(" · "));
+                }
                 let partners: Vec<&str> = st["partners"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
                 if !partners.is_empty() {
                     ui.label(tx!("👥 Juega más con: {}", "👥 Plays most with: {}", partners.join(", ")));
@@ -119,6 +163,16 @@ impl App {
         t
     }
 
+    /// Colores de una foto (con caché).
+    fn palette_of(&mut self, key: String, bytes: Option<Vec<u8>>) -> Vec<[u8; 3]> {
+        if let Some(p) = self.palettes.get(&key) {
+            return p.clone();
+        }
+        let p = bytes.map(|b| profile::palette(&b)).unwrap_or_default();
+        self.palettes.insert(key, p.clone());
+        p
+    }
+
     /// Publica mi perfil en el servidor: al empezar, al cambiarlo y cada 10 min (estadísticas).
     pub(super) fn publish_profile_maybe(&mut self) {
         if self.capture.is_some() {
@@ -135,13 +189,13 @@ impl App {
         let playing = backend::game_status();
         let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
         let json = profile::public_json(&self.prof, &me, &playing);
-        let (avatar, banner) = if self.profile_dirty {
+        let (avatar, banner, frame) = if self.profile_dirty {
             let a = profile::avatar().and_then(|png| profile::to_jpeg(&png, 128, 128, 85).ok()).unwrap_or_default();
-            (Some(a), Some(profile::banner().unwrap_or_default()))
+            (Some(a), Some(profile::banner().unwrap_or_default()), Some(profile::frame_image().unwrap_or_default()))
         } else {
-            (None, None)
+            (None, None, None)
         };
-        crate::account::publish_profile(json, avatar, banner);
+        crate::account::publish_profile(json, avatar, banner, frame);
         self.profile_pub = Some(std::time::Instant::now());
         self.profile_dirty = false;
     }
@@ -173,7 +227,9 @@ impl App {
         let json: serde_json::Value = serde_json::from_str(&profile::public_json(&self.prof, &me, &playing)).unwrap_or_default();
         let avatar = self.avatar_tex(&ctx);
         let banner = profile::banner().and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
-        card_ui(ui, &CardData { name: self.prof.name.clone(), json, avatar, banner });
+        let palette = self.palette_of(format!("mi_foto:{}", self.banner_rev), profile::avatar());
+        let frame_img = profile::frame_image().and_then(|b| self.bytes_tex(&ctx, format!("mi_marco:{}", self.banner_rev), &b));
+        card_ui(ui, &CardData { name: self.prof.name.clone(), json, avatar, banner, palette, frame_img });
         help(ui, tx!("Así te ve cualquiera con quien coincidas en Puente (amigos, gente de tus partidas).", "That's how anyone you meet on Puente sees you (friends, people in your games)."));
         ui.add_space(8.0);
         ui.heading(tx!("Editar perfil", "Edit profile"));
@@ -188,6 +244,7 @@ impl App {
                     match profile::set_avatar(&d) {
                         Ok(()) => {
                             self.avatar = None;
+                            self.banner_rev += 1;
                             self.profile_dirty = true;
                         }
                         Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
@@ -232,7 +289,30 @@ impl App {
             ui.selectable_value(&mut self.prof.card.frame, 1, tx!("De mi color", "My color"));
             ui.selectable_value(&mut self.prof.card.frame, 2, tx!("Dorado", "Gold"));
             ui.selectable_value(&mut self.prof.card.frame, 3, tx!("Neón", "Neon"));
+            ui.selectable_value(&mut self.prof.card.frame, 4, tx!("Colores de mi foto", "My photo's colors")).on_hover_text(tx!("Un degradado con los colores que más destacan en tu foto", "A gradient with the colors that stand out in your photo"));
+            ui.selectable_value(&mut self.prof.card.frame, 5, tx!("Imagen propia", "Custom image"));
         });
+        if self.prof.card.frame == 5 {
+            ui.horizontal(|ui| {
+                if ui.button(tx!("Elegir imagen del marco…", "Choose frame image…")).clicked() {
+                    if let Some(d) = pick_image() {
+                        match profile::set_frame_image(&d) {
+                            Ok(()) => {
+                                self.banner_rev += 1;
+                                self.profile_dirty = true;
+                            }
+                            Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
+                        }
+                    }
+                }
+                if profile::frame_image().is_some() && ui.button(tx!("Quitar imagen", "Remove image")).clicked() {
+                    profile::clear_frame_image();
+                    self.banner_rev += 1;
+                    self.profile_dirty = true;
+                }
+            });
+            help(ui, tx!("Mejor un PNG con el centro transparente (un aro): se pone encima de tu foto, a 160×160.", "Best a PNG with a transparent center (a ring): it goes on top of your photo, at 160×160."));
+        }
         ui.horizontal(|ui| {
             ui.label(tx!("Juego favorito:", "Favorite game:"));
             let mut names: Vec<String> = self.local.iter().map(|g| g.name.clone()).collect();
@@ -244,8 +324,25 @@ impl App {
                 }
             });
         });
-        ui.checkbox(&mut self.prof.card.show_game, tx!("Mostrar a qué estoy jugando", "Show what I'm playing"));
+        ui.add_space(6.0);
+        ui.label(RichText::new(tx!("Qué se ve en mi perfil", "What my profile shows")).strong());
+        ui.checkbox(&mut self.prof.card.show_game, tx!("A qué estoy jugando", "What I'm playing"));
         help(ui, tx!("Si lo quitas, nadie verá a qué juegas (tampoco tus amigos en su lista).", "If you turn it off, nobody sees what you play (not even friends in their list)."));
+        for (k, t) in [
+            ("hours", tx!("Horas jugadas", "Hours played")),
+            ("games", tx!("Cuántos juegos he jugado", "How many games I've played")),
+            ("sessions", tx!("Partidas compartidas", "Shared sessions")),
+            ("partners", tx!("Con quién juego más", "Who I play with most")),
+            ("fav_game", tx!("Mi juego favorito", "My favorite game")),
+        ] {
+            let mut on = !self.prof.card.hide.iter().any(|h| h == k);
+            if ui.checkbox(&mut on, t).changed() {
+                self.prof.card.hide.retain(|h| h != k);
+                if !on {
+                    self.prof.card.hide.push(k.to_string());
+                }
+            }
+        }
         if (self.prof.name.clone(), self.prof.card.clone()) != before {
             let _ = profile::save_profile(&self.prof);
             self.profile_dirty = true;
@@ -260,19 +357,21 @@ impl App {
     pub(super) fn user_profile_screen(&mut self, ui: &mut egui::Ui, user: &str) {
         let ctx = ui.ctx().clone();
         let p = crate::account::public_profile(user);
-        let (json, avatar, banner) = match &p {
+        let (json, avatar, banner, frame_img, palette) = match &p {
             Some(p) => {
                 let a = p.avatar.clone().and_then(|b| self.bytes_tex(&ctx, format!("perfil:{user}:a:{}", p.version), &b));
                 let b = p.banner.clone().and_then(|b| self.bytes_tex(&ctx, format!("perfil:{user}:b:{}", p.version), &b));
-                (p.json.clone(), a, b)
+                let f = p.frame.clone().and_then(|b| self.bytes_tex(&ctx, format!("perfil:{user}:f:{}", p.version), &b));
+                let pal = self.palette_of(format!("perfil:{user}:{}", p.version), p.avatar.clone());
+                (p.json.clone(), a, b, f, pal)
             }
             None => {
                 ui.ctx().request_repaint_after(Duration::from_millis(300));
-                (serde_json::Value::Null, None, None)
+                (serde_json::Value::Null, None, None, None, Vec::new())
             }
         };
         let name = json["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!("{n} ({user})")).unwrap_or_else(|| user.to_string());
-        card_ui(ui, &CardData { name, json, avatar, banner });
+        card_ui(ui, &CardData { name, json, avatar, banner, palette, frame_img });
         ui.add_space(8.0);
         let info = crate::account::info();
         let friend = info.as_ref().and_then(|i| i.friends.iter().find(|f| f.name.eq_ignore_ascii_case(user)).cloned());
