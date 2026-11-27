@@ -606,8 +606,92 @@ impl App {
     }
 
     fn settings_shortcuts(&mut self, ui: &mut egui::Ui) {
-        help(ui, tx!("Pronto podrás cambiarlos y asignar muchos más. De momento son estos:", "Soon you'll be able to change them and assign many more. For now these are the ones:"));
-        shortcuts_table(ui);
+        use crate::atajos::{ACTIONS, Combo, GROUPS};
+        help(ui, tx!("Funcionan en la ventana del juego (no llegan al juego). Pulsa «Cambiar» y luego la combinación que quieras; Esc cancela. Las que no tienen tecla las puedes asignar tú.", "They work in the game window (the game doesn't get them). Press «Change» and then the combination you want; Esc cancels. You can assign the ones without a key yourself."));
+        // capturando una combinación
+        if let Some(action) = self.sc_wait {
+            let got = ui.ctx().input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+            });
+            if let Some((key, m)) = got {
+                if key == egui::Key::Escape {
+                    self.sc_wait = None;
+                } else if let Some(sc) = egui_scancode(key) {
+                    let c = Combo { ctrl: m.ctrl, alt: m.alt, shift: m.shift, sc };
+                    let map = crate::atajos::effective(&self.prof.shortcuts);
+                    if let Some(other) = crate::atajos::conflict(&map, action, c) {
+                        self.prof.shortcuts.insert(other.to_string(), String::new());
+                        self.msg = tx!("«{}» lo usaba: se le ha quitado.", "«{}» was using it: it's been removed from it.", crate::atajos::name(other, en()));
+                    } else {
+                        self.msg.clear();
+                    }
+                    if !(m.ctrl || m.alt) && !(sc >= 0x3B && sc <= 0x44 || sc == 0x57 || sc == 0x58) {
+                        self.msg = tx!("⚠ Sin Ctrl ni Alt, esa tecla ya no llegará al juego.", "⚠ Without Ctrl or Alt, that key won't reach the game any more.");
+                    }
+                    self.prof.shortcuts.insert(action.to_string(), c.encode());
+                    let _ = profile::save_profile(&self.prof);
+                    backend::reload_shortcuts();
+                    self.sc_wait = None;
+                }
+            }
+        }
+        if !self.msg.is_empty() {
+            ui.label(RichText::new(&self.msg).small().color(AMBER));
+        }
+        let map = crate::atajos::effective(&self.prof.shortcuts);
+        let mut set: Option<(&'static str, Option<String>)> = None;
+        for (gi, (g_es, g_en)) in GROUPS.iter().enumerate() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(if en() { *g_en } else { *g_es }).strong());
+            egui::Grid::new(("atajos", gi)).striped(true).num_columns(3).min_col_width(120.0).show(ui, |ui| {
+                for (k, g, _, _, def) in ACTIONS.iter().filter(|a| a.1 == gi) {
+                    let _ = g;
+                    ui.label(crate::atajos::name(k, en()));
+                    let cur = map.iter().find(|x| x.0 == *k).and_then(|x| x.1);
+                    if self.sc_wait == Some(*k) {
+                        ui.label(RichText::new(tx!("Pulsa la combinación…", "Press the combination…")).color(BLUE));
+                    } else {
+                        ui.label(RichText::new(cur.map(|c| c.label(en())).unwrap_or_else(|| tx!("Sin asignar", "Not assigned"))).monospace());
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.small_button(tx!("Cambiar", "Change")).clicked() {
+                            self.sc_wait = Some(*k);
+                        }
+                        if cur.is_some() && ui.small_button(tx!("Quitar", "Remove")).clicked() {
+                            set = Some((*k, Some(String::new())));
+                        }
+                        if cur != *def && ui.small_button(tx!("Por defecto", "Default")).clicked() {
+                            set = Some((*k, None));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        }
+        if let Some((k, v)) = set {
+            match v {
+                Some(x) => {
+                    self.prof.shortcuts.insert(k.to_string(), x);
+                }
+                None => {
+                    self.prof.shortcuts.remove(k);
+                }
+            }
+            let _ = profile::save_profile(&self.prof);
+            backend::reload_shortcuts();
+        }
+        ui.add_space(8.0);
+        if !self.prof.shortcuts.is_empty() && ui.button(tx!("Volver a los atajos de siempre", "Back to the usual shortcuts")).clicked() {
+            self.prof.shortcuts.clear();
+            let _ = profile::save_profile(&self.prof);
+            backend::reload_shortcuts();
+        }
+        if self.sc_wait.is_some() {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn settings_advanced(&mut self, ui: &mut egui::Ui) {
@@ -1001,23 +1085,17 @@ pub(super) fn quality_kind_picker(ui: &mut egui::Ui, prof: &mut profile::Profile
     }
 }
 
-/// Atajos actuales (hasta que lleguen los configurables).
+/// Atajos en vigor (los asignados; se cambian en Ajustes › Atajos de teclado).
 fn shortcuts_table(ui: &mut egui::Ui) {
-    let rows = [
-        ("Ctrl+Mayús+O", tx!("Abrir/cerrar el menú de la partida", "Open/close the game menu")),
-        ("Ctrl+Mayús+I", tx!("Estadísticas encima del vídeo", "Stats over the video")),
-        ("Ctrl+Mayús+P", tx!("Captura de pantalla (Imágenes\\Puente)", "Screenshot (Pictures\\Puente)")),
-        ("Ctrl+Mayús+G", tx!("Guardar los últimos 30 s (Vídeos\\Puente)", "Save the last 30 s (Videos\\Puente)")),
-        ("Ctrl+Mayús+B", tx!("Bloquear los mandos de los demás (admin)", "Lock the others' controllers (admin)")),
-        ("Ctrl+Mayús+T", tx!("Escribir en el chat sin abrir el menú", "Write in the chat without opening the menu")),
-        ("Ctrl+Alt+Mayús+Z", tx!("Soltar el ratón", "Release the mouse")),
-        ("Ctrl+Alt+Mayús+F · F11 · Alt+Intro", tx!("Pantalla completa", "Fullscreen")),
-    ];
+    let map = crate::atajos::effective(&profile::profile_cached().shortcuts);
     egui::Grid::new(ui.next_auto_id()).striped(true).num_columns(2).show(ui, |ui| {
-        for (k, d) in rows {
-            ui.label(RichText::new(k.replace("Mayús", if en() { "Shift" } else { "Mayús" }).replace("Intro", if en() { "Enter" } else { "Intro" })).monospace());
-            ui.label(d);
+        for (k, c) in map.iter().filter_map(|(k, c)| c.map(|c| (k, c))) {
+            ui.label(RichText::new(c.label(en())).monospace());
+            ui.label(crate::atajos::name(k, en()));
             ui.end_row();
         }
+        ui.label(RichText::new("F11 · Alt+Intro").monospace());
+        ui.label(tx!("Pantalla completa", "Fullscreen"));
+        ui.end_row();
     });
 }

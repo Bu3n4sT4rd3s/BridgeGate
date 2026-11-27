@@ -145,6 +145,216 @@ static CHAT_TYPING: Mutex<Option<String>> = Mutex::new(None);
 /// Mensajes escritos así, pendientes de mandar.
 static CHAT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Atajos en vigor (acción, combinación), cargados del perfil.
+static SHORTCUTS: Mutex<Vec<(&'static str, Option<crate::atajos::Combo>)>> = Mutex::new(Vec::new());
+/// Teclas de un atajo pulsadas: su «soltar» tampoco llega al otro PC.
+static SWALLOW: Mutex<std::collections::BTreeSet<u16>> = Mutex::new(std::collections::BTreeSet::new());
+/// Pausa de entrada (atajo): nada de teclado ni ratón llega al juego.
+static INPUT_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Órdenes de la partida pedidas por atajo (las manda el hilo de red).
+static ROOM_OUT: Mutex<Vec<crate::room::RoomCmd>> = Mutex::new(Vec::new());
+/// Última vista de la partida (para los atajos y la lista de jugadores).
+static ROOM_LAST: Mutex<Option<crate::room::RoomView>> = Mutex::new(None);
+/// Pedir una imagen completa nueva («arreglar la imagen»).
+static FIX_IMAGE: AtomicBool = AtomicBool::new(false);
+/// Cambiar entre solo el juego y el escritorio (lo aplica el hilo de red).
+static DESKTOP_TOGGLE: AtomicBool = AtomicBool::new(false);
+/// «Bajar la calidad ya»: mitad de Mbps y como mucho 720p hasta quitarlo.
+static LOW_QUALITY: AtomicBool = AtomicBool::new(false);
+/// La ventana de Puente debe abrir los controles del juego (atajo).
+pub static CONTROLS_REQ: AtomicBool = AtomicBool::new(false);
+/// Ver los jugadores hasta este momento (atajo).
+static PLAYERS_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+/// Aviso corto en la esquina (respuesta a un atajo).
+static FLASH: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// «Cerrar el juego»: hay que pulsarlo dos veces.
+static CLOSE_ARMED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Vuelve a leer los atajos del perfil (al empezar y si se cambian en Ajustes).
+pub fn reload_shortcuts() {
+    *SHORTCUTS.lock().unwrap() = crate::atajos::effective(&crate::profile::profile().shortcuts);
+}
+
+pub fn take_controls_request() -> bool {
+    CONTROLS_REQ.swap(false, Ordering::SeqCst)
+}
+
+fn flash(text: impl Into<String>) {
+    *FLASH.lock().unwrap() = Some((text.into(), Instant::now()));
+}
+
+fn key_down(vk: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
+
+fn is_modifier(sc: u16) -> bool {
+    matches!(sc, 0x1D | 0x11D | 0x2A | 0x36 | 0x38 | 0x138 | 0x15B | 0x15C)
+}
+
+/// Lo que hace cada atajo (salvo pantalla completa y volver a Puente, que van aparte).
+fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
+    match action {
+        "overlay" => {
+            set_captured(hwnd, st, false);
+            st.pressed.clear();
+            OVERLAY_REQ.store(true, Ordering::SeqCst);
+            signal_event(w!("Local\\PuenteOverlay"));
+        }
+        "chat" => {
+            if CHAT_LAYER.load(Ordering::SeqCst) {
+                *CHAT_TYPING.lock().unwrap() = Some(String::new());
+                // (sin capturar llegan los caracteres de verdad, con acentos y mayúsculas)
+                set_captured(hwnd, st, false);
+            } else {
+                flash("El chat sobre el vídeo está apagado (Ajustes › Jugar en otro PC)");
+            }
+        }
+        "chat_toggle" => {
+            let on = !CHAT_LAYER.load(Ordering::SeqCst);
+            CHAT_LAYER.store(on, Ordering::SeqCst);
+            let mut p = crate::profile::profile();
+            p.chat_overlay = on;
+            let _ = crate::profile::save_profile(&p);
+            flash(if on { "💬 Chat sobre el vídeo: sí" } else { "💬 Chat sobre el vídeo: no" });
+        }
+        "players" => *PLAYERS_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_secs(5)),
+        "lockpads" => LOCK_PADS_REQ.store(true, Ordering::SeqCst),
+        "ask_keyboard" => {
+            let me = ROOM_LAST.lock().unwrap().as_ref().and_then(|r| r.me().cloned());
+            match me {
+                Some(m) if m.spectator => {
+                    ROOM_OUT.lock().unwrap().push(crate::room::RoomCmd::WantPlay);
+                    flash("✋ Has pedido jugar");
+                }
+                Some(m) if !m.keyboard => {
+                    ROOM_OUT.lock().unwrap().push(crate::room::RoomCmd::RequestKeyboard);
+                    flash("✋ Has pedido el teclado");
+                }
+                _ => flash("⌨ Ya tienes el teclado"),
+            }
+        }
+        "stats" => {
+            set_stats_overlay(!stats_overlay());
+            if !stats_overlay() {
+                win::hud::update(hwnd, None);
+            }
+        }
+        "release" => set_captured(hwnd, st, false),
+        "screenshot" => {
+            let _ = take_screenshot();
+        }
+        "clip" => {
+            let _ = save_clip();
+        }
+        "desktop" => DESKTOP_TOGGLE.store(true, Ordering::SeqCst),
+        "mouse_mode" => {
+            let d = !DESKTOP_MODE.load(Ordering::SeqCst);
+            DESKTOP_MODE.store(d, Ordering::SeqCst);
+            apply_mouse_mode(hwnd);
+            flash(if d { "🖱 Ratón en modo escritorio" } else { "🖱 Ratón en modo juego" });
+        }
+        "next_monitor" => {
+            let v = match VIEW_MONITOR.load(Ordering::SeqCst) {
+                net::VIEW_DEFAULT => 0,
+                net::VIEW_ALL => net::VIEW_DEFAULT,
+                n if n >= 3 => net::VIEW_ALL,
+                n => n + 1,
+            };
+            VIEW_MONITOR.store(v, Ordering::SeqCst);
+            flash(match v {
+                net::VIEW_DEFAULT => "🖥 Pantalla: automática".to_string(),
+                net::VIEW_ALL => "🖥 Pantalla: todas".to_string(),
+                n => format!("🖥 Pantalla {}", n + 1),
+            });
+        }
+        "stretch" => {
+            let m = (VIEW_STRETCH.load(Ordering::SeqCst) + 1) % 3;
+            VIEW_STRETCH.store(m, Ordering::SeqCst);
+            flash(format!("Estirar: {}", ["auto", "sí", "no"][m as usize]));
+        }
+        "virtual" => {
+            let v = 1 - VIEW_VIRTUAL.load(Ordering::SeqCst).min(1);
+            VIEW_VIRTUAL.store(v, Ordering::SeqCst);
+            flash(if v == 1 { "Pantalla virtual: sí" } else { "Pantalla virtual: no" });
+        }
+        "fix_image" => {
+            FIX_IMAGE.store(true, Ordering::SeqCst);
+            flash("Pidiendo una imagen nueva…");
+        }
+        "lower_quality" => {
+            let on = !LOW_QUALITY.load(Ordering::SeqCst);
+            LOW_QUALITY.store(on, Ordering::SeqCst);
+            flash(if on { "⬇ Calidad bajada (vuelve a pulsarlo para quitarlo)" } else { "Calidad normal" });
+        }
+        "quality_kind" => {
+            use crate::calidad::Kind;
+            let game = GAME_LINE.lock().unwrap().split_once(": ").map(|(_, n)| n.to_string()).unwrap_or_default();
+            if game.is_empty() {
+                flash("No hay ningún juego abierto");
+            } else {
+                let mut p = crate::profile::profile();
+                let next = match p.game_quality.get(&game).copied().unwrap_or_default() {
+                    Kind::Auto => Kind::Competitive,
+                    Kind::Competitive => Kind::Normal,
+                    Kind::Normal => Kind::Calm,
+                    Kind::Calm => Kind::Auto,
+                };
+                if next == Kind::Auto {
+                    p.game_quality.remove(&game);
+                } else {
+                    p.game_quality.insert(game.clone(), next);
+                }
+                let _ = crate::profile::save_profile(&p);
+                flash(format!("Calidad de «{game}»: {}", match next {
+                    Kind::Auto => "automática",
+                    Kind::Competitive => "competitivo",
+                    Kind::Normal => "normal",
+                    Kind::Calm => "tranquilo",
+                }));
+            }
+        }
+        "battery" => {
+            let mut p = crate::profile::profile();
+            p.battery_saver = !p.battery_saver;
+            let _ = crate::profile::save_profile(&p);
+            flash(if p.battery_saver { "🔋 Ahorro con batería: sí" } else { "🔋 Ahorro con batería: no" });
+        }
+        "mic" => {
+            let on = !MIC_ON.load(Ordering::SeqCst);
+            MIC_ON.store(on, Ordering::SeqCst);
+            flash(if on { "🎤 Micrófono: sí" } else { "🎤 Micrófono: no" });
+        }
+        "controls" => {
+            CONTROLS_REQ.store(true, Ordering::SeqCst);
+            set_captured(hwnd, st, false);
+            st.pressed.clear();
+            OVERLAY_REQ.store(true, Ordering::SeqCst);
+            signal_event(w!("Local\\PuenteOverlay"));
+        }
+        "close_game" => {
+            let mut armed = CLOSE_ARMED.lock().unwrap();
+            if armed.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                *armed = None;
+                CLOSE_GAME.store(true, Ordering::SeqCst);
+                flash("Cerrando el juego…");
+            } else {
+                *armed = Some(Instant::now());
+                flash("Pulsa otra vez para cerrar el juego");
+            }
+        }
+        "input_pause" => {
+            let on = !INPUT_PAUSED.load(Ordering::SeqCst);
+            INPUT_PAUSED.store(on, Ordering::SeqCst);
+            if on {
+                st.release_all();
+            }
+            flash(if on { "⏸ Entrada en pausa: el juego no recibe nada (pulsa el atajo otra vez)" } else { "▶ Entrada de nuevo activa" });
+        }
+        _ => {}
+    }
+}
+
 fn chat_typing() -> bool {
     CHAT_TYPING.lock().unwrap().is_some()
 }
@@ -323,6 +533,9 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         STATS_ON.store(p.stats_overlay, Ordering::SeqCst);
         set_layers(p.chat_overlay, p.role_badge);
     }
+    reload_shortcuts();
+    INPUT_PAUSED.store(false, Ordering::SeqCst);
+    LOW_QUALITY.store(false, Ordering::SeqCst);
     *BADGE.lock().unwrap() = Default::default();
     HUD_CHAT.lock().unwrap().clear();
     *CHAT_TYPING.lock().unwrap() = None;
@@ -644,6 +857,20 @@ fn net_loop(
                 tx.lock().unwrap().seal(kind::LIBRARY_REQ, &[], &mut out);
                 let _ = sock.send(&out);
             }
+            for rc in std::mem::take(&mut *ROOM_OUT.lock().unwrap()) {
+                tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out);
+                let _ = sock.send(&out);
+            }
+            if FIX_IMAGE.swap(false, Ordering::SeqCst) {
+                tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
+                let _ = sock.send(&out);
+            }
+            if DESKTOP_TOGGLE.swap(false, Ordering::SeqCst) {
+                if let Some(sh) = &shared {
+                    let mut g = sh.lock().unwrap();
+                    g.show_video = !g.show_video;
+                }
+            }
             for t in std::mem::take(&mut *CHAT_OUT.lock().unwrap()) {
                 tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
                 let _ = sock.send(&out);
@@ -712,7 +939,11 @@ fn net_loop(
                 let qkind = if prof.auto_quality && !game.is_empty() { crate::profile::quality_kind(&prof, &game) } else { crate::calidad::Kind::Normal };
                 let battery = on_battery();
                 let saver = prof.battery_saver && battery;
-                let want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), screen_hz, qkind, saver.then_some(prof.saver));
+                let mut want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), screen_hz, qkind, saver.then_some(prof.saver));
+                if LOW_QUALITY.load(Ordering::SeqCst) {
+                    want.kbps = (want.kbps / 2).max(1500);
+                    want.height = if want.height == 0 { 720 } else { want.height.min(720) };
+                }
                 *QUALITY_LINE.lock().unwrap() = match (saver, qkind) {
                     (true, _) => "ahorro de batería".into(),
                     (_, crate::calidad::Kind::Competitive) => "competitivo".into(),
@@ -893,6 +1124,7 @@ fn net_loop(
             kind::ROOM => {
                 if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
                     PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
+                    *ROOM_LAST.lock().unwrap() = Some(v.clone());
                     let (full, short) = badge_for(&v);
                     let mut b = BADGE.lock().unwrap();
                     if b.0 != full {
@@ -1731,6 +1963,9 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             return;
         }
         if raw.header.dwType == RIM_TYPEMOUSE.0 {
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                return;
+            }
             let m = raw.data.mouse;
             // Movimiento absoluto (escritorio remoto, tabletas): no aplica a juegos; se ignora.
             // En modo escritorio el movimiento va por WM_MOUSEMOVE (posición absoluta).
@@ -1782,110 +2017,39 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                 }
                 return;
             }
-            if down && sc == SC_T && mods_ctrl_shift() && !combo_held(&st) && CHAT_LAYER.load(Ordering::SeqCst) {
-                *CHAT_TYPING.lock().unwrap() = Some(String::new());
-                // (sin capturar llegan los caracteres de verdad, con acentos y mayúsculas)
-                set_captured(hwnd, &mut st, false);
+            // Atajos (Ajustes › Atajos de teclado): no llegan al otro PC.
+            if !down && SWALLOW.lock().unwrap().remove(&sc) {
                 return;
             }
-            if !down && sc == SC_O && O_DOWN.swap(false, Ordering::SeqCst) {
-                return; // (la O del atajo del menú: no llega al PC2)
+            if down && !is_modifier(sc) {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+                let combo = crate::atajos::Combo { ctrl: key_down(VK_CONTROL.0), alt: key_down(VK_MENU.0), shift: key_down(VK_SHIFT.0), sc };
+                let action = crate::atajos::action_for(&SHORTCUTS.lock().unwrap(), combo);
+                if let Some(action) = action {
+                    // (la repetición de la tecla mantenida no repite la acción)
+                    if SWALLOW.lock().unwrap().insert(sc) {
+                        match action {
+                            "fullscreen" => {
+                                drop(st);
+                                toggle_fullscreen(hwnd);
+                            }
+                            "back_to_puente" => {
+                                set_captured(hwnd, &mut st, false);
+                                drop(st);
+                                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                                signal_event(w!("Local\\PuenteMostrar"));
+                            }
+                            a => run_action(hwnd, &mut st, a),
+                        }
+                    }
+                    return;
+                }
+            }
+            // Pausa de entrada: el juego no recibe nada (salvo los atajos, para quitarla)
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                return;
             }
             if down {
-                // Menú de Puente (overlay): Ctrl+Mayús+O. Cada pulsación de la O (sin soltar Ctrl+Mayús)
-                // lo abre o lo cierra; la repetición de la tecla mantenida no cuenta.
-                if sc == SC_O && mods_ctrl_shift() {
-                    if !O_DOWN.swap(true, Ordering::SeqCst) {
-                        set_captured(hwnd, &mut st, false);
-                        st.pressed.clear();
-                        OVERLAY_REQ.store(true, Ordering::SeqCst);
-                        signal_event(w!("Local\\PuenteOverlay"));
-                    }
-                    return;
-                }
-                // Ctrl+Mayús+B: bloquear / desbloquear los mandos de los demás (si eres admin; si
-                // no, el PC2 lo rechaza). No llega al PC2 como tecla.
-                if sc == SC_B && mods_ctrl_shift() && !combo_held(&st) {
-                    LOCK_PADS_REQ.store(true, Ordering::SeqCst);
-                    return;
-                }
-                // Ctrl+Mayús+I: estadísticas encima del vídeo (no llega al PC2).
-                if sc == SC_I && mods_ctrl_shift() && !combo_held(&st) {
-                    set_stats_overlay(!stats_overlay());
-                    if !stats_overlay() {
-                        win::hud::update(hwnd, None);
-                    }
-                    return;
-                }
-                // Ctrl+Mayús+P: captura · Ctrl+Mayús+G: guardar los últimos 30 s (no llegan al PC2).
-                if (sc == SC_P || sc == SC_G) && mods_ctrl_shift() && !combo_held(&st) {
-                    if sc == SC_P {
-                        take_screenshot();
-                    } else {
-                        save_clip();
-                    }
-                    return;
-                }
-                // Ctrl+Mayús+M (sin Alt): hablar / callar en el chat de voz de la partida.
-                if false && sc == SC_M && mods_ctrl_shift() && !combo_held(&st) {
-                    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
-                    let alt = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000 != 0 };
-                    if !alt {
-                        let on = !VOICE_ON.load(Ordering::SeqCst);
-                        VOICE_ON.store(on, Ordering::SeqCst);
-                        info!("chat de voz: {}", if on { "hablando" } else { "callado" });
-                        return;
-                    }
-                }
-                // Atajos locales (no llegan al host).
-                // (solo Z y F: lo demás está en el menú de la partida, Ctrl+Mayús+O)
-                if combo_held(&st) && matches!(sc, SC_Z | SC_F) {
-                    match sc {
-                        SC_K => CLOSE_GAME.store(true, Ordering::SeqCst),
-                        SC_N => {
-                            let on = !MIC_ON.load(Ordering::SeqCst);
-                            MIC_ON.store(on, Ordering::SeqCst);
-                            info!("micrófono: {}", if on { "activado" } else { "desactivado" });
-                        }
-                        SC_V => {
-                            let v = 1 - VIEW_VIRTUAL.load(Ordering::SeqCst).min(1);
-                            VIEW_VIRTUAL.store(v, Ordering::SeqCst);
-                            info!("pantalla virtual: {}", if v == 1 { "sí" } else { "no (monitores físicos)" });
-                        }
-                        SC_A => {
-                            VIEW_MONITOR.store(net::VIEW_DEFAULT, Ordering::SeqCst);
-                            info!("monitor: automático (sigue al juego)");
-                        }
-                        SC_S => {
-                            let m = (VIEW_STRETCH.load(Ordering::SeqCst) + 1) % 3;
-                            VIEW_STRETCH.store(m, Ordering::SeqCst);
-                            info!("estirar: {}", ["auto", "sí", "no"][m as usize]);
-                        }
-                        // 1..9 = monitor 1..9 del host; 0 = todos juntos
-                        _ if (SC_1..=SC_0).contains(&sc) => {
-                            let v = if sc == SC_0 { net::VIEW_ALL } else { (sc - SC_1) as u8 };
-                            VIEW_MONITOR.store(v, Ordering::SeqCst);
-                            info!("monitor: {}", if v == net::VIEW_ALL { "todos".into() } else { (v + 1).to_string() });
-                        }
-                        SC_Z => set_captured(hwnd, &mut st, false),
-                        SC_M => {
-                            let desktop = !DESKTOP_MODE.load(Ordering::SeqCst);
-                            DESKTOP_MODE.store(desktop, Ordering::SeqCst);
-                            info!("modo {}", if desktop { "escritorio" } else { "juego" });
-                            apply_mouse_mode(hwnd);
-                        }
-                        SC_F => {
-                            drop(st);
-                            toggle_fullscreen(hwnd);
-                        }
-                        _ => {
-                            set_captured(hwnd, &mut st, false);
-                            drop(st);
-                            let _ = DestroyWindow(hwnd);
-                        }
-                    }
-                    return;
-                }
                 if !st.pressed.insert(sc) {
                     // repetición automática del teclado: el juego ya la genera en el host
                     return;
@@ -2161,11 +2325,35 @@ pub fn save_clip() -> std::path::PathBuf {
 fn update_layers(hwnd: HWND) {
     use win::hud::{Corner, update_at};
     // papel: grande 3 s al cambiar; luego corto
-    let badge = BADGE_LAYER.load(Ordering::SeqCst).then(|| {
-        let b = BADGE.lock().unwrap();
-        let t = if b.2.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { b.0.clone() } else { b.1.clone() };
-        (t, 0x00FFD7A0)
-    });
+    let flash = FLASH.lock().unwrap().clone().filter(|(_, t)| t.elapsed() < Duration::from_millis(2500));
+    let players = PLAYERS_UNTIL.lock().unwrap().is_some_and(|t| Instant::now() < t);
+    let badge = if let Some((t, _)) = flash {
+        Some((t, 0x0080E0FF))
+    } else if players {
+        ROOM_LAST.lock().unwrap().as_ref().map(|r| {
+            let mut ls: Vec<String> = r.members.iter().map(|m| {
+                let mut l = if m.spectator { "👁 ".to_string() } else { format!("J{} ", m.slot) };
+                l += &m.label();
+                if m.keyboard {
+                    l += " ⌨";
+                }
+                if m.admin {
+                    l += " 👑";
+                }
+                l
+            }).collect();
+            ls.sort();
+            (ls.join("\n"), 0x00FFD7A0)
+        })
+    } else if INPUT_PAUSED.load(Ordering::SeqCst) {
+        Some(("⏸ Entrada en pausa".to_string(), 0x0080E0FF))
+    } else {
+        BADGE_LAYER.load(Ordering::SeqCst).then(|| {
+            let b = BADGE.lock().unwrap();
+            let t = if b.2.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { b.0.clone() } else { b.1.clone() };
+            (t, 0x00FFD7A0)
+        })
+    };
     update_at(1, Corner::TopRight, hwnd, badge);
     // chat: los mensajes de los últimos 8 s (todos mientras se escribe) y lo que se está escribiendo
     let typing = CHAT_TYPING.lock().unwrap().clone();

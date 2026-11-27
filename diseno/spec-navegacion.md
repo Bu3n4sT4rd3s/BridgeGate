@@ -590,3 +590,12 @@ R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles 
   desplegable con el centro de avisos (añade actualización y peticiones para unirse). Bandeja única: estado, Abrir,
   ✔ Compartir este PC (TrayFlags.toggle_share), Salir. host.rs: conexión y archivo recibido → aviso de Windows.
   Profile.last_build para «Puente se ha actualizado».
+- **R6 hecha (2026-11-27)**: atajos.rs (Combo ctrl/alt/shift/scancode, 25 acciones en 5 grupos, por defecto o sin
+  tecla, effective/action_for/conflict; test atajos_configurables). Profile.shortcuts (acción → combo, «» = sin tecla).
+  client.rs: despachador único (SWALLOW para que el «soltar» no llegue al juego; run_action: overlay, chat, chat_toggle,
+  players (lista 5 s), lockpads, ask_keyboard (WantPlay/RequestKeyboard por ROOM_OUT), stats, release, screenshot, clip,
+  desktop, mouse_mode, next_monitor, stretch, virtual, fix_image (IDR_REQ), lower_quality (½ Mbps, ≤720p), quality_kind
+  (ciclo por juego), battery, mic, controls (abre overlay + controles), close_game (doble pulsación), back_to_puente,
+  input_pause) con aviso corto en la esquina (FLASH). Ajustes › Atajos: Cambiar/Quitar/Por defecto, choque → se quita
+  al otro, aviso si no lleva Ctrl/Alt. Pendiente (no hechas): volumen/silenciar el otro PC, zoom, copiar código,
+  invitar al último, reconectar. Los atajos de la sesión local (hotkeys.rs, Ctrl+Mayús+O/B) siguen fijos.

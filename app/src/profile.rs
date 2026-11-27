@@ -86,6 +86,9 @@ pub struct Profile {
     /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
     #[serde(default)]
     pub stats_overlay: bool,
+    /// Atajos cambiados por el usuario: acción → combinación («» = sin tecla). Ver atajos.rs.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub shortcuts: HashMap<String, String>,
     /// Avisos de Windows apagados (claves de ui::avisos::kinds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notif_off: Vec<String>,
@@ -141,6 +144,7 @@ impl Default for Profile {
             wake_on: true,
             wake_friends: false,
             stats_overlay: false,
+            shortcuts: HashMap::new(),
             notif_off: Vec::new(),
             last_build: 0,
             chat_overlay: true,
