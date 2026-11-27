@@ -240,7 +240,8 @@ fn get_result(out: &Path, name: &str, secs: u64) -> (bool, String) {
     }
 }
 
-/// Mandos del PC2 en texto (para el informe): lo que ve XInput y lo que aceptó el driver.
+/// Mandos del PC2 en texto (para el informe): lo que ve XInput, lo que Puente pide al mando
+/// virtual y lo que aceptó el driver.
 fn pads_text() -> String {
     let p = crate::win::pads_host::xinput_snapshot();
     let x = if p.is_empty() {
@@ -248,22 +249,26 @@ fn pads_text() -> String {
     } else {
         p.iter().map(|(i, b, lt, rt, lx)| format!("XInput {}: botones {b:#06x} LT {lt} RT {rt} LX {lx}", i + 1)).collect::<Vec<_>>().join(" · ")
     };
-    let sent: Vec<String> = crate::win::pads_host::SENT.lock().unwrap().iter().enumerate().filter_map(|(i, b)| b.map(|b| format!("mando {}: botones {b:#06x}", i + 1))).collect();
-    format!("{x} · enviado al driver: {}", if sent.is_empty() { "nada".into() } else { sent.join(" · ") })
+    let list = |m: &std::sync::Mutex<[Option<u16>; crate::net::MAX_PADS]>| {
+        let v: Vec<String> = m.lock().unwrap().iter().enumerate().filter_map(|(i, b)| b.map(|b| format!("mando {}: {b:#06x}", i + 1))).collect();
+        if v.is_empty() { "nada".to_string() } else { v.join(" · ") }
+    };
+    format!("{x} · Puente pide: {} · el driver aceptó: {}", list(&crate::win::pads_host::WANT), list(&crate::win::pads_host::SENT))
 }
 
-/// ¿Hay un mando virtual en el PC2? (XInput o, si no lo ve, aceptado por el driver)
+/// ¿Hay un mando virtual en el PC2? (XInput o, si no lo ve, el que maneja Puente)
 fn pad_exists() -> bool {
-    !crate::win::pads_host::xinput_snapshot().is_empty() || crate::win::pads_host::SENT.lock().unwrap().iter().any(|b| b.is_some())
+    !crate::win::pads_host::xinput_snapshot().is_empty() || crate::win::pads_host::WANT.lock().unwrap().iter().any(|b| b.is_some())
 }
 
-/// ¿Algún mando del PC2 tiene pulsado este botón?
+/// ¿Algún mando del PC2 tiene pulsado este botón? (XInput si lo ve; si no —Windows Server—, lo
+/// que Puente le pide al mando virtual)
 fn pad_has(bit: u16) -> bool {
     let x = crate::win::pads_host::xinput_snapshot();
     if !x.is_empty() {
         return x.iter().any(|(_, b, ..)| b & bit != 0);
     }
-    crate::win::pads_host::SENT.lock().unwrap().iter().any(|b| b.is_some_and(|b| b & bit != 0))
+    crate::win::pads_host::WANT.lock().unwrap().iter().any(|b| b.is_some_and(|b| b & bit != 0))
 }
 
 /// El dueño abre el juego en su PC y se pone controles personalizados (su F → G del juego).
