@@ -651,7 +651,7 @@ fn net_loop(
                 let qkind = if prof.auto_quality && !game.is_empty() { crate::profile::quality_kind(&prof, &game) } else { crate::calidad::Kind::Normal };
                 let battery = on_battery();
                 let saver = prof.battery_saver && battery;
-                let want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), screen_hz, qkind, saver);
+                let want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), screen_hz, qkind, saver.then_some(prof.saver));
                 *QUALITY_LINE.lock().unwrap() = match (saver, qkind) {
                     (true, _) => "ahorro de batería".into(),
                     (_, crate::calidad::Kind::Competitive) => "competitivo".into(),

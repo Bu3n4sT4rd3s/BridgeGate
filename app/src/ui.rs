@@ -1489,7 +1489,27 @@ impl App {
             .checkbox(&mut self.prof.auto_quality, tx!("Calidad según el juego (competitivos: más fps y menos retraso · tranquilos: menos fps y mejor imagen)", "Quality by game (competitive: more fps, less delay · calm: fewer fps, better picture)"))
             .on_hover_text(tx!("Clic derecho en un juego del otro PC para elegirlo a mano", "Right-click a game on the other PC to choose it yourself"))
             .changed();
-        changed |= ui.checkbox(&mut self.prof.battery_saver, tx!("Ahorro con batería: si este portátil está desenchufado, 720p, 30 fps y menos datos", "Battery saver: when this laptop is unplugged, 720p, 30 fps and less data")).changed();
+        changed |= ui.checkbox(&mut self.prof.battery_saver, tx!("Ahorro con batería: si este portátil está desenchufado, menos calidad para que dure más", "Battery saver: when this laptop is unplugged, lower quality so it lasts longer")).changed();
+        if self.prof.battery_saver {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(24.0);
+                let sv = &mut self.prof.saver;
+                ui.label(tx!("Con batería, como mucho:", "On battery, at most:"));
+                egui::ComboBox::from_id_salt("ahorro_res")
+                    .selected_text(if sv.height == 0 { tx!("resolución normal", "normal resolution") } else { format!("{}p", sv.height) })
+                    .show_ui(ui, |ui| {
+                        for (h, t) in [(540, "540p".to_string()), (720, "720p".to_string()), (900, "900p".to_string()), (0, tx!("resolución normal", "normal resolution"))] {
+                            changed |= ui.selectable_value(&mut sv.height, h, t).changed();
+                        }
+                    });
+                egui::ComboBox::from_id_salt("ahorro_fps").selected_text(format!("{} fps", sv.fps)).show_ui(ui, |ui| {
+                    for f in [30, 45, 60] {
+                        changed |= ui.selectable_value(&mut sv.fps, f, format!("{f} fps")).changed();
+                    }
+                });
+                changed |= ui.add(egui::Slider::new(&mut sv.mbps, 2..=20).suffix(" Mbps")).changed();
+            });
+        }
         let mut st = backend::stats_overlay_saved(&self.prof);
         if ui.checkbox(&mut st, tx!("Estadísticas encima del vídeo (Ctrl+Mayús+I)", "Stats over the video (Ctrl+Shift+I)")).changed() {
             self.prof.stats_overlay = st;

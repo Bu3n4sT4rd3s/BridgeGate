@@ -89,6 +89,9 @@ pub struct Profile {
     /// Con batería: 720p, 30 fps y menos Mbps.
     #[serde(default = "default_true")]
     pub battery_saver: bool,
+    /// Límites del modo ahorro con batería.
+    #[serde(default)]
+    pub saver: crate::calidad::Saver,
     /// Calidad según el juego (competitivo / normal / tranquilo).
     #[serde(default = "default_true")]
     pub auto_quality: bool,
@@ -115,6 +118,7 @@ impl Default for Profile {
             wake_friends: false,
             stats_overlay: false,
             battery_saver: true,
+            saver: Default::default(),
             auto_quality: true,
             game_quality: HashMap::new(),
         }
