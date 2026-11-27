@@ -198,3 +198,108 @@ Leyenda de veredictos: **MANTENER** · **MOVER** · **FUSIONAR** · **CAMBIAR** 
 | F-103 | Puente dentro del overlay | «Abrir Puente» desde el overlay abre la app completa DENTRO del overlay (como el perfil en el overlay de Steam), no otra ventana. |
 | F-104 | Perfiles más personalizables | Ver sección 6. |
 | F-120 | Atajos configurables | Ajustes › Atajos: lista de acciones con tecla asignable (y «sin asignar»); detecta choques; restablecer. |
+
+Decisiones (2026-11-27, 2.ª ronda): perfiles **visibles para cualquiera**; chat en pantalla **activado por defecto,
+translúcido, y para escribir hay que pulsar una tecla antes** (configurable); **J1 es siempre el dueño del PC**;
+**sin botón «Listo»**.
+
+## 5. Lobby de jugadores (lógica, F-102)
+
+- **Huecos J1-J4** = número de mando que ve el juego. **J1 = dueño del PC** (el que juega delante; si no hay nadie
+  delante, el primero que entró desde otro PC hace de J1 hasta que el dueño vuelva).
+- **Hueco fijo**: quien se desconecta conserva su J unos minutos (reconexión sin perder el sitio).
+- **Espectadores** aparte (sin hueco). **Cola de espera** si está llena: al quedar un hueco entra el primero (aviso 🔔).
+- **Peticiones** en vez de esperar: espectador → «Quiero jugar»; jugador → «Quiero el teclado». Llegan al admin
+  (aceptar/rechazar) y quedan en el chat como mensaje de sistema.
+- **Estado de la partida** visible para todos: Esperando · En el menú (mandos bloqueados) · Jugando «X».
+- **Mensajes de sistema** en el chat: entra/sale, cambia de papel, cambia de juego, votaciones.
+- Admin: el dueño, o en quien delegue (👑). Reglas de la partida (máx. jugadores/espectadores, cerrar, quién
+  invita, quién cambia de juego, cómo se aprueba la entrada) — un único bloque, mismos nombres en todos los sitios.
+
+## 6. Perfiles personalizables (F-104)
+
+Visibles para cualquiera. Contenido: nombre, foto, **banner/fondo**, **color de acento**, **marco del avatar**,
+**frase/estado**, **juego favorito**, **estadísticas** (horas, partidas, con quién juegas más), privacidad
+«mostrar a qué juego» (sí/no). Se ve al pulsar a cualquier jugador (lobby, amigos, cabecera).
+
+---
+
+## 7. FASE 2 — navegación nueva (propuesta para debatir)
+
+### 7.1 Ventana principal
+
+```mermaid
+flowchart TD
+  B[Barra superior] --> I[Inicio · Mis juegos]
+  B --> P[Jugar en otro PC]
+  B --> C[Compartir este PC]
+  B --> A[Amigos]
+  B --> N[🔔 Avisos]
+  B --> S[⚙ Ajustes]
+  B --> H[? Ayuda]
+  B --> PF[Avatar → Mi perfil]
+  I --> FJ[Ficha del juego]
+  P --> FP[Ficha del PC]
+  P --> SES[Sesión en otro PC = mismo panel que el overlay]
+  C --> LOB[Lobby de la sesión en este PC]
+  C --> ACC[Accesos: niveles + excepciones]
+  A --> FA[Perfil del amigo]
+```
+
+**Barra superior** (siempre): Avatar (→ Mi perfil) · **Inicio** · **Jugar en otro PC** · **Compartir este PC** ·
+**Amigos** · 🔔 Avisos (con número) · ⚙ Ajustes · ? Ayuda · estado (compartiendo / jugando en X).
+
+1. **Inicio · Mis juegos** — biblioteca (buscar, ordenar, filtro Todos/Favoritos/Ocultos), «+ Añadir juego»,
+   «Entrar con código». Clic = jugar aquí; clic derecho / ⋯ = **Ficha del juego**: Jugar · favorito · ocultar ·
+   nombre · carátula · controles (J2) · calidad del vídeo cuando lo juegas en otro PC · tiempo jugado ·
+   *Avanzado*: argumentos, abrir como admin, pantalla virtual.
+2. **Jugar en otro PC** (antes «Mis PCs») — tarjetas de mis PCs con estado claro y **un botón «Jugar»** que hace lo
+   correcto (conectar / unirse como J2 / mirar / encender y conectar). «+ Añadir un PC» (código o pedir vincular).
+   **Ficha del PC**: estado · Calidad (Automática / Wi-Fi / Cable / Datos móviles; *Avanzado*: Mbps, fps, resolución,
+   códec) · sensibilidad del ratón · pantalla preferida · «Ajustes de ese PC» (se aplican al encenderse) ·
+   encendido a distancia (preparado sí/no) · renombrar · quitar de mi cuenta.
+   **Conectado sin juego abierto** = el mismo **panel de sesión** que el overlay (7.2), a pantalla completa.
+3. **Compartir este PC** (antes «Este PC») — interruptor **Compartir: Sí/No** · quién está ahora · **«Jugar aquí con
+   amigos»** (sesión en este PC) → **Lobby** · **Accesos** · historial de partidas.
+   **Accesos**: niveles **Mis PCs** (todo) · **Amigos** (jugar a juegos y unirse a partidas; sin escritorio) ·
+   **Invitados con código** (solo esa partida, caduca). Cada nivel: escritorio, encender/bloqueado, apagar,
+   portapapeles, archivos, pedir permiso cada vez, horario, límite diario, juegos permitidos. Lista de personas
+   con **excepciones** (cambiar algo solo para alguien) y «quitar acceso».
+4. **Amigos** — Entrar con código · invitaciones · amigos (en línea primero; clic = **perfil**: invitar a mi partida,
+   unirme a la suya, encender su PC, quitar, bloquear) · añadir amigo · peticiones · grupos (plegado) · bloqueados.
+5. **Mi perfil** — tarjeta personalizable (F-104) + «Editar perfil».
+6. **🔔 Avisos** (panel desplegable) — peticiones (amistad, vincular PC, unirse/jugar), invitaciones, novedades de la
+   actualización, problemas (sin contraseña, no se está compartiendo…). Cada uno con su acción.
+7. **⚙ Ajustes** (secciones, cada opción con frase corta de explicación):
+   - **Cuenta y seguridad**: usuario, contraseña, pedir contraseña al abrir Puente, cerrar sesión.
+   - **Apariencia**: tema, idioma.
+   - **Jugar en otro PC**: calidad según el juego, ahorro con batería (límites), estadísticas, chat en pantalla
+     (mostrar sí/no, tecla para escribir), indicador de papel.
+   - **Compartir este PC**: nombre del PC · **«Estar siempre disponible»** (servicio + abrir al encender + PIN de
+     desbloqueo) · mientras juegan (privacidad, silenciar altavoces) · **reglas de la partida por defecto** ·
+     **encendido a distancia** (asistente: analizar → preparar → BIOS → probar).
+   - **Atajos** (F-120).
+   - **Notificaciones**: qué avisos salen en Windows.
+   - **Avanzado**: comprobar que todo va bien (diagnóstico), enviar registros, versión, desinstalar.
+8. **? Ayuda** — conceptos (J1/J2, admin, teclado, espectador, solo el juego/escritorio, pantalla virtual), atajos,
+   preguntas frecuentes, enviar registros.
+
+### 7.2 Overlay en partida (Ctrl+Mayús+O) — remoto y sesión en este PC
+
+Barra superior: juego y tiempo · ▶ Volver al juego · Desconectar (o «Terminar sesión» si es en este PC).
+Pestañas:
+- **Partida**: lobby (huecos J1-J4, espectadores, cola, peticiones), chat, invitar / código, reglas (admin),
+  bloquear mandos (admin).
+- **Juegos**: juegos del PC (clic = abrir o votar), cerrar juego, mis controles.
+- **Imagen y sonido** (solo remoto): pantalla completa/ventana, ver solo el juego/escritorio, monitor, estirar,
+  pantalla virtual, calidad, sensibilidad, estadísticas, captura y clip, volumen del otro PC, micrófono.
+- **PC** (solo remoto, según permisos): portapapeles, enviar archivo, apagar/reiniciar/suspender.
+- **Puente**: la app completa dentro del overlay (F-103).
+
+Capas sobre el vídeo (sin overlay): **insignia de papel** (F-101) · **chat translúcido** (F-100) ·
+**estadísticas** (F-40).
+
+### 7.3 Bandeja y avisos
+- Bandeja (un solo menú): estado · Abrir Puente · Compartir sí/no · Salir.
+- Notificaciones de Windows (con botones): alguien quiere jugar/unirse · invitación · petición de amistad ·
+  archivo recibido · apagado automático en 1 min · mando con poca batería · actualización instalada.
