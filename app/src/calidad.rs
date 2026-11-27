@@ -66,28 +66,38 @@ impl Want {
     }
 }
 
-/// Batería: como mucho esto.
-pub const SAVER_FPS: u32 = 30;
-pub const SAVER_KBPS: u32 = 6000;
-pub const SAVER_HEIGHT: u32 = 720;
+/// Modo ahorro con batería: lo que se pide como mucho (configurable en el perfil).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saver {
+    pub fps: u32,
+    pub mbps: u32,
+    /// Altura máxima (0 = sin bajar la resolución).
+    pub height: u32,
+}
+
+impl Default for Saver {
+    fn default() -> Self {
+        Self { fps: 30, mbps: 6, height: 720 }
+    }
+}
 /// Juegos tranquilos.
 pub const CALM_FPS: u32 = 30;
 /// Competitivos: hasta 120 fps si la pantalla del PC1 los enseña.
 pub const COMPETITIVE_FPS: u32 = 120;
 
 /// Calidad que toca. `base` = lo pedido al conectar (fps, kbps); `hz` = refresco de la pantalla del
-/// PC1; `kind` ya resuelto (no Auto); `saver` = con batería y el modo ahorro activado.
-pub fn decide(base: (u32, u32), hz: u32, kind: Kind, saver: bool) -> Want {
+/// PC1; `kind` ya resuelto (no Auto); `saver` = con batería y el modo ahorro activado (sus límites).
+pub fn decide(base: (u32, u32), hz: u32, kind: Kind, saver: Option<Saver>) -> Want {
     let (mut fps, mut kbps, mut height) = (base.0, base.1, 0);
     match kind {
         Kind::Competitive => fps = fps.max(COMPETITIVE_FPS.min(hz.max(60))),
         Kind::Calm => fps = fps.min(CALM_FPS),
         _ => {}
     }
-    if saver {
-        fps = fps.min(SAVER_FPS);
-        kbps = kbps.min(SAVER_KBPS);
-        height = SAVER_HEIGHT;
+    if let Some(sv) = saver {
+        fps = fps.min(sv.fps.max(10));
+        kbps = kbps.min(sv.mbps.max(1) * 1000);
+        height = sv.height;
     }
     Want { fps, kbps, height }
 }
@@ -104,13 +114,15 @@ mod tests {
         assert_eq!(classify("Stardew Valley"), Kind::Calm);
         assert_eq!(classify("Terraria"), Kind::Normal);
         // competitivo: 120 fps solo si la pantalla llega
-        assert_eq!(decide((60, 15000), 144, Kind::Competitive, false), Want { fps: 120, kbps: 15000, height: 0 });
-        assert_eq!(decide((60, 15000), 60, Kind::Competitive, false).fps, 60);
+        assert_eq!(decide((60, 15000), 144, Kind::Competitive, None), Want { fps: 120, kbps: 15000, height: 0 });
+        assert_eq!(decide((60, 15000), 60, Kind::Competitive, None).fps, 60);
         // tranquilo: menos fps, mismos Mbps (más calidad por imagen)
-        assert_eq!(decide((60, 15000), 60, Kind::Calm, false), Want { fps: 30, kbps: 15000, height: 0 });
+        assert_eq!(decide((60, 15000), 60, Kind::Calm, None), Want { fps: 30, kbps: 15000, height: 0 });
         // batería manda sobre todo
-        assert_eq!(decide((60, 20000), 144, Kind::Competitive, true), Want { fps: 30, kbps: 6000, height: 720 });
-        assert_eq!(decide((60, 15000), 60, Kind::Normal, false), Want { fps: 60, kbps: 15000, height: 0 });
+        assert_eq!(decide((60, 20000), 144, Kind::Competitive, Some(Saver::default())), Want { fps: 30, kbps: 6000, height: 720 });
+        // ahorro configurable: 1080p (sin bajar), 45 fps, 10 Mbps
+        assert_eq!(decide((60, 20000), 60, Kind::Normal, Some(Saver { fps: 45, mbps: 10, height: 0 })), Want { fps: 45, kbps: 10000, height: 0 });
+        assert_eq!(decide((60, 15000), 60, Kind::Normal, None), Want { fps: 60, kbps: 15000, height: 0 });
         let w = Want { fps: 120, kbps: 9000, height: 720 };
         assert_eq!(Want::decode(&w.encode()), Some(w));
     }

@@ -1310,6 +1310,9 @@ pub fn status() -> GameStatus {
 /// Vigila el juego (llamar cada ~1 s). Devuelve el estado actual.
 pub fn tick() -> GameStatus {
     let mut st = STATE.lock().unwrap();
+    if st.running.is_none() {
+        adopt_foreground(&mut st);
+    }
     let Some(r) = st.running.as_mut() else { return st.status.clone() };
     let pids = r.dir.as_deref().map(pids_in).unwrap_or_default();
     let name = r.game.name.clone();
@@ -1360,6 +1363,63 @@ pub fn tick() -> GameStatus {
         set_status(&mut st, "error", &name, "no llegó a abrirse (¿pide algo en el launcher del PC2?)");
     }
     st.status.clone()
+}
+
+/// Juego abierto fuera de Puente (desde Steam, el escritorio…): si la ventana del frente es de un
+/// juego de la biblioteca, se trata como abierto (así quien entre a la partida lo ve solo). Como
+/// mucho cada 3 s; no se cierra al acabar la sesión (no lo abrió nadie desde otro PC).
+fn adopt_foreground(st: &mut State) {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut l = LAST.lock().unwrap();
+        if l.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            return;
+        }
+        *l = Some(Instant::now());
+    }
+    let (hwnd, pid) = unsafe {
+        let h = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        (h, pid)
+    };
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    if r.right - r.left < 640 || r.bottom - r.top < 400 {
+        return;
+    }
+    let exe = unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return;
+        }
+        String::from_utf16_lossy(&buf[..n as usize]).to_lowercase()
+    };
+    let (_, all) = entries();
+    let inside = |d: &Path| {
+        let mut p = d.to_string_lossy().to_lowercase();
+        if !p.ends_with('\\') {
+            p.push('\\');
+        }
+        p.len() > 10 && exe.starts_with(&p)
+    };
+    // (solo si es de un único juego: la carpeta de un emulador sirve para varios)
+    let mut found = all.into_iter().filter(|e| e.dir.as_deref().is_some_and(inside));
+    let (Some(e), None) = (found.next(), found.next()) else { return };
+    let name = e.game.name.clone();
+    info!("juego: {name} estaba abierto fuera de Puente (se trata como abierto)");
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false });
+    set_status(st, "jugando", &name, "");
 }
 
 /// Ventana principal del juego en marcha (para capturar su monitor).
