@@ -45,7 +45,7 @@ pub struct Report {
 
 fn ps(script: &str) -> String {
     std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8\n{script}")])
         .creation_flags(NO_WINDOW)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -66,7 +66,7 @@ foreach ($a in Get-NetAdapter -Physical) {
   $ad += [pscustomobject]@{
     name=$a.Name; desc=$a.InterfaceDescription; wifi=($a.PhysicalMediaType -match '802.11' -or $a.InterfaceDescription -match 'Wi-?Fi|Wireless|WLAN|802.11');
     up=($a.Status -eq 'Up'); mac=$a.MacAddress;
-    magic=$(if ($pm) { [string]$pm.WakeOnMagicPacket } else { '' });
+    magic=$(if ($pm -and $pm.WakeOnMagicPacket -ne $null) { [string]$pm.WakeOnMagicPacket } else { $m = $adv | Where-Object { $_.RegistryKeyword -eq '*WakeOnMagicPacket' } | Select-Object -First 1; if ($m) { [string]$m.RegistryValue } else { '' } });
     s5n=$(if ($s5) { $s5.DisplayName } else { '' }); s5v=$(if ($s5) { $s5.DisplayValue } else { '' });
     eee=[bool]$eee; armed=($armed -match [regex]::Escape($a.InterfaceDescription))
   }
@@ -98,8 +98,9 @@ pub fn analyze() -> Report {
     };
     for a in ads {
         let magic = match s(&a["magic"]).as_str() {
-            "Enabled" => Some(true),
-            "Disabled" => Some(false),
+            // (la clase de Windows es booleana: «True»; a veces sale como enumerado o como 1/0)
+            "Enabled" | "True" | "true" | "1" | "2" => Some(true),
+            "Disabled" | "False" | "false" | "0" => Some(false),
             _ => None,
         };
         let s5n = s(&a["s5n"]);
@@ -237,9 +238,11 @@ pub fn verdict(r: &Report) -> Vec<(Option<bool>, String)> {
             None if a.wifi => String::new(),
             None => " · sin opción de encender desde apagado en el driver (depende solo de la BIOS)".into(),
         };
-        let ok = a.magic == Some(true) && a.armed && !a.eee_on;
+        let ok = a.magic != Some(false) && a.armed && !a.eee_on;
+        // el Wi-Fi no cuenta como fallo si hay cable (desde apagado solo sirve el cable)
+        let mark = if a.wifi && !wired.is_empty() { None } else { Some(ok) };
         v.push((
-            Some(ok),
+            mark,
             format!(
                 "{} {} ({}): paquete mágico {} · Windows {}{}{}",
                 if a.wifi { "📶" } else { "🔌" },

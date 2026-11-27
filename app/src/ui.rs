@@ -2465,7 +2465,12 @@ impl App {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
             if let Some(r) = &w.report {
-                for (ok, line) in backend::wake_verdict(r) {
+                let lines = backend::wake_verdict(r);
+                if ui.small_button(tx!("📋 Copiar el análisis", "📋 Copy the analysis")).clicked() {
+                    let t: Vec<String> = lines.iter().map(|(ok, l)| format!("{} {l}", match ok { Some(true) => "OK", Some(false) => "FALLO", None => "-" })).collect();
+                    ui.ctx().copy_text(t.join("\n"));
+                }
+                for (ok, line) in lines {
                     let (icon, color) = match ok {
                         Some(true) => ("✔", Color32::from_rgb(90, 200, 120)),
                         Some(false) => ("✖", Color32::from_rgb(230, 120, 100)),
@@ -2977,15 +2982,21 @@ impl eframe::App for App {
         egui::CentralPanel::default_margins().show(ui, |ui| match screen {
             Screen::Home => self.home(ui),
             Screen::Profile => self.profile_screen(ui),
-            Screen::Hosts => self.hosts_screen(ui),
-            Screen::AddHost => self.add_host_screen(ui),
-            Screen::Password(i) => self.password_screen(ui, i),
             Screen::Remote => self.remote_screen(ui),
-            Screen::Clients => self.clients_screen(ui),
-            Screen::AddClient => self.add_client_screen(ui),
             Screen::ClientCfg(k) => self.client_cfg_screen(ui, &k),
             Screen::Friends => self.friends_screen(ui),
-            Screen::DeviceCfg(d) => self.device_cfg_screen(ui, &d),
+            // (estas no tienen su propia barra: si no caben, se cortaba el texto)
+            other => {
+                egui::ScrollArea::vertical().id_salt(("pantalla_sc", std::mem::discriminant(&other))).auto_shrink([false, false]).show(ui, |ui| match other {
+                    Screen::Hosts => self.hosts_screen(ui),
+                    Screen::AddHost => self.add_host_screen(ui),
+                    Screen::Password(i) => self.password_screen(ui, i),
+                    Screen::Clients => self.clients_screen(ui),
+                    Screen::AddClient => self.add_client_screen(ui),
+                    Screen::DeviceCfg(d) => self.device_cfg_screen(ui, &d),
+                    _ => {}
+                });
+            }
         });
         self.approval_dialog(&ctx);
         ctx.request_repaint_after(Duration::from_millis(if matches!(self.conn, Conn::Idle) { 1000 } else { 250 }));
