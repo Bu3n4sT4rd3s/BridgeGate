@@ -359,7 +359,8 @@ impl Accounts {
     }
 
     /// (PC2) guarda cómo encenderlo.
-    pub fn set_wake(&mut self, device: &str, json: &str, ip: &str) -> Result<(), String> {
+    /// Devuelve si ha cambiado (para avisar a los PCs de la cuenta y a sus amigos).
+    pub fn set_wake(&mut self, device: &str, json: &str, ip: &str) -> Result<bool, String> {
         if self.account_of(device).is_none() {
             return Err("este PC no tiene usuario".into());
         }
@@ -371,7 +372,7 @@ impl Accounts {
             self.store.wake.insert(device.to_string(), WakeEntry { json: json.to_string(), ip: ip.to_string(), ts: now() });
             self.dirty = true;
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// ¿Puede `me` encender `device`? Devuelve sus datos y su usuario.

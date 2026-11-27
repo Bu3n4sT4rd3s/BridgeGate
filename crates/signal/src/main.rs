@@ -751,7 +751,11 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
         AccReq::WakeInfo { json } => {
             let ip = st.host_ips.get(me).map(|x| x.to_string()).unwrap_or_default();
             match a.set_wake(me, &json, &ip) {
-                Ok(()) => vec![],
+                Ok(true) => {
+                    let n = a.account_of(me).cloned().unwrap_or_default();
+                    refresh(&a, &[&n]).into_iter().filter(|(d, _)| d.as_deref() != Some(me)).collect()
+                }
+                Ok(false) => vec![],
                 Err(e) => err("wake_info", e),
             }
         }
