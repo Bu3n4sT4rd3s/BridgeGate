@@ -1,0 +1,13 @@
+# Comprobar en el servidor (Linux) que Puente compila para Windows, antes de mandarlo a GitHub.
+# Solo `cargo check` / tests de Linux: la autoprueba de verdad sigue en la CI (necesita Windows).
+FROM rust:1-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends mingw-w64 clang libclang-dev unzip curl && rm -rf /var/lib/apt/lists/*
+RUN rustup target add x86_64-pc-windows-gnu
+ARG FFMPEG_BUILD=ffmpeg-n9.0-latest-win64-gpl-shared-9.0
+RUN curl -fsSL -o /tmp/ff.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${FFMPEG_BUILD}.zip" \
+ && unzip -q /tmp/ff.zip -d /opt && rm /tmp/ff.zip && mv /opt/${FFMPEG_BUILD} /opt/ffmpeg
+COPY stubs /opt/stubs
+ENV FFMPEG_DIR=/opt/ffmpeg \
+    BINDGEN_EXTRA_CLANG_ARGS="--target=x86_64-w64-mingw32 -I/usr/x86_64-w64-mingw32/include -I/opt/stubs" \
+    CARGO_TARGET_DIR=/cache/target CARGO_HOME=/cache/cargo
+WORKDIR /src
