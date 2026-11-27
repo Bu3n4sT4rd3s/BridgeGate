@@ -153,6 +153,7 @@ impl HostHandle {
         let (relay_tx, relay) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let mut room = self.active.lock().unwrap();
+        room.max = crate::profile::profile_cached().room_max;
         let id = room.next_id();
         let user = crate::account::my_account().map(|a| a.0).unwrap_or_else(|| self.name.clone());
         room.add(Member {
@@ -349,6 +350,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let (my_id, first_in_room) = {
                     let mut room = active.lock().unwrap();
                     let first = room.members.iter().all(|m| m.peer_key == c.peer_key);
+                    room.max = crate::profile::profile_cached().room_max;
                     let id = room.next_id();
                     room.add(Member {
                         id,
@@ -1158,7 +1160,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 // (por UDP: se reenvía cada 2 s aunque no cambie, por si se perdió algún paquete)
                 let resend = s.room_resent.elapsed() > Duration::from_secs(2);
                 let (version, view) = {
-                    let room = link.room.lock().unwrap();
+                    let mut room = link.room.lock().unwrap();
+                    // estado de la partida para el lobby (juego en curso y plazas)
+                    let st = win::library::status();
+                    let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
+                    if room.game != game || room.max != prof.room_max {
+                        room.game = game;
+                        room.max = prof.room_max;
+                        room.version += 1;
+                    }
                     let kb = room.has_keyboard(link.id);
                     let spec = room.is_spectator(link.id);
                     if let Some(m) = room.get(link.id) {
