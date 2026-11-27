@@ -111,6 +111,16 @@ pub enum AccReq {
     DropCode { code: String },
     /// ¿De qué PC es este código?
     ResolveCode { code: String },
+    /// (PC2) Lo que hace falta para encenderlo a distancia (JSON: macs, puerto del router, IPv6,
+    /// si sus amigos pueden encenderlo…). El servidor lo guarda aunque luego se apague.
+    WakeInfo { json: String },
+    /// Encender uno de mis PCs o el de un amigo que lo permita (opcionalmente dentro de unos
+    /// segundos: para la prueba de encendido, que primero apaga el PC).
+    Wake {
+        device: String,
+        #[serde(default)]
+        delay_secs: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -121,6 +131,9 @@ pub struct DeviceInfo {
     /// Estado publicado (JSON) si está encendido.
     #[serde(default)]
     pub status: String,
+    /// Se puede pedir que se encienda (está preparado y, si es de un amigo, lo permite).
+    #[serde(default)]
+    pub wake: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -179,6 +192,10 @@ pub enum AccResp {
         #[serde(default)]
         json: String,
     },
+    /// (a un PC encendido en la misma red que uno apagado) despiértalo desde dentro de la red.
+    WakeRelay { macs: Vec<String> },
+    /// (al PC que se acaba de conectar) te han encendido a distancia.
+    Woken,
 }
 
 /// Mensajes que envía el servidor a un peer.

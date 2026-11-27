@@ -177,6 +177,10 @@ struct App {
     local_chat: String,
     reconnects: u32,
     wake_res: Arc<Mutex<Option<Result<(), String>>>>,
+    /// Encendiendo uno de mis PCs para conectarme en cuanto aparezca: (id, desde).
+    waking: Option<(String, std::time::Instant)>,
+    /// «Probar encendido» pulsado una vez (pide confirmación).
+    wake_test_armed: bool,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -405,6 +409,8 @@ impl App {
             play_started: None,
             reconnects: 0,
             wake_res: Arc::new(Mutex::new(None)),
+            waking: None,
+            wake_test_armed: false,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
@@ -1736,19 +1742,54 @@ impl App {
                         if ui.add_enabled(!busy && pc.join.is_some(), egui::Button::new(tx!("Conectar", "Connect"))).clicked() || (r.clicked() && pc.join.is_some() && !busy) {
                             go = Some(pc.clone());
                         }
-                    } else if !pc.macs.is_empty() && ui.button(tx!("Encender", "Turn on")).clicked() {
+                    } else if self.waking.as_ref().is_some_and(|(id, _)| *id == pc.id) {
+                        let secs = self.waking.as_ref().map(|(_, t)| t.elapsed().as_secs()).unwrap_or(0);
+                        ui.label(RichText::new(tx!("⏻ Encendiendo… {}:{:02} (se conecta solo)", "⏻ Turning on… {}:{:02} (connects by itself)", secs / 60, secs % 60)).color(Color32::from_rgb(230, 180, 80)));
+                        if ui.small_button(tx!("Dejarlo", "Stop waiting")).clicked() {
+                            self.waking = None;
+                        }
+                    } else if (pc.wake || !pc.macs.is_empty())
+                        && ui
+                            .button(tx!("⏻ Encender y conectar", "⏻ Turn on and connect"))
+                            .on_hover_text(tx!("Lo enciende aunque esté apagado (si está preparado) y te conecta en cuanto arranque", "Turns it on even if it's off (if it's set up) and connects as soon as it boots"))
+                            .clicked()
+                    {
                         crate::library::wake(&pc.macs);
-                        let (id, macs) = (pc.id.clone(), pc.macs.clone());
-                        let res = self.wake_res.clone();
-                        std::thread::spawn(move || {
-                            let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
-                            *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
-                        });
-                        self.msg = tx!("Señal de encendido enviada a «{}». Tarda 1-2 min.", "Wake-up signal sent to «{}». It takes 1-2 min.", pc.label);
+                        crate::encendido::relay(&pc.macs);
+                        if pc.wake {
+                            crate::account::send(puente_proto::AccReq::Wake { device: pc.id.clone(), delay_secs: 0 });
+                        } else {
+                            let (id, macs) = (pc.id.clone(), pc.macs.clone());
+                            let res = self.wake_res.clone();
+                            std::thread::spawn(move || {
+                                let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
+                                *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
+                            });
+                        }
+                        self.waking = Some((pc.id.clone(), std::time::Instant::now()));
+                        self.msg = tx!("Encendiendo «{}»: tarda 1-2 min y te conectas solo.", "Turning on «{}»: it takes 1-2 min and you'll connect by yourself.", pc.label);
                     }
                 });
             }
         });
+        // encendiendo: en cuanto aparezca encendido (con datos para conectar), conectar
+        if let Some((id, t)) = self.waking.clone() {
+            if let Some(pc) = pcs.iter().find(|p| p.id == id && p.online && p.join.is_some()) {
+                self.waking = None;
+                if go.is_none() && !busy {
+                    self.msg = tx!("«{}» ya está encendido: conectando…", "«{}» is on: connecting…", pc.label);
+                    go = Some(pc.clone());
+                }
+            } else if t.elapsed() > Duration::from_secs(240) {
+                self.waking = None;
+                self.msg = tx!(
+                    "No se ha encendido en 4 min. En ese PC: Este PC → Encendido a distancia (analizar y preparar), y revisa la BIOS.",
+                    "It didn't turn on in 4 min. On that PC: This PC → Remote power-on (analyze and set up), and check the BIOS."
+                );
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_secs(1));
+            }
+        }
         if let Some(pc) = go {
             self.connect_own(pc.id.clone());
         }
@@ -2370,6 +2411,95 @@ impl App {
             backend::set_autostart(on);
             self.autostart = Some(backend::autostart_enabled());
         }
+        ui.add_space(10.0);
+        self.wake_panel(ui, svc || on);
+    }
+
+    /// Encendido a distancia de este PC: análisis, preparar, permisos, prueba y apagado automático.
+    fn wake_panel(&mut self, ui: &mut egui::Ui, starts_alone: bool) {
+        let w = backend::wake_state();
+        if w.shutdown_pending {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tx!("⏻ Este PC se apagará en menos de 1 minuto (se encendió a distancia y ya no hay nadie).", "⏻ This PC will shut down in under a minute (it was turned on remotely and nobody is using it).")).strong().color(Color32::from_rgb(230, 180, 80)));
+                if ui.button(RichText::new(tx!("Cancelar apagado", "Cancel shutdown")).strong()).clicked() {
+                    backend::wake_cancel_shutdown();
+                }
+            });
+        }
+        egui::CollapsingHeader::new(RichText::new(tx!("⏻ Encendido a distancia", "⏻ Remote power-on")).strong()).id_salt("encendido").default_open(w.test.is_some() || w.shutdown_pending).show(ui, |ui| {
+            ui.label(RichText::new(tx!(
+                "Para poder encender este PC desde otro aunque esté apagado. Si lo enciendes así, se apaga solo al acabar.",
+                "So you can turn this PC on from another one even when it's off. If it's turned on that way, it shuts down by itself afterwards."
+            )).small().weak());
+            match w.test {
+                Some(true) => {
+                    ui.label(RichText::new(tx!("✅ Prueba de encendido: ¡ha funcionado! Este PC se puede encender a distancia.", "✅ Power-on test: it worked! This PC can be turned on remotely.")).strong().color(Color32::from_rgb(90, 200, 120)));
+                }
+                Some(false) => {
+                    ui.label(RichText::new(tx!("❌ Prueba de encendido: no se encendió solo. Revisa lo marcado abajo y la BIOS.", "❌ Power-on test: it didn't turn on by itself. Check what's marked below and the BIOS.")).strong().color(Color32::LIGHT_RED));
+                }
+                None => {}
+            }
+            let mut changed = ui.checkbox(&mut self.prof.wake_on, tx!("Permitir encender este PC a distancia (mis PCs)", "Allow turning this PC on remotely (my PCs)")).changed();
+            ui.add_enabled_ui(self.prof.wake_on, |ui| {
+                changed |= ui.checkbox(&mut self.prof.wake_friends, tx!("Mis amigos también pueden encenderlo", "My friends can turn it on too")).changed();
+            });
+            if changed {
+                let _ = profile::save_profile(&self.prof);
+                backend::wake_refresh();
+            }
+            if !self.prof.wake_on {
+                return;
+            }
+            if !starts_alone {
+                ui.label(RichText::new(tx!(
+                    "⚠ Activa arriba «Poder entrar con este PC bloqueado o recién encendido» (o abrir Puente al encender): si no, al encenderse no habrá Puente para conectarse.",
+                    "⚠ Turn on «Allow connecting while locked or just started» above (or open Puente at startup): otherwise there's no Puente to connect to after it boots."
+                )).color(Color32::from_rgb(230, 180, 80)));
+            }
+            if w.analyzing {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tx!("Analizando la placa base, la red y el router…", "Analyzing the motherboard, network and router…"));
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(r) = &w.report {
+                for (ok, line) in backend::wake_verdict(r) {
+                    let (icon, color) = match ok {
+                        Some(true) => ("✔", Color32::from_rgb(90, 200, 120)),
+                        Some(false) => ("✖", Color32::from_rgb(230, 120, 100)),
+                        None => ("•", ui.visuals().weak_text_color()),
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(icon).color(color));
+                        ui.label(RichText::new(line).small());
+                    });
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tx!("🔧 Preparar este PC", "🔧 Set up this PC")).on_hover_text(tx!("Pide permiso de administrador: activa el encendido por red en la tarjeta (la red se corta un segundo)", "Asks for admin permission: enables wake-on-LAN on the network card (the network drops for a second)")).clicked() {
+                    backend::wake_prepare();
+                }
+                if ui.add_enabled(!w.analyzing, egui::Button::new(tx!("↻ Analizar de nuevo", "↻ Analyze again"))).clicked() {
+                    backend::wake_refresh();
+                }
+                let t = if self.wake_test_armed { tx!("⚠ Sí, apagar y probar", "⚠ Yes, shut down and test") } else { tx!("🧪 Probar encendido", "🧪 Test power-on") };
+                if ui
+                    .add(egui::Button::new(t).selected(self.wake_test_armed))
+                    .on_hover_text(tx!(
+                        "Apaga este PC ahora y el servidor intenta encenderlo a los 90 s. Guarda lo que tengas abierto. Al volver verás si funcionó.",
+                        "Shuts this PC down now and the server tries to turn it on after 90 s. Save your work. When it's back you'll see if it worked."
+                    ))
+                    .clicked()
+                {
+                    if self.wake_test_armed {
+                        backend::wake_test();
+                    }
+                    self.wake_test_armed = !self.wake_test_armed;
+                }
+            });
+        });
     }
 
     fn add_client_screen(&mut self, ui: &mut egui::Ui) {
@@ -3161,6 +3291,29 @@ mod backend {
     pub fn local_overlay_request() -> bool {
         crate::win::hotkeys::take_overlay_request()
     }
+    pub fn wake_state() -> crate::host::WakeState {
+        crate::host::wake_state()
+    }
+    pub fn wake_verdict(r: &crate::win::wake::Report) -> Vec<(Option<bool>, String)> {
+        crate::win::wake::verdict(r)
+    }
+    pub fn wake_refresh() {
+        crate::host::wake_refresh()
+    }
+    pub fn wake_prepare() {
+        std::thread::spawn(|| {
+            if crate::win::wake::prepare() {
+                std::thread::sleep(Duration::from_secs(3));
+                crate::host::wake_refresh();
+            }
+        });
+    }
+    pub fn wake_test() {
+        crate::host::wake_test()
+    }
+    pub fn wake_cancel_shutdown() {
+        crate::host::wake_cancel_shutdown()
+    }
     pub fn local_lock_request() -> bool {
         crate::win::hotkeys::take_lock_request()
     }
@@ -3483,6 +3636,23 @@ mod backend {
     pub fn local_overlay_request() -> bool {
         false
     }
+    #[derive(Default, Clone)]
+    pub struct WakeState {
+        pub report: Option<()>,
+        pub analyzing: bool,
+        pub test: Option<bool>,
+        pub shutdown_pending: bool,
+    }
+    pub fn wake_state() -> WakeState {
+        WakeState::default()
+    }
+    pub fn wake_verdict(_r: &()) -> Vec<(Option<bool>, String)> {
+        Vec::new()
+    }
+    pub fn wake_refresh() {}
+    pub fn wake_prepare() {}
+    pub fn wake_test() {}
+    pub fn wake_cancel_shutdown() {}
     pub fn local_lock_request() -> bool {
         false
     }
@@ -4049,7 +4219,7 @@ impl App {
         self.play_started = std::time::Instant::now().checked_sub(Duration::from_secs(21 * 60)).map(|t| ("Bloons TD 6".to_string(), t));
         // amigos de ejemplo
         use puente_proto::{AccountInfo, DeviceInfo, FriendInfo};
-        let dev = |id: &str, label: &str, online: bool, status: &str| DeviceInfo { id: id.into(), label: label.into(), online, status: status.into() };
+        let dev = |id: &str, label: &str, online: bool, status: &str| DeviceInfo { id: id.into(), label: label.into(), online, status: status.into(), wake: false };
         let id = crate::store::Identity::generate().unwrap();
         let join = crate::account::JoinInfo::new(&id, "PC-MARC", "Hades").unwrap();
         crate::account::set_example(
@@ -4412,6 +4582,11 @@ impl App {
                             tx!("{}: conectado", "{}: online", d.label)
                         };
                         ui.label(RichText::new(t).small());
+                    }
+                    for d in f.devices.iter().filter(|d| !d.online && d.wake) {
+                        if ui.small_button(tx!("⏻ Encender {}", "⏻ Turn on {}", d.label)).on_hover_text(tx!("Tu amigo te deja encender este PC aunque esté apagado", "Your friend lets you turn this PC on even when it's off")).clicked() {
+                            crate::account::send(AccReq::Wake { device: d.id.clone(), delay_secs: 0 });
+                        }
                     }
                     if ui.small_button(tx!("Quitar", "Remove")).clicked() {
                         crate::account::send(AccReq::FriendRemove { name: f.name.clone() });

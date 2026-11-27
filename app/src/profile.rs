@@ -77,6 +77,12 @@ pub struct Profile {
     /// Jugar juntos: máximo de espectadores.
     #[serde(default = "default_room_max")]
     pub room_spectators: u8,
+    /// Encendido a distancia de este PC (prepararlo y publicarlo).
+    #[serde(default = "default_true")]
+    pub wake_on: bool,
+    /// Mis amigos también pueden encenderlo.
+    #[serde(default)]
+    pub wake_friends: bool,
 }
 
 impl Default for Profile {
@@ -93,12 +99,18 @@ impl Default for Profile {
             room_others_invite: false,
             lock_on_open: false,
             room_spectators: default_room_max(),
+            wake_on: true,
+            wake_friends: false,
         }
     }
 }
 
 fn default_room_max() -> u8 {
     4
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_one() -> u8 {

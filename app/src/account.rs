@@ -176,6 +176,10 @@ pub fn on_resp(resp: AccResp) {
         }
         AccResp::Refresh => send(AccReq::Get),
         AccResp::LinkCode { code } => with(|s| s.link_code = Some((code, Instant::now()))),
+        AccResp::Ok { what } if what.starts_with("wake:") => {
+            let n: usize = what[5..].parse().unwrap_or(0);
+            set_message(&if n > 0 { format!("Encendiendo… (además, {n} PC(s) de su red ayudan a despertarlo)") } else { "Encendiendo… (tarda 1-2 min)".to_string() }, false);
+        }
         AccResp::Ok { what } => {
             let m = match what.as_str() {
                 "register" => "Usuario creado",
@@ -225,6 +229,11 @@ pub fn on_resp(resp: AccResp) {
             }
         }
         AccResp::Config { item } => apply_config(item),
+        // (otro PC de mi red está apagado y alguien quiere encenderlo: lo despierto desde dentro)
+        AccResp::WakeRelay { macs } => {
+            std::thread::spawn(move || crate::encendido::relay(&macs));
+        }
+        AccResp::Woken => crate::encendido::mark_woken(),
     }
 }
 
@@ -474,6 +483,8 @@ pub struct MyPc {
     pub local: bool,
     /// Está conectado a otra sesión (jugando en otro PC): no se puede entrar.
     pub away: bool,
+    /// Está preparado para encenderlo a distancia.
+    pub wake: bool,
 }
 
 /// Mis PCs (menos este).
@@ -497,6 +508,7 @@ pub fn my_pcs() -> Vec<MyPc> {
                 macs: macs.get(&d.id).cloned().unwrap_or_default(),
                 local: v["local"].as_bool().unwrap_or(false),
                 away: v["away"].as_bool().unwrap_or(false),
+                wake: d.wake,
             }
         })
         .collect()

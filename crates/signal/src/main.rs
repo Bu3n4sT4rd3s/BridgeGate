@@ -81,6 +81,8 @@ struct AppState {
     host_ips: DashMap<String, IpAddr>,
     /// Peticiones de encendido por IP (anti-abuso).
     wakes: DashMap<IpAddr, VecDeque<Instant>>,
+    /// PCs a los que se ha mandado encender (para decirles «te han encendido» al conectarse).
+    woken: DashMap<String, Instant>,
     /// Usuarios y amigos (se guardan en PUENTE_DATA/cuentas.json).
     acc: std::sync::Mutex<accounts::Accounts>,
     /// Peticiones de cuentas por PC (anti-abuso).
@@ -121,6 +123,7 @@ async fn main() {
         ips: DashMap::new(),
         host_ips: DashMap::new(),
         wakes: DashMap::new(),
+        woken: DashMap::new(),
         acc: std::sync::Mutex::new(accounts::Accounts::load(std::env::var("PUENTE_DATA").ok().map(|d| std::path::PathBuf::from(d).join("cuentas.json")))),
         acc_rate: DashMap::new(),
     });
@@ -355,6 +358,11 @@ async fn handle_msg(
                     info!("host {host_id} registrado (conn {id})");
                     *my_host_id = Some(host_id.clone());
                     reply(ServerMsg::Registered { host_id: host_id.clone() }).await;
+                    // ¿le hemos encendido a distancia hace poco? (apagará al acabar si nadie lo usa)
+                    if st.woken.remove(&host_id).is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(900)) {
+                        info!("host {host_id}: encendido a distancia, ya conectado");
+                        reply(ServerMsg::Acc { resp: AccResp::Woken }).await;
+                    }
                     // ajustes pendientes de otro PC de su usuario; y sus amigos ven que está encendido
                     let (cfg, audience) = {
                         let a = st.acc.lock().unwrap();
@@ -740,9 +748,82 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
             a.drop_code(me, &code);
             vec![]
         }
+        AccReq::WakeInfo { json } => {
+            let ip = st.host_ips.get(me).map(|x| x.to_string()).unwrap_or_default();
+            match a.set_wake(me, &json, &ip) {
+                Ok(()) => vec![],
+                Err(e) => err("wake_info", e),
+            }
+        }
+        AccReq::Wake { device, delay_secs } => {
+            let (w, owner) = match a.wake_target(me, &device) {
+                Ok(x) => x,
+                Err(e) => return err("wake", e),
+            };
+            // (con espera es la prueba de encendido: el PC aún está encendido y se va a apagar)
+            if online(&device) && delay_secs == 0 {
+                return err("wake", "ese PC ya está encendido".into());
+            }
+            // relevos: PCs encendidos en la misma red (misma IP pública), del dueño o de sus amigos
+            let accs = a.relay_accounts(&owner);
+            let relays: Vec<String> = st
+                .host_ips
+                .iter()
+                .filter(|e| e.value().to_string() == w.ip && e.key() != &device && online(e.key()) && a.account_of(e.key()).is_some_and(|n| accs.contains(n)))
+                .map(|e| e.key().clone())
+                .collect();
+            drop(a);
+            let n = relays.len();
+            tokio::spawn(wake_now(st.clone(), device.clone(), w, relays, delay_secs.min(180)));
+            info!("encendido pedido por {me} para {device} ({n} relevos en su red)");
+            vec![(None, AccResp::Ok { what: format!("wake:{n}") })]
+        }
         AccReq::ResolveCode { code } => {
             let (host_id, json) = a.resolve_code(&code).map(|(h, j)| (Some(h), j)).unwrap_or_default();
             vec![(None, AccResp::Code { code, host_id, json })]
+        }
+    }
+}
+
+/// Manda encender un PC por todas las vías: paquete mágico a su IP pública (puertos 9, 7 y el que
+/// abrió en su router), a sus IPv6 y por los relevos de su red. Repite 3 veces (cada 15 s).
+async fn wake_now(st: Shared, device: String, w: accounts::WakeEntry, relays: Vec<String>, delay: u32) {
+    if delay > 0 {
+        tokio::time::sleep(Duration::from_secs(delay as u64)).await;
+    }
+    let v: serde_json::Value = serde_json::from_str(&w.json).unwrap_or_default();
+    let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).take(4).collect()).unwrap_or_default();
+    let packets: Vec<Vec<u8>> = macs.iter().filter_map(|m| magic_packet(m)).collect();
+    let mut ports = vec![9u16, 7];
+    if let Some(p) = v["port"].as_u64().filter(|p| *p > 0 && *p < 65536) {
+        ports.push(p as u16);
+    }
+    let mut dsts: Vec<IpAddr> = w.ip.parse().ok().into_iter().collect();
+    if let Some(a) = v["ipv6"].as_array() {
+        dsts.extend(a.iter().filter_map(|x| x.as_str()?.parse::<IpAddr>().ok()).filter(|ip| ip.is_ipv6()).take(4));
+    }
+    let s4 = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok();
+    let s6 = tokio::net::UdpSocket::bind("[::]:0").await.ok();
+    for round in 0..3 {
+        st.woken.insert(device.clone(), Instant::now());
+        for d in &dsts {
+            let sock = if d.is_ipv4() { s4.as_ref() } else { s6.as_ref() };
+            if let Some(sock) = sock {
+                for p in &packets {
+                    for port in &ports {
+                        let _ = sock.send_to(p, (*d, *port)).await;
+                    }
+                }
+            }
+        }
+        for r in &relays {
+            send_to_device(&st, r, ServerMsg::Acc { resp: AccResp::WakeRelay { macs: macs.clone() } });
+        }
+        if round < 2 {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            if st.hosts.contains_key(&device) {
+                break;
+            }
         }
     }
 }

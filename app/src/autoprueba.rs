@@ -658,6 +658,17 @@ fn accept_friend(c: &mut Client, friend: &str) -> bool {
 
 /// pc1a (admin de la partida) con pc1b: invitarle, pasarle el teclado y bloquearle.
 fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
+    // encendido a distancia: el PC2 ya publicó cómo encenderlo; pedirlo con espera (como la
+    // prueba de encendido) → el servidor lo acepta y avisa a los relevos de su red (aquí, este PC)
+    let host = std::fs::read_to_string(out.join("pc2").join("info.json")).ok().and_then(|t| serde_json::from_str::<HostInfo>(&t).ok()).map(|i| i.host_id).unwrap_or_default();
+    let ready = wait_for(Duration::from_secs(60), || crate::account::info().and_then(|i| i.devices.iter().find(|d| d.id == host && d.wake).map(|_| ())));
+    c.check("encendido: el PC2 publica cómo encenderlo (y su cuenta lo ve)", ready.is_some(), "");
+    if ready.is_some() {
+        crate::account::send(puente_proto::AccReq::Wake { device: host.clone(), delay_secs: 2 });
+        let msg = wait_for(Duration::from_secs(15), || crate::account::message().filter(|(m, _)| m.starts_with("Encendiendo")));
+        c.check("encendido: el servidor acepta encender un PC de mi cuenta", msg.is_some(), msg.map(|m| m.0).unwrap_or_default());
+    }
+
     let b = user_name(out, 'b');
     touch(out, "a-jugando");
     if !wait_flag(out, "b-amistad", 120) || !accept_friend(c, &b) {
