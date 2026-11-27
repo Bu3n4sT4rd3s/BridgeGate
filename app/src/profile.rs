@@ -83,6 +83,18 @@ pub struct Profile {
     /// Mis amigos también pueden encenderlo.
     #[serde(default)]
     pub wake_friends: bool,
+    /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
+    #[serde(default)]
+    pub stats_overlay: bool,
+    /// Con batería: 720p, 30 fps y menos Mbps.
+    #[serde(default = "default_true")]
+    pub battery_saver: bool,
+    /// Calidad según el juego (competitivo / normal / tranquilo).
+    #[serde(default = "default_true")]
+    pub auto_quality: bool,
+    /// Perfil de calidad elegido a mano por juego (nombre del juego → tipo).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub game_quality: HashMap<String, crate::calidad::Kind>,
 }
 
 impl Default for Profile {
@@ -101,6 +113,10 @@ impl Default for Profile {
             room_spectators: default_room_max(),
             wake_on: true,
             wake_friends: false,
+            stats_overlay: false,
+            battery_saver: true,
+            auto_quality: true,
+            game_quality: HashMap::new(),
         }
     }
 }
@@ -907,4 +923,12 @@ pub fn controls_info(game: &str) -> Option<crate::controls::GameInfo> {
         // juegos de emulador: en el catálogo van como «consola:clave»
         keys.iter().find_map(|k| m.iter().find(|(mk, _)| mk.split_once(':').is_some_and(|(_, rest)| rest == k)).map(|(_, v)| v.clone()))
     })
+}
+
+/// Perfil de calidad de un juego (el elegido a mano o, si no, por su nombre).
+pub fn quality_kind(p: &Profile, game: &str) -> crate::calidad::Kind {
+    match p.game_quality.get(game).copied().unwrap_or_default() {
+        crate::calidad::Kind::Auto => crate::calidad::classify(game),
+        k => k,
+    }
 }

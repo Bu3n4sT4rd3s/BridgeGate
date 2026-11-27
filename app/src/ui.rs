@@ -711,6 +711,11 @@ impl App {
                     ui.checkbox(&mut g.show_video, tx!("Ver el escritorio", "Show the desktop"));
                     let fs = g.file_status.clone();
                     drop(g);
+                    let mut st = backend::stats_overlay();
+                    if ui.checkbox(&mut st, tx!("📊 Estadísticas encima del vídeo (Ctrl+Mayús+I)", "📊 Stats over the video (Ctrl+Shift+I)")).changed() {
+                        backend::set_stats_overlay(st);
+                    }
+                    self.prof.stats_overlay = st;
                     if ui.button(tx!("Enviar archivo…", "Send file…")).clicked() {
                         if let Some(f) = rfd::FileDialog::new().pick_file() {
                             self.send(Cmd::SendFile(f));
@@ -1477,6 +1482,22 @@ impl App {
                 });
             });
         });
+        ui.add_space(6.0);
+        ui.label(RichText::new(tx!("Al jugar en otro PC:", "When playing on another PC:")).strong());
+        let mut changed = false;
+        changed |= ui
+            .checkbox(&mut self.prof.auto_quality, tx!("Calidad según el juego (competitivos: más fps y menos retraso · tranquilos: menos fps y mejor imagen)", "Quality by game (competitive: more fps, less delay · calm: fewer fps, better picture)"))
+            .on_hover_text(tx!("Clic derecho en un juego del otro PC para elegirlo a mano", "Right-click a game on the other PC to choose it yourself"))
+            .changed();
+        changed |= ui.checkbox(&mut self.prof.battery_saver, tx!("Ahorro con batería: si este portátil está desenchufado, 720p, 30 fps y menos datos", "Battery saver: when this laptop is unplugged, 720p, 30 fps and less data")).changed();
+        let mut st = backend::stats_overlay_saved(&self.prof);
+        if ui.checkbox(&mut st, tx!("Estadísticas encima del vídeo (Ctrl+Mayús+I)", "Stats over the video (Ctrl+Shift+I)")).changed() {
+            self.prof.stats_overlay = st;
+            backend::set_stats_overlay(st);
+        }
+        if changed {
+            let _ = profile::save_profile(&self.prof);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             ui.heading(tx!("Tus juegos", "Your games"));
@@ -2215,10 +2236,32 @@ impl App {
                                 play = true;
                                 ui.close();
                             }
-                            if ui.button(tx!("🎮 Mis controles…", "🎮 My controls…")).clicked() {
+                            if ui.button(tx!("⌨ Mis controles…", "⌨ My controls…")).clicked() {
                                 open = true;
                                 ui.close();
                             }
+                            ui.menu_button(tx!("Calidad del vídeo", "Video quality"), |ui| {
+                                use crate::calidad::Kind;
+                                let cur = self.prof.game_quality.get(&g.name).copied().unwrap_or_default();
+                                let auto = match crate::calidad::classify(&g.name) {
+                                    Kind::Competitive => tx!("competitivo", "competitive"),
+                                    Kind::Calm => tx!("tranquilo", "calm"),
+                                    _ => tx!("normal", "normal"),
+                                };
+                                let mut sel = cur;
+                                ui.radio_value(&mut sel, Kind::Auto, tx!("Automática ({auto})", "Automatic ({auto})"));
+                                ui.radio_value(&mut sel, Kind::Competitive, tx!("Competitivo: más fps y menos retraso", "Competitive: more fps, less delay"));
+                                ui.radio_value(&mut sel, Kind::Normal, tx!("Normal", "Normal"));
+                                ui.radio_value(&mut sel, Kind::Calm, tx!("Tranquilo: menos fps y mejor imagen", "Calm: fewer fps, better picture"));
+                                if sel != cur {
+                                    if sel == Kind::Auto {
+                                        self.prof.game_quality.remove(&g.name);
+                                    } else {
+                                        self.prof.game_quality.insert(g.name.clone(), sel);
+                                    }
+                                    let _ = profile::save_profile(&self.prof);
+                                }
+                            });
                         });
                         if open {
                             self.open_controls(&g.name);
@@ -3258,6 +3301,16 @@ mod backend {
     pub fn controls_changed() {
         crate::client::controls_changed()
     }
+    pub fn stats_overlay() -> bool {
+        crate::client::stats_overlay()
+    }
+    /// Sin conexión: lo guardado en el perfil.
+    pub fn stats_overlay_saved(p: &crate::profile::Profile) -> bool {
+        p.stats_overlay
+    }
+    pub fn set_stats_overlay(on: bool) {
+        crate::client::set_stats_overlay(on)
+    }
 
     pub fn add_custom(exe: std::path::PathBuf, name: String) -> anyhow::Result<()> {
         let mut list = crate::win::library::customs();
@@ -3591,6 +3644,13 @@ mod backend {
     }
     pub fn close_local_game() {}
     pub fn controls_changed() {}
+    pub fn stats_overlay() -> bool {
+        false
+    }
+    pub fn stats_overlay_saved(p: &crate::profile::Profile) -> bool {
+        p.stats_overlay
+    }
+    pub fn set_stats_overlay(_on: bool) {}
     pub fn add_custom(_exe: std::path::PathBuf, _name: String) -> anyhow::Result<()> {
         anyhow::bail!("solo funciona en Windows")
     }

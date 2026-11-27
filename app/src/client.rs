@@ -131,6 +131,42 @@ pub fn controls_changed() {
 static PADS_LOCKED: AtomicBool = AtomicBool::new(false);
 /// Juego del PC2 para el título de la ventana.
 static GAME_LINE: Mutex<String> = Mutex::new(String::new());
+/// Estadísticas encima del vídeo (Ctrl+Mayús+I).
+static STATS_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn stats_overlay() -> bool {
+    STATS_ON.load(Ordering::SeqCst)
+}
+
+pub fn set_stats_overlay(on: bool) {
+    STATS_ON.store(on, Ordering::SeqCst);
+    let mut p = crate::profile::profile();
+    if p.stats_overlay != on {
+        p.stats_overlay = on;
+        let _ = crate::profile::save_profile(&p);
+    }
+}
+
+/// Calidad automática en uso («competitivo», «ahorro de batería»…; vacío = normal).
+static QUALITY_LINE: Mutex<String> = Mutex::new(String::new());
+
+/// ¿El portátil va con batería (desenchufado)?
+pub fn on_battery() -> bool {
+    let mut st = windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
+    unsafe { windows::Win32::System::Power::GetSystemPowerStatus(&mut st).is_ok() && st.ACLineStatus == 0 }
+}
+
+/// Refresco de la pantalla principal (Hz).
+fn screen_refresh_hz() -> u32 {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, VREFRESH};
+    unsafe {
+        let dc = GetDC(None);
+        let hz = GetDeviceCaps(Some(dc), VREFRESH);
+        ReleaseDC(None, dc);
+        if hz > 1 { hz as u32 } else { 60 }
+    }
+}
+
 /// Última línea de estadísticas (la enseña la ventana de Puente).
 static LAST_TITLE: Mutex<String> = Mutex::new(String::new());
 
@@ -232,6 +268,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
     });
 
+    STATS_ON.store(crate::profile::profile().stats_overlay, Ordering::SeqCst);
     let random: [u8; 32] = rand::random();
     let keys = net::session_keys(&conn.stream_secret, &random);
     let tx = Arc::new(Mutex::new(Crypto::new(&keys.c2h, Dir::ClientToHost)));
@@ -443,6 +480,10 @@ fn net_loop(
     // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
     let mut profile_sent: (u8, Instant) = (0, Instant::now());
     let mut controls_sent: (String, Instant) = (String::new(), Instant::now());
+    // Calidad automática (juego y batería): última pedida al PC2 y cuándo.
+    let mut quality_sent: (crate::calidad::Want, Instant) = (crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 }, Instant::now());
+    let mut quality_check = Instant::now();
+    let screen_hz = screen_refresh_hz();
     let mut profile_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
     let mut clip_asm = crate::library::BlobAssembler::default();
@@ -599,6 +640,32 @@ fn net_loop(
                     tx.lock().unwrap().seal(kind::CONTROLS, &m.encode(), &mut out);
                     let _ = sock.send(&out);
                     controls_sent = (game, now);
+                }
+            }
+            // Calidad automática: según el juego (competitivo / tranquilo) y la batería del portátil.
+            // Se pide al cambiar y, por si se pierde el paquete, cada 5 s mientras no sea la de inicio.
+            if now - quality_check > Duration::from_secs(2) {
+                quality_check = now;
+                let prof = crate::profile::profile_cached();
+                let game = if matches!(lib.status.state.as_str(), "abriendo" | "jugando") { lib.status.name.clone() } else { String::new() };
+                let qkind = if prof.auto_quality && !game.is_empty() { crate::profile::quality_kind(&prof, &game) } else { crate::calidad::Kind::Normal };
+                let battery = on_battery();
+                let saver = prof.battery_saver && battery;
+                let want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), screen_hz, qkind, saver);
+                *QUALITY_LINE.lock().unwrap() = match (saver, qkind) {
+                    (true, _) => "ahorro de batería".into(),
+                    (_, crate::calidad::Kind::Competitive) => "competitivo".into(),
+                    (_, crate::calidad::Kind::Calm) => "tranquilo".into(),
+                    _ => String::new(),
+                };
+                let base = crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 };
+                if want != quality_sent.0 || (want != base && now - quality_sent.1 > Duration::from_secs(5)) {
+                    if want != quality_sent.0 {
+                        info!("calidad automática: {} fps · {} kbps · {} ({}{})", want.fps, want.kbps, if want.height > 0 { format!("{}p", want.height) } else { "resolución normal".into() }, if game.is_empty() { "sin juego".into() } else { format!("«{game}» {qkind:?}") }, if saver { ", con batería" } else { "" });
+                    }
+                    tx.lock().unwrap().seal(kind::QUALITY, &want.encode(), &mut out);
+                    let _ = sock.send(&out);
+                    quality_sent = (want, now);
                 }
             }
             if LOCK_PADS_REQ.swap(false, Ordering::SeqCst) {
@@ -1364,6 +1431,7 @@ const SC_O: u16 = 0x18;
 const SC_P: u16 = 0x19;
 const SC_G: u16 = 0x22;
 const SC_B: u16 = 0x30;
+const SC_I: u16 = 0x17;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
@@ -1640,6 +1708,14 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                     LOCK_PADS_REQ.store(true, Ordering::SeqCst);
                     return;
                 }
+                // Ctrl+Mayús+I: estadísticas encima del vídeo (no llega al PC2).
+                if sc == SC_I && mods_ctrl_shift() && !combo_held(&st) {
+                    set_stats_overlay(!stats_overlay());
+                    if !stats_overlay() {
+                        win::hud::update(hwnd, None);
+                    }
+                    return;
+                }
                 // Ctrl+Mayús+P: captura · Ctrl+Mayús+G: guardar los últimos 30 s (no llegan al PC2).
                 if (sc == SC_P || sc == SC_G) && mods_ctrl_shift() && !combo_held(&st) {
                     if sc == SC_P {
@@ -1744,7 +1820,7 @@ fn update_title(hwnd: HWND) {
     let captured = CAPTURED.load(Ordering::SeqCst);
     let cfg = s.config.lock().unwrap().clone();
     let host_error = s.host_error.lock().unwrap().clone();
-    let text = match cfg {
+    let text = match cfg.clone() {
         None if host_error.is_some() => format!("Puente — ERROR EN EL HOST: {} (detalles en puente.log del host)", host_error.unwrap()),
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
@@ -1778,6 +1854,27 @@ fn update_title(hwnd: HWND) {
             }
         ),
     };
+    // Estadísticas encima del vídeo
+    let hud = STATS_ON.load(Ordering::SeqCst).then(|| match &cfg {
+        Some(c) if !silent => {
+            let loss = s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0;
+            let net_ms = s.rtt_us.load(Ordering::Relaxed) as f64 / 2000.0;
+            let lat = if e2e > 0.0 { e2e } else { net_ms };
+            let q = QUALITY_LINE.lock().unwrap().clone();
+            let mut t = format!(
+                "{lat:.0} ms · {fps} fps · {mbps:.1} Mbps · pérdida {loss:.1} %\n{}x{} {} · red {net_ms:.0} ms · decod. {dec:.1} ms",
+                c.width,
+                c.height,
+                c.codec.to_uppercase()
+            );
+            if !q.is_empty() {
+                t.push_str(&format!(" · {q}"));
+            }
+            (t, win::hud::color_for(lat, loss))
+        }
+        _ => ("sin señal…".to_string(), win::hud::color_for(999.0, 0.0)),
+    });
+    win::hud::update(hwnd, hud);
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
@@ -1790,6 +1887,13 @@ fn update_title(hwnd: HWND) {
 /// Autoprueba en marcha (PC1 y PC2 en el mismo Windows de GitHub).
 pub fn test_mode() -> bool {
     std::env::var_os("PUENTE_PRUEBA").is_some()
+}
+
+/// Autoprueba: lo que manda ahora el PC2 (ancho, alto, fps).
+pub fn test_config() -> Option<(u32, u32, u32)> {
+    let st = STATS.lock().unwrap().clone()?;
+    let c = st.config.lock().unwrap().clone()?;
+    Some((c.width, c.height, c.fps))
 }
 
 /// Autoprueba: manda una entrada como si viniera del teclado/ratón de este PC.

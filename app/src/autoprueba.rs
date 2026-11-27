@@ -610,6 +610,7 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let new = l[before.min(l.len())..].join(", ");
         c.check(&format!("teclado y ratón llegan al juego{tag}"), got.is_some(), format!("recibido: {}", if new.is_empty() { "nada".into() } else { new.chars().take(200).collect::<String>() }));
         if round == 1 {
+            quality_steps(c);
             admin_room_steps(c, out, &s);
             admin_j2_steps(c, out, &s);
             capture_steps(c, out);
@@ -657,6 +658,27 @@ fn accept_friend(c: &mut Client, friend: &str) -> bool {
 }
 
 /// pc1a (admin de la partida) con pc1b: invitarle, pasarle el teclado y bloquearle.
+/// Calidad automática: marcar el juego como competitivo → el PC2 sube los fps a mitad de partida;
+/// volver a automático → vuelve a los de la conexión.
+fn quality_steps(c: &mut Client) {
+    let set = |k: crate::calidad::Kind| {
+        let mut p = crate::profile::profile();
+        if k == crate::calidad::Kind::Auto {
+            p.game_quality.remove(GAME_NAME);
+        } else {
+            p.game_quality.insert(GAME_NAME.to_string(), k);
+        }
+        let _ = crate::profile::save_profile(&p);
+    };
+    let base = crate::client::test_config().map(|c| c.2).unwrap_or(0);
+    set(crate::calidad::Kind::Competitive);
+    let up = wait_for(Duration::from_secs(15), || crate::client::test_config().filter(|c| c.2 > base).map(|c| c.2));
+    c.check("calidad: juego competitivo → el PC2 sube los fps", up.is_some(), format!("{base} → {} fps", up.unwrap_or(base)));
+    set(crate::calidad::Kind::Auto);
+    let back = wait_for(Duration::from_secs(15), || crate::client::test_config().filter(|c| c.2 == base).map(|c| c.2));
+    c.check("calidad: vuelve a la de la conexión", back.is_some(), crate::client::test_config().map(|c| format!("{} fps", c.2)).unwrap_or_default());
+}
+
 fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
     // encendido a distancia: el PC2 ya publicó cómo encenderlo; pedirlo con espera (como la
     // prueba de encendido) → el servidor lo acepta y avisa a los relevos de su red (aquí, este PC)
