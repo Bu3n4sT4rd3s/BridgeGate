@@ -1367,3 +1367,36 @@ pub fn game_window() -> Option<HWND> {
     let dir = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone())?;
     windows_of(&pids_in(&dir)).first().copied()
 }
+
+/// ¿Está el juego en marcha en primer plano? (para remapear las teclas del dueño solo en el juego)
+pub fn game_is_foreground() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let Some(dir) = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone()) else { return false };
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    pid != 0 && pids_in(&dir).contains(&pid)
+}
+
+/// Rectángulo (x, y, ancho, alto) para el overlay de la sesión local: la ventana del juego o, si no
+/// la hay, el monitor de la ventana en primer plano.
+pub fn overlay_rect() -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe {
+        if let Some(h) = game_window() {
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_ok() && r.right - r.left > 300 && r.bottom - r.top > 200 {
+                return Some((r.left, r.top, r.right - r.left, r.bottom - r.top));
+            }
+        }
+        let m = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(m, &mut mi).as_bool() {
+            let r = mi.rcMonitor;
+            return Some((r.left, r.top, r.right - r.left, r.bottom - r.top));
+        }
+        None
+    }
+}

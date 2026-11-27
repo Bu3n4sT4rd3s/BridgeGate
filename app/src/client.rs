@@ -120,6 +120,13 @@ pub static VOICE_ON: AtomicBool = AtomicBool::new(false);
 static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
 /// Ctrl+Mayús+B (admin): bloquear o desbloquear los mandos de los demás.
 static LOCK_PADS_REQ: AtomicBool = AtomicBool::new(false);
+/// El jugador ha cambiado sus controles: reenviarlos al PC2.
+static CONTROLS_DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub fn controls_changed() {
+    CONTROLS_DIRTY.store(true, Ordering::SeqCst);
+}
+
 /// ¿Están bloqueados los mandos de los demás? (lo dice el último estado de la partida)
 static PADS_LOCKED: AtomicBool = AtomicBool::new(false);
 /// Juego del PC2 para el título de la ventana.
@@ -435,6 +442,7 @@ fn net_loop(
     let mut voices: HashMap<u32, crate::win::audio::Player> = HashMap::new();
     // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
     let mut profile_sent: (u8, Instant) = (0, Instant::now());
+    let mut controls_sent: (String, Instant) = (String::new(), Instant::now());
     let mut profile_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
     let mut clip_asm = crate::library::BlobAssembler::default();
@@ -577,6 +585,21 @@ fn net_loop(
             }
             if CLOSE_GAME.swap(false, Ordering::SeqCst) {
                 lib.command(crate::library::Cmd::Close, now);
+            }
+            // Controles del jugador para el juego del PC2 (al cambiar de juego, al editarlos y,
+            // por si se pierde el paquete, cada 4 s).
+            {
+                let game = if matches!(lib.status.state.as_str(), "abriendo" | "jugando") { lib.status.name.clone() } else { String::new() };
+                let dirty = CONTROLS_DIRTY.swap(false, Ordering::SeqCst);
+                if !game.is_empty() && (dirty || game != controls_sent.0 || now - controls_sent.1 > Duration::from_secs(4)) {
+                    let m = crate::profile::controls_msg(&game);
+                    if game != controls_sent.0 || dirty {
+                        info!("controles para «{game}»: {}", if m.layout.is_some() { "personalizados" } else { "por defecto" });
+                    }
+                    tx.lock().unwrap().seal(kind::CONTROLS, &m.encode(), &mut out);
+                    let _ = sock.send(&out);
+                    controls_sent = (game, now);
+                }
             }
             if LOCK_PADS_REQ.swap(false, Ordering::SeqCst) {
                 let rc = crate::room::RoomCmd::LockPads { on: !PADS_LOCKED.load(Ordering::SeqCst) };
@@ -1372,7 +1395,7 @@ fn mods_ctrl_shift() -> bool {
 }
 
 /// Avisa a la ventana de Puente (evento con nombre).
-fn signal_event(name: windows::core::PCWSTR) {
+pub fn signal_event(name: windows::core::PCWSTR) {
     use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
     unsafe {
         if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, name) {

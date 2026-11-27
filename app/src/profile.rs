@@ -849,3 +849,50 @@ mod tests {
         assert!(fetch_store_cover("Super Mario Sunshine", crate::emu::platform("Dolphin")).is_some());
     }
 }
+
+// ---- Controles por juego (ver controls.rs) ----
+
+/// Lo elegido para este juego (por defecto si nunca se tocó).
+pub fn controls_choice(game: &str) -> crate::controls::Choice {
+    let all: HashMap<String, crate::controls::Choice> = read("controles.json");
+    all.get(&catalog_key(game)).cloned().unwrap_or_default()
+}
+
+pub fn set_controls_choice(game: &str, c: &crate::controls::Choice) -> anyhow::Result<()> {
+    let mut all: HashMap<String, crate::controls::Choice> = read("controles.json");
+    all.insert(catalog_key(game), c.clone());
+    write("controles.json", &all)
+}
+
+/// Lo que va al PC2 para este juego (None = por defecto).
+pub fn controls_msg(game: &str) -> crate::controls::Msg {
+    let c = controls_choice(game);
+    crate::controls::Msg { game: game.to_string(), layout: c.custom.then_some(c.layout) }
+}
+
+/// Lo que se sabe de los controles del juego (catálogo del servidor `caratulas/controles.json`,
+/// renovado cada 6 h). También por sus alias del catálogo de carátulas.
+pub fn controls_info(game: &str) -> Option<crate::controls::GameInfo> {
+    static MEM: std::sync::Mutex<Option<(std::time::Instant, HashMap<String, crate::controls::GameInfo>)>> = std::sync::Mutex::new(None);
+    let mut g = MEM.lock().ok()?;
+    if g.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() > 3600) {
+        let dir = base().join("caratulas_catalogo2");
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("controles.json");
+        let fresh = std::fs::metadata(&file).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 6 * 3600);
+        if !fresh {
+            let mut body = Vec::new();
+            if crate::update::get_file("caratulas/controles.json", &mut body, 4_000_000).is_ok() && serde_json::from_slice::<serde_json::Value>(&body).is_ok() {
+                let _ = std::fs::write(&file, &body);
+            }
+        }
+        let m = std::fs::read(&file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        *g = Some((std::time::Instant::now(), m));
+    }
+    let m = &g.as_ref()?.1;
+    let keys: Vec<String> = name_variants(game).iter().map(|v| catalog_key(v)).filter(|k| !k.is_empty()).collect();
+    keys.iter().find_map(|k| m.get(k).cloned()).or_else(|| {
+        // juegos de emulador: en el catálogo van como «consola:clave»
+        keys.iter().find_map(|k| m.iter().find(|(mk, _)| mk.split_once(':').is_some_and(|(_, rest)| rest == k)).map(|(_, v)| v.clone()))
+    })
+}

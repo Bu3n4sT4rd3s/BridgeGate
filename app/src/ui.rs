@@ -122,6 +122,10 @@ struct App {
     overlay_since: std::time::Instant,
     overlay_rect: Option<(i32, i32, i32, i32)>,
     overlay_show_pending: u8,
+    /// El overlay es el de la sesión local (encima del juego de este PC, no del vídeo).
+    overlay_local: bool,
+    /// Editor de controles abierto.
+    ctl: Option<CtlEdit>,
     /// Para reconectar sola si se pierde la conexión: PC2 y reintentos.
     last_host: Option<usize>,
     user_quit: bool,
@@ -391,6 +395,8 @@ impl App {
             overlay_since: std::time::Instant::now(),
             overlay_rect: None,
             overlay_show_pending: 0,
+            overlay_local: false,
+            ctl: None,
             last_host: None,
             user_quit: false,
             session_pw: String::new(),
@@ -495,7 +501,8 @@ impl App {
         }
         if on {
             // Solo encima del vídeo si se está viendo; si no, la ventana normal de Puente hace de menú.
-            let Some((x, y, w, h)) = backend::video_window_rect() else {
+            let rect = if self.overlay_local { backend::local_overlay_rect() } else { backend::video_window_rect() };
+            let Some((x, y, w, h)) = rect else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -526,9 +533,14 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
             }
-            std::thread::spawn(|| {
+            let local = std::mem::take(&mut self.overlay_local);
+            std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(150));
-                backend::focus_video();
+                if local {
+                    backend::focus_local_game();
+                } else {
+                    backend::focus_video();
+                }
             });
         }
     }
@@ -607,6 +619,9 @@ impl App {
                     if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         self.send(Cmd::Close);
                         close_game = true;
+                    }
+                    if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("🎮 Mis controles", "🎮 My controls")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                        self.open_controls(&status.name);
                     }
                     if ui.add(egui::Button::new(tx!("☰ Abrir Puente", "☰ Open Puente")).min_size(Vec2::new(0.0, 34.0))).on_hover_text(tx!("El programa completo (el juego sigue abierto)", "The full program (the game keeps running)")).clicked() {
                         open_full = true;
@@ -745,6 +760,391 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(200));
     }
 
+
+    /// Abre el editor de controles de un juego (lo que sabe el catálogo llega en segundo plano).
+    fn open_controls(&mut self, game: &str) {
+        let info: Arc<Mutex<Option<Option<crate::controls::GameInfo>>>> = Arc::new(Mutex::new(None));
+        {
+            let (info, game) = (info.clone(), game.to_string());
+            std::thread::spawn(move || {
+                let i = profile::controls_info(&game);
+                *info.lock().unwrap() = Some(i);
+            });
+        }
+        self.ctl = Some(CtlEdit { game: game.to_string(), choice: profile::controls_choice(game), info, tab: 0, wait: None, mods: egui::Modifiers::NONE, saved: true });
+    }
+
+    /// El editor de controles (ventana flotante: sirve en Puente y en los dos overlays).
+    fn controls_window(&mut self, ctx: &egui::Context) {
+        use crate::controls::{Out, key_name, outputs, pad_buttons};
+        let Some(mut e) = self.ctl.take() else { return };
+        // Esperando una tecla (o un botón del ratón) para asignar.
+        if let Some(w) = e.wait {
+            let got = ctx.input(|i| {
+                let mut got: Option<u16> = None;
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => return Some(None),
+                        egui::Event::Key { key, physical_key, pressed: true, .. } => {
+                            if let Some(sc) = physical_key.and_then(egui_scancode).or_else(|| egui_scancode(*key)) {
+                                got = Some(sc);
+                            }
+                        }
+                        egui::Event::PointerButton { button, pressed: true, .. } => {
+                            let n = match button {
+                                egui::PointerButton::Primary => 0,
+                                egui::PointerButton::Secondary => 1,
+                                egui::PointerButton::Middle => 2,
+                                egui::PointerButton::Extra1 => 3,
+                                egui::PointerButton::Extra2 => 4,
+                            };
+                            // (los clics solo valen para el mando, y no el que pulsó «Asignar»)
+                            if matches!(w, Wait::Out(_)) && i.pointer.press_start_time().is_some_and(|t| i.time - t < 0.05) {
+                                got = Some(crate::controls::MOUSE + n);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // Ctrl, Mayús y Alt solos no son «teclas» en egui: por los modificadores
+                let m = i.modifiers;
+                if got.is_none() {
+                    if m.shift && !e.mods.shift {
+                        got = Some(0x2A);
+                    } else if m.ctrl && !e.mods.ctrl {
+                        got = Some(0x1D);
+                    } else if m.alt && !e.mods.alt {
+                        got = Some(0x38);
+                    }
+                }
+                got.map(Some)
+            });
+            e.mods = ctx.input(|i| i.modifiers);
+            match got {
+                Some(None) => e.wait = None,
+                Some(Some(sc)) => {
+                    match w {
+                        Wait::Out(out) => e.choice.layout.assign(sc, out),
+                        Wait::KeyFrom => {
+                            e.wait = Some(Wait::KeyTo(sc));
+                            self.ctl = Some(e);
+                            return;
+                        }
+                        Wait::KeyTo(from) => e.choice.layout.set_key(from, sc),
+                    }
+                    e.wait = None;
+                    e.saved = false;
+                }
+                None => {}
+            }
+        } else {
+            e.mods = ctx.input(|i| i.modifiers);
+        }
+        let info = e.info.lock().unwrap().clone();
+        let mut open = true;
+        let mut save = false;
+        egui::Window::new(tx!("🎮 Controles · {}", "🎮 Controls · {}", e.game)).id(egui::Id::new("controles")).open(&mut open).collapsible(false).resizable(true).default_width(560.0).default_height(520.0).show(ctx, |ui| {
+            match &info {
+                None => {
+                    ui.label(RichText::new(tx!("Buscando los controles del juego…", "Looking up the game's controls…")).weak());
+                }
+                Some(Some(i)) => {
+                    let m = match i.mando.as_str() {
+                        "completo" => tx!("🎮 Mando: compatible", "🎮 Controller: supported"),
+                        "parcial" => tx!("🎮 Mando: en parte", "🎮 Controller: partial"),
+                        "no" => tx!("⌨ Sin mando: el J2 no podrá jugar con mando virtual", "⌨ No controller support: player 2 can't use a virtual pad"),
+                        _ => String::new(),
+                    };
+                    if !m.is_empty() {
+                        ui.label(RichText::new(m).strong());
+                    }
+                    if i.local {
+                        ui.label(RichText::new(tx!("👥 Tiene multijugador en el mismo PC: el J2 puede jugar con su mando virtual", "👥 Has same-PC multiplayer: player 2 can play with their virtual pad")).small());
+                    }
+                    if !i.nota.is_empty() {
+                        ui.label(RichText::new(&i.nota).small());
+                    }
+                }
+                Some(None) => {
+                    ui.label(RichText::new(tx!("Este juego no está en el catálogo de controles: se muestran los botones del mando sin su acción.", "This game isn't in the controls catalog: controller buttons are shown without their action.")).small().weak());
+                }
+            }
+            let gi = info.clone().flatten().unwrap_or_default();
+            ui.horizontal(|ui| {
+                if ui.radio(!e.choice.custom, tx!("Por defecto", "Default")).on_hover_text(tx!(
+                    "Como jugador 2: el mando del teclado de siempre (o tu mando tal cual). En tu propia sesión o con el teclado: tus teclas de siempre.",
+                    "As player 2: the usual keyboard pad (or your controller as is). In your own session or with the keyboard: your usual keys."
+                )).clicked() {
+                    e.choice.custom = false;
+                    e.saved = false;
+                }
+                if ui.radio(e.choice.custom, tx!("Personalizados (solo para este juego)", "Custom (just for this game)")).clicked() {
+                    e.choice.custom = true;
+                    e.saved = false;
+                }
+            });
+            ui.label(RichText::new(tx!(
+                "Sin el teclado del PC2, tu teclado y ratón son un mando propio: no se solapan con los del J1.",
+                "Without the PC2's keyboard, your keyboard and mouse are your own controller: they never overlap with player 1's."
+            )).small().weak());
+            ui.separator();
+            ui.add_enabled_ui(e.choice.custom, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut e.tab, 0, tx!("⌨ Teclado → mando (J2)", "⌨ Keyboard → pad (P2)"));
+                    ui.selectable_value(&mut e.tab, 1, tx!("⌨ Mis teclas (con el teclado)", "⌨ My keys (with the keyboard)"));
+                    ui.selectable_value(&mut e.tab, 2, tx!("🎮 Mi mando", "🎮 My controller"));
+                });
+                let waiting = e.wait;
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| match e.tab {
+                    0 => {
+                        egui::Grid::new("ctl_pad").striped(true).num_columns(4).show(ui, |ui| {
+                            ui.label(RichText::new(tx!("Botón", "Button")).strong());
+                            ui.label(RichText::new(tx!("En el juego", "In game")).strong());
+                            ui.label(RichText::new(tx!("Tus teclas", "Your keys")).strong());
+                            ui.label("");
+                            ui.end_row();
+                            for (out, name, key) in outputs() {
+                                ui.label(name);
+                                ui.label(RichText::new(gi.acciones.get(key).cloned().unwrap_or_default()).weak());
+                                let ks = e.choice.layout.keys_for(out);
+                                ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join(" · ") });
+                                ui.horizontal(|ui| {
+                                    let w = waiting == Some(Wait::Out(out));
+                                    if ui.add(egui::Button::new(if w { tx!("Pulsa una tecla…", "Press a key…") } else { tx!("Asignar", "Assign") }).selected(w)).clicked() {
+                                        e.wait = if w { None } else { Some(Wait::Out(out)) };
+                                    }
+                                    if !ks.is_empty() && ui.small_button("✕").on_hover_text(tx!("Quitar sus teclas", "Remove its keys")).clicked() {
+                                        e.choice.layout.to_pad.retain(|(_, o)| *o != out);
+                                        e.saved = false;
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut e.choice.layout.look, tx!("El ratón mueve el stick derecho", "The mouse moves the right stick")).changed() {
+                                e.saved = false;
+                            }
+                            if ui.add(egui::Slider::new(&mut e.choice.layout.sens, 0.2..=4.0).text(tx!("sensibilidad", "sensitivity"))).changed() {
+                                e.saved = false;
+                            }
+                        });
+                    }
+                    1 => {
+                        ui.label(RichText::new(tx!(
+                            "Cuando tienes el teclado (o es tu propia sesión), estas teclas tuyas se convierten en las del juego. Solo en este juego.",
+                            "When you have the keyboard (or it's your own session), these keys of yours become the game's. Only in this game."
+                        )).small());
+                        let mut del: Option<u16> = None;
+                        for (from, to) in e.choice.layout.keys.clone() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("{}  →  {}", key_name(from), key_name(to)));
+                                if let Some(a) = gi.teclado.get(&key_name(to)) {
+                                    ui.label(RichText::new(format!("({a})")).weak());
+                                }
+                                if ui.small_button("✕").clicked() {
+                                    del = Some(from);
+                                }
+                            });
+                        }
+                        if let Some(d) = del {
+                            e.choice.layout.keys.retain(|(f, _)| *f != d);
+                            e.saved = false;
+                        }
+                        let t = match waiting {
+                            Some(Wait::KeyFrom) => tx!("Pulsa TU tecla…", "Press YOUR key…"),
+                            Some(Wait::KeyTo(f)) => tx!("{} → pulsa la tecla del JUEGO…", "{} → press the GAME's key…", key_name(f)),
+                            _ => tx!("➕ Cambiar una tecla", "➕ Change a key"),
+                        };
+                        if ui.add(egui::Button::new(t).selected(matches!(waiting, Some(Wait::KeyFrom | Wait::KeyTo(_))))).clicked() {
+                            e.wait = if waiting.is_some() { None } else { Some(Wait::KeyFrom) };
+                        }
+                        if !gi.teclado.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new(tx!("Teclas del juego (J1):", "The game's keys (P1):")).strong());
+                            for (k, a) in &gi.teclado {
+                                ui.label(RichText::new(format!("{k}: {a}")).small());
+                            }
+                        }
+                    }
+                    _ => {
+                        ui.label(RichText::new(tx!("Cambia qué botón recibe el juego al pulsar cada botón de tu mando.", "Change which button the game gets for each button of your controller.")).small());
+                        let names = pad_buttons();
+                        egui::Grid::new("ctl_btn").striped(true).num_columns(3).show(ui, |ui| {
+                            for (bit, name) in &names {
+                                let cur = e.choice.layout.pad.iter().find(|(f, _)| f == bit).map(|(_, t)| *t).unwrap_or(*bit);
+                                ui.label(*name);
+                                let mut sel = cur;
+                                egui::ComboBox::from_id_salt(("btn", *bit)).selected_text(names.iter().find(|(b, _)| *b == cur).map(|(_, n)| *n).unwrap_or("?")).show_ui(ui, |ui| {
+                                    for (b, n) in &names {
+                                        ui.selectable_value(&mut sel, *b, *n);
+                                    }
+                                });
+                                let act = names.iter().find(|(b, _)| *b == sel).map(|(_, n)| gi.acciones.get(*n).cloned().unwrap_or_default()).unwrap_or_default();
+                                ui.label(RichText::new(act).weak());
+                                if sel != cur {
+                                    e.choice.layout.set_pad(*bit, sel);
+                                    e.saved = false;
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    }
+                });
+                let _ = Out::Button(0);
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!e.saved, egui::Button::new(RichText::new(tx!("💾 Guardar", "💾 Save")).strong())).clicked() {
+                    save = true;
+                }
+                if e.choice.custom && ui.button(tx!("Restablecer", "Reset")).clicked() {
+                    e.choice.layout = Default::default();
+                    e.saved = false;
+                }
+                if e.saved {
+                    ui.label(RichText::new(tx!("Guardado", "Saved")).weak());
+                }
+            });
+        });
+        if save {
+            match profile::set_controls_choice(&e.game, &e.choice) {
+                Ok(()) => {
+                    e.saved = true;
+                    tracing::info!("controles de «{}» guardados: {}", e.game, if e.choice.custom { "personalizados" } else { "por defecto" });
+                    backend::controls_changed();
+                }
+                Err(err) => tracing::warn!("controles: no se pudieron guardar ({err:#})"),
+            }
+        }
+        if e.wait.is_some() || info.is_none() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if open {
+            self.ctl = Some(e);
+        }
+    }
+
+    /// Overlay de la sesión local: encima del juego de este PC (Ctrl+Mayús+O), con la sesión
+    /// (jugadores, teclado, mandos, invitar, chat), los juegos de este PC y los controles.
+    fn local_overlay_ui(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        let fresh = self.overlay_since.elapsed() < Duration::from_millis(250);
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.ctl.as_ref().is_none_or(|c| c.wait.is_none());
+        let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
+        // (sigue a la ventana del juego si se mueve)
+        if let Some(r) = backend::local_overlay_rect() {
+            if Some(r) != self.overlay_rect {
+                let ppp = ctx.pixels_per_point();
+                self.overlay_rect = Some(r);
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(r.0 as f32 / ppp, r.1 as f32 / ppp)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(r.2 as f32 / ppp, r.3 as f32 / ppp)));
+            }
+        }
+        let status = backend::local_status();
+        let playing = matches!(status.state.as_str(), "abriendo" | "jugando");
+        let saved_visuals = ctx.global_style().visuals.clone();
+        ctx.set_visuals(egui::Visuals::dark());
+        let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
+        let mut close = esc || click_out;
+        let mut open_full = false;
+        let mut end = false;
+        let mut ctl: Option<String> = None;
+        egui::Area::new(egui::Id::new("lov_top")).anchor(egui::Align2::CENTER_TOP, [0.0, 24.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let tex = self.avatar_tex(ctx);
+                    avatar_circle(ui, &self.prof.name, tex.as_ref(), 36.0);
+                    ui.vertical(|ui| {
+                        let title = if playing { tx!("Jugando a «{}»", "Playing «{}»", status.name) } else { tx!("Sesión en este PC", "Session on this PC") };
+                        ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(tx!("Ctrl+Mayús+O o Esc para volver · Ctrl+Mayús+B bloquea los mandos", "Ctrl+Shift+O or Esc to go back · Ctrl+Shift+B locks the controllers")).small().color(Color32::GRAY));
+                    });
+                    ui.add_space(24.0);
+                    if ui.add(egui::Button::new(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).size(16.0).strong()).min_size(Vec2::new(170.0, 34.0))).clicked() {
+                        close = true;
+                    }
+                    if playing {
+                        if ui.add(egui::Button::new(tx!("🎮 Mis controles", "🎮 My controls")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                            ctl = Some(status.name.clone());
+                        }
+                        if ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                            backend::close_local_game();
+                        }
+                    }
+                    if ui.add(egui::Button::new(tx!("☰ Abrir Puente", "☰ Open Puente")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                        open_full = true;
+                    }
+                    if ui.add(egui::Button::new(tx!("■ Terminar sesión", "■ End session")).min_size(Vec2::new(0.0, 34.0))).on_hover_text(tx!("Los que se hayan unido salen también", "Everyone who joined leaves too")).clicked() {
+                        end = true;
+                    }
+                });
+            });
+        });
+        // Izquierda: los juegos de este PC
+        egui::Area::new(egui::Id::new("lov_games")).anchor(egui::Align2::LEFT_CENTER, [24.0, 20.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.set_width(330.0);
+                ui.label(RichText::new(tx!("Juegos de este PC", "Games on this PC")).size(16.0).strong().color(Color32::WHITE));
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(300.0));
+                let filter = self.search.to_lowercase();
+                let mut games = backend::local_games();
+                crate::library::sort_games(&mut games, 1);
+                egui::ScrollArea::vertical().id_salt("lov_games_sc").max_height(screen.height() * 0.55).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).take(60) {
+                            let tex = self.local_tex(ctx, &g.id);
+                            let r = card(ui, &g.name, tex.as_ref(), Vec2::new(90.0, 135.0)).on_hover_text(game_tip(g));
+                            if r.clicked() {
+                                backend::launch_local(&g.id);
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button(tx!("🎮 Controles…", "🎮 Controls…")).clicked() {
+                                    ctl = Some(g.name.clone());
+                                    ui.close();
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+        });
+        // Derecha: la sesión
+        egui::Area::new(egui::Id::new("lov_side")).anchor(egui::Align2::RIGHT_TOP, [-24.0, 140.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.set_width(380.0);
+                egui::ScrollArea::vertical().id_salt("lov_side_sc").max_height((screen.height() - 180.0).max(200.0)).show(ui, |ui| {
+                    self.owner_room_panel(ui);
+                });
+            });
+        });
+        ctx.set_visuals(saved_visuals);
+        if let Some(g) = ctl {
+            self.open_controls(&g);
+        }
+        if end {
+            if let Some(h) = &self.host {
+                h.local_stop();
+            }
+            self.set_overlay(ctx, false);
+        } else if open_full {
+            self.overlay_to_window(ctx);
+        } else if close && self.ctl.is_none() {
+            self.set_overlay(ctx, false);
+        } else if self.overlay_show_pending > 0 {
+            self.overlay_show_pending -= 1;
+            if self.overlay_show_pending == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            }
+            ctx.request_repaint();
+        }
+        ctx.request_repaint_after(Duration::from_millis(300));
+    }
+
     /// Sensibilidad del ratón para este PC2 (se guarda con el PC).
     fn sensitivity_slider(&mut self, ui: &mut egui::Ui) {
         let mut k = backend::sensitivity() as f32;
@@ -843,6 +1243,22 @@ impl App {
 
     /// Del overlay a la ventana normal de Puente (p. ej. al cerrar el juego), sin volver al vídeo.
     fn overlay_to_window(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.overlay_local) {
+            if self.overlay {
+                self.overlay = false;
+                self.overlay_rect = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+                if let Some(r) = self.saved_rect.take() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
+                }
+            }
+            self.screen = Screen::Clients;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            return;
+        }
         if self.overlay {
             self.overlay = false;
             self.overlay_rect = None;
@@ -1029,6 +1445,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut hide: Option<String> = None;
         let mut edit: Option<String> = None;
+        let mut ctl_open: Option<String> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
@@ -1057,6 +1474,10 @@ impl App {
                                 edit = Some(g.name.clone());
                                 ui.close();
                             }
+                            if ui.button(tx!("🎮 Controles…", "🎮 Controls…")).clicked() {
+                                ctl_open = Some(g.name.clone());
+                                ui.close();
+                            }
                             if ui.button(tx!("Ocultar", "Hide")).clicked() {
                                 hide = Some(g.id.clone());
                                 ui.close();
@@ -1067,6 +1488,9 @@ impl App {
                 }
             });
         });
+        if let Some(g) = ctl_open {
+            self.open_controls(&g);
+        }
         if let Some(id) = hide {
             let mut c = profile::games_cfg().remove(&id).unwrap_or_default();
             c.hidden = true;
@@ -1828,6 +2252,24 @@ impl App {
                         if r.clicked() {
                             self.launch_or_vote(g);
                         }
+                        let mut open = false;
+                        let mut play = false;
+                        r.context_menu(|ui| {
+                            if ui.button(tx!("Jugar", "Play")).clicked() {
+                                play = true;
+                                ui.close();
+                            }
+                            if ui.button(tx!("🎮 Mis controles…", "🎮 My controls…")).clicked() {
+                                open = true;
+                                ui.close();
+                            }
+                        });
+                        if open {
+                            self.open_controls(&g.name);
+                        }
+                        if play {
+                            self.launch_or_vote(g);
+                        }
                         ui.label(RichText::new(&g.name).small());
                     });
                 }
@@ -2312,12 +2754,32 @@ impl eframe::App for App {
             self.set_overlay(&ctx, false);
         }
         // Overlay: Ctrl+Mayús+O en la ventana del juego abre/cierra este menú encima.
-        if backend::take_overlay_request() && matches!(self.conn, Conn::Playing) {
+        if backend::take_overlay_request() && matches!(self.conn, Conn::Playing) && !self.overlay_local {
             let on = !self.overlay;
             self.set_overlay(&ctx, on);
         }
+        // Sesión local: los mismos atajos, globales, en este PC (Ctrl+Mayús+O / Ctrl+Mayús+B).
+        let local_on = self.host.as_ref().and_then(|h| h.local_id()).is_some();
+        if backend::local_overlay_request() {
+            if local_on && !matches!(self.conn, Conn::Playing) {
+                if self.overlay {
+                    self.set_overlay(&ctx, false);
+                } else {
+                    self.overlay_local = true;
+                    self.set_overlay(&ctx, true);
+                }
+            }
+        }
+        if backend::local_lock_request() && local_on {
+            if let Some(h) = &self.host {
+                h.room_cmd(crate::room::RoomCmd::LockPads { on: !h.pads_locked() });
+            }
+        }
+        if self.overlay_local && !local_on {
+            self.overlay_to_window(&ctx);
+        }
         // Si se cierra el juego con el menú abierto, el menú se queda como ventana normal.
-        if self.overlay {
+        if self.overlay && !self.overlay_local {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.state.clone()).unwrap_or_default();
             let video = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video);
             if !matches!(st.as_str(), "abriendo" | "jugando") && !video {
@@ -2350,9 +2812,15 @@ impl eframe::App for App {
 
         if self.overlay {
             self.approval_dialog(&ctx);
-            self.overlay_ui(&ctx);
+            if self.overlay_local {
+                self.local_overlay_ui(&ctx);
+            } else {
+                self.overlay_ui(&ctx);
+            }
+            self.controls_window(&ctx);
             return;
         }
+        self.controls_window(&ctx);
         if self.locked {
             self.lock_screen(ui);
             return;
@@ -2690,6 +3158,28 @@ mod backend {
         crate::win::library::launch(id);
     }
 
+    pub fn local_overlay_request() -> bool {
+        crate::win::hotkeys::take_overlay_request()
+    }
+    pub fn local_lock_request() -> bool {
+        crate::win::hotkeys::take_lock_request()
+    }
+    pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
+        crate::win::library::overlay_rect()
+    }
+    pub fn focus_local_game() {
+        crate::win::library::ensure_game_focus()
+    }
+    pub fn local_status() -> crate::library::GameStatus {
+        crate::win::library::status()
+    }
+    pub fn close_local_game() {
+        crate::win::library::close()
+    }
+    pub fn controls_changed() {
+        crate::client::controls_changed()
+    }
+
     pub fn add_custom(exe: std::path::PathBuf, name: String) -> anyhow::Result<()> {
         let mut list = crate::win::library::customs();
         list.push(crate::win::library::Custom { name, exe: exe.display().to_string(), args: String::new() });
@@ -2990,6 +3480,21 @@ mod backend {
         None
     }
     pub fn launch_local(_id: &str) {}
+    pub fn local_overlay_request() -> bool {
+        false
+    }
+    pub fn local_lock_request() -> bool {
+        false
+    }
+    pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn focus_local_game() {}
+    pub fn local_status() -> crate::library::GameStatus {
+        Default::default()
+    }
+    pub fn close_local_game() {}
+    pub fn controls_changed() {}
     pub fn add_custom(_exe: std::path::PathBuf, _name: String) -> anyhow::Result<()> {
         anyhow::bail!("solo funciona en Windows")
     }
@@ -4220,4 +4725,38 @@ fn pads_lock_button(ui: &mut egui::Ui, locked: bool) -> bool {
     };
     let b = egui::Button::new(RichText::new(text).strong()).selected(locked);
     ui.add(b).on_hover_text(tip).clicked()
+}
+
+/// Editor de controles abierto.
+struct CtlEdit {
+    game: String,
+    choice: crate::controls::Choice,
+    info: Arc<Mutex<Option<Option<crate::controls::GameInfo>>>>,
+    tab: u8,
+    wait: Option<Wait>,
+    mods: egui::Modifiers,
+    saved: bool,
+}
+
+/// Qué tecla se espera en el editor de controles.
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    Out(crate::controls::Out),
+    KeyFrom,
+    KeyTo(u16),
+}
+
+/// Tecla de egui → scancode (posición física, como los manda el PC1).
+fn egui_scancode(k: egui::Key) -> Option<u16> {
+    use egui::Key::*;
+    Some(match k {
+        Escape => 0x01, Num1 => 0x02, Num2 => 0x03, Num3 => 0x04, Num4 => 0x05, Num5 => 0x06, Num6 => 0x07, Num7 => 0x08, Num8 => 0x09, Num9 => 0x0A, Num0 => 0x0B,
+        Minus => 0x35, Backspace => 0x0E, Tab => 0x0F,
+        Q => 0x10, W => 0x11, E => 0x12, R => 0x13, T => 0x14, Y => 0x15, U => 0x16, I => 0x17, O => 0x18, P => 0x19,
+        Enter => 0x1C, A => 0x1E, S => 0x1F, D => 0x20, F => 0x21, G => 0x22, H => 0x23, J => 0x24, K => 0x25, L => 0x26,
+        Z => 0x2C, X => 0x2D, C => 0x2E, V => 0x2F, B => 0x30, N => 0x31, M => 0x32, Comma => 0x33, Period => 0x34,
+        Space => 0x39, F1 => 0x3B, F2 => 0x3C, F3 => 0x3D, F4 => 0x3E, F5 => 0x3F, F6 => 0x40, F7 => 0x41, F8 => 0x42, F9 => 0x43, F10 => 0x44, F11 => 0x57, F12 => 0x58,
+        ArrowUp => 0x148, ArrowDown => 0x150, ArrowLeft => 0x14B, ArrowRight => 0x14D, Home => 0x147, End => 0x14F, PageUp => 0x149, PageDown => 0x151, Insert => 0x152, Delete => 0x153,
+        _ => return None,
+    })
 }
