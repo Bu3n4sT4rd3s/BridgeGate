@@ -2055,6 +2055,12 @@ impl App {
             });
             ui.separator();
         }
+        // pide el escritorio pero el otro PC no lo enseña: decir por qué (si no, solo se ve negro)
+        let desk_why = self.shared.as_ref().map(|s| s.lock().unwrap()).filter(|g| g.show_video).map(|g| g.status.desk.clone()).unwrap_or_default();
+        if !desk_why.is_empty() {
+            ui.label(RichText::new(tx!("⚠ No se ve el escritorio: {}", "⚠ The desktop isn't shown: {}", desk_why)).strong().color(Color32::from_rgb(230, 180, 80)));
+            ui.separator();
+        }
         let (running, err, games, status) = match &self.shared {
             Some(s) => {
                 let g = s.lock().unwrap();
@@ -4114,7 +4120,7 @@ impl App {
             let mut s = sh.lock().unwrap();
             s.games = games;
             s.running = true;
-            s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new() };
+            s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new(), desk: String::new() };
             let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false };
             s.room = Some(crate::room::RoomView {
                 you: 1,
