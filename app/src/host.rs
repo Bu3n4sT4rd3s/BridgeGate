@@ -376,7 +376,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let active = active.clone();
                 let key = c.peer_key.clone();
                 let shown = cfg.as_ref().map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
-                win::tray::balloon("Puente", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") });
+                if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "conexion") {
+                    win::toast::show(&format!("conexion:{shown}"), "Puente", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") }, &[]);
+                }
                 // Relevo del agente: el PC se acaba de desbloquear para este PC1.
                 if !win::desktop::is_agent() && store::service_enabled() {
                     if store::take_marker("rebloquear.json", &key, 120).is_some() {
@@ -1687,7 +1689,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let _ = std::fs::remove_file(&fin);
                     let _ = std::fs::rename(&part, &fin);
                     info!("archivo recibido: {}", fin.display());
-                    win::tray::balloon("Puente", &format!("Archivo recibido: {name} (en Descargas\\Puente)"));
+                    if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "archivo") {
+                        let dir = fin.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                        let open = format!("open|{dir}");
+                        win::toast::show(&format!("archivo:{name}"), "Archivo recibido", &format!("{name} (en Descargas\\Puente)"), &[(open.as_str(), "Abrir la carpeta")]);
+                    }
                 }
             }
             kind::PROFILE => match s.profile_asm.push(payload) {
@@ -2715,3 +2721,4 @@ pub fn wake_test() {
         let _ = std::process::Command::new("shutdown").args(["/s", "/t", "0"]).creation_flags(0x0800_0000).status();
     });
 }
+

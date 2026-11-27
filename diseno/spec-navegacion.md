@@ -583,3 +583,10 @@ R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles 
   estás solo), HUD_CHAT (últimos 6, visibles 8 s), Ctrl+Mayús+T = escribir sin overlay (suelta la captura para recibir
   WM_CHAR; Intro manda por CHAT_OUT, Esc cancela; nada llega al juego). Profile.chat_overlay / role_badge (Ajustes ›
   Jugar en otro PC).
+- **R5 hecha (2026-11-27)**: win/toast.rs (WinRT ToastNotification con botones; AUMID «Puente.App» registrado en
+  HKCU\Software\Classes\AppUserModelId; los clics llegan por Activated a una cola) + ui/avisos.rs (tipos: jugar, unirse,
+  invitacion, amistad, conexion, archivo, apagado, bateria, actualizacion; Profile.notif_off; Ajustes › Notificaciones con
+  «Probar un aviso»; botones: approve, lask (dueño), rask (admin remoto), invite, friend, cancelshutdown, open). Campana =
+  desplegable con el centro de avisos (añade actualización y peticiones para unirse). Bandeja única: estado, Abrir,
+  ✔ Compartir este PC (TrayFlags.toggle_share), Salir. host.rs: conexión y archivo recibido → aviso de Windows.
+  Profile.last_build para «Puente se ha actualizado».
