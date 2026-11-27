@@ -491,6 +491,15 @@ impl App {
             backend::set_stats_overlay(st);
         }
         help(ui, tx!("Retraso, fps, Mbps y pérdida en una esquina (verde bien, amarillo regular, rojo mal). Atajo: Ctrl+Mayús+I.", "Delay, fps, Mbps and loss in a corner (green good, yellow so-so, red bad). Shortcut: Ctrl+Shift+I."));
+        let mut layers = false;
+        layers |= ui.checkbox(&mut self.prof.chat_overlay, tx!("Chat de la partida sobre el vídeo", "Game chat over the video")).changed();
+        help(ui, tx!("Los mensajes aparecen unos segundos, translúcidos, sin abrir el menú. Para escribir: Ctrl+Mayús+T, Intro para enviar, Esc para cancelar.", "Messages show up for a few seconds, translucent, without opening the menu. To write: Ctrl+Shift+T, Enter to send, Esc to cancel."));
+        layers |= ui.checkbox(&mut self.prof.role_badge, tx!("Mostrar mi papel en la partida", "Show my role in the game")).changed();
+        help(ui, tx!("Una insignia en la esquina: «J2», «Espectador», «Tienes el teclado», «Mandos bloqueados».", "A badge in the corner: «P2», «Spectator», «You have the keyboard», «Controllers locked»."));
+        if layers {
+            backend::set_layers(self.prof.chat_overlay, self.prof.role_badge);
+            changed = true;
+        }
         if changed {
             let _ = profile::save_profile(&self.prof);
         }
@@ -972,6 +981,7 @@ fn shortcuts_table(ui: &mut egui::Ui) {
         ("Ctrl+Mayús+P", tx!("Captura de pantalla (Imágenes\\Puente)", "Screenshot (Pictures\\Puente)")),
         ("Ctrl+Mayús+G", tx!("Guardar los últimos 30 s (Vídeos\\Puente)", "Save the last 30 s (Videos\\Puente)")),
         ("Ctrl+Mayús+B", tx!("Bloquear los mandos de los demás (admin)", "Lock the others' controllers (admin)")),
+        ("Ctrl+Mayús+T", tx!("Escribir en el chat sin abrir el menú", "Write in the chat without opening the menu")),
         ("Ctrl+Alt+Mayús+Z", tx!("Soltar el ratón", "Release the mouse")),
         ("Ctrl+Alt+Mayús+F · F11 · Alt+Intro", tx!("Pantalla completa", "Fullscreen")),
     ];
