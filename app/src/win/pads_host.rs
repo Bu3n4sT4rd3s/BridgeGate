@@ -75,6 +75,7 @@ impl Pads {
         }
         if !st.connected {
             SENT.lock().unwrap()[i] = None;
+            WANT.lock().unwrap()[i] = None;
             if let Some(mut t) = self.targets[i].take() {
                 let r = t.unplug();
                 info!("mando {} retirado ({})", i + 1, if r.is_ok() { "ok".to_string() } else { format!("{r:?}") });
@@ -117,6 +118,7 @@ impl Pads {
             thumb_rx: st.rx,
             thumb_ry: st.ry,
         };
+        WANT.lock().unwrap()[i] = Some(st.buttons);
         if let Some(t) = self.targets[i].as_mut() {
             self.pending[i] = None;
             match t.update(&g) {
@@ -220,6 +222,8 @@ fn install() {
 /// Lo último que el driver aceptó para cada mando virtual (botones), para la autoprueba: en
 /// Windows Server no hay driver de mandos Xbox y XInput no los ve aunque ViGEm los cree.
 pub static SENT: std::sync::Mutex<[Option<u16>; MAX_PADS]> = std::sync::Mutex::new([None; MAX_PADS]);
+/// Lo último que Puente pidió para cada mando virtual (botones), lo acepte o no el driver.
+pub static WANT: std::sync::Mutex<[Option<u16>; MAX_PADS]> = std::sync::Mutex::new([None; MAX_PADS]);
 
 /// Mandos XInput conectados en este PC ahora: (índice, botones, gatillo izq., gatillo der., stick izq. X).
 /// (para la autoprueba y el registro)
@@ -235,10 +239,11 @@ pub fn xinput_snapshot() -> Vec<(u32, u16, u8, u8, i16)> {
 
 impl Drop for Pads {
     fn drop(&mut self) {
-        let mut sent = SENT.lock().unwrap();
+        let (mut sent, mut want) = (SENT.lock().unwrap(), WANT.lock().unwrap());
         for (i, t) in self.targets.iter().enumerate() {
             if t.is_some() {
                 sent[i] = None;
+                want[i] = None;
             }
         }
     }
