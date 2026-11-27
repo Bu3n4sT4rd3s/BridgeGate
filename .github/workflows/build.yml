@@ -83,15 +83,11 @@ jobs:
           if ($p.ExitCode -ne 0) { Write-Host "::error::la autoprueba ha fallado (código $($p.ExitCode))"; exit 1 }
       - uses: actions/upload-artifact@v4
         if: always()
+        continue-on-error: true
         with:
           name: autoprueba
           path: autoprueba
-          retention-days: 14
-      - uses: actions/upload-artifact@v4
-        with:
-          name: puente-windows-${{ github.sha }}
-          path: dist/puente
-          retention-days: 14
+          retention-days: 3
       # Actualización automática: paquete firmado (la clave solo vive en los secretos de GitHub).
       # El servidor lo recoge (servidor/publicar-actualizacion.sh) y Puente lo instala solo.
       - name: Firmar actualización
@@ -112,4 +108,11 @@ jobs:
         with:
           name: puente-actualizacion
           path: dist/upd
-          retention-days: 7
+          retention-days: 3
+      # (el paquete suelto, el último: no debe impedir publicar si GitHub se queda sin espacio)
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: puente-windows-${{ github.sha }}
+          path: dist/puente
+          retention-days: 2
