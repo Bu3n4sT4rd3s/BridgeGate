@@ -28,10 +28,10 @@ jobs:
       CARGO_HOME: C:\rust\cargo
     defaults:
       run:
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
     steps:
       - name: PATH de las herramientas
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           foreach ($d in "C:\rust\cargo\bin", "C:\Program Files\Git\cmd", "C:\Program Files\GitHub CLI", "C:\Program Files\LLVM\bin", "C:\Program Files\7-Zip") {
             if (Test-Path $d) { Add-Content -Encoding ascii -Path $env:GITHUB_PATH -Value $d }
@@ -41,14 +41,14 @@ jobs:
           clean: false   # (conservar target\: compilar solo lo que cambia)
       # (sin dtolnay/rust-toolchain: usa bash y en el PC encuentra el de WSL)
       - name: Rust
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) { Add-Content -Encoding ascii -Path $env:GITHUB_PATH -Value "C:\rust\cargo\bin"; $env:Path += ";C:\rust\cargo\bin" }
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc --version
       - name: Descargar FFmpeg
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           if (-not (Test-Path "C:\ffmpeg\$env:FFMPEG_BUILD\bin")) {
             $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG_BUILD.zip"
@@ -61,7 +61,7 @@ jobs:
         env:
           PUENTE_BUILD: ${{ github.run_number }}   # número de versión para las actualizaciones automáticas
       - name: Empaquetar (exe + DLLs de FFmpeg)
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           Remove-Item dist, sdl3, sdl3.zip -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force dist\puente | Out-Null
@@ -83,7 +83,7 @@ jobs:
       - name: Autoprueba
         id: autoprueba
         if: github.event_name == 'workflow_dispatch' && inputs.autoprueba
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         timeout-minutes: 12
         run: |
           New-Item -ItemType Directory -Force prueba | Out-Null
@@ -117,7 +117,7 @@ jobs:
       # El servidor lo recoge (servidor/publicar-actualizacion.sh) y Puente lo instala solo.
       - name: Firmar actualización
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
         run: |
@@ -132,7 +132,7 @@ jobs:
       # llenaba y bloqueaba las publicaciones). El servidor la recoge con publicar-actualizacion.sh.
       - name: Publicar actualización (Release)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
