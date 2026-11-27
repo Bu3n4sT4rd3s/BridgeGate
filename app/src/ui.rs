@@ -1494,6 +1494,22 @@ impl App {
             }
         });
         ui.label(RichText::new(tx!("Tus otros PCs. Pulsa «Jugar» para usar sus juegos desde aquí.", "Your other PCs. Press «Play» to use their games from here.")).weak());
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new(tx!("Entrar con un código", "Join with a code")).strong());
+            let busy = matches!(self.conn, Conn::Connecting(_));
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.f_code).hint_text("ABC123").desired_width(90.0));
+                ui.add(egui::TextEdit::singleline(&mut self.f_code_pw).password(true).hint_text(tx!("contraseña (si tiene)", "password (if any)")).desired_width(150.0));
+                if ui.add_enabled(!busy && !self.f_code.trim().is_empty(), egui::Button::new(tx!("Entrar", "Join"))).clicked() {
+                    self.join_by_code();
+                }
+            });
+            ui.label(RichText::new(tx!("Para entrar a la partida de alguien: te da el código quien te invita.", "To join someone's game: the person inviting you gives you the code.")).small().weak());
+            if let Some((m, err)) = crate::account::message() {
+                ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
+            }
+        });
         if !self.msg.is_empty() {
             ui.label(&self.msg);
         }
@@ -4018,15 +4034,6 @@ impl App {
                     }
                 });
             }
-            // ---- entrar con código
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tx!("Entrar con un código:", "Join with a code:"));
-                ui.add(egui::TextEdit::singleline(&mut self.f_code).hint_text("ABC123").desired_width(90.0));
-                ui.add(egui::TextEdit::singleline(&mut self.f_code_pw).password(true).hint_text(tx!("contraseña (si tiene)", "password (if any)")).desired_width(150.0));
-                if ui.add_enabled(!busy && !self.f_code.trim().is_empty(), egui::Button::new(tx!("Entrar", "Join"))).clicked() {
-                    self.join_by_code();
-                }
-            });
             ui.separator();
             // ---- peticiones
             for r in &info.requests_in {
