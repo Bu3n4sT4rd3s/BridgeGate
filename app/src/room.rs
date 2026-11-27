@@ -138,7 +138,23 @@ pub struct Room {
     pub started: u64,
     pub players_seen: Vec<String>,
     pub games_seen: Vec<String>,
+    // ---- lobby
+    /// Plazas de jugador (lo pone el host antes de añadir; 0 = 4).
+    pub max: u8,
+    /// Hueco (J1-J8) de cada jugador (por id).
+    slots: std::collections::HashMap<u32, u8>,
+    /// Huecos guardados a quien se desconecta: (PC, hueco, nombre, desde).
+    reserved: Vec<(String, u8, String, std::time::Instant)>,
+    /// Cola de espera (ids de espectadores que quieren jugar en cuanto haya hueco).
+    queue: Vec<u32>,
+    /// Espectadores que han pedido jugar.
+    wants_play: HashSet<u32>,
+    /// Juego en curso (lo pone el host).
+    pub game: String,
 }
+
+/// Cuánto se guarda el hueco a quien se desconecta.
+pub const RESERVE_SECS: u64 = 180;
 
 /// Lo que ve cada PC1 de la sala.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -161,6 +177,14 @@ pub struct RoomView {
     /// La última votación: (¿aprobada?, qué).
     #[serde(default)]
     pub last_vote_kind: Option<(bool, VoteKind)>,
+    /// Estado: "esperando", "menu" (mandos bloqueados) o "jugando".
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub game: String,
+    /// Huecos guardados: (hueco, nombre, segundos que quedan).
+    #[serde(default)]
+    pub reserved: Vec<(u8, String, u16)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -178,6 +202,14 @@ pub struct MemberView {
     pub spectator: bool,
     #[serde(default)]
     pub muted: bool,
+    /// Hueco J1-J8 (0 = espectador).
+    #[serde(default)]
+    pub slot: u8,
+    #[serde(default)]
+    pub wants_play: bool,
+    /// En la cola de espera (posición desde 1; 0 = no).
+    #[serde(default)]
+    pub queued: u8,
 }
 
 impl MemberView {
@@ -236,6 +268,10 @@ pub enum RoomCmd {
     Cast { yes: bool },
     /// Los demás jugadores pueden invitar a sus amigos.
     OthersInvite { on: bool },
+    /// Un espectador pide jugar.
+    WantPlay,
+    /// El admin dice «ahora no» a una petición (jugar / teclado).
+    Deny { id: u32 },
 }
 
 impl Room {
@@ -353,6 +389,13 @@ impl Room {
         if self.vote.as_ref().is_some_and(|v| std::time::Instant::now() > v.until) {
             let _ = self.vote_outcome();
         }
+        // huecos guardados que caducan: se liberan (y entra el de la cola)
+        let before = self.reserved.len();
+        self.reserved.retain(|r| r.3.elapsed().as_secs() < RESERVE_SECS);
+        if self.reserved.len() != before {
+            self.promote_queue();
+            self.version += 1;
+        }
     }
 
     pub fn is_spectator(&self, id: u32) -> bool {
@@ -433,11 +476,108 @@ impl Room {
         }
         let l = m.label();
         if !self.players_seen.contains(&l) {
-            self.players_seen.push(l);
+            self.players_seen.push(l.clone());
+        }
+        let (key, spectator) = (m.peer_key.clone(), m.spectator);
+        // reconexión: el viejo deja su hueco (sin reservarlo) y el nuevo lo hereda
+        let old_slot = self.members.iter().filter(|o| o.peer_key == key).find_map(|o| self.slots.get(&o.id).copied());
+        for o in self.members.iter().filter(|o| o.peer_key == key).map(|o| o.id).collect::<Vec<_>>() {
+            self.slots.remove(&o);
+            self.queue.retain(|q| *q != o);
         }
         self.members.push(m);
+        if !spectator {
+            if let Some(sl) = old_slot {
+                self.slots.insert(id, sl);
+            } else if self.free_slot(&key).is_some() {
+                let sl = self.assign_slot(id, &key);
+                let back = self.reserved.iter().any(|r| r.0 == key);
+                self.reserved.retain(|r| r.0 != key);
+                if self.members.len() > 1 {
+                    self.post_system(&if back { format!("«{l}» ha vuelto como J{sl}") } else { format!("«{l}» entra como J{sl}") });
+                }
+            } else {
+                // llena: entra mirando y a la cola
+                if let Some(x) = self.get_mut(id) {
+                    x.spectator = true;
+                }
+                self.queue.push(id);
+                self.post_system(&format!("«{l}» espera un hueco (cola: {})", self.queue.len()));
+            }
+        } else if self.members.len() > 1 {
+            self.post_system(&format!("«{l}» entra a mirar"));
+        }
         self.version += 1;
         id
+    }
+
+    fn max_players(&self) -> usize {
+        if self.max == 0 { 4 } else { self.max as usize }
+    }
+
+    /// Primer hueco libre para este PC (J1 es del dueño cuando está delante; los guardados no se dan).
+    fn free_slot(&self, key: &str) -> Option<u8> {
+        let now = std::time::Instant::now();
+        let taken: Vec<u8> = self.slots.values().copied().collect();
+        let reserved: Vec<(String, u8)> = self.reserved.iter().filter(|r| now.duration_since(r.3).as_secs() < RESERVE_SECS).map(|r| (r.0.clone(), r.1)).collect();
+        if let Some((_, sl)) = reserved.iter().find(|(k, _)| k == key) {
+            if !taken.contains(sl) {
+                return Some(*sl);
+            }
+        }
+        let used = taken.len() + reserved.iter().filter(|(k, _)| k != key).count();
+        if used >= self.max_players() {
+            return None;
+        }
+        let local_here = key != LOCAL_KEY && self.members.iter().any(|m| m.peer_key == LOCAL_KEY);
+        (1..=8u8).find(|n| !taken.contains(n) && !reserved.iter().any(|(k, r)| r == n && k != key) && !(*n == 1 && local_here))
+    }
+
+    /// Da hueco a un jugador. El dueño (delante) siempre es J1: si estaba ocupado, el otro se mueve.
+    fn assign_slot(&mut self, id: u32, key: &str) -> u8 {
+        if key == LOCAL_KEY {
+            if let Some((&other, _)) = self.slots.iter().find(|(_, s)| **s == 1) {
+                self.slots.remove(&other);
+                let key_o = self.get(other).map(|m| m.peer_key.clone()).unwrap_or_default();
+                self.slots.insert(id, 1);
+                if let Some(n) = self.free_slot(&key_o) {
+                    self.slots.insert(other, n);
+                }
+                return 1;
+            }
+            self.slots.insert(id, 1);
+            return 1;
+        }
+        let n = self.free_slot(key).unwrap_or(0);
+        if n > 0 {
+            self.slots.insert(id, n);
+        }
+        n
+    }
+
+    /// Hueco de un jugador (0 = espectador / sin hueco).
+    pub fn slot(&self, id: u32) -> u8 {
+        self.slots.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Si hay hueco, el primero de la cola pasa a jugar.
+    fn promote_queue(&mut self) {
+        while let Some(&q) = self.queue.first() {
+            let Some(key) = self.get(q).map(|m| m.peer_key.clone()) else {
+                self.queue.remove(0);
+                continue;
+            };
+            if self.free_slot(&key).is_none() {
+                return;
+            }
+            self.queue.remove(0);
+            if let Some(m) = self.get_mut(q) {
+                m.spectator = false;
+            }
+            let sl = self.assign_slot(q, &key);
+            let l = self.get(q).map(|m| m.label()).unwrap_or_default();
+            self.post_system(&format!("«{l}» deja la cola y entra como J{sl}"));
+        }
     }
 
     /// Quita a alguien (al terminar su sesión). Si era admin o tenía el teclado, pasan al que
@@ -445,6 +585,18 @@ impl Room {
     pub fn remove(&mut self, id: u32) {
         let Some(i) = self.members.iter().position(|m| m.id == id) else { return };
         let m = self.members.remove(i);
+        self.queue.retain(|q| *q != id);
+        self.wants_play.remove(&id);
+        if let Some(sl) = self.slots.remove(&id) {
+            // (si vuelve el mismo PC en unos minutos, recupera su hueco)
+            if !m.stop.load(std::sync::atomic::Ordering::SeqCst) || m.kick.lock().unwrap().is_none() {
+                self.reserved.retain(|r| r.0 != m.peer_key);
+                self.reserved.push((m.peer_key.clone(), sl, m.label(), std::time::Instant::now()));
+            }
+        }
+        if !self.members.is_empty() && !self.members.iter().any(|x| x.peer_key == m.peer_key) {
+            self.post_system(&format!("«{}» ha salido", m.label()));
+        }
         if m.admin && let Some(n) = self.members.first_mut() {
             n.admin = true;
         }
@@ -457,6 +609,8 @@ impl Room {
             self.chat.clear();
             self.vote = None;
             self.last_vote = None;
+            self.reserved.clear();
+            self.slots.clear();
         }
         self.version += 1;
     }
@@ -467,7 +621,20 @@ impl Room {
             members: self
                 .members
                 .iter()
-                .map(|m| MemberView { id: m.id, user: m.user.clone(), device: m.device.clone(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard, pcs: m.pcs.min(255) as u8, spectator: m.spectator, muted: m.muted })
+                .map(|m| MemberView {
+                    id: m.id,
+                    user: m.user.clone(),
+                    device: m.device.clone(),
+                    admin: m.admin,
+                    keyboard: m.keyboard,
+                    wants_keyboard: m.wants_keyboard,
+                    pcs: m.pcs.min(255) as u8,
+                    spectator: m.spectator,
+                    muted: m.muted,
+                    slot: self.slot(m.id),
+                    wants_play: self.wants_play.contains(&m.id),
+                    queued: self.queue.iter().position(|q| *q == m.id).map(|p| (p + 1).min(255) as u8).unwrap_or(0),
+                })
                 .collect(),
             max,
             closed: self.closed,
@@ -487,6 +654,9 @@ impl Room {
             }),
             last_vote: self.last_vote.clone(),
             last_vote_kind: self.last_vote_kind.clone(),
+            status: if self.pads_locked { "menu".into() } else if !self.game.is_empty() { "jugando".into() } else { "esperando".into() },
+            game: self.game.clone(),
+            reserved: self.reserved.iter().map(|r| (r.1, r.2.clone(), RESERVE_SECS.saturating_sub(r.3.elapsed().as_secs()).min(u16::MAX as u64) as u16)).collect(),
         }
     }
 
@@ -515,6 +685,11 @@ impl Room {
         }
         let players = self.members.iter().filter(|m| !m.spectator).count();
         if players >= max.max(1) as usize {
+            // (entra mirando a la cola si caben espectadores)
+            let n = self.members.iter().filter(|m| m.spectator).count();
+            if n < max_spectators as usize {
+                return Ok(());
+            }
             return Err(format!("la partida está llena ({}/{})", players, max.max(1)));
         }
         Ok(())
@@ -527,8 +702,35 @@ impl Room {
         let admin = owner || by.is_some_and(|b| self.is_admin(b));
         let need_admin = || if admin { Ok(()) } else { Err("solo el admin de la partida puede hacerlo".to_string()) };
         let r = match *cmd {
-            // (ya no se pide: el teclado solo lo reparte el admin)
-            RoomCmd::RequestKeyboard => Applied::Nothing,
+            // pedir el teclado: le llega al admin (lo da con «Dar teclado»)
+            RoomCmd::RequestKeyboard => {
+                let b = by.ok_or("—")?;
+                let m = self.get_mut(b).ok_or("ya no está")?;
+                if m.keyboard || m.wants_keyboard {
+                    return Ok(Applied::Nothing);
+                }
+                m.wants_keyboard = true;
+                let l = m.label();
+                self.post_system(&format!("✋ «{l}» pide el teclado"));
+                Applied::Nothing
+            }
+            RoomCmd::Deny { id } => {
+                need_admin()?;
+                self.wants_play.remove(&id);
+                if let Some(m) = self.get_mut(id) {
+                    m.wants_keyboard = false;
+                }
+                Applied::Nothing
+            }
+            RoomCmd::WantPlay => {
+                let b = by.ok_or("—")?;
+                if !self.is_spectator(b) || !self.wants_play.insert(b) {
+                    return Ok(Applied::Nothing);
+                }
+                let l = self.get(b).map(|m| m.label()).unwrap_or_default();
+                self.post_system(&format!("✋ «{l}» quiere jugar"));
+                Applied::Nothing
+            }
             RoomCmd::Kick { id } | RoomCmd::Ban { id } => {
                 need_admin()?;
                 let target = self.get(id).ok_or("ya no está")?;
@@ -549,9 +751,15 @@ impl Room {
             }
             RoomCmd::Keyboard { id } => {
                 need_admin()?;
-                // (a un espectador, darle el teclado lo pasa a jugador)
+                // (a un espectador, darle el teclado lo pasa a jugador, con hueco si lo hay)
                 if let Some(m) = self.get_mut(id).filter(|m| m.spectator) {
                     m.spectator = false;
+                    let key = m.peer_key.clone();
+                    if self.slot(id) == 0 {
+                        self.assign_slot(id, &key);
+                    }
+                    self.queue.retain(|q| *q != id);
+                    self.wants_play.remove(&id);
                 }
                 self.get(id).ok_or("ya no está")?;
                 for m in &mut self.members {
@@ -605,6 +813,17 @@ impl Room {
                 if self.get(id).is_some_and(|m| m.peer_key == LOCAL_KEY) {
                     return Err("el dueño del PC está delante: no puede ser espectador".into());
                 }
+                let key = self.get(id).map(|m| m.peer_key.clone()).ok_or("ya no está")?;
+                if !spectator && self.slot(id) == 0 {
+                    if self.free_slot(&key).is_none() {
+                        return Err("no hay hueco de jugador libre".into());
+                    }
+                    self.assign_slot(id, &key);
+                    self.queue.retain(|q| *q != id);
+                } else if spectator {
+                    self.slots.remove(&id);
+                }
+                self.wants_play.remove(&id);
                 let m = self.get_mut(id).ok_or("ya no está")?;
                 m.spectator = spectator;
                 if spectator {
@@ -615,6 +834,7 @@ impl Room {
                     if had && let Some(a) = self.members.iter_mut().find(|x| x.admin) {
                         a.keyboard = true;
                     }
+                    self.promote_queue();
                 }
                 Applied::Nothing
             }
@@ -749,9 +969,9 @@ mod tests {
         // b no puede echar ni pasar el teclado
         assert!(r.apply(Some(b), &RoomCmd::Kick { id: a }).is_err());
         assert!(r.apply(Some(b), &RoomCmd::Keyboard { id: b }).is_err());
-        // pedir el teclado ya no hace nada: lo reparte solo el admin
+        // pedir el teclado: queda pedido (lo da el admin)
         r.apply(Some(b), &RoomCmd::RequestKeyboard).unwrap();
-        assert!(!r.get(b).unwrap().wants_keyboard && !r.has_keyboard(b));
+        assert!(r.get(b).unwrap().wants_keyboard && !r.has_keyboard(b));
         r.apply(Some(a), &RoomCmd::Keyboard { id: b }).unwrap();
         assert!(r.has_keyboard(b) && !r.has_keyboard(a) && !r.get(b).unwrap().wants_keyboard);
         // bloquear: se corta y no puede volver mientras dure la sala
@@ -822,8 +1042,8 @@ mod tests {
         r.apply(Some(a), &RoomCmd::Mute { id: a, on: true }).unwrap();
         assert!(r.post_chat(a, "x").is_err());
         r.relay_voice(a, &[9]);
-        assert!(rx.try_recv().is_err(), "silenciado: no llega nada");
-        assert_eq!(r.chat.len(), 1);
+        assert!(rx.try_iter().all(|x| !matches!(x, Relay::Voice(..))), "silenciado: su voz no llega");
+        assert_eq!(r.chat.iter().filter(|c| c.contains("\"hola\"") || c.contains("\"x\"")).count(), 1, "solo su mensaje de antes de silenciarle");
     }
 
     #[test]
@@ -856,5 +1076,38 @@ mod tests {
         let c: RoomCmd = serde_json::from_str(r#"{"op":"kick","id":3}"#).unwrap();
         assert_eq!(c, RoomCmd::Kick { id: 3 });
         assert_eq!(serde_json::to_string(&RoomCmd::RequestKeyboard).unwrap(), r#"{"op":"request_keyboard"}"#);
+    }
+
+    #[test]
+    fn lobby_huecos_cola_y_reconexion() {
+        let mut r = Room::default();
+        r.max = 2;
+        let a = member(&mut r, "a");
+        let b = member(&mut r, "b");
+        assert_eq!((r.slot(a), r.slot(b)), (1, 2));
+        // llena: el tercero entra mirando, a la cola
+        let c = member(&mut r, "c");
+        assert!(r.is_spectator(c) && r.slot(c) == 0);
+        assert_eq!(r.view(c, 2, false, false, 4).me().unwrap().queued, 1);
+        // b se desconecta: su hueco queda guardado (c sigue en cola)
+        r.remove(b);
+        assert!(r.is_spectator(c));
+        assert_eq!(r.view(a, 2, false, false, 4).reserved.len(), 1);
+        // b vuelve: recupera J2
+        let b2 = member(&mut r, "b");
+        assert_eq!(r.slot(b2), 2);
+        // el admin pasa a b a espectador: entra c desde la cola
+        r.apply(Some(a), &RoomCmd::Role { id: b2, spectator: true }).unwrap();
+        assert!(!r.is_spectator(c) && r.slot(c) == 2);
+        // b pide jugar: queda pedido
+        r.apply(Some(b2), &RoomCmd::WantPlay).unwrap();
+        assert!(r.view(a, 2, false, false, 4).members.iter().any(|m| m.id == b2 && m.wants_play));
+        // el dueño delante siempre es J1
+        let mut r2 = Room::default();
+        let x = member(&mut r2, "x");
+        assert_eq!(r2.slot(x), 1);
+        let l = member(&mut r2, LOCAL_KEY);
+        assert_eq!((r2.slot(l), r2.slot(x)), (1, 2));
+        assert!(r.chat.iter().any(|c| c.contains("cola")));
     }
 }

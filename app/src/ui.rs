@@ -75,6 +75,7 @@ enum Screen {
 }
 
 mod accesos;
+mod lobby;
 mod pantallas;
 
 enum Conn {
@@ -210,6 +211,8 @@ struct App {
     unlink_confirm: Option<String>,
     /// Resultado de «Comprobar que todo va bien».
     diag_out: Arc<Mutex<Option<String>>>,
+    /// Lobby: expulsar / bloquear pendiente de confirmar.
+    kick_confirm: lobby::KickConfirm,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -444,6 +447,7 @@ impl App {
             exit_confirm: false,
             unlink_confirm: None,
             diag_out: Default::default(),
+            kick_confirm: None,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
@@ -2613,6 +2617,16 @@ mod backend {
         pub fn pads_locked(&self) -> bool {
             self.0.pads_locked()
         }
+        /// La sala vista por el dueño (como si fuera su miembro local, si juega delante).
+        pub fn room_view(&self) -> Option<crate::room::RoomView> {
+            let prof = crate::profile::profile_cached();
+            let room = self.0.active.lock().unwrap();
+            if room.members.is_empty() {
+                return None;
+            }
+            let you = room.by_key(crate::room::LOCAL_KEY).map(|m| m.id).unwrap_or(0);
+            Some(room.view(you, prof.room_max, prof.room_guests_launch, prof.room_others_invite, prof.room_spectators))
+        }
         pub fn room_cmd(&self, c: crate::room::RoomCmd) {
             if let Err(e) = self.0.room_cmd(&c) {
                 tracing::warn!("partida: {e}");
@@ -3072,6 +3086,9 @@ mod backend {
         pub fn playing(&self) -> Option<(String, String)> {
             None
         }
+        pub fn room_view(&self) -> Option<crate::room::RoomView> {
+            None
+        }
         pub fn members(&self) -> Vec<RoomMember> {
             Vec::new()
         }
@@ -3332,79 +3349,10 @@ impl App {
         if compact && room.members.len() <= 1 && asks.is_empty() {
             ui.label(RichText::new(tx!("👥 Solo tú en la partida · otros PCs con permiso pueden unirse", "👥 Only you in the game · other PCs with permission can join")).small().weak());
         } else {
-            ui.label(RichText::new(tx!("👥 Jugadores ({}/{}){}", "👥 Players ({}/{}){}", room.members.len(), room.max, if room.closed { tx!(" · cerrada", " · closed") } else { String::new() })).strong());
-            for m in &room.members {
-                ui.horizontal_wrapped(|ui| {
-                    let mut t = String::new();
-                    if m.admin {
-                        t += "👑 ";
-                    }
-                    if m.keyboard {
-                        t += "⌨ ";
-                    }
-                    if m.spectator {
-                        t += "👁 ";
-                    }
-                    t += &m.label();
-                    if m.id == room.you {
-                        t += &tx!(" (tú)", " (you)");
-                    }
-                    let talking = speaking.get(&m.id).is_some_and(|t| t.elapsed() < Duration::from_millis(400) || *t > std::time::Instant::now());
-                    if talking && VOICE_UI {
-                        t += " 🔊";
-                    }
-                    if m.muted {
-                        t += " 🔇";
-                    }
-                    ui.label(t);
-                    if m.id != room.you && VOICE_UI {
-                        let local = muted_local.contains(&m.id);
-                        if ui.small_button(if local { "🔈" } else { "🔕" }).on_hover_text(if local { tx!("Volver a oírle", "Hear them again") } else { tx!("No oírle (solo tú)", "Don't hear them (only you)") }).clicked() {
-                            let mut g = sh.lock().unwrap();
-                            if local {
-                                g.muted_local.remove(&m.id);
-                            } else {
-                                g.muted_local.insert(m.id);
-                            }
-                        }
-                    }
-                    if admin && m.id != room.you {
-                        if !m.keyboard && ui.small_button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
-                            cmd = Some(RoomCmd::Keyboard { id: m.id });
-                        }
-                        if ui.small_button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
-                            cmd = Some(RoomCmd::Admin { id: m.id });
-                        }
-                        if ui.small_button(if m.spectator { tx!("🎮 Jugador", "🎮 Player") } else { tx!("👁 Espectador", "👁 Spectator") }).clicked() {
-                            cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
-                        }
-                        if ui.small_button(if m.muted { tx!("Quitar silencio", "Unmute") } else { tx!("Silenciar", "Mute") }).on_hover_text(tx!("Su chat no llega a nadie", "Their chat reaches nobody")).clicked() {
-                            cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
-                        }
-                        if ui.small_button(tx!("Expulsar", "Kick")).clicked() {
-                            cmd = Some(RoomCmd::Kick { id: m.id });
-                        }
-                        if ui.small_button(tx!("Bloquear", "Block")).on_hover_text(tx!("No podrá volver a esta partida", "Can't come back to this game")).clicked() {
-                            cmd = Some(RoomCmd::Ban { id: m.id });
-                        }
-                    }
-                    if admin && m.id == room.you && !m.keyboard && ui.small_button(tx!("⌨ Recuperar el teclado", "⌨ Take the keyboard")).clicked() {
-                        cmd = Some(RoomCmd::Keyboard { id: m.id });
-                    }
-                    if m.id == room.you && !m.keyboard && !m.spectator {
-                        ui.label(RichText::new(tx!("Tu teclado y ratón van como un mando propio", "Your keyboard and mouse work as your own controller"))
-                            .small()
-                            .weak())
-                            .on_hover_text(tx!(
-                                "WASD o flechas: moverse · Espacio: A · J o clic izq.: X · K o clic der.: B · L: Y · Q/E: LB/RB · Ctrl/Mayús: LT/RT · Enter: Start · Tab: Back · 1-4: cruceta · ratón: stick derecho",
-                                "WASD or arrows: move · Space: A · J or left click: X · K or right click: B · L: Y · Q/E: LB/RB · Ctrl/Shift: LT/RT · Enter: Start · Tab: Back · 1-4: d-pad · mouse: right stick"
-                            ));
-                    }
-                    if !admin && m.id != room.you && !m.admin && room.vote.is_none() && !room.me().is_some_and(|x| x.spectator) && ui.small_button(tx!("🗳 Votar echarle", "🗳 Vote to kick")).clicked() {
-                        cmd = Some(RoomCmd::StartVote { vote: crate::room::VoteKind::Kick { id: m.id, name: m.label() } });
-                    }
-                });
+            if let Some(c) = lobby::lobby(ui, &room, admin, false, &mut self.kick_confirm) {
+                cmd = Some(c);
             }
+            let _ = (&speaking, &muted_local);
             // votación en curso
             let me_spec = room.me().is_some_and(|m| m.spectator);
             if let Some(v) = &room.vote {
@@ -3606,41 +3554,11 @@ impl App {
         if members.is_empty() {
             return;
         }
-        ui.label(RichText::new(tx!("Partida en curso ({}):", "Game in progress ({}):", members.len())).strong());
+        ui.label(RichText::new(tx!("Partida en curso", "Game in progress")).strong());
         self.invite_controls(ui, true);
         let mut cmd: Option<RoomCmd> = None;
-        for m in &members {
-            ui.horizontal_wrapped(|ui| {
-                let me = m.key == crate::room::LOCAL_KEY;
-                ui.label(format!("{}{}{}{}", if m.admin { "👑 " } else { "" }, if m.keyboard { "⌨ " } else { "" }, m.label, if me { tx!(" (tú, en este PC)", " (you, on this PC)") } else { String::new() }));
-                if me {
-                    if !m.keyboard && ui.small_button(tx!("⌨ Recuperar teclado", "⌨ Take the keyboard back")).clicked() {
-                        cmd = Some(RoomCmd::Keyboard { id: m.id });
-                    }
-                    if !m.admin && ui.small_button(tx!("👑 Volver a ser admin", "👑 Be admin again")).clicked() {
-                        cmd = Some(RoomCmd::Admin { id: m.id });
-                    }
-                    return;
-                }
-                if ui.small_button(tx!("👁/🎮", "👁/🎮")).on_hover_text(tx!("Pasar a espectador o a jugador", "Switch between spectator and player")).clicked() {
-                    cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
-                }
-                if ui.small_button(tx!("Silenciar", "Mute")).clicked() {
-                    cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
-                }
-                if !m.keyboard && ui.small_button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
-                    cmd = Some(RoomCmd::Keyboard { id: m.id });
-                }
-                if !m.admin && ui.small_button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
-                    cmd = Some(RoomCmd::Admin { id: m.id });
-                }
-                if ui.small_button(tx!("Expulsar", "Kick")).clicked() {
-                    cmd = Some(RoomCmd::Kick { id: m.id });
-                }
-                if ui.small_button(tx!("Bloquear", "Block")).clicked() {
-                    cmd = Some(RoomCmd::Ban { id: m.id });
-                }
-            });
+        if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
+            cmd = lobby::lobby(ui, &view, true, true, &mut self.kick_confirm);
         }
         if let (Some(c), Some(h)) = (cmd, &self.host) {
             h.room_cmd(c);
@@ -3742,7 +3660,7 @@ impl App {
             s.games = games;
             s.running = true;
             s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new(), desk: String::new() };
-            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false };
+            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false, slot: if id == 3 { 0 } else { id as u8 }, wants_play: id == 3, queued: 0 };
             s.room = Some(crate::room::RoomView {
                 you: 1,
                 members: vec![mv(1, "Nova", "PORTATIL", true, true, false), mv(2, "Marc", "PC-MARC", false, false, true), mv(3, "Laia", "SOBREMESA", false, false, false)],
@@ -3755,6 +3673,9 @@ impl App {
                 vote: Some(crate::room::VoteView { text: "cambiar a «Hades»".into(), kind: Some(crate::room::VoteKind::Game { id: "steam:1145360".into(), name: "Hades".into() }), by: "Marc".into(), yes: 1, no: 0, needed: 2, secs_left: 21, mine: None }),
                 last_vote: None,
                 last_vote_kind: None,
+                status: "jugando".into(),
+                game: "Bloons TD 6".into(),
+                reserved: vec![(3, "Pau".into(), 95)],
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
             s.chat = vec![(1, "Marc".into(), "¿Una partida más?".into()), (2, "nova-PORTATIL".into(), "Venga, la última".into())];
