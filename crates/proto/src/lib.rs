@@ -73,6 +73,12 @@ pub enum AccReq {
     ChangePassword { password: String },
     /// Comprueba la contraseña (para abrir Puente si el PC la pide).
     CheckPassword { password: String },
+    /// Mi perfil público (JSON: frase, color, marco, juego favorito, estadísticas…). Lo ve cualquiera.
+    SetProfile { json: String },
+    /// Imagen del perfil público: `kind` = "avatar" o "banner"; base64 (vacío = quitarla).
+    SetProfileImage { kind: String, b64: String },
+    /// Perfil público de un usuario.
+    GetProfile { user: String },
     /// Cambia el nombre de uno de mis PCs (None = este).
     Rename { device: String, label: String },
     /// Crea o cambia un grupo de amigos (nombre → miembros). Sin miembros, se borra.
@@ -196,6 +202,10 @@ pub enum AccResp {
     WakeRelay { macs: Vec<String> },
     /// (al PC que se acaba de conectar) te han encendido a distancia.
     Woken,
+    /// Perfil público de un usuario (`json` vacío = no tiene).
+    Profile { user: String, json: String },
+    /// Una imagen de su perfil (va aparte: cabe en un mensaje).
+    ProfileImage { user: String, kind: String, b64: String },
 }
 
 /// Mensajes que envía el servidor a un peer.

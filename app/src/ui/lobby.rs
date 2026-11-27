@@ -14,7 +14,7 @@ pub(super) type KickConfirm = Option<(u32, bool, String)>;
 
 /// Dibuja el lobby. `admin` = puedo mandar; `owner` = soy el dueño del PC (puedo todo).
 /// Devuelve la orden a mandar (si se pulsa algo).
-pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool, confirm: &mut KickConfirm) -> Option<RoomCmd> {
+pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool, confirm: &mut KickConfirm, view: &mut Option<String>) -> Option<RoomCmd> {
     let mut cmd: Option<RoomCmd> = None;
     let me = room.me();
     let me_id = room.you;
@@ -35,7 +35,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
         for n in 1..=max {
             ui.label(RichText::new(format!("J{n}")).strong().color(BLUE));
             if let Some(m) = room.members.iter().find(|m| m.slot == n) {
-                member_row(ui, room, m, admin, owner, &mut cmd, confirm);
+                member_row(ui, room, m, admin, owner, &mut cmd, confirm, view);
             } else if let Some((_, name, secs)) = room.reserved.iter().find(|r| r.0 == n) {
                 ui.label(RichText::new(tx!("{name} (reconectando · se guarda {}:{:02})", "{name} (reconnecting · kept {}:{:02})", secs / 60, secs % 60)).italics().weak());
             } else {
@@ -51,7 +51,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
         ui.label(RichText::new(tx!("👁 Espectadores ({}/{})", "👁 Spectators ({}/{})", specs.len(), room.max_spectators)).strong());
         for m in specs {
             ui.horizontal_wrapped(|ui| {
-                member_row(ui, room, m, admin, owner, &mut cmd, confirm);
+                member_row(ui, room, m, admin, owner, &mut cmd, confirm, view);
                 if m.queued > 0 {
                     ui.label(RichText::new(tx!("· en la cola ({}.º)", "· queued (#{})", m.queued)).small().color(AMBER));
                 }
@@ -124,7 +124,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
 }
 
 /// Un jugador: iconos, nombre y su menú (clic en el nombre).
-fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, admin: bool, owner: bool, cmd: &mut Option<RoomCmd>, confirm: &mut KickConfirm) {
+fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, admin: bool, owner: bool, cmd: &mut Option<RoomCmd>, confirm: &mut KickConfirm, view: &mut Option<String>) {
     let mine = m.id == room.you;
     let mut t = String::new();
     if m.admin {
@@ -148,12 +148,17 @@ fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, a
     } else {
         tx!("🎮 Juega con mando (o con su teclado como mando)", "🎮 Plays with a controller (or their keyboard as one)")
     });
-    if mine {
-        return;
+    if r.double_clicked() {
+        *view = Some(m.user.clone());
     }
-    let local_owner = m.device.is_empty() && false;
-    let _ = local_owner;
     r.context_menu(|ui| {
+        if ui.button(tx!("👤 Ver perfil", "👤 See profile")).clicked() {
+            *view = Some(m.user.clone());
+            ui.close();
+        }
+        if mine {
+            return;
+        }
         if admin {
             if !m.keyboard && ui.button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
                 *cmd = Some(RoomCmd::Keyboard { id: m.id });

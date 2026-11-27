@@ -56,7 +56,24 @@ pub struct Store {
     /// PC → lo necesario para encenderlo a distancia (se guarda: el PC estará apagado)
     #[serde(default)]
     pub wake: BTreeMap<String, WakeEntry>,
+    /// usuario (minúsculas) → perfil público
+    #[serde(default)]
+    pub profiles: BTreeMap<String, PublicProfile>,
 }
+
+/// Perfil público de un usuario (lo ve cualquiera que coincida con él en Puente).
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct PublicProfile {
+    pub json: String,
+    /// Imágenes en base64 (JPEG pequeños).
+    #[serde(default)]
+    pub avatar: String,
+    #[serde(default)]
+    pub banner: String,
+}
+
+/// Tamaño máximo de cada imagen del perfil (base64): cabe holgada en un mensaje.
+pub const PROFILE_IMAGE_MAX: usize = 48_000;
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct WakeEntry {
@@ -262,6 +279,43 @@ impl Accounts {
     }
 
     /// Grupo de amigos (solo amigos; sin miembros, se borra).
+    /// Mi perfil público (texto). Solo desde un PC de la cuenta.
+    pub fn set_profile(&mut self, device: &str, json: &str) -> Result<(), String> {
+        let acc = self.account_of(device).cloned().ok_or("este PC no tiene cuenta")?;
+        if json.len() > 6000 {
+            return Err("perfil demasiado grande".into());
+        }
+        serde_json::from_str::<serde_json::Value>(json).map_err(|_| "perfil no válido".to_string())?;
+        self.store.profiles.entry(acc).or_default().json = json.to_string();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Imagen de mi perfil público ("avatar" o "banner").
+    pub fn set_profile_image(&mut self, device: &str, kind: &str, b64: &str) -> Result<(), String> {
+        use base64::Engine;
+        let acc = self.account_of(device).cloned().ok_or("este PC no tiene cuenta")?;
+        if b64.len() > PROFILE_IMAGE_MAX {
+            return Err("imagen demasiado grande".into());
+        }
+        if !b64.is_empty() && base64::engine::general_purpose::STANDARD.decode(b64).is_err() {
+            return Err("imagen no válida".into());
+        }
+        let p = self.store.profiles.entry(acc).or_default();
+        match kind {
+            "avatar" => p.avatar = b64.to_string(),
+            "banner" => p.banner = b64.to_string(),
+            _ => return Err("tipo de imagen desconocido".into()),
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Perfil público de un usuario (por su nombre, sin distinguir mayúsculas).
+    pub fn profile(&self, user: &str) -> Option<&PublicProfile> {
+        self.store.profiles.get(&user.to_lowercase())
+    }
+
     pub fn set_group(&mut self, device: &str, name: &str, members: &[String]) -> Result<(), String> {
         let acc = self.account_of(device).cloned().ok_or("este PC no tiene cuenta")?;
         let name: String = name.chars().filter(|c| !c.is_control()).take(30).collect::<String>().trim().to_string();
@@ -563,6 +617,20 @@ impl Accounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perfiles_publicos() {
+        let mut a = Accounts::default();
+        a.register("PC1", "Nova", "Portátil", "clave").unwrap();
+        assert!(a.set_profile("PCX", "{}").is_err(), "un PC sin cuenta no tiene perfil");
+        a.set_profile("PC1", r#"{"frase":"hola"}"#).unwrap();
+        assert!(a.set_profile("PC1", "no es json").is_err());
+        a.set_profile_image("PC1", "avatar", "aGVsbG8=").unwrap();
+        assert!(a.set_profile_image("PC1", "avatar", &"A".repeat(PROFILE_IMAGE_MAX + 4)).is_err());
+        assert!(a.set_profile_image("PC1", "fondo", "aGVsbG8=").is_err());
+        let p = a.profile("NOVA").unwrap();
+        assert!(p.json.contains("hola") && p.avatar == "aGVsbG8=" && p.banner.is_empty());
+    }
 
     #[test]
     fn encendido_a_distancia() {

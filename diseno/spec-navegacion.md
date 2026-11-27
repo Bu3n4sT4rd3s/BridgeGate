@@ -599,3 +599,11 @@ R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles 
   input_pause) con aviso corto en la esquina (FLASH). Ajustes › Atajos: Cambiar/Quitar/Por defecto, choque → se quita
   al otro, aviso si no lleva Ctrl/Alt. Pendiente (no hechas): volumen/silenciar el otro PC, zoom, copiar código,
   invitar al último, reconectar. Los atajos de la sesión local (hotkeys.rs, Ctrl+Mayús+O/B) siguen fijos.
+- **R7 hecha (2026-11-27)**: servidor: AccReq SetProfile/SetProfileImage/GetProfile, AccResp Profile/ProfileImage
+  (imágenes aparte, ≤48 KB base64), Store.profiles (test perfiles_publicos). Cliente: account::public_profile (caché 1 min)
+  y publish_profile; Profile.card (frase, color, marco 0-3, juego favorito, mostrar a qué juego) + banner 600×200 JPEG;
+  profile::stats_json (horas, juegos, partidas, con quién juegas más). ui/perfil.rs: tarjeta (banner, avatar con marco,
+  frase, juego, estadísticas), P-50 con edición, P-51 (añadir/quitar amigo, bloquear, encender su PC, accesos). Se abre
+  desde Amigos (nombre), el lobby (doble clic / «Ver perfil») y dentro del overlay (pestaña Puente). Publicación al
+  empezar, al editar y cada 10 min. Privacidad: sin «mostrar a qué juego», el estado a los amigos va sin juego.
+  **Orden de despliegue: primero el servidor (contenedor signal), luego el cliente.**
