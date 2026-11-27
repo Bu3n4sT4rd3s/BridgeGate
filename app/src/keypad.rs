@@ -155,3 +155,20 @@ mod tests {
         assert!(!p.release().unwrap().connected);
     }
 }
+
+#[cfg(test)]
+mod tests_layout {
+    use super::*;
+    #[test]
+    fn mando_con_controles_personalizados() {
+        let mut l = crate::controls::Layout::default();
+        l.assign(0x21, crate::controls::Out::Button(crate::controls::A));
+        let m = crate::controls::Msg { game: "x".into(), layout: Some(l) }.encode();
+        let m = crate::controls::Msg::decode(&m).unwrap();
+        let mut p = KeyPad::default();
+        p.layout = m.layout.unwrap();
+        p.event(&InputEvent::Key { scancode: 0x21, down: true });
+        let st = p.take_change().unwrap();
+        assert_eq!(st.buttons & 0x1000, 0x1000, "{st:?}");
+    }
+}

@@ -25,6 +25,8 @@ pub struct Pads {
     /// perdería hasta el siguiente cambio).
     pending: [Option<(XGamepad, u16)>; MAX_PADS],
     last_retry: Option<std::time::Instant>,
+    /// Reintentos fallidos seguidos por hueco (para el registro).
+    retries: [u32; MAX_PADS],
     /// Mandos creados en esta sesión (para el registro).
     created: u32,
     install_tried: bool,
@@ -35,7 +37,7 @@ pub struct Pads {
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, created: 0, install_tried: false, last_try: None, rumble: Arc::new(rumble) }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, last_try: None, rumble: Arc::new(rumble) }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -160,10 +162,22 @@ impl Pads {
                 self.pending[i] = None;
                 continue;
             };
-            if t.update(&g).is_ok() {
-                self.pending[i] = None;
-                self.fails[i] = 0;
-                SENT.lock().unwrap()[i] = Some(b);
+            match t.update(&g) {
+                Ok(()) => {
+                    if self.retries[i] > 0 {
+                        info!("mandos: el mando {} acepta el estado tras {} reintentos", i + 1, self.retries[i]);
+                    }
+                    self.retries[i] = 0;
+                    self.pending[i] = None;
+                    self.fails[i] = 0;
+                    SENT.lock().unwrap()[i] = Some(b);
+                }
+                Err(e) => {
+                    self.retries[i] += 1;
+                    if self.retries[i] == 60 || self.retries[i] % 2000 == 0 {
+                        warn!("mandos: el mando {} sigue sin aceptar el estado ({e:?}, {} reintentos)", i + 1, self.retries[i]);
+                    }
+                }
             }
         }
     }
@@ -217,4 +231,15 @@ pub fn xinput_snapshot() -> Vec<(u32, u16, u8, u8, i16)> {
             (unsafe { XInputGetState(i, &mut st) } == 0).then(|| (i, st.Gamepad.wButtons.0, st.Gamepad.bLeftTrigger, st.Gamepad.bRightTrigger, st.Gamepad.sThumbLX))
         })
         .collect()
+}
+
+impl Drop for Pads {
+    fn drop(&mut self) {
+        let mut sent = SENT.lock().unwrap();
+        for (i, t) in self.targets.iter().enumerate() {
+            if t.is_some() {
+                sent[i] = None;
+            }
+        }
+    }
 }
