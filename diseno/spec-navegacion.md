@@ -1,6 +1,6 @@
 # Puente — funciones, ajustes y navegación (spec)
 
-Estado: **FASE 1 (análisis) — pendiente de debate**. Fases siguientes: 2) navegación nueva, 3) mapa final.
+Estado: fases 1 y 2 **cerradas**; **fase 3 (mapa final) escrita** — pendiente de revisión. Fases siguientes: 2) navegación nueva, 3) mapa final.
 Destino: esta spec es la base para que otra sesión haga el aspecto visual completo (estilo P3R + Steins;Gate,
 ver `diseno/spec-p3r.md`). Cada función tiene un ID (`F-xx`) que se mantendrá en el mapa final.
 
@@ -228,6 +228,9 @@ Visibles para cualquiera. Contenido: nombre, foto, **banner/fondo**, **color de 
 
 ### 7.1 Ventana principal
 
+> **Cambio (2026-11-27):** al abrir Puente se entra a un **menú de inicio propio** (P-00), no a Mis juegos. Desde él
+> se va a cada sitio; la barra superior pasa a ser secundaria (volver al menú, avisos, estado). Ver fase 3.
+
 ```mermaid
 flowchart TD
   B[Barra superior] --> I[Inicio · Mis juegos]
@@ -303,3 +306,247 @@ Capas sobre el vídeo (sin overlay): **insignia de papel** (F-101) · **chat tra
 - Bandeja (un solo menú): estado · Abrir Puente · Compartir sí/no · Salir.
 - Notificaciones de Windows (con botones): alguien quiere jugar/unirse · invitación · petición de amistad ·
   archivo recibido · apagado automático en 1 min · mando con poca batería · actualización instalada.
+
+---
+
+## 8. FASE 3 — mapa de navegación definitivo
+
+Convenciones: `P-xx` = pantalla/panel; `F-xx` = función (sección 2). «Texto» = etiqueta exacta propuesta.
+💬 = texto de ayuda (tooltip o frase bajo la opción) · ⚠ aviso · ✋ confirmación · 🔔 notificación de Windows +
+centro de avisos. Estados vacíos y errores incluidos. La sesión visual decide el aspecto, **no** el contenido.
+
+### 8.0 Mapa general
+
+```mermaid
+flowchart TD
+  M[P-00 Menú de inicio] --> J[P-10 Mis juegos]
+  M --> O[P-20 Jugar en otro PC]
+  M --> C[P-30 Compartir este PC]
+  M --> A[P-40 Amigos]
+  M --> PF[P-50 Mi perfil]
+  M --> S[P-70 Ajustes]
+  M --> H[P-80 Ayuda]
+  M --> CONT[Continuar: último juego / PC / partida]
+  J --> FJ[P-11 Ficha del juego]
+  FJ --> CT[P-12 Controles del juego]
+  O --> FP[P-21 Ficha del PC]
+  O --> ADD[P-22 Añadir un PC]
+  O --> SES[P-90 Panel de sesión]
+  C --> LOB[P-31 Lobby de la sesión en este PC]
+  C --> ACC[P-32 Accesos]
+  ACC --> EXC[P-33 Excepciones de una persona]
+  A --> PA[P-51 Perfil de otra persona]
+  PF --> EP[P-52 Editar perfil]
+  M -. siempre .-> N[P-60 Avisos]
+  SES --> OV[P-90 = Overlay en partida]
+  OV --> PU[Pestaña Puente: la app dentro del overlay]
+```
+
+**Barra superior (en todas las pantallas salvo P-00):** «‹ Menú» (vuelve a P-00) · título de la pantalla ·
+🔔 Avisos (n) · estado («Compartiendo» / «Jugando en «PC»» / «Sin compartir») · avatar (→ P-50).
+Esc = volver atrás.
+
+### P-00 · Menú de inicio
+Primera pantalla al abrir Puente. Entradas grandes, en este orden:
+1. **«Continuar»** (solo si hay algo): «Volver a «juego» en «PC»» si hay una sesión abierta; si no, «Jugar a «último
+   juego»» o «Conectar a «último PC»». 💬 qué hará.
+2. **«Mis juegos»** — 💬 «Juega en este PC».
+3. **«Jugar en otro PC»** — 💬 «Usa los juegos de otro de tus PCs desde aquí». Subtexto: «2 PCs encendidos».
+4. **«Compartir este PC»** — 💬 «Deja que tus amigos o tus otros PCs jueguen en este». Subtexto: estado
+   («Compartiendo · nadie conectado» / «Laura está jugando»).
+5. **«Amigos»** — subtexto «3 en línea · 1 invitación».
+6. **«Mi perfil»**.
+7. **«Ajustes»**.
+8. **«Ayuda»**.
+9. **«Salir»** — ✋ si se está compartiendo: «Si sales, nadie podrá conectarse a este PC. ¿Salir o dejar Puente
+   junto al reloj?» [Dejar junto al reloj] [Salir].
+Panel lateral: avisos pendientes (máx. 3, con acción directa), amigos en línea jugando (con «Unirme»),
+«Entrar con código» (campo + botón).
+Sin cuenta: en lugar del menú, pantalla de bienvenida (crear cuenta / vincular) — el asistente F-01 llegará después.
+
+### P-10 · Mis juegos (F-10, F-11, F-13, F-16)
+- Buscar · «Orden:» A-Z / Recientes / Más jugados · filtro «Todos / Favoritos / Ocultos».
+- «+ Añadir juego» 💬 «Para juegos que Puente no encuentra solo: elige su .exe».
+- Tarjetas: clic = **jugar en este PC**; ⋯ / clic derecho = menú: «Jugar» · «★ Favorito» · «Ajustes del juego»
+  (→ P-11) · «Controles» (→ P-12) · «Ocultar» (💬 «Lo encuentras en el filtro Ocultos»).
+- Vacío: «No hemos encontrado juegos. Pulsa «+ Añadir juego» o abre tu launcher (Steam, Epic…) una vez.»
+- La biblioteca se refresca sola; «Buscar juegos nuevos» discreto al pie.
+
+### P-11 · Ficha del juego (F-12, F-14, F-15, F-41)
+Carátula, nombre, origen (Steam/Epic…), «Jugado 12 h · última vez ayer».
+- «Jugar» · «★ Favorito» · «Ocultar».
+- «Nombre» (campo) · «Cambiar carátula…» / «Quitar carátula».
+- «Controles para otros jugadores (J2)…» → P-12. 💬 «Cómo juegan con teclado los que se unen a tu partida».
+- «Calidad del vídeo al jugarlo en otro PC»: Automática (competitivo/normal/tranquilo) / Competitivo / Normal /
+  Tranquilo. 💬 cada opción.
+- **Avanzado** (plegado): «Argumentos de inicio» 💬 «Solo si sabes lo que haces (p. ej. -windowed)» ·
+  «Abrir como administrador» ⚠ «Windows pedirá permiso cada vez» · «Abrir en una pantalla virtual» 💬 «Con la
+  resolución del PC desde el que juegas; útil con los monitores de este PC apagados».
+
+### P-12 · Controles del juego (F-14, F-58)
+Ventana sobre la pantalla actual. «Por defecto» / «Personalizados (solo este juego)» · tabla Acción | Tus teclas |
+«Asignar» · «El ratón mueve la cámara» + sensibilidad · «Guardar» · «Restablecer» ✋.
+💬 «Tus teclas no chocan con las del jugador 1».
+
+### P-20 · Jugar en otro PC (F-20, F-21, F-22)
+- Tarjetas de mis PCs: nombre, estado con icono y texto: «Apagado» · «Encendido, libre» · «En uso por «X»
+  (jugando a «juego»)» · «Jugando en otro PC» · «Encendiéndose… 1:20».
+- Botón único **«Jugar»** según estado: libre → conecta · en uso → menú «Unirme como jugador» / «Solo mirar» ·
+  apagado y preparado → «Encender y jugar» (⚠ «Tarda 1-2 minutos») · apagado sin preparar → desactivado,
+  💬 «Prepáralo en ese PC: Ajustes › Compartir este PC › Encendido a distancia».
+- ⋯ en la tarjeta → P-21.
+- «+ Añadir un PC» → P-22.
+- Vacío: «Aún no tienes otros PCs en tu cuenta.» + «+ Añadir un PC».
+
+### P-21 · Ficha del PC (F-02, F-23, F-24, F-26)
+- Estado, «Jugar».
+- **Calidad**: «Automática (recomendada)» / «Wi-Fi» / «Cable» / «Datos móviles» 💬 cada una. **Avanzado**: Mbps
+  máximos, fps, resolución, códec 💬 «HEVC: mejor imagen si tu PC lo soporta».
+- «Sensibilidad del ratón en ese PC» + «1×».
+- «Pantalla preferida» (Automática / 1 / 2 / Todas) — solo si tiene 2+ monitores.
+- «Ajustes de ese PC»: reglas de la partida por defecto, privacidad, silenciar altavoces. 💬 «Se aplican aunque
+  esté apagado, al encenderse».
+- «Encendido a distancia»: «Preparado ✔» / «No preparado» + 💬 cómo.
+- «Cambiar nombre» · «Quitar de mi cuenta» ✋ «Ese PC dejará de estar en tu cuenta; tendrás que volver a vincularlo».
+
+### P-22 · Añadir un PC (F-03, F-04)
+Dos caminos explicados: **«Con código»** (aquí se genera; en el otro PC: Menú › Jugar en otro PC › Añadir un PC ›
+«Tengo un código») y **«Pidiendo vincular»** (en el otro PC escribes tu usuario y aquí lo aceptas → 🔔).
+
+### P-30 · Compartir este PC (F-60, F-62, F-65)
+- Interruptor grande **«Compartir este PC»** Sí/No. 💬 «Mientras esté en Sí, tus PCs y amigos con permiso pueden
+  conectarse». ⚠ si No: «Nadie puede conectarse».
+- «Ahora mismo»: quién está conectado y a qué juega · «Desconectar a «X»» ✋.
+- **«Jugar aquí con amigos»** → P-31. 💬 «Juegas tú en este PC y tus amigos se unen desde los suyos».
+- «Accesos» → P-32. Subtexto: «Mis PCs: todo · Amigos: solo jugar · 2 excepciones».
+- «Historial» (plegado): últimas partidas (quién, cuándo, cuánto, qué).
+- Enlace «Más ajustes para compartir» → P-70 › Compartir este PC.
+
+### P-31 · Lobby (sesión en este PC; también pestaña Partida del overlay) (F-50…F-56, F-102)
+- Estado de la partida: «Esperando» / «En el menú (mandos bloqueados)» / «Jugando a «X»».
+- Huecos **J1** (dueño) · J2 · J3 · J4 con avatar, nombre e iconos (⌨ teclado, 👑 admin, 🎮 mando/⌨ teclado como mando).
+  Hueco reservado: «J3 · «Ana» (reconectando, 2:00)».
+- **Espectadores** · **Cola** («Esperando hueco: «Pepe»»).
+- Peticiones: «Ana quiere jugar» / «Ana quiere el teclado» [Aceptar] [Rechazar] (🔔 al admin).
+- Clic en un jugador → menú: «Ver perfil» · (admin) «Dar teclado» · «Hacer admin» · «Pasar a espectador» /
+  «Pasar a jugador» · «Silenciar en el chat» · «Expulsar» ✋ · «Bloquear» ✋ «No podrá volver a esta partida».
+  (no admin) «Votar para echarle».
+- «Invitar» → amigo / grupo / «Crear código» (dura, personas, contraseña, «como espectador»).
+- «Bloquear mandos de los demás» (admin) 💬 «Para que nadie toque los menús mientras eliges».
+- «Reglas de la partida» (admin, plegado): «Jugadores como máximo» · «Espectadores como máximo» · «Quién deja
+  entrar»: El admin / Yo (dueño) / Entran directamente · «Los demás pueden invitar» · «Los demás pueden abrir y
+  cambiar de juego» · «Cerrar la partida (no entra nadie más)». Mismos nombres en P-70.
+- Chat de la partida (mensajes de sistema en gris).
+- (sesión en este PC) «Terminar sesión» ✋ «Los que se hayan unido saldrán».
+
+### P-32 · Accesos (F-64)
+Tres niveles, cada uno una tarjeta con sus permisos (casillas con 💬):
+| Permiso | Mis PCs | Amigos | Invitados con código |
+|---|---|---|---|
+| Jugar a mis juegos | ✔ | ✔ | solo el juego de la partida |
+| Unirse a una partida en curso | ✔ | ✔ | ✔ |
+| Ver y controlar el escritorio ⚠ «Podrá ver todo lo que hay en tu pantalla» | ✔ | ✖ | ✖ |
+| Entrar con el PC bloqueado / encenderlo | ✔ | ✖ | ✖ |
+| Apagar, reiniciar o suspender | ✔ | ✖ | ✖ |
+| Portapapeles compartido | ✔ | ✖ | ✖ |
+| Enviarme archivos | ✔ | ✖ | ✖ |
+| Pedirme permiso cada vez | ✖ | ✔ | ✔ |
+| Horario / límite diario / juegos permitidos | sin límite | sin límite | — |
+(valores = por defecto; editables por nivel)
+- «Personas con acceso»: lista (PCs de mi cuenta, amigos que han entrado, invitados vigentes) con su nivel y
+  «excepciones: 2». Clic → P-33.
+- Amigos nuevos usan el nivel Amigos sin hacer nada.
+
+### P-33 · Excepciones de una persona
+Su perfil resumido · nivel · cada permiso con «Como su nivel / Sí / No» · horario · límite diario · juegos
+permitidos · historial · «Quitar acceso» ✋.
+
+### P-40 · Amigos (F-80…F-84, F-59)
+«Entrar con código» · invitaciones («Ana te invita a «juego»» [Unirme] [Ignorar]) · «Tus amigos» (en línea primero;
+estado «jugando a X en «PC» (2/4)» + «Unirme») · «Añadir amigo» · peticiones recibidas/enviadas · «Grupos» (plegado,
+💬 «Para invitar a varios a la vez») · «Bloqueados» (plegado). Clic en amigo → P-51.
+
+### P-50 · Mi perfil / P-51 · Perfil de otra persona / P-52 · Editar perfil (F-08, F-104)
+Tarjeta: banner, avatar con marco, nombre, frase, color de acento, juego favorito, estadísticas, «jugando a…» (si lo
+permite). P-51 añade acciones: «Añadir amigo» / «Invitar a mi partida» / «Unirme» / «Encender su PC» / «Quitar» ✋ /
+«Bloquear» ✋. P-52: nombre, foto, banner, color, marco, frase, juego favorito, «Mostrar a qué juego» Sí/No.
+💬 «Tu perfil lo puede ver cualquiera con quien coincidas».
+
+### P-60 · Avisos (F-90, F-92)
+Panel desplegable desde 🔔: cada aviso con su acción (Aceptar/Rechazar/Unirme/Ver). Tipos: amistad, vincular PC,
+alguien quiere jugar/unirse, invitación, actualización («Puente se ha actualizado a la versión X: …»), problemas
+(«Tu cuenta no tiene contraseña» → Ajustes; «Este PC no se está compartiendo» → P-30). «Marcar todo como leído».
+
+### P-70 · Ajustes
+Secciones (menú lateral), cada opción con su 💬:
+- **Cuenta y seguridad** (F-05, F-06): usuario · «Cambiar contraseña» · «Pedir mi contraseña al abrir Puente en este
+  PC» 💬 «Útil si este PC lo usa más gente» · «Cerrar sesión en este PC» ✋.
+- **Apariencia** (F-09): Tema · Idioma.
+- **Jugar en otro PC** (F-28, F-100, F-101, F-40): «Calidad según el juego» · «Ahorro con batería» + límites
+  (resolución, fps, Mbps) · «Estadísticas encima del vídeo» · «Chat en pantalla» (Mostrar Sí/No · «Tecla para
+  escribir») · «Mostrar mi papel en la partida».
+- **Compartir este PC** (F-61, F-66, F-67/68, F-55, F-69): «Nombre de este PC» · **«Estar siempre disponible»**
+  💬 «Puente arranca con Windows y deja entrar aunque el PC esté bloqueado» (✋ permiso de administrador) + «PIN de
+  Windows para desbloquear solo» ⚠ «Se guarda cifrado en este PC» · «Mientras juegan en este PC»: «Pantalla de
+  privacidad» 💬 · «Silenciar mis altavoces» 💬 · «Reglas de la partida por defecto» (mismas que P-31) ·
+  **«Encendido a distancia»** → asistente: 1 Analizar (resultado legible + «Copiar el análisis») · 2 Preparar
+  (✋ admin) · 3 BIOS (guía de su placa) · 4 Router (UPnP) · 5 Probar (✋ «El PC se apagará ahora») · casillas
+  «Permitir encenderlo a distancia» / «Mis amigos también».
+- **Atajos** (F-120): lista por categorías (Partida, Imagen, Calidad, Sonido, Juego y PC) con tecla o «Sin asignar»,
+  «Cambiar», aviso de choque, «Restablecer todo» ✋.
+- **Notificaciones** (F-91): qué avisos salen en Windows (cada tipo Sí/No).
+- **Avanzado** (F-96, F-94): «Comprobar que todo va bien» (diagnóstico legible) · «Enviar registros» · versión ·
+  «Instalar Puente» (si no lo está) · «Desinstalar» ✋.
+
+### P-80 · Ayuda (F-95)
+Conceptos (J1/J2, admin 👑, teclado ⌨, espectador 👁, solo el juego / escritorio, pantalla virtual, sesión en este
+PC) · Atajos actuales · Preguntas frecuentes (no se ve, va a tirones, no se oye, no encuentra mi juego) ·
+«Enviar registros».
+
+### P-90 · Panel de sesión = Overlay en partida (F-30…F-45, F-103)
+Mismo panel en dos sitios: overlay (Ctrl+Mayús+O sobre el juego) y pantalla completa de Puente cuando estás
+conectado sin juego. Barra: juego + tiempo · «▶ Volver al juego» · «Desconectar» ✋ si hay juego («Se cerrará
+«juego»») / «Terminar sesión» (en este PC).
+Pestañas:
+1. **Partida** = P-31.
+2. **Juegos**: juegos del PC (clic = abrir o «Proponer» si es votación 💬) · «Cerrar juego» ✋ · «Mis controles» (P-12).
+3. **Imagen y sonido** (remoto): «Pantalla completa / Ventana» · «Ver: Solo el juego / Escritorio» (sin permiso:
+   desactivado + motivo) · «Pantalla» · «Estirar: Auto / Sí / No» · «Pantalla virtual» 💬 · «Calidad» (rápida:
+   Automática/Competitivo/Normal/Tranquilo) · «Sensibilidad del ratón» · «Estadísticas encima del vídeo» ·
+   «Captura» / «Guardar los últimos 30 s» (🔔 «Guardado en…» [Abrir carpeta]) · «Volumen del otro PC» ·
+   «Micrófono» · Mandos conectados y batería (⚠ ≤20 % → 🔔).
+4. **PC** (remoto, según permisos): «Portapapeles compartido» · «Enviar archivo…» (🔔 al terminar) · «Apagar /
+   Reiniciar / Suspender» ✋.
+5. **Puente**: la app completa (P-00 y todo lo demás) dentro del overlay; «‹ Volver a la partida».
+
+### 8.1 Capas sobre el vídeo (sin abrir el overlay)
+- **Insignia de papel** (F-101), esquina superior derecha: «🎮 J2» · «👁 Espectador» · «⌨ Tienes el teclado» ·
+  «🔒 Mandos bloqueados» · «👑 Admin». Grande 3 s al cambiar; luego mínima.
+- **Chat translúcido** (F-100), esquina inferior izquierda: últimos mensajes, se desvanecen a los 8 s. Para escribir:
+  pulsar la tecla de chat (por defecto **T**? → ver atajos; configurable) → campo; Intro envía, Esc cancela.
+- **Estadísticas** (F-40), esquina superior izquierda (Ctrl+Mayús+I).
+- **Título de la ventana**: solo «Puente — «juego» en «PC»».
+
+### 8.2 Atajos (F-120) — por defecto
+| Acción | Por defecto |
+|---|---|
+| Abrir/cerrar overlay | Ctrl+Mayús+O |
+| Estadísticas | Ctrl+Mayús+I |
+| Captura / Últimos 30 s | Ctrl+Mayús+P / Ctrl+Mayús+G |
+| Bloquear mandos (admin) | Ctrl+Mayús+B |
+| Escribir en el chat | Ctrl+Mayús+T |
+| Soltar el ratón | Ctrl+Alt+Mayús+Z |
+| Pantalla completa | Ctrl+Alt+Mayús+F · F11 · Alt+Intro |
+| Mostrar/ocultar chat en pantalla · ver jugadores · pedir/devolver teclado · espectador/jugador · copiar código · invitar al último amigo · solo juego/escritorio · siguiente monitor · estirar · zoom · arreglar imagen · bajar calidad ya · perfil de calidad · ahorro batería · silenciar otro PC · volumen ± · micrófono · controles del juego · cerrar juego · reconectar · volver a Puente · pausa de entrada | Sin asignar |
+Quitados: Ctrl+Alt+Mayús+Q/M/K/N/V/A/S/1-0 (pasan a botones o a atajos asignables). Chat de voz: fuera.
+
+### 8.3 Bandeja y notificaciones
+- Bandeja (único menú): estado · «Abrir Puente» · «Compartir este PC» ✔ · «Salir».
+- Notificaciones de Windows (configurables en P-70): «X quiere jugar en tu PC» [Aceptar] [Rechazar] · «X quiere
+  unirse a tu partida» [Aceptar] [Rechazar] · «X te invita a «juego»» [Unirme] · «X quiere ser tu amigo» [Aceptar] ·
+  «Archivo recibido: …» [Abrir] · «Este PC se apagará en 1 minuto» [Cancelar] · «Mando con poca batería» ·
+  «Puente se ha actualizado a la versión X».
+
+### 8.4 Fuera de la interfaz (se quita)
+Emparejamiento antiguo (ID+código+contraseña+huella, pantallas AddHost/Password/AddClient), chat de voz, atajos
+Ctrl+Alt+Mayús salvo Z y F, menú de bandeja del modo consola, título largo del vídeo.
