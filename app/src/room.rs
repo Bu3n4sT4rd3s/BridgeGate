@@ -122,6 +122,8 @@ pub struct Room {
     pub banned: HashSet<String>,
     /// Sala cerrada: no entra nadie más.
     pub closed: bool,
+    /// Mandos de los que no son admin bloqueados (p. ej. en los menús del juego).
+    pub pads_locked: bool,
     next_id: u32,
     /// Sube con cada cambio (para reenviar el estado a los PC1).
     pub version: u64,
@@ -145,6 +147,8 @@ pub struct RoomView {
     pub members: Vec<MemberView>,
     pub max: u8,
     pub closed: bool,
+    #[serde(default)]
+    pub pads_locked: bool,
     pub guests_launch: bool,
     #[serde(default)]
     pub others_invite: bool,
@@ -201,6 +205,8 @@ pub enum RoomCmd {
     Admin { id: u32 },
     RequestKeyboard,
     Close { closed: bool },
+    /// Bloquear los mandos de los demás (siguen enchufados pero quietos).
+    LockPads { on: bool },
     Max { max: u8 },
     GuestsLaunch { on: bool },
     Approve { id: u32, ok: bool },
@@ -276,6 +282,24 @@ impl Room {
             self.chat.pop_front();
         }
         Ok(())
+    }
+
+    /// Aviso de Puente en el chat de la partida.
+    pub fn post_system(&mut self, text: &str) {
+        self.chat_seq += 1;
+        let j = serde_json::json!({ "seq": self.chat_seq, "from": "Puente", "id": 0, "text": text }).to_string();
+        for x in &self.members {
+            let _ = x.relay.send(Relay::Chat(j.clone()));
+        }
+        self.chat.push_back(j);
+        while self.chat.len() > 30 {
+            self.chat.pop_front();
+        }
+    }
+
+    /// ¿Tiene `id` los mandos bloqueados? (al admin nunca se le bloquean)
+    pub fn pads_locked_for(&self, id: u32) -> bool {
+        self.pads_locked && !self.is_admin(id)
     }
 
     /// Voz de `from` a los demás (si no está silenciado).
@@ -402,6 +426,7 @@ impl Room {
         }
         let id = m.id;
         if self.members.is_empty() {
+            self.pads_locked = false;
             self.started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             self.players_seen.clear();
             self.games_seen.clear();
@@ -446,6 +471,7 @@ impl Room {
                 .collect(),
             max,
             closed: self.closed,
+            pads_locked: self.pads_locked,
             guests_launch,
             others_invite,
             max_spectators,
@@ -541,6 +567,14 @@ impl Room {
                 self.get(id).ok_or("ya no está")?;
                 for m in &mut self.members {
                     m.admin = m.id == id;
+                }
+                Applied::Nothing
+            }
+            RoomCmd::LockPads { on } => {
+                need_admin()?;
+                if self.pads_locked != on {
+                    self.pads_locked = on;
+                    self.post_system(if on { "🔒 El admin ha bloqueado los mandos de los demás" } else { "🔓 Mandos desbloqueados: ya podéis jugar" });
                 }
                 Applied::Nothing
             }
@@ -731,6 +765,16 @@ mod tests {
         let _c = member(&mut r, "c");
         assert!(r.can_join("d", 2).is_err());
         r.apply(None, &RoomCmd::Close { closed: true }).unwrap();
+        // bloqueo de mandos: solo el admin, y al admin no le afecta
+        let adm = r.members.iter().find(|m| m.admin).map(|m| m.id).unwrap();
+        if let Some(other) = r.members.iter().find(|m| !m.admin).map(|m| m.id) {
+            assert!(r.apply(Some(other), &RoomCmd::LockPads { on: true }).is_err());
+            r.apply(Some(adm), &RoomCmd::LockPads { on: true }).unwrap();
+            assert!(r.pads_locked_for(other) && !r.pads_locked_for(adm));
+            assert!(r.view(other, 4, false, false, 0).pads_locked);
+            r.apply(None, &RoomCmd::LockPads { on: false }).unwrap();
+            assert!(!r.pads_locked_for(other));
+        }
         assert!(r.can_join("d", 8).is_err());
         // el admin se va: pasa al siguiente; al vaciarse, se olvida todo
         r.remove(a);

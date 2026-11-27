@@ -2464,6 +2464,9 @@ mod backend {
                 .map(|m| RoomMember { id: m.id, key: m.peer_key.clone(), label: m.label(), admin: m.admin, keyboard: m.keyboard, wants_keyboard: m.wants_keyboard, spectator: m.spectator, muted: m.muted })
                 .collect()
         }
+        pub fn pads_locked(&self) -> bool {
+            self.0.pads_locked()
+        }
         pub fn room_cmd(&self, c: crate::room::RoomCmd) {
             if let Err(e) = self.0.room_cmd(&c) {
                 tracing::warn!("partida: {e}");
@@ -2893,6 +2896,9 @@ mod backend {
         pub fn members(&self) -> Vec<RoomMember> {
             Vec::new()
         }
+        pub fn pads_locked(&self) -> bool {
+            false
+        }
         pub fn room_cmd(&self, _c: crate::room::RoomCmd) {}
         pub fn local_start(&self) {}
         pub fn local_stop(&self) {}
@@ -3214,6 +3220,13 @@ impl App {
                     }
                 });
             }
+            if admin {
+                if pads_lock_button(ui, room.pads_locked) {
+                    cmd = Some(RoomCmd::LockPads { on: !room.pads_locked });
+                }
+            } else if room.pads_locked && !me_spec {
+                ui.label(RichText::new(tx!("🔒 El admin ha bloqueado los mandos (p. ej. en los menús): espera a que los desbloquee", "🔒 The admin has locked the controllers (e.g. in menus): wait until they unlock them")).color(Color32::from_rgb(230, 180, 80)));
+            }
             if admin || room.others_invite {
                 self.invite_controls(ui, admin);
             }
@@ -3252,6 +3265,7 @@ impl App {
     }
 
     /// PC2 (dueño): la partida que se está jugando en este PC y sus ajustes.
+
     /// Sesión local: quien pide unirse (decide el dueño) y el chat de la partida.
     fn local_session_extras(&mut self, ui: &mut egui::Ui) {
         let Some(h) = &self.host else { return };
@@ -3332,6 +3346,12 @@ impl App {
             }
         });
         if local.is_some() {
+            if let Some(h) = &self.host {
+                let locked = h.pads_locked();
+                if pads_lock_button(ui, locked) {
+                    h.room_cmd(RoomCmd::LockPads { on: !locked });
+                }
+            }
             self.local_session_extras(ui);
         }
         let mut changed = false;
@@ -3504,6 +3524,7 @@ impl App {
                 members: vec![mv(1, "Nova", "PORTATIL", true, true, false), mv(2, "Marc", "PC-MARC", false, false, true), mv(3, "Laia", "SOBREMESA", false, false, false)],
                 max: 4,
                 closed: false,
+                pads_locked: false,
                 guests_launch: false,
                 others_invite: true,
                 max_spectators: 4,
@@ -4182,4 +4203,21 @@ impl App {
             }
         });
     }
+}
+
+/// Botón del admin para bloquear o desbloquear los mandos de los demás. Devuelve true al pulsarlo.
+fn pads_lock_button(ui: &mut egui::Ui, locked: bool) -> bool {
+    let (text, tip) = if locked {
+        (tx!("🔓 Desbloquear los mandos de los demás", "🔓 Unlock the others' controllers"), tx!("Vuelven a poder jugar (Ctrl+Mayús+B)", "They can play again (Ctrl+Shift+B)"))
+    } else {
+        (
+            tx!("🔒 Bloquear los mandos de los demás", "🔒 Lock the others' controllers"),
+            tx!(
+                "Para los menús del juego: sus mandos siguen conectados pero quietos, así no pierden su sitio de jugador (Ctrl+Mayús+B)",
+                "For the game's menus: their controllers stay connected but still, so they keep their player slot (Ctrl+Shift+B)"
+            ),
+        )
+    };
+    let b = egui::Button::new(RichText::new(text).strong()).selected(locked);
+    ui.add(b).on_hover_text(tip).clicked()
 }

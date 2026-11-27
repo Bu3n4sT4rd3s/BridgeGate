@@ -118,6 +118,10 @@ static MIC_ON: AtomicBool = AtomicBool::new(false);
 pub static VOICE_ON: AtomicBool = AtomicBool::new(false);
 /// Ctrl+Alt+Mayús+K: cerrar el juego abierto en el PC2.
 static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
+/// Ctrl+Mayús+B (admin): bloquear o desbloquear los mandos de los demás.
+static LOCK_PADS_REQ: AtomicBool = AtomicBool::new(false);
+/// ¿Están bloqueados los mandos de los demás? (lo dice el último estado de la partida)
+static PADS_LOCKED: AtomicBool = AtomicBool::new(false);
 /// Juego del PC2 para el título de la ventana.
 static GAME_LINE: Mutex<String> = Mutex::new(String::new());
 /// Última línea de estadísticas (la enseña la ventana de Puente).
@@ -574,6 +578,11 @@ fn net_loop(
             if CLOSE_GAME.swap(false, Ordering::SeqCst) {
                 lib.command(crate::library::Cmd::Close, now);
             }
+            if LOCK_PADS_REQ.swap(false, Ordering::SeqCst) {
+                let rc = crate::room::RoomCmd::LockPads { on: !PADS_LOCKED.load(Ordering::SeqCst) };
+                tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out);
+                let _ = sock.send(&out);
+            }
             if let Some(p) = lib.pending_packet(now) {
                 tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
                 let _ = sock.send(&out);
@@ -731,6 +740,9 @@ fn net_loop(
                 }
             }
             kind::ROOM => {
+                if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
+                    PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
+                }
                 if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
                     sh.lock().unwrap().room = Some(v);
                 }
@@ -1328,6 +1340,7 @@ const SC_K: u16 = 0x25;
 const SC_O: u16 = 0x18;
 const SC_P: u16 = 0x19;
 const SC_G: u16 = 0x22;
+const SC_B: u16 = 0x30;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
@@ -1596,6 +1609,12 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                         OVERLAY_REQ.store(true, Ordering::SeqCst);
                         signal_event(w!("Local\\PuenteOverlay"));
                     }
+                    return;
+                }
+                // Ctrl+Mayús+B: bloquear / desbloquear los mandos de los demás (si eres admin; si
+                // no, el PC2 lo rechaza). No llega al PC2 como tecla.
+                if sc == SC_B && mods_ctrl_shift() && !combo_held(&st) {
+                    LOCK_PADS_REQ.store(true, Ordering::SeqCst);
                     return;
                 }
                 // Ctrl+Mayús+P: captura · Ctrl+Mayús+G: guardar los últimos 30 s (no llegan al PC2).
