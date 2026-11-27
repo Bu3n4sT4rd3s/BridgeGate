@@ -1146,6 +1146,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             if let Some(st) = s.keypad.take_change() {
                 s.pads.update(&st);
             }
+            s.pads.retry();
             // (registro: qué le llega al mando del teclado, cada 10 s mientras se usa)
             if s.kp_log.elapsed() > Duration::from_secs(10) {
                 s.kp_log = Instant::now();
