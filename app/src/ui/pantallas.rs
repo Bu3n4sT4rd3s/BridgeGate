@@ -266,17 +266,6 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_max_width(420.0);
                 self.notices_panel(ui);
-                ui.add_space(10.0);
-                ui.label(RichText::new(tx!("Entrar con un código", "Join with a code")).strong());
-                let busy = matches!(self.conn, Conn::Connecting(_));
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.f_code).hint_text("ABC123").desired_width(90.0));
-                    ui.add(egui::TextEdit::singleline(&mut self.f_code_pw).password(true).hint_text(tx!("contraseña (si tiene)", "password (if any)")).desired_width(140.0));
-                    if ui.add_enabled(!busy && !self.f_code.trim().is_empty(), egui::Button::new(tx!("Entrar", "Join"))).clicked() {
-                        self.join_by_code();
-                    }
-                });
-                help(ui, tx!("Te lo da quien te invita a su partida.", "The person inviting you to their game gives it to you."));
                 if let Some(info) = &info {
                     let playing: Vec<(String, String)> = info
                         .friends
@@ -418,17 +407,20 @@ impl App {
             });
             ui.separator();
             egui::ScrollArea::vertical().id_salt(("ajustes", tab)).auto_shrink([false, false]).show(ui, |ui| {
-                ui.heading(sec_name(tab));
-                ui.add_space(6.0);
-                match tab {
-                    0 => self.settings_account(ui),
-                    1 => self.settings_look(ui),
-                    2 => self.settings_play(ui),
-                    3 => self.settings_share(ui),
-                    4 => self.settings_shortcuts(ui),
-                    5 => self.settings_notifications(ui),
-                    _ => self.settings_advanced(ui),
-                }
+                ui.vertical(|ui| {
+                    ui.set_max_width(ui.available_width().min(860.0));
+                    ui.heading(sec_name(tab));
+                    ui.add_space(6.0);
+                    match tab {
+                        0 => self.settings_account(ui),
+                        1 => self.settings_look(ui),
+                        2 => self.settings_play(ui),
+                        3 => self.settings_share(ui),
+                        4 => self.settings_shortcuts(ui),
+                        5 => self.settings_notifications(ui),
+                        _ => self.settings_advanced(ui),
+                    }
+                });
             });
         });
     }
