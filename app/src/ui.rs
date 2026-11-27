@@ -782,7 +782,7 @@ impl App {
 
     /// El editor de controles (ventana flotante: sirve en Puente y en los dos overlays).
     fn controls_window(&mut self, ctx: &egui::Context) {
-        use crate::controls::{Out, key_name, outputs, pad_buttons};
+        use crate::controls::{Out, key_name, outputs};
         let Some(mut e) = self.ctl.take() else { return };
         // Esperando una tecla (o un botón del ratón) para asignar.
         if let Some(w) = e.wait {
@@ -849,37 +849,15 @@ impl App {
         let info = e.info.lock().unwrap().clone();
         let mut open = true;
         let mut save = false;
-        egui::Window::new(tx!("🎮 Controles · {}", "🎮 Controls · {}", e.game)).id(egui::Id::new("controles")).open(&mut open).collapsible(false).resizable(true).default_width(560.0).default_height(520.0).show(ctx, |ui| {
-            match &info {
-                None => {
-                    ui.label(RichText::new(tx!("Buscando los controles del juego…", "Looking up the game's controls…")).weak());
-                }
-                Some(Some(i)) => {
-                    let m = match i.mando.as_str() {
-                        "completo" => tx!("🎮 Mando: compatible", "🎮 Controller: supported"),
-                        "parcial" => tx!("🎮 Mando: en parte", "🎮 Controller: partial"),
-                        "no" => tx!("⌨ Sin mando: el J2 no podrá jugar con mando virtual", "⌨ No controller support: player 2 can't use a virtual pad"),
-                        _ => String::new(),
-                    };
-                    if !m.is_empty() {
-                        ui.label(RichText::new(m).strong());
-                    }
-                    if i.local {
-                        ui.label(RichText::new(tx!("👥 Tiene multijugador en el mismo PC: el J2 puede jugar con su mando virtual", "👥 Has same-PC multiplayer: player 2 can play with their virtual pad")).small());
-                    }
-                    if !i.nota.is_empty() {
-                        ui.label(RichText::new(&i.nota).small());
-                    }
-                }
-                Some(None) => {
-                    ui.label(RichText::new(tx!("Este juego no está en el catálogo de controles: se muestran los botones del mando sin su acción.", "This game isn't in the controls catalog: controller buttons are shown without their action.")).small().weak());
-                }
+        egui::Window::new(tx!("⌨ Controles · {}", "⌨ Controls · {}", e.game)).id(egui::Id::new("controles")).open(&mut open).collapsible(false).resizable(true).default_width(560.0).default_height(520.0).show(ctx, |ui| {
+            if info.is_none() {
+                ui.label(RichText::new(tx!("Buscando los controles del juego…", "Looking up the game's controls…")).weak());
             }
             let gi = info.clone().flatten().unwrap_or_default();
             ui.horizontal(|ui| {
                 if ui.radio(!e.choice.custom, tx!("Por defecto", "Default")).on_hover_text(tx!(
-                    "Como jugador 2: el mando del teclado de siempre (o tu mando tal cual). En tu propia sesión o con el teclado: tus teclas de siempre.",
-                    "As player 2: the usual keyboard pad (or your controller as is). In your own session or with the keyboard: your usual keys."
+                    "Las teclas de siempre.",
+                    "The usual keys."
                 )).clicked() {
                     e.choice.custom = false;
                     e.saved = false;
@@ -890,112 +868,43 @@ impl App {
                 }
             });
             ui.label(RichText::new(tx!(
-                "Sin el teclado del PC2, tu teclado y ratón son un mando propio: no se solapan con los del J1.",
-                "Without the PC2's keyboard, your keyboard and mouse are your own controller: they never overlap with player 1's."
+                "Tus teclas no se solapan con las del J1.",
+                "Your keys never overlap with player 1's."
             )).small().weak());
             ui.separator();
             ui.add_enabled_ui(e.choice.custom, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut e.tab, 0, tx!("⌨ Teclado → mando (J2)", "⌨ Keyboard → pad (P2)"));
-                    ui.selectable_value(&mut e.tab, 1, tx!("⌨ Mis teclas (con el teclado)", "⌨ My keys (with the keyboard)"));
-                    ui.selectable_value(&mut e.tab, 2, tx!("🎮 Mi mando", "🎮 My controller"));
-                });
                 let waiting = e.wait;
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| match e.tab {
-                    0 => {
-                        egui::Grid::new("ctl_pad").striped(true).num_columns(4).show(ui, |ui| {
-                            ui.label(RichText::new(tx!("Botón", "Button")).strong());
-                            ui.label(RichText::new(tx!("En el juego", "In game")).strong());
-                            ui.label(RichText::new(tx!("Tus teclas", "Your keys")).strong());
-                            ui.label("");
-                            ui.end_row();
-                            for (out, name, key) in outputs() {
-                                ui.label(name);
-                                ui.label(RichText::new(gi.acciones.get(key).cloned().unwrap_or_default()).weak());
-                                let ks = e.choice.layout.keys_for(out);
-                                ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join(" · ") });
-                                ui.horizontal(|ui| {
-                                    let w = waiting == Some(Wait::Out(out));
-                                    if ui.add(egui::Button::new(if w { tx!("Pulsa una tecla…", "Press a key…") } else { tx!("Asignar", "Assign") }).selected(w)).clicked() {
-                                        e.wait = if w { None } else { Some(Wait::Out(out)) };
-                                    }
-                                    if !ks.is_empty() && ui.small_button("✕").on_hover_text(tx!("Quitar sus teclas", "Remove its keys")).clicked() {
-                                        e.choice.layout.to_pad.retain(|(_, o)| *o != out);
-                                        e.saved = false;
-                                    }
-                                });
-                                ui.end_row();
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut e.choice.layout.look, tx!("El ratón mueve el stick derecho", "The mouse moves the right stick")).changed() {
-                                e.saved = false;
-                            }
-                            if ui.add(egui::Slider::new(&mut e.choice.layout.sens, 0.2..=4.0).text(tx!("sensibilidad", "sensitivity"))).changed() {
-                                e.saved = false;
-                            }
-                        });
-                    }
-                    1 => {
-                        ui.label(RichText::new(tx!(
-                            "Cuando tienes el teclado (o es tu propia sesión), estas teclas tuyas se convierten en las del juego. Solo en este juego.",
-                            "When you have the keyboard (or it's your own session), these keys of yours become the game's. Only in this game."
-                        )).small());
-                        let mut del: Option<u16> = None;
-                        for (from, to) in e.choice.layout.keys.clone() {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    egui::Grid::new("ctl_pad").striped(true).num_columns(3).show(ui, |ui| {
+                        ui.label(RichText::new(tx!("Acción", "Action")).strong());
+                        ui.label(RichText::new(tx!("Tus teclas", "Your keys")).strong());
+                        ui.label("");
+                        ui.end_row();
+                        for (out, _, key) in outputs() {
+                            ui.label(gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| action_name(key)));
+                            let ks = e.choice.layout.keys_for(out);
+                            ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join(" · ") });
                             ui.horizontal(|ui| {
-                                ui.label(format!("{}  →  {}", key_name(from), key_name(to)));
-                                if let Some(a) = gi.teclado.get(&key_name(to)) {
-                                    ui.label(RichText::new(format!("({a})")).weak());
+                                let w = waiting == Some(Wait::Out(out));
+                                if ui.add(egui::Button::new(if w { tx!("Pulsa una tecla…", "Press a key…") } else { tx!("Asignar", "Assign") }).selected(w)).clicked() {
+                                    e.wait = if w { None } else { Some(Wait::Out(out)) };
                                 }
-                                if ui.small_button("✕").clicked() {
-                                    del = Some(from);
-                                }
-                            });
-                        }
-                        if let Some(d) = del {
-                            e.choice.layout.keys.retain(|(f, _)| *f != d);
-                            e.saved = false;
-                        }
-                        let t = match waiting {
-                            Some(Wait::KeyFrom) => tx!("Pulsa TU tecla…", "Press YOUR key…"),
-                            Some(Wait::KeyTo(f)) => tx!("{} → pulsa la tecla del JUEGO…", "{} → press the GAME's key…", key_name(f)),
-                            _ => tx!("➕ Cambiar una tecla", "➕ Change a key"),
-                        };
-                        if ui.add(egui::Button::new(t).selected(matches!(waiting, Some(Wait::KeyFrom | Wait::KeyTo(_))))).clicked() {
-                            e.wait = if waiting.is_some() { None } else { Some(Wait::KeyFrom) };
-                        }
-                        if !gi.teclado.is_empty() {
-                            ui.separator();
-                            ui.label(RichText::new(tx!("Teclas del juego (J1):", "The game's keys (P1):")).strong());
-                            for (k, a) in &gi.teclado {
-                                ui.label(RichText::new(format!("{k}: {a}")).small());
-                            }
-                        }
-                    }
-                    _ => {
-                        ui.label(RichText::new(tx!("Cambia qué botón recibe el juego al pulsar cada botón de tu mando.", "Change which button the game gets for each button of your controller.")).small());
-                        let names = pad_buttons();
-                        egui::Grid::new("ctl_btn").striped(true).num_columns(3).show(ui, |ui| {
-                            for (bit, name) in &names {
-                                let cur = e.choice.layout.pad.iter().find(|(f, _)| f == bit).map(|(_, t)| *t).unwrap_or(*bit);
-                                ui.label(*name);
-                                let mut sel = cur;
-                                egui::ComboBox::from_id_salt(("btn", *bit)).selected_text(names.iter().find(|(b, _)| *b == cur).map(|(_, n)| *n).unwrap_or("?")).show_ui(ui, |ui| {
-                                    for (b, n) in &names {
-                                        ui.selectable_value(&mut sel, *b, *n);
-                                    }
-                                });
-                                let act = names.iter().find(|(b, _)| *b == sel).map(|(_, n)| gi.acciones.get(*n).cloned().unwrap_or_default()).unwrap_or_default();
-                                ui.label(RichText::new(act).weak());
-                                if sel != cur {
-                                    e.choice.layout.set_pad(*bit, sel);
+                                if !ks.is_empty() && ui.small_button("✕").on_hover_text(tx!("Quitar sus teclas", "Remove its keys")).clicked() {
+                                    e.choice.layout.to_pad.retain(|(_, o)| *o != out);
                                     e.saved = false;
                                 }
-                                ui.end_row();
-                            }
-                        });
-                    }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.checkbox(&mut e.choice.layout.look, tx!("El ratón mueve la cámara", "The mouse moves the camera")).changed() {
+                            e.saved = false;
+                        }
+                        if ui.add(egui::Slider::new(&mut e.choice.layout.sens, 0.2..=4.0).text(tx!("sensibilidad", "sensitivity"))).changed() {
+                            e.saved = false;
+                        }
+                    });
                 });
                 let _ = Out::Button(0);
             });
@@ -4951,10 +4860,26 @@ struct CtlEdit {
 
 /// Qué tecla se espera en el editor de controles.
 #[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)]
 enum Wait {
     Out(crate::controls::Out),
     KeyFrom,
     KeyTo(u16),
+}
+
+/// Nombre de la acción cuando el catálogo no la trae (sin hablar de botones de mando).
+fn action_name(key: &str) -> String {
+    let es = [
+        ("A", "Aceptar / acción 1"), ("B", "Atrás / acción 2"), ("X", "Acción 3"), ("Y", "Acción 4"),
+        ("LB", "Acción 5"), ("RB", "Acción 6"), ("LT", "Acción 7"), ("RT", "Acción 8"),
+        ("Start", "Pausa / menú"), ("Back", "Mapa / ver"), ("LS", "Acción 9"), ("RS", "Acción 10"),
+        ("LS↑", "Moverse ↑"), ("LS↓", "Moverse ↓"), ("LS←", "Moverse ←"), ("LS→", "Moverse →"),
+        ("RS↑", "Cámara ↑"), ("RS↓", "Cámara ↓"), ("RS←", "Cámara ←"), ("RS→", "Cámara →"),
+        ("D↑", "Menú ↑"), ("D↓", "Menú ↓"), ("D←", "Menú ←"), ("D→", "Menú →"),
+    ];
+    let en_name = |t: &str| t.replace("Aceptar / acción", "Accept / action").replace("Atrás / acción", "Back / action").replace("Acción", "Action").replace("Pausa / menú", "Pause / menu").replace("Mapa / ver", "Map / view").replace("Moverse", "Move").replace("Cámara", "Camera").replace("Menú", "Menu");
+    let t = es.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string()).unwrap_or_else(|| key.to_string());
+    if en() { en_name(&t) } else { t }
 }
 
 /// Tecla de egui → scancode (posición física, como los manda el PC1).
