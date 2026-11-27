@@ -1055,52 +1055,42 @@ fn apply_remote_config(json: &str) {
 
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
-    // uno de mis PCs (misma cuenta): todo permitido, es su dueño (antes que un emparejamiento
-    // antiguo del mismo PC, que tendría sus permisos de entonces)
-    if let Some((user, device, _)) = crate::account::owner(key) {
-        return Some(store::PairedClient {
-            name: device,
-            noise_public: key.to_string(),
-            password_hash: String::new(),
-            paired_at: 0,
-            alias: None,
-            profile_name: Some(user),
-            denied_games: Vec::new(),
-            desktop: true,
-            locked: true,
-            multi: true,
-            schedule: None,
-            daily_limit_min: None,
-            expires_at: None,
-            ask_each_time: false,
-            power: true,
-            clipboard: true,
-            files: true,
-        });
-    }
-    if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
-        return Some(c);
-    }
-    // invitado (jugar juntos): solo el juego, con su mando; nada de escritorio, archivos ni apagar
-    crate::account::guest(key).map(|g| store::PairedClient {
-        name: g.device,
+    use crate::profile::Level;
+    // Permisos por niveles (Compartir este PC › Accesos): mis PCs, amigos, invitados con código;
+    // con las excepciones de cada persona.
+    let prof = crate::profile::profile_cached();
+    let from = |device: String, user: String, p: crate::profile::Perms| store::PairedClient {
+        name: device,
         noise_public: key.to_string(),
         password_hash: String::new(),
         paired_at: 0,
         alias: None,
-        profile_name: Some(g.user),
-        denied_games: Vec::new(),
-        desktop: false,
-        locked: false,
-        multi: true,
-        schedule: None,
-        daily_limit_min: None,
+        profile_name: Some(user),
+        denied_games: p.denied,
+        desktop: p.desktop,
+        locked: p.locked,
+        multi: p.multi,
+        schedule: p.schedule,
+        daily_limit_min: p.daily_min,
         expires_at: None,
-        ask_each_time: false,
-        power: false,
-        clipboard: false,
-        files: false,
-    })
+        ask_each_time: p.ask,
+        power: p.power,
+        clipboard: p.clipboard,
+        files: p.files,
+    };
+    // uno de mis PCs (misma cuenta), antes que un emparejamiento antiguo del mismo PC
+    if let Some((user, device, _)) = crate::account::owner(key) {
+        return crate::profile::effective(&prof, Level::Mine, &user).map(|p| from(device, user, p));
+    }
+    // emparejamiento antiguo (ya no se crean): sus permisos de entonces
+    if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
+        return Some(c);
+    }
+    // invitado (jugar juntos): amigo o con código
+    let g = crate::account::guest(key)?;
+    let friend = crate::account::info().is_some_and(|i| i.friends.iter().any(|f| f.name == g.user));
+    let level = if friend { Level::Friend } else { Level::Guest };
+    crate::profile::effective(&prof, level, &g.user).map(|p| from(g.device, g.user, p))
 }
 
 fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink) -> Result<()> {

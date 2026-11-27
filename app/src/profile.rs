@@ -98,6 +98,12 @@ pub struct Profile {
     /// Compartir este PC (No = nadie puede conectarse; los que estén, salen).
     #[serde(default = "default_true")]
     pub sharing: bool,
+    /// Accesos a este PC por niveles (mis PCs, amigos, invitados con código).
+    #[serde(default)]
+    pub access: Access,
+    /// Excepciones por persona (usuario de Puente) sobre su nivel.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub access_ex: HashMap<String, PermsOver>,
     /// Calidad al jugar en cada uno de mis PCs (por su ID).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub pc_quality: HashMap<String, PcQuality>,
@@ -126,6 +132,8 @@ impl Default for Profile {
             battery_saver: true,
             saver: Default::default(),
             sharing: true,
+            access: Access::default(),
+            access_ex: HashMap::new(),
             pc_quality: HashMap::new(),
             auto_quality: true,
             game_quality: HashMap::new(),
@@ -978,4 +986,166 @@ impl PcQuality {
 
 pub fn pc_quality(p: &Profile, id: &str) -> PcQuality {
     p.pc_quality.get(id).cloned().unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- accesos (niveles + excepciones)
+
+/// Lo que puede hacer alguien que entra en este PC.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Perms {
+    /// Ver y controlar el escritorio completo (si no, solo el juego).
+    pub desktop: bool,
+    /// Entrar con el PC bloqueado o recién encendido (y encenderlo a distancia).
+    pub locked: bool,
+    /// Unirse a una partida en curso.
+    pub multi: bool,
+    /// Apagar, reiniciar o suspender este PC.
+    pub power: bool,
+    /// Portapapeles compartido.
+    pub clipboard: bool,
+    /// Enviarme archivos.
+    pub files: bool,
+    /// Pedirme permiso cada vez que entre.
+    pub ask: bool,
+    /// Horario (de, a) en horas locales; None = a cualquier hora.
+    #[serde(default)]
+    pub schedule: Option<(u8, u8)>,
+    /// Minutos al día como mucho; None = sin límite.
+    #[serde(default)]
+    pub daily_min: Option<u32>,
+    /// Juegos que NO puede abrir.
+    #[serde(default)]
+    pub denied: Vec<String>,
+}
+
+impl Perms {
+    fn all() -> Self {
+        Self { desktop: true, locked: true, multi: true, power: true, clipboard: true, files: true, ask: false, schedule: None, daily_min: None, denied: Vec::new() }
+    }
+    fn play_only(ask: bool) -> Self {
+        Self { desktop: false, locked: false, multi: true, power: false, clipboard: false, files: false, ask, schedule: None, daily_min: None, denied: Vec::new() }
+    }
+}
+
+/// Los tres niveles. Por defecto: mis PCs todo; amigos y códigos, solo jugar.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Access {
+    pub mine: Perms,
+    pub friends: Perms,
+    pub guests: Perms,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        // (amigos y códigos ya pasan por la aprobación de la partida: no se pide permiso aparte)
+        Self { mine: Perms::all(), friends: Perms::play_only(false), guests: Perms::play_only(false) }
+    }
+}
+
+/// Nivel de acceso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Mine,
+    Friend,
+    Guest,
+}
+
+/// Excepción de una persona: cada campo None = como su nivel.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PermsOver {
+    /// Sin acceso a este PC.
+    #[serde(default)]
+    pub blocked: bool,
+    #[serde(default)]
+    pub desktop: Option<bool>,
+    #[serde(default)]
+    pub locked: Option<bool>,
+    #[serde(default)]
+    pub multi: Option<bool>,
+    #[serde(default)]
+    pub power: Option<bool>,
+    #[serde(default)]
+    pub clipboard: Option<bool>,
+    #[serde(default)]
+    pub files: Option<bool>,
+    #[serde(default)]
+    pub ask: Option<bool>,
+    #[serde(default)]
+    pub schedule: Option<Option<(u8, u8)>>,
+    #[serde(default)]
+    pub daily_min: Option<Option<u32>>,
+    #[serde(default)]
+    pub denied: Option<Vec<String>>,
+}
+
+impl PermsOver {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Cuántas cosas cambia respecto a su nivel.
+    pub fn count(&self) -> usize {
+        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some(), self.daily_min.is_some(), self.denied.is_some()]
+            .iter()
+            .filter(|b| **b)
+            .count()
+    }
+}
+
+/// Permisos de una persona: su nivel con sus excepciones. None = sin acceso (bloqueada).
+pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
+    let mut e = match level {
+        Level::Mine => return Some(p.access.mine.clone()),
+        Level::Friend => p.access.friends.clone(),
+        Level::Guest => p.access.guests.clone(),
+    };
+    if let Some(o) = p.access_ex.get(user) {
+        if o.blocked {
+            return None;
+        }
+        e.desktop = o.desktop.unwrap_or(e.desktop);
+        e.locked = o.locked.unwrap_or(e.locked);
+        e.multi = o.multi.unwrap_or(e.multi);
+        e.power = o.power.unwrap_or(e.power);
+        e.clipboard = o.clipboard.unwrap_or(e.clipboard);
+        e.files = o.files.unwrap_or(e.files);
+        e.ask = o.ask.unwrap_or(e.ask);
+        if let Some(s) = o.schedule {
+            e.schedule = s;
+        }
+        if let Some(d) = o.daily_min {
+            e.daily_min = d;
+        }
+        if let Some(d) = &o.denied {
+            e.denied = d.clone();
+        }
+    }
+    Some(e)
+}
+
+#[cfg(test)]
+mod tests_accesos {
+    use super::*;
+
+    #[test]
+    fn niveles_con_excepciones() {
+        let mut p = Profile::default();
+        // por defecto: mis PCs todo, amigos solo jugar
+        assert!(effective(&p, Level::Mine, "yo").unwrap().desktop);
+        let f = effective(&p, Level::Friend, "ana").unwrap();
+        assert!(!f.desktop && f.multi && !f.files);
+        // excepción: a Ana le dejo el portapapeles y un horario
+        p.access_ex.insert("ana".into(), PermsOver { clipboard: Some(true), schedule: Some(Some((17, 21))), ..Default::default() });
+        let f = effective(&p, Level::Friend, "ana").unwrap();
+        assert!(f.clipboard && !f.desktop);
+        assert_eq!(f.schedule, Some((17, 21)));
+        assert_eq!(p.access_ex["ana"].count(), 2);
+        // otro amigo sigue con el nivel
+        assert!(!effective(&p, Level::Friend, "luis").unwrap().clipboard);
+        // bloqueada: sin acceso
+        p.access_ex.insert("pepe".into(), PermsOver { blocked: true, ..Default::default() });
+        assert!(effective(&p, Level::Guest, "pepe").is_none());
+        // las excepciones no tocan a mis PCs
+        p.access_ex.insert("yo".into(), PermsOver { blocked: true, ..Default::default() });
+        assert!(effective(&p, Level::Mine, "yo").is_some());
+    }
 }

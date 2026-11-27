@@ -68,8 +68,13 @@ enum Screen {
     Settings(u8),
     /// P-80 · Ayuda.
     Help,
+    /// P-32 · Accesos (niveles).
+    Access,
+    /// P-33 · Excepciones de una persona (usuario).
+    Person(String),
 }
 
+mod accesos;
 mod pantallas;
 
 enum Conn {
@@ -1969,24 +1974,7 @@ impl App {
         // Jugar aquí con amigos (sesión en este PC + lobby)
         self.owner_room_panel(ui);
         ui.separator();
-        // Accesos (provisional: la lista de quién ha entrado; los niveles llegan en la siguiente versión)
-        ui.label(RichText::new(tx!("Accesos", "Access")).strong());
-        ui.label(RichText::new(tx!("Quién puede entrar en este PC y qué puede hacer.", "Who can get into this PC and what they can do.")).small().weak());
-        if self.clients.is_empty() {
-            ui.label(RichText::new(tx!("Aún no ha entrado nadie desde otro PC.", "Nobody has come in from another PC yet.")).weak());
-        }
-        let mut open: Option<String> = None;
-        for c in &self.clients {
-            ui.horizontal(|ui| {
-                ui.label(c.shown_name());
-                if ui.small_button(tx!("Permisos…", "Permissions…")).clicked() {
-                    open = Some(c.noise_public.clone());
-                }
-            });
-        }
-        if let Some(k) = open {
-            self.screen = Screen::ClientCfg(k);
-        }
+        self.access_summary(ui);
         ui.add_space(6.0);
         egui::CollapsingHeader::new(tx!("🕘 Historial de partidas en este PC", "🕘 Game history on this PC")).id_salt("historial").show(ui, |ui| {
             let h = profile::room_history();
@@ -2541,6 +2529,8 @@ impl eframe::App for App {
                     Screen::PcCfg(id) => self.pc_cfg_screen(ui, &id),
                     Screen::AddPc => self.add_pc_screen(ui),
                     Screen::Help => self.help_screen(ui),
+                    Screen::Access => self.access_screen(ui),
+                    Screen::Person(u) => self.person_screen(ui, &u),
                     _ => {}
                 });
             }
