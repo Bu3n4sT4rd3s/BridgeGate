@@ -1,0 +1,956 @@
+//! Navegación nueva (ver diseno/spec-navegacion.md): barra superior, menú de inicio (P-00),
+//! Ajustes (P-70), ficha del juego (P-11), ficha del PC (P-21), añadir un PC (P-22) y Ayuda (P-80).
+
+use super::*;
+use puente_proto::AccReq;
+
+const GREEN: Color32 = Color32::from_rgb(90, 200, 120);
+const BLUE: Color32 = Color32::from_rgb(110, 170, 255);
+const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
+
+/// Secciones de Ajustes (P-70), en orden.
+const SECTIONS: [(&str, &str); 6] = [
+    ("Cuenta y seguridad", "Account and security"),
+    ("Apariencia", "Appearance"),
+    ("Jugar en otro PC", "Playing on another PC"),
+    ("Compartir este PC", "Sharing this PC"),
+    ("Atajos de teclado", "Keyboard shortcuts"),
+    ("Avanzado", "Advanced"),
+];
+
+fn sec_name(i: u8) -> String {
+    let (es, en_) = SECTIONS[(i as usize).min(SECTIONS.len() - 1)];
+    if en() { en_.into() } else { es.into() }
+}
+
+/// Explicación corta bajo una opción.
+fn help(ui: &mut egui::Ui, text: String) {
+    ui.label(RichText::new(text).small().weak());
+    ui.add_space(4.0);
+}
+
+/// Entrada grande del menú de inicio: título y subtexto. Devuelve true al pulsarla.
+fn menu_entry(ui: &mut egui::Ui, title: String, sub: String, strong: bool) -> bool {
+    let mut job = egui::text::LayoutJob::default();
+    let fg = ui.visuals().strong_text_color();
+    job.append(&title, 0.0, egui::TextFormat { font_id: FontId::proportional(if strong { 22.0 } else { 19.0 }), color: if strong { GREEN } else { fg }, ..Default::default() });
+    if !sub.is_empty() {
+        job.append(&format!("\n{sub}"), 0.0, egui::TextFormat { font_id: FontId::proportional(12.5), color: ui.visuals().weak_text_color(), ..Default::default() });
+    }
+    ui.add(egui::Button::new(job).min_size(Vec2::new(360.0, if sub.is_empty() { 44.0 } else { 58.0 })).corner_radius(10)).clicked()
+}
+
+/// Avisos pendientes (para el número de la campana).
+fn pending_count() -> usize {
+    let info = crate::account::info();
+    crate::account::invites().len() + info.as_ref().map(|i| i.requests_in.len() + i.link_requests.len()).unwrap_or(0)
+}
+
+impl App {
+    // ------------------------------------------------------------ barra superior
+
+    fn screen_title(&self) -> String {
+        match &self.screen {
+            Screen::Menu => "Puente".into(),
+            Screen::Home => tx!("Mis juegos", "My games"),
+            Screen::Profile => tx!("Mi perfil", "My profile"),
+            Screen::Hosts | Screen::PcCfg(_) | Screen::AddPc => tx!("Jugar en otro PC", "Play on another PC"),
+            Screen::Remote => self.connected_to.clone().unwrap_or_else(|| tx!("Jugar en otro PC", "Play on another PC")),
+            Screen::Clients | Screen::ClientCfg(_) => tx!("Compartir este PC", "Share this PC"),
+            Screen::Friends => tx!("Amigos", "Friends"),
+            Screen::GameCfg(_) => tx!("Mis juegos", "My games"),
+            Screen::Settings(_) => tx!("Ajustes", "Settings"),
+            Screen::Help => tx!("Ayuda", "Help"),
+        }
+    }
+
+    /// Pantalla a la que se vuelve con «‹» / Esc.
+    fn parent_screen(&self) -> Screen {
+        match &self.screen {
+            Screen::GameCfg(_) => Screen::Home,
+            Screen::PcCfg(_) | Screen::AddPc => Screen::Hosts,
+            Screen::ClientCfg(_) => Screen::Clients,
+            _ => Screen::Menu,
+        }
+    }
+
+    pub(super) fn header(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        // Esc = volver (si no se está escribiendo ni hay otra ventana encima)
+        if self.screen != Screen::Menu && self.ctl.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+            self.screen = self.parent_screen();
+        }
+        ui.horizontal(|ui| {
+            if self.screen == Screen::Menu {
+                ui.label(RichText::new("Puente").size(22.0).strong());
+            } else {
+                let parent = self.parent_screen();
+                let back = if parent == Screen::Menu { tx!("‹ Menú", "‹ Menu") } else { tx!("‹ Volver", "‹ Back") };
+                if ui.button(RichText::new(back).size(15.0)).clicked() {
+                    self.screen = parent;
+                }
+                ui.add_space(8.0);
+                ui.label(RichText::new(self.screen_title()).size(20.0).strong());
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let tex = self.avatar_tex(&ctx);
+                if avatar_circle(ui, &self.prof.name, tex.as_ref(), 34.0).on_hover_text(tx!("Mi perfil", "My profile")).clicked() {
+                    self.screen = Screen::Profile;
+                }
+                let n = pending_count();
+                let bell = if n > 0 { format!("🔔 {n}") } else { "🔔".into() };
+                if ui.add(egui::Button::new(RichText::new(bell).color(if n > 0 { AMBER } else { ui.visuals().weak_text_color() }))).on_hover_text(tx!("Avisos", "Notifications")).clicked() {
+                    self.screen = Screen::Menu;
+                }
+                ui.add_space(8.0);
+                ui.label(self.status_text());
+            });
+        });
+    }
+
+    /// Estado corto para la barra: jugando en otro PC / compartiendo / sin compartir.
+    fn status_text(&self) -> RichText {
+        if matches!(self.conn, Conn::Playing) {
+            let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+            let to = self.connected_to.clone().unwrap_or_default();
+            return RichText::new(match st.state.as_str() {
+                "abriendo" | "jugando" => tx!("▶ «{}» en «{to}»", "▶ «{}» on «{to}»", st.name),
+                _ => tx!("▶ Conectado a «{to}»", "▶ Connected to «{to}»"),
+            })
+            .color(BLUE)
+            .strong();
+        }
+        match (&self.host, self.prof.sharing) {
+            (Some(h), true) => match h.playing() {
+                Some((k, _)) if k == crate::room::LOCAL_KEY => RichText::new(tx!("● Jugando aquí con amigos", "● Playing here with friends")).color(GREEN),
+                Some((_, n)) => RichText::new(tx!("● «{n}» está en este PC", "● «{n}» is on this PC")).color(GREEN),
+                None => RichText::new(tx!("○ Compartiendo", "○ Sharing")).weak(),
+            },
+            (Some(_), false) => RichText::new(tx!("○ Sin compartir", "○ Not sharing")).weak(),
+            (None, _) if self.host_err.is_some() => RichText::new(tx!("⚠ No se puede compartir", "⚠ Can't share")).color(AMBER),
+            _ => RichText::new(""),
+        }
+    }
+
+    // ------------------------------------------------------------ P-00 · menú de inicio
+
+    pub(super) fn menu_screen(&mut self, ui: &mut egui::Ui) {
+        if self.need_account(ui) {
+            return;
+        }
+        let pcs = crate::account::my_pcs();
+        let on = pcs.iter().filter(|p| p.online).count();
+        let info = crate::account::info();
+        let friends_on = info.as_ref().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).count()).unwrap_or(0);
+        let invites = crate::account::invites().len();
+        let mut go: Option<Screen> = None;
+        ui.add_space(10.0);
+        ui.horizontal_top(|ui| {
+            // ---- entradas
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                // Continuar (solo si hay algo que continuar)
+                if matches!(self.conn, Conn::Playing) {
+                    let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+                    let to = self.connected_to.clone().unwrap_or_default();
+                    let t = if matches!(st.state.as_str(), "abriendo" | "jugando") { tx!("▶ Volver a «{}»", "▶ Back to «{}»", st.name) } else { tx!("▶ Volver a «{to}»", "▶ Back to «{to}»") };
+                    if menu_entry(ui, t, tx!("Sigues conectado a «{to}»", "You're still connected to «{to}»"), true) {
+                        go = Some(Screen::Remote);
+                    }
+                } else if self.host.as_ref().and_then(|h| h.local_id()).is_some() {
+                    if menu_entry(ui, tx!("▶ Volver a tu partida", "▶ Back to your game"), tx!("Estás jugando aquí con amigos", "You're playing here with friends"), true) {
+                        go = Some(Screen::Clients);
+                    }
+                } else if let Some(g) = self.local.iter().filter(|g| g.last > 0).max_by_key(|g| g.last).cloned() {
+                    if menu_entry(ui, tx!("▶ Jugar a «{}»", "▶ Play «{}»", g.name), tx!("El último al que jugaste en este PC", "The last one you played on this PC"), true) {
+                        backend::launch_local(&g.id);
+                    }
+                }
+                if menu_entry(ui, tx!("Mis juegos", "My games"), tx!("Juega en este PC · {} juegos", "Play on this PC · {} games", self.local.len()), false) {
+                    go = Some(Screen::Home);
+                }
+                let sub = if pcs.is_empty() { tx!("Usa los juegos de otro de tus PCs desde aquí", "Use another of your PCs' games from here") } else { tx!("{on} de {} encendidos", "{on} of {} on", pcs.len()) };
+                if menu_entry(ui, tx!("Jugar en otro PC", "Play on another PC"), sub, false) {
+                    crate::account::send(AccReq::Get);
+                    go = Some(if matches!(self.conn, Conn::Playing) { Screen::Remote } else { Screen::Hosts });
+                }
+                let share_sub = match (&self.host, self.prof.sharing) {
+                    (_, false) => tx!("No se está compartiendo", "Not being shared"),
+                    (Some(h), true) => match h.playing() {
+                        Some((k, _)) if k == crate::room::LOCAL_KEY => tx!("Estás jugando aquí con amigos", "You're playing here with friends"),
+                        Some((_, n)) => tx!("«{n}» está jugando en este PC", "«{n}» is playing on this PC"),
+                        None => tx!("Compartiendo · nadie conectado", "Sharing · nobody connected"),
+                    },
+                    _ => tx!("Deja que tus amigos o tus otros PCs jueguen en este", "Let your friends or other PCs play on this one"),
+                };
+                if menu_entry(ui, tx!("Compartir este PC", "Share this PC"), share_sub, false) {
+                    self.reload_peers();
+                    go = Some(Screen::Clients);
+                }
+                let fsub = if invites > 0 { tx!("{friends_on} en línea · {invites} invitación(es)", "{friends_on} online · {invites} invite(s)") } else { tx!("{friends_on} en línea", "{friends_on} online") };
+                if menu_entry(ui, tx!("Amigos", "Friends"), fsub, false) {
+                    crate::account::send(AccReq::Get);
+                    go = Some(Screen::Friends);
+                }
+                if menu_entry(ui, tx!("Mi perfil", "My profile"), String::new(), false) {
+                    go = Some(Screen::Profile);
+                }
+                if menu_entry(ui, tx!("Ajustes", "Settings"), String::new(), false) {
+                    go = Some(Screen::Settings(0));
+                }
+                if menu_entry(ui, tx!("Ayuda", "Help"), String::new(), false) {
+                    go = Some(Screen::Help);
+                }
+                if menu_entry(ui, tx!("Salir", "Quit"), String::new(), false) {
+                    if self.host.is_some() && self.prof.sharing {
+                        self.exit_confirm = true;
+                    } else {
+                        self.tray.exit.store(true, Ordering::SeqCst);
+                    }
+                }
+                if self.exit_confirm {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(340.0);
+                        ui.label(tx!("Si sales, nadie podrá conectarse a este PC. ¿Salir o dejar Puente junto al reloj?", "If you quit, nobody can connect to this PC. Quit or keep Puente next to the clock?"));
+                        ui.horizontal(|ui| {
+                            if ui.button(tx!("Dejar junto al reloj", "Keep next to the clock")).clicked() {
+                                self.exit_confirm = false;
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            }
+                            if ui.button(tx!("Salir", "Quit")).clicked() {
+                                self.tray.exit.store(true, Ordering::SeqCst);
+                            }
+                            if ui.button(tx!("Cancelar", "Cancel")).clicked() {
+                                self.exit_confirm = false;
+                            }
+                        });
+                    });
+                }
+            });
+            ui.add_space(24.0);
+            // ---- panel lateral: avisos, amigos jugando, entrar con código
+            ui.vertical(|ui| {
+                ui.set_max_width(420.0);
+                self.notices_panel(ui);
+                ui.add_space(10.0);
+                ui.label(RichText::new(tx!("Entrar con un código", "Join with a code")).strong());
+                let busy = matches!(self.conn, Conn::Connecting(_));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.f_code).hint_text("ABC123").desired_width(90.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.f_code_pw).password(true).hint_text(tx!("contraseña (si tiene)", "password (if any)")).desired_width(140.0));
+                    if ui.add_enabled(!busy && !self.f_code.trim().is_empty(), egui::Button::new(tx!("Entrar", "Join"))).clicked() {
+                        self.join_by_code();
+                    }
+                });
+                help(ui, tx!("Te lo da quien te invita a su partida.", "The person inviting you to their game gives it to you."));
+                if let Some(info) = &info {
+                    let playing: Vec<(String, String)> = info
+                        .friends
+                        .iter()
+                        .flat_map(|f| {
+                            f.devices.iter().filter(|d| d.online).filter_map(move |d| {
+                                let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
+                                let g = v["game"].as_str().unwrap_or("").to_string();
+                                (!g.is_empty()).then(|| (f.name.clone(), g))
+                            })
+                        })
+                        .collect();
+                    if !playing.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(tx!("Amigos jugando", "Friends playing")).strong());
+                        for (who, g) in playing.iter().take(6) {
+                            ui.label(RichText::new(tx!("● {who} juega a «{g}»", "● {who} is playing «{g}»")).color(GREEN));
+                        }
+                        help(ui, tx!("Pídeles que te inviten o que te den un código.", "Ask them to invite you or give you a code."));
+                    }
+                }
+            });
+        });
+        if let Some(s) = go {
+            self.screen = s;
+        }
+    }
+
+    /// Avisos pendientes con su acción (invitaciones, peticiones de amistad y de vincular PC).
+    fn notices_panel(&mut self, ui: &mut egui::Ui) {
+        let info = crate::account::info();
+        let invites = crate::account::invites();
+        let n = pending_count();
+        ui.label(RichText::new(if n > 0 { tx!("🔔 Avisos ({n})", "🔔 Notifications ({n})") } else { tx!("🔔 Avisos", "🔔 Notifications") }).strong());
+        if let Some((m, err)) = crate::account::message() {
+            ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
+        }
+        if info.as_ref().is_some_and(|i| !i.has_password && i.name.is_some()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tx!("⚠ Tu cuenta no tiene contraseña.", "⚠ Your account has no password.")).color(AMBER));
+                if ui.small_button(tx!("Ponerle una", "Set one")).clicked() {
+                    self.screen = Screen::Settings(0);
+                }
+            });
+        }
+        if !self.prof.sharing {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tx!("Este PC no se está compartiendo.", "This PC isn't being shared.")).weak());
+                if ui.small_button(tx!("Ver", "View")).clicked() {
+                    self.screen = Screen::Clients;
+                }
+            });
+        }
+        let busy = matches!(self.conn, Conn::Connecting(_));
+        for inv in invites {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let game = if inv.join.game.is_empty() { String::new() } else { tx!(" a «{}»", " «{}»", inv.join.game) };
+                ui.label(tx!("✉ {} te invita a jugar{game} en «{}»", "✉ {} invites you to play{game} on «{}»", inv.from, inv.join.pc));
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy, egui::Button::new(tx!("Unirme", "Join"))).clicked() {
+                        crate::account::dismiss_invite(&inv.token);
+                        self.join_guest(inv.join.clone(), crate::account::GuestVia::Invite(inv.token.clone()));
+                    }
+                    if ui.button(tx!("Ignorar", "Ignore")).clicked() {
+                        crate::account::dismiss_invite(&inv.token);
+                    }
+                });
+            });
+        }
+        if let Some(info) = &info {
+            for r in &info.requests_in {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(tx!("{r} quiere ser tu amigo", "{r} wants to be your friend"));
+                    ui.horizontal(|ui| {
+                        if ui.button(tx!("Aceptar", "Accept")).clicked() {
+                            crate::account::send(AccReq::FriendAdd { name: r.clone() });
+                        }
+                        if ui.button(tx!("Rechazar", "Reject")).clicked() {
+                            crate::account::send(AccReq::FriendRemove { name: r.clone() });
+                        }
+                    });
+                });
+            }
+            for r in &info.link_requests {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(tx!("El PC «{}» pide pasar a tu cuenta", "The PC «{}» asks to join your account", r.label));
+                    help(ui, tx!("Acepta solo si es uno de tus PCs.", "Only accept if it's one of your PCs."));
+                    ui.horizontal(|ui| {
+                        if ui.button(tx!("Aceptar", "Accept")).clicked() {
+                            crate::account::send(AccReq::LinkAnswer { device: r.id.clone(), ok: true });
+                        }
+                        if ui.button(tx!("Rechazar", "Reject")).clicked() {
+                            crate::account::send(AccReq::LinkAnswer { device: r.id.clone(), ok: false });
+                        }
+                    });
+                });
+            }
+        }
+        if n == 0 && self.prof.sharing {
+            ui.label(RichText::new(tx!("Nada pendiente.", "Nothing pending.")).weak());
+        }
+    }
+
+    // ------------------------------------------------------------ P-70 · ajustes
+
+    pub(super) fn settings_screen(&mut self, ui: &mut egui::Ui, tab: u8) {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(190.0);
+                for i in 0..SECTIONS.len() as u8 {
+                    if ui.add(egui::Button::selectable(tab == i, RichText::new(sec_name(i)).size(15.0)).min_size(Vec2::new(180.0, 32.0))).clicked() {
+                        self.screen = Screen::Settings(i);
+                    }
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt(("ajustes", tab)).auto_shrink([false, false]).show(ui, |ui| {
+                ui.heading(sec_name(tab));
+                ui.add_space(6.0);
+                match tab {
+                    0 => self.settings_account(ui),
+                    1 => self.settings_look(ui),
+                    2 => self.settings_play(ui),
+                    3 => self.settings_share(ui),
+                    4 => self.settings_shortcuts(ui),
+                    _ => self.settings_advanced(ui),
+                }
+            });
+        });
+    }
+
+    fn settings_account(&mut self, ui: &mut egui::Ui) {
+        let Some(info) = crate::account::info() else {
+            ui.label(RichText::new(tx!("Conectando con el servidor de Puente…", "Connecting to the Puente server…")).weak());
+            return;
+        };
+        let Some(name) = info.name.clone() else {
+            ui.label(tx!("Este PC aún no tiene cuenta.", "This PC has no account yet."));
+            return;
+        };
+        ui.label(RichText::new(tx!("Usuario: {name}", "Username: {name}")).strong());
+        help(ui, tx!("Con él te añaden tus amigos y vinculas tus otros PCs.", "Friends add you with it and you link your other PCs with it."));
+        if let Some((m, err)) = crate::account::message() {
+            ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
+        }
+        ui.add_space(8.0);
+        ui.label(RichText::new(tx!("Contraseña de la cuenta", "Account password")).strong());
+        if !info.has_password {
+            ui.label(RichText::new(tx!("⚠ Tu cuenta no tiene contraseña: cualquiera con acceso a este PC podría usarla.", "⚠ Your account has no password: anyone with access to this PC could use it.")).color(AMBER));
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.f_pw).password(true).hint_text(tx!("nueva contraseña", "new password")).desired_width(150.0));
+            ui.add(egui::TextEdit::singleline(&mut self.f_pw2).password(true).hint_text(tx!("repítela", "repeat it")).desired_width(150.0));
+            if ui.add_enabled(self.f_pw.chars().count() >= 4 && self.f_pw == self.f_pw2, egui::Button::new(tx!("Cambiar", "Change"))).clicked() {
+                crate::account::send(AccReq::ChangePassword { password: self.f_pw.clone() });
+                self.f_pw.clear();
+                self.f_pw2.clear();
+            }
+        });
+        help(ui, tx!("Mínimo 4 caracteres.", "At least 4 characters."));
+        ui.add_space(8.0);
+        if ui.checkbox(&mut self.prof.lock_on_open, tx!("Pedir mi contraseña al abrir Puente en este PC", "Ask for my password when opening Puente on this PC")).changed() {
+            let _ = profile::save_profile(&self.prof);
+        }
+        help(ui, tx!("Útil si este PC lo usa más gente: sin la contraseña no pueden usar tu cuenta.", "Useful if other people use this PC: without the password they can't use your account."));
+    }
+
+    fn settings_look(&mut self, ui: &mut egui::Ui) {
+        let (t0, l0) = (self.prof.theme.clone(), self.prof.lang.clone());
+        ui.label(RichText::new(tx!("Tema", "Theme")).strong());
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.prof.theme, String::new(), tx!("Como Windows", "Like Windows"));
+            ui.selectable_value(&mut self.prof.theme, "oscuro".to_string(), tx!("Oscuro", "Dark"));
+            ui.selectable_value(&mut self.prof.theme, "claro".to_string(), tx!("Claro", "Light"));
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new(tx!("Idioma", "Language")).strong());
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.prof.lang, String::new(), "Español");
+            ui.selectable_value(&mut self.prof.lang, "en".to_string(), "English");
+        });
+        if self.prof.theme != t0 || self.prof.lang != l0 {
+            let _ = profile::save_profile(&self.prof);
+        }
+    }
+
+    fn settings_play(&mut self, ui: &mut egui::Ui) {
+        help(ui, tx!("Cómo se ve y se juega cuando usas los juegos de otro PC. La calidad de cada PC está en su ficha (Jugar en otro PC › ⋯).", "How it looks and plays when you use another PC's games. Each PC's quality is in its page (Play on another PC › ⋯)."));
+        let mut changed = false;
+        changed |= ui.checkbox(&mut self.prof.auto_quality, tx!("Calidad según el juego", "Quality by game")).changed();
+        help(ui, tx!("Competitivos (Valorant, CS2, FC…): más fps y menos retraso. Tranquilos (Stardew…): menos fps y mejor imagen. Puedes elegirlo por juego con clic derecho.", "Competitive (Valorant, CS2, FC…): more fps, less delay. Calm (Stardew…): fewer fps, better picture. You can pick it per game with right click."));
+        changed |= ui.checkbox(&mut self.prof.battery_saver, tx!("Ahorro con batería", "Battery saver")).changed();
+        help(ui, tx!("Si este portátil está desenchufado, baja la calidad para que la batería dure más. Al enchufarlo vuelve sola.", "When this laptop is unplugged, quality drops so the battery lasts longer. It goes back when plugged in."));
+        if self.prof.battery_saver {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(24.0);
+                let sv = &mut self.prof.saver;
+                ui.label(tx!("Con batería, como mucho:", "On battery, at most:"));
+                egui::ComboBox::from_id_salt("ahorro_res")
+                    .selected_text(if sv.height == 0 { tx!("resolución normal", "normal resolution") } else { format!("{}p", sv.height) })
+                    .show_ui(ui, |ui| {
+                        for (h, t) in [(540, "540p".to_string()), (720, "720p".to_string()), (900, "900p".to_string()), (0, tx!("resolución normal", "normal resolution"))] {
+                            changed |= ui.selectable_value(&mut sv.height, h, t).changed();
+                        }
+                    });
+                egui::ComboBox::from_id_salt("ahorro_fps").selected_text(format!("{} fps", sv.fps)).show_ui(ui, |ui| {
+                    for f in [30, 45, 60] {
+                        changed |= ui.selectable_value(&mut sv.fps, f, format!("{f} fps")).changed();
+                    }
+                });
+                changed |= ui.add(egui::Slider::new(&mut sv.mbps, 2..=20).suffix(" Mbps")).changed();
+            });
+        }
+        let mut st = backend::stats_overlay_saved(&self.prof);
+        if ui.checkbox(&mut st, tx!("Estadísticas encima del vídeo", "Stats over the video")).changed() {
+            self.prof.stats_overlay = st;
+            backend::set_stats_overlay(st);
+        }
+        help(ui, tx!("Retraso, fps, Mbps y pérdida en una esquina (verde bien, amarillo regular, rojo mal). Atajo: Ctrl+Mayús+I.", "Delay, fps, Mbps and loss in a corner (green good, yellow so-so, red bad). Shortcut: Ctrl+Shift+I."));
+        if changed {
+            let _ = profile::save_profile(&self.prof);
+        }
+    }
+
+    fn settings_share(&mut self, ui: &mut egui::Ui) {
+        // Nombre de este PC
+        ui.label(RichText::new(tx!("Nombre de este PC", "This PC's name")).strong());
+        if !self.pc_label_init {
+            self.pc_label = crate::account::my_label();
+            self.pc_label_init = true;
+        }
+        let r = ui.add(egui::TextEdit::singleline(&mut self.pc_label).desired_width(220.0));
+        if r.lost_focus() && !self.pc_label.trim().is_empty() && self.pc_label != crate::account::my_label() {
+            crate::account::send(AccReq::Rename { device: String::new(), label: self.pc_label.trim().to_string() });
+        }
+        help(ui, tx!("Así lo ven tus otros PCs y tus amigos.", "That's how your other PCs and friends see it."));
+        // Siempre disponible = servicio + abrir al encender (+ PIN)
+        ui.add_space(6.0);
+        let svc = backend::service_enabled();
+        let auto = *self.autostart.get_or_insert_with(backend::autostart_enabled);
+        let mut always = svc && auto;
+        ui.horizontal(|ui| {
+            if toggle(ui, &mut always).changed() {
+                if svc != always {
+                    backend::set_service(always);
+                }
+                if auto != always {
+                    backend::set_autostart(always);
+                    self.autostart = Some(backend::autostart_enabled());
+                }
+            }
+            ui.label(RichText::new(tx!("Estar siempre disponible", "Always available")).strong());
+        });
+        help(ui, tx!("Puente arranca con Windows y deja entrar aunque el PC esté bloqueado o recién encendido. Pide permiso de administrador.", "Puente starts with Windows and lets people in even when the PC is locked or just started. Asks for admin permission."));
+        if svc != auto {
+            ui.label(RichText::new(tx!("Ahora: {} · {}", "Now: {} · {}", if svc { tx!("entrar con el PC bloqueado: sí", "entering while locked: yes") } else { tx!("entrar con el PC bloqueado: no", "entering while locked: no") }, if auto { tx!("abrir al encender: sí", "open at startup: yes") } else { tx!("abrir al encender: no", "open at startup: no") })).small().color(AMBER));
+        }
+        if svc {
+            ui.label(RichText::new(format!("{} {}", tx!("Servicio:", "Service:"), backend::service_state())).small().weak());
+            ui.horizontal_wrapped(|ui| {
+                if backend::has_unlock_pin() {
+                    ui.label(tx!("✔ PIN guardado: al abrir un juego desde otro PC, este se desbloquea solo (y se vuelve a bloquear al salir).", "✔ PIN saved: opening a game from another PC unlocks this one (and it locks again afterwards)."));
+                    if ui.small_button(tx!("Borrar PIN", "Delete PIN")).clicked() {
+                        backend::set_unlock_pin(None);
+                    }
+                } else {
+                    ui.label(tx!("PIN o contraseña de Windows para desbloquear solo:", "Windows PIN or password to unlock by itself:"));
+                    ui.add(egui::TextEdit::singleline(&mut self.pin_input).password(true).desired_width(120.0));
+                    if ui.button(tx!("Guardar", "Save")).clicked() && !self.pin_input.is_empty() {
+                        backend::set_unlock_pin(Some(&self.pin_input));
+                        self.pin_input.clear();
+                    }
+                }
+            });
+            help(ui, tx!("⚠ Se guarda cifrado en este PC y solo se usa para desbloquearlo cuando entras tú o alguien con ese permiso.", "⚠ It's stored encrypted on this PC and only used to unlock it when you or someone with that permission comes in."));
+        }
+        // Mientras juegan
+        ui.add_space(8.0);
+        ui.label(RichText::new(tx!("Mientras juegan en este PC", "While someone plays on this PC")).strong());
+        let mut changed = ui.checkbox(&mut self.prof.privacy_screen, tx!("Pantalla de privacidad", "Privacy screen")).changed();
+        help(ui, tx!("Los monitores de este PC se ven en negro; quien juega sigue viendo el juego.", "This PC's monitors go black; the player still sees the game."));
+        changed |= ui.checkbox(&mut self.prof.mute_remote, tx!("Silenciar mis altavoces", "Mute my speakers")).changed();
+        help(ui, tx!("No se oye aquí. Si en el otro PC deja de oírse, desactívalo.", "No sound here. If the other PC loses sound, turn it off."));
+        if changed {
+            let _ = profile::save_profile(&self.prof);
+        }
+        // Reglas por defecto
+        ui.add_space(8.0);
+        ui.label(RichText::new(tx!("Reglas de la partida (por defecto)", "Game rules (default)")).strong());
+        help(ui, tx!("Para las partidas en este PC. El admin puede cambiarlas durante la partida.", "For games on this PC. The admin can change them during the game."));
+        self.room_rules_defaults(ui);
+        // Encendido a distancia
+        ui.add_space(8.0);
+        self.wake_panel(ui, svc || auto);
+    }
+
+    fn settings_shortcuts(&mut self, ui: &mut egui::Ui) {
+        help(ui, tx!("Pronto podrás cambiarlos y asignar muchos más. De momento son estos:", "Soon you'll be able to change them and assign many more. For now these are the ones:"));
+        shortcuts_table(ui);
+    }
+
+    fn settings_advanced(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(tx!("Versión", "Version")).strong());
+        ui.label(crate::update::version_text());
+        help(ui, tx!("Puente se actualiza solo.", "Puente updates by itself."));
+        ui.add_space(8.0);
+        ui.label(RichText::new(tx!("Comprobar que todo va bien", "Check that everything works")).strong());
+        help(ui, tx!("Revisa pantalla, gráfica, sonido, red y servidor. El resultado también llega al soporte de Puente.", "Checks screen, graphics, sound, network and server. The result also reaches Puente support."));
+        if ui.button(tx!("Comprobar ahora", "Check now")).clicked() {
+            let out = self.diag_out.clone();
+            *out.lock().unwrap() = Some(tx!("Comprobando…", "Checking…"));
+            std::thread::spawn(move || {
+                #[cfg(windows)]
+                let r = crate::win::diag::run();
+                #[cfg(not(windows))]
+                let r = String::from("solo en Windows");
+                *out.lock().unwrap() = Some(r);
+            });
+        }
+        if let Some(t) = self.diag_out.lock().unwrap().clone() {
+            egui::ScrollArea::vertical().id_salt("diag").max_height(240.0).show(ui, |ui| {
+                for l in t.lines() {
+                    let c = if l.starts_with("FALLO") { Color32::LIGHT_RED } else if l.starts_with("OK") { GREEN } else { ui.visuals().text_color() };
+                    ui.label(RichText::new(l).small().color(c));
+                }
+            });
+        }
+        ui.add_space(8.0);
+        if backend::offer_install() {
+            if ui.button(tx!("Instalar Puente en este PC", "Install Puente on this PC")).clicked() {
+                match backend::install() {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => self.msg = tx!("No se pudo instalar: {e:#}", "Couldn't install: {e:#}"),
+                }
+            }
+            help(ui, tx!("Menú Inicio, escritorio y actualizaciones automáticas.", "Start menu, desktop and automatic updates."));
+        } else if ui.button(tx!("Desinstalar Puente…", "Uninstall Puente…")).clicked() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--desinstalar").spawn();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ P-11 · ficha del juego
+
+    pub(super) fn game_cfg_screen(&mut self, ui: &mut egui::Ui, id: &str) {
+        let ctx = ui.ctx().clone();
+        let Some((g, c)) = self.local_all.iter().find(|(g, _)| g.id == id).cloned() else {
+            ui.label(tx!("Ese juego ya no está en la biblioteca.", "That game is no longer in the library."));
+            return;
+        };
+        let shown = c.name.clone().unwrap_or_else(|| g.name.clone());
+        let mut nc = c.clone();
+        let mut cover_changed = false;
+        ui.horizontal_top(|ui| {
+            let tex = self.local_tex(&ctx, &g.id);
+            card(ui, &shown, tex.as_ref(), CARD);
+            ui.vertical(|ui| {
+                ui.heading(&shown);
+                ui.label(RichText::new(game_tip(&g)).weak());
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new(tx!("▶ Jugar", "▶ Play")).strong()).clicked() {
+                        backend::launch_local(&g.id);
+                    }
+                    ui.checkbox(&mut nc.favorite, tx!("★ Favorito", "★ Favorite"));
+                    ui.checkbox(&mut nc.hidden, tx!("Oculto", "Hidden")).on_hover_text(tx!("No sale en Mis juegos (sí en el filtro «Ocultos»)", "Not shown in My games (only in the «Hidden» filter)"));
+                });
+                ui.add_space(6.0);
+                let mut name = shown.clone();
+                ui.horizontal(|ui| {
+                    ui.label(tx!("Nombre:", "Name:"));
+                    if ui.add(egui::TextEdit::singleline(&mut name).desired_width(260.0)).changed() {
+                        nc.name = if name.trim().is_empty() || name == g.name { None } else { Some(name.clone()) };
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(tx!("Cambiar carátula…", "Change cover…")).clicked() {
+                        if let Some(d) = pick_image() {
+                            if profile::set_own_cover(&g.id, &d).is_ok() {
+                                cover_changed = true;
+                            }
+                        }
+                    }
+                    if c.cover && ui.button(tx!("Quitar carátula", "Remove cover")).clicked() {
+                        let _ = profile::clear_own_cover(&g.id);
+                        cover_changed = true;
+                    }
+                });
+            });
+        });
+        ui.add_space(10.0);
+        if ui.button(tx!("⌨ Controles para otros jugadores (J2)…", "⌨ Controls for other players (P2)…")).clicked() {
+            self.open_controls(&shown);
+        }
+        help(ui, tx!("Cómo juegan con teclado los que se unen a tu partida.", "How people who join your game play with a keyboard."));
+        // calidad cuando se juega en otro PC (por nombre del juego)
+        ui.label(RichText::new(tx!("Calidad del vídeo al jugarlo en otro PC", "Video quality when playing it on another PC")).strong());
+        quality_kind_picker(ui, &mut self.prof, &shown);
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(tx!("Avanzado", "Advanced")).id_salt(("juego_av", id)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tx!("Argumentos de inicio:", "Launch arguments:"));
+                ui.add(egui::TextEdit::singleline(&mut nc.args).hint_text(tx!("p. ej. -windowed -dx11", "e.g. -windowed -dx11")).desired_width(220.0));
+            });
+            help(ui, tx!("Solo si sabes lo que haces: sustituyen a los del launcher.", "Only if you know what you're doing: they replace the launcher's."));
+            ui.checkbox(&mut nc.admin, tx!("Abrir como administrador", "Run as administrator"));
+            help(ui, tx!("⚠ Windows pedirá permiso cada vez.", "⚠ Windows will ask for permission every time."));
+            ui.checkbox(&mut nc.virtual_display, tx!("Abrir en una pantalla virtual", "Open on a virtual display"));
+            help(ui, tx!("Con la resolución del PC desde el que juegas; útil con los monitores de este PC apagados.", "With the resolution of the PC you play from; useful with this PC's monitors off."));
+        });
+        if nc != c {
+            let _ = profile::set_game_cfg(&g.id, nc.clone());
+            if let Some(row) = self.local_all.iter_mut().find(|(x, _)| x.id == g.id) {
+                row.1 = nc.clone();
+            }
+            if nc.hidden != c.hidden || nc.favorite != c.favorite {
+                self.reload_local();
+            }
+        }
+        if cover_changed {
+            self.invalidate_local_cover(&g.id);
+            self.reload_local();
+        }
+    }
+
+    // ------------------------------------------------------------ P-21 · ficha del PC
+
+    pub(super) fn pc_cfg_screen(&mut self, ui: &mut egui::Ui, id: &str) {
+        let Some(pc) = crate::account::my_pcs().into_iter().find(|p| p.id == id) else {
+            ui.label(tx!("Ese PC ya no está en tu cuenta.", "That PC is no longer in your account."));
+            return;
+        };
+        let user = crate::account::my_name().unwrap_or_default();
+        ui.heading(crate::account::display(&user, &pc.label, crate::account::my_pc_count()));
+        ui.label(if pc.online { RichText::new(tx!("● Encendido", "● On")).color(GREEN) } else { RichText::new(tx!("○ Apagado", "○ Off")).weak() });
+        if pc.online && pc.join.is_some() && !pc.away && matches!(self.conn, Conn::Idle) && ui.button(RichText::new(tx!("▶ Jugar", "▶ Play")).strong()).clicked() {
+            self.connect_own(pc.id.clone());
+            return;
+        }
+        ui.add_space(10.0);
+        // Calidad
+        ui.label(RichText::new(tx!("Calidad", "Quality")).strong());
+        let mut q = profile::pc_quality(&self.prof, id);
+        let before = q.clone();
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut q.preset, 0, tx!("Automática (recomendada)", "Automatic (recommended)"));
+            ui.selectable_value(&mut q.preset, 1, "Wi-Fi");
+            ui.selectable_value(&mut q.preset, 2, tx!("Cable", "Cable"));
+            ui.selectable_value(&mut q.preset, 3, tx!("Datos móviles", "Mobile data"));
+            ui.selectable_value(&mut q.preset, 4, tx!("A mano", "Manual"));
+        });
+        help(
+            ui,
+            match q.preset {
+                1 => tx!("Para cuando vas por Wi-Fi: 60 fps y hasta 15 Mbps.", "For Wi-Fi: 60 fps and up to 15 Mbps."),
+                2 => tx!("Con cable de red: la mejor imagen, hasta 30 Mbps.", "With a network cable: the best picture, up to 30 Mbps."),
+                3 => tx!("Para conexiones lentas o con datos: 720p, 30 fps y 6 Mbps.", "For slow connections or mobile data: 720p, 30 fps and 6 Mbps."),
+                4 => tx!("Eliges tú cada valor.", "You choose each value."),
+                _ => tx!("Se adapta sola a tu red. Recomendada.", "Adapts to your network by itself. Recommended."),
+            },
+        );
+        if q.preset == 4 {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut q.mbps, 2..=80).text(tx!("Mbps máximos", "Max Mbps")));
+                egui::ComboBox::from_id_salt("pc_fps").selected_text(format!("{} fps", q.fps)).show_ui(ui, |ui| {
+                    for f in [30, 60, 120, 144] {
+                        ui.selectable_value(&mut q.fps, f, format!("{f} fps"));
+                    }
+                });
+                egui::ComboBox::from_id_salt("pc_res").selected_text(q.res.map(|r| format!("{}x{}", r.0, r.1)).unwrap_or_else(|| tx!("La de esta pantalla", "This screen's"))).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut q.res, None, tx!("La de esta pantalla", "This screen's"));
+                    for r in [(1920, 1080), (1600, 900), (1280, 720)] {
+                        ui.selectable_value(&mut q.res, Some(r), format!("{}x{}", r.0, r.1));
+                    }
+                });
+                egui::ComboBox::from_id_salt("pc_codec").selected_text(q.codec.to_uppercase()).show_ui(ui, |ui| {
+                    for (c, l) in [("auto", tx!("Automático", "Automatic")), ("hevc", "HEVC".into()), ("h264", "H.264".into()), ("av1", "AV1".into())] {
+                        ui.selectable_value(&mut q.codec, c.to_string(), l);
+                    }
+                });
+            });
+            help(ui, tx!("HEVC da mejor imagen si tu gráfica lo soporta; H.264 funciona en todas.", "HEVC gives a better picture if your graphics card supports it; H.264 works everywhere."));
+        }
+        if q != before {
+            self.prof.pc_quality.insert(id.to_string(), q);
+            let _ = profile::save_profile(&self.prof);
+        }
+        help(ui, tx!("Se aplica la próxima vez que te conectes.", "Applies the next time you connect."));
+        // Ratón y pantalla
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(tx!("Sensibilidad del ratón:", "Mouse sensitivity:"));
+            let mut k = pc_sensitivity(id);
+            if ui.add(egui::Slider::new(&mut k, 0.2..=5.0).logarithmic(true).fixed_decimals(2).suffix("×")).changed() {
+                set_pc_sensitivity(id, k);
+            }
+            if ui.small_button("1×").on_hover_text(tx!("Igual que en este PC", "Same as on this PC")).clicked() {
+                set_pc_sensitivity(id, 1.0);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tx!("Pantalla preferida:", "Preferred screen:"));
+            let cur = pc_monitor(id).unwrap_or(crate::net::VIEW_DEFAULT);
+            let mut sel = cur;
+            egui::ComboBox::from_id_salt("pc_mon")
+                .selected_text(match sel {
+                    crate::net::VIEW_DEFAULT => tx!("Automática", "Automatic"),
+                    crate::net::VIEW_ALL => tx!("Todas", "All"),
+                    i => format!("{}", i + 1),
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut sel, crate::net::VIEW_DEFAULT, tx!("Automática", "Automatic"));
+                    for i in 0..4u8 {
+                        ui.selectable_value(&mut sel, i, format!("{}", i + 1));
+                    }
+                    ui.selectable_value(&mut sel, crate::net::VIEW_ALL, tx!("Todas", "All"));
+                });
+            if sel != cur {
+                set_pc_monitor(id, sel);
+            }
+        });
+        help(ui, tx!("Solo cuenta al ver el escritorio de un PC con varios monitores. Automática = la del juego.", "Only matters when viewing the desktop of a PC with several monitors. Automatic = the game's."));
+        // Ajustes remotos
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new(RichText::new(tx!("Ajustes de ese PC", "That PC's settings")).strong()).id_salt(("pc_remoto", id)).show(ui, |ui| {
+            self.device_cfg_body(ui, id);
+        });
+        // Encendido a distancia
+        ui.add_space(4.0);
+        ui.label(RichText::new(tx!("Encendido a distancia", "Remote power-on")).strong());
+        if pc.wake {
+            ui.label(RichText::new(tx!("✔ Preparado: puedes encenderlo desde «Jugar en otro PC».", "✔ Ready: you can turn it on from «Play on another PC».")).color(GREEN));
+        } else {
+            help(ui, tx!("No preparado. En ese PC: Ajustes › Compartir este PC › Encendido a distancia.", "Not set up. On that PC: Settings › Share this PC › Remote power-on."));
+        }
+        // Nombre y quitar
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if self.renaming.as_ref().is_some_and(|(r, _)| r == id) {
+                let (_, text) = self.renaming.as_mut().unwrap();
+                let r = ui.add(egui::TextEdit::singleline(text).desired_width(180.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button(tx!("Guardar", "Save")).clicked() || enter) && !text.trim().is_empty() {
+                    crate::account::send(AccReq::Rename { device: id.to_string(), label: text.trim().to_string() });
+                    self.renaming = None;
+                }
+            } else if ui.button(tx!("Cambiar nombre", "Rename")).clicked() {
+                self.renaming = Some((id.to_string(), pc.label.clone()));
+            }
+            if ui.button(RichText::new(tx!("Quitar de mi cuenta", "Remove from my account")).color(Color32::LIGHT_RED)).clicked() {
+                self.unlink_confirm = Some(id.to_string());
+            }
+        });
+        if self.unlink_confirm.as_deref() == Some(id) {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(tx!("Ese PC dejará de estar en tu cuenta; para volver a usarlo tendrás que vincularlo otra vez. ¿Seguro?", "That PC will leave your account; to use it again you'll have to link it again. Sure?"));
+                ui.horizontal(|ui| {
+                    if ui.button(tx!("Sí, quitarlo", "Yes, remove it")).clicked() {
+                        crate::account::send(AccReq::Unlink { device: id.to_string() });
+                        self.unlink_confirm = None;
+                        self.screen = Screen::Hosts;
+                    }
+                    if ui.button(tx!("Cancelar", "Cancel")).clicked() {
+                        self.unlink_confirm = None;
+                    }
+                });
+            });
+        }
+        if let Some((m, err)) = crate::account::message() {
+            ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
+        }
+    }
+
+    // ------------------------------------------------------------ P-22 · añadir un PC
+
+    pub(super) fn add_pc_screen(&mut self, ui: &mut egui::Ui) {
+        ui.heading(tx!("Añadir un PC a tu cuenta", "Add a PC to your account"));
+        help(ui, tx!("Instala Puente en el otro PC y elige una de estas dos formas:", "Install Puente on the other PC and choose one of these two ways:"));
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tx!("1 · Con un código", "1 · With a code")).strong());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tx!("Crear código", "Create code")).clicked() {
+                    crate::account::send(AccReq::LinkCode);
+                }
+                if let Some(c) = crate::account::link_code() {
+                    ui.label(RichText::new(c).size(22.0).strong().color(BLUE));
+                }
+            });
+            help(ui, tx!("En el otro PC, al abrir Puente: «Vincular este PC a una cuenta que ya tienes» → escribe el código. Caduca en 5 minutos.", "On the other PC, when opening Puente: «Link this PC to an account you already have» → type the code. Expires in 5 minutes."));
+        });
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tx!("2 · Pidiendo vincular", "2 · Requesting a link")).strong());
+            let user = crate::account::my_name().unwrap_or_default();
+            help(ui, tx!("En el otro PC escribe tu usuario («{user}») y pulsa «Pedir vincular». La petición aparecerá aquí abajo y en tus avisos.", "On the other PC type your username («{user}») and press «Request link». The request shows up below and in your notifications."));
+            let reqs = crate::account::info().map(|i| i.link_requests.clone()).unwrap_or_default();
+            if reqs.is_empty() {
+                ui.label(RichText::new(tx!("Sin peticiones ahora mismo.", "No requests right now.")).weak());
+            }
+            for r in reqs {
+                ui.horizontal(|ui| {
+                    ui.label(tx!("El PC «{}» pide pasar a tu cuenta", "The PC «{}» asks to join your account", r.label));
+                    if ui.button(tx!("Aceptar", "Accept")).clicked() {
+                        crate::account::send(AccReq::LinkAnswer { device: r.id.clone(), ok: true });
+                    }
+                    if ui.button(tx!("Rechazar", "Reject")).clicked() {
+                        crate::account::send(AccReq::LinkAnswer { device: r.id.clone(), ok: false });
+                    }
+                });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ P-80 · ayuda
+
+    pub(super) fn help_screen(&mut self, ui: &mut egui::Ui) {
+        ui.heading(tx!("Conceptos", "Concepts"));
+        let concepts = [
+            (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
+            (tx!("Compartir este PC", "Share this PC"), tx!("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
+            (tx!("J1, J2, J3, J4", "P1, P2, P3, P4"), tx!("El número de jugador dentro del juego. J1 es el dueño del PC; los que se unen son J2, J3…", "The player number inside the game. P1 is the PC's owner; those who join are P2, P3…")),
+            (tx!("👑 Admin", "👑 Admin"), tx!("Quien manda en la partida: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the game: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
+            (tx!("⌨ Tener el teclado", "⌨ Having the keyboard"), tx!("Solo una persona controla el teclado y el ratón del PC a la vez; los demás juegan con mando (su teclado hace de mando).", "Only one person controls the PC's keyboard and mouse at a time; the others play with a controller (their keyboard acts as one).")),
+            (tx!("👁 Espectador", "👁 Spectator"), tx!("Ve la partida pero no juega.", "Watches the game but doesn't play.")),
+            (tx!("Solo el juego / escritorio", "Game only / desktop"), tx!("Normalmente solo se ve el juego. Ver el escritorio completo necesita permiso del dueño.", "Normally only the game is shown. Seeing the full desktop needs the owner's permission.")),
+            (tx!("Pantalla virtual", "Virtual display"), tx!("Una pantalla invisible con la resolución del PC desde el que juegas: el juego se ve perfecto aunque los monitores sean distintos o estén apagados.", "An invisible screen with the resolution of the PC you play from: the game looks right even if the monitors differ or are off.")),
+        ];
+        for (t, d) in concepts {
+            ui.label(RichText::new(t).strong());
+            help(ui, d);
+        }
+        ui.add_space(8.0);
+        ui.heading(tx!("Atajos de teclado", "Keyboard shortcuts"));
+        shortcuts_table(ui);
+        ui.add_space(8.0);
+        ui.heading(tx!("Si algo va mal", "If something goes wrong"));
+        let faq = [
+            (tx!("No se ve nada", "Nothing is shown"), tx!("Si estás viendo el escritorio, puede que ese PC no te haya dado permiso. Abre un juego desde la lista.", "If you're viewing the desktop, that PC may not have given you permission. Open a game from the list.")),
+            (tx!("Va a tirones", "It stutters"), tx!("Abre las estadísticas (Ctrl+Mayús+I). Si la pérdida está en rojo, acércate al router o usa cable; en la ficha del PC puedes bajar la calidad.", "Open the stats (Ctrl+Shift+I). If loss is red, get closer to the router or use a cable; you can lower the quality in the PC's page.")),
+            (tx!("No se oye", "No sound"), tx!("En ese PC, desactiva «Silenciar mis altavoces» (Ajustes › Compartir este PC).", "On that PC, turn off «Mute my speakers» (Settings › Share this PC).")),
+            (tx!("No encuentra mi juego", "My game isn't found"), tx!("Mis juegos › «+ Añadir juego» y elige su .exe.", "My games › «+ Add game» and pick its .exe.")),
+        ];
+        for (t, d) in faq {
+            ui.label(RichText::new(t).strong());
+            help(ui, d);
+        }
+        if ui.button(tx!("Comprobar que todo va bien", "Check that everything works")).clicked() {
+            self.screen = Screen::Settings(5);
+        }
+    }
+
+    /// «+ Añadir juego»: elegir un .exe.
+    pub(super) fn add_game_dialog(&mut self) {
+        if let Some(f) = rfd::FileDialog::new().add_filter("Programa", &["exe"]).pick_file() {
+            let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match backend::add_custom(f, name) {
+                Ok(()) => self.reload_local(),
+                Err(e) => self.msg = format!("{e:#}"),
+            }
+        }
+    }
+}
+
+/// Calidad del vídeo de un juego al jugarlo en otro PC (P-11 y menú del juego remoto).
+fn quality_kind_picker(ui: &mut egui::Ui, prof: &mut profile::Profile, game: &str) {
+    use crate::calidad::Kind;
+    let cur = prof.game_quality.get(game).copied().unwrap_or_default();
+    let auto = match crate::calidad::classify(game) {
+        Kind::Competitive => tx!("competitivo", "competitive"),
+        Kind::Calm => tx!("tranquilo", "calm"),
+        _ => tx!("normal", "normal"),
+    };
+    let mut sel = cur;
+    ui.horizontal_wrapped(|ui| {
+        ui.radio_value(&mut sel, Kind::Auto, tx!("Automática ({auto})", "Automatic ({auto})"));
+        ui.radio_value(&mut sel, Kind::Competitive, tx!("Competitivo", "Competitive")).on_hover_text(tx!("Más fps y menos retraso", "More fps, less delay"));
+        ui.radio_value(&mut sel, Kind::Normal, tx!("Normal", "Normal"));
+        ui.radio_value(&mut sel, Kind::Calm, tx!("Tranquilo", "Calm")).on_hover_text(tx!("Menos fps y mejor imagen", "Fewer fps, better picture"));
+    });
+    if sel != cur {
+        if sel == Kind::Auto {
+            prof.game_quality.remove(game);
+        } else {
+            prof.game_quality.insert(game.to_string(), sel);
+        }
+        let _ = profile::save_profile(prof);
+    }
+}
+
+/// Atajos actuales (hasta que lleguen los configurables).
+fn shortcuts_table(ui: &mut egui::Ui) {
+    let rows = [
+        ("Ctrl+Mayús+O", tx!("Abrir/cerrar el menú de la partida", "Open/close the game menu")),
+        ("Ctrl+Mayús+I", tx!("Estadísticas encima del vídeo", "Stats over the video")),
+        ("Ctrl+Mayús+P", tx!("Captura de pantalla (Imágenes\\Puente)", "Screenshot (Pictures\\Puente)")),
+        ("Ctrl+Mayús+G", tx!("Guardar los últimos 30 s (Vídeos\\Puente)", "Save the last 30 s (Videos\\Puente)")),
+        ("Ctrl+Mayús+B", tx!("Bloquear los mandos de los demás (admin)", "Lock the others' controllers (admin)")),
+        ("Ctrl+Alt+Mayús+Z", tx!("Soltar el ratón", "Release the mouse")),
+        ("Ctrl+Alt+Mayús+F · F11 · Alt+Intro", tx!("Pantalla completa", "Fullscreen")),
+    ];
+    egui::Grid::new(ui.next_auto_id()).striped(true).num_columns(2).show(ui, |ui| {
+        for (k, d) in rows {
+            ui.label(RichText::new(k.replace("Mayús", if en() { "Shift" } else { "Mayús" }).replace("Intro", if en() { "Enter" } else { "Intro" })).monospace());
+            ui.label(d);
+            ui.end_row();
+        }
+    });
+}

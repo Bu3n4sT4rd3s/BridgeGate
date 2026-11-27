@@ -95,6 +95,12 @@ pub struct Profile {
     /// Calidad según el juego (competitivo / normal / tranquilo).
     #[serde(default = "default_true")]
     pub auto_quality: bool,
+    /// Compartir este PC (No = nadie puede conectarse; los que estén, salen).
+    #[serde(default = "default_true")]
+    pub sharing: bool,
+    /// Calidad al jugar en cada uno de mis PCs (por su ID).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pc_quality: HashMap<String, PcQuality>,
     /// Perfil de calidad elegido a mano por juego (nombre del juego → tipo).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub game_quality: HashMap<String, crate::calidad::Kind>,
@@ -119,6 +125,8 @@ impl Default for Profile {
             stats_overlay: false,
             battery_saver: true,
             saver: Default::default(),
+            sharing: true,
+            pc_quality: HashMap::new(),
             auto_quality: true,
             game_quality: HashMap::new(),
         }
@@ -935,4 +943,39 @@ pub fn quality_kind(p: &Profile, game: &str) -> crate::calidad::Kind {
         crate::calidad::Kind::Auto => crate::calidad::classify(game),
         k => k,
     }
+}
+
+/// Calidad al jugar en uno de mis PCs: un preajuste o valores a mano.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PcQuality {
+    /// 0 automática · 1 Wi-Fi · 2 cable · 3 datos móviles · 4 a mano.
+    pub preset: u8,
+    pub mbps: u32,
+    pub fps: u32,
+    #[serde(default)]
+    pub res: Option<(u32, u32)>,
+    pub codec: String,
+}
+
+impl Default for PcQuality {
+    fn default() -> Self {
+        Self { preset: 0, mbps: 20, fps: 60, res: None, codec: "auto".into() }
+    }
+}
+
+impl PcQuality {
+    /// (resolución, fps, Mbps, códec) que se piden al conectar.
+    pub fn args(&self) -> (Option<(u32, u32)>, u32, u32, String) {
+        match self.preset {
+            1 => (None, 60, 15, "auto".into()),
+            2 => (None, 60, 30, "auto".into()),
+            3 => (Some((1280, 720)), 30, 6, "auto".into()),
+            4 => (self.res, self.fps.clamp(30, 240), self.mbps.clamp(2, 150), self.codec.clone()),
+            _ => (None, 60, 20, "auto".into()),
+        }
+    }
+}
+
+pub fn pc_quality(p: &Profile, id: &str) -> PcQuality {
+    p.pc_quality.get(id).cloned().unwrap_or_default()
 }
