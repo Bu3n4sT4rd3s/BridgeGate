@@ -85,6 +85,8 @@ struct Shared {
     config: Mutex<Option<Config>>,
     /// Informes de red del cliente pendientes de procesar (control de congestión).
     feedback: Mutex<Vec<net::Feedback>>,
+    /// Calidad pedida por el PC1 a mitad de partida (juego, batería), pendiente de aplicar.
+    quality: Mutex<Option<crate::calidad::Want>>,
 }
 
 /// La sala: quién está jugando en este PC (varios a la vez con «jugar juntos»).
@@ -1366,6 +1368,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     has_keyboard: AtomicBool::new(true),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
+                    quality: Mutex::new(None),
                 });
                 let worker = {
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
@@ -1555,6 +1558,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         };
                         s.pads.update(&st);
                     }
+                }
+            }
+            kind::QUALITY => {
+                if let Some(w) = crate::calidad::Want::decode(payload) {
+                    *s.shared.quality.lock().unwrap() = Some(w);
                 }
             }
             kind::VIEW if payload.len() >= 2 => {
@@ -2073,7 +2081,7 @@ fn stream(
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
-    let fps = hello.fps.clamp(10, 240);
+    let mut fps = hello.fps.clamp(10, 240);
     let max_kbps = hello.bitrate_kbps.clamp(500, 150_000);
     let base_out = (hello.width.clamp(320, 7680) & !1, hello.height.clamp(240, 4320) & !1);
 
@@ -2133,7 +2141,10 @@ fn stream(
         }
     };
 
-    let mut rc = RateController::new(max_kbps, base_out, fps, Instant::now());
+    // Tamaño máximo del vídeo codificado (el PC1 puede pedir menos: modo batería).
+    let mut enc_base = base_out;
+    let mut cur_max_kbps = max_kbps;
+    let mut rc = RateController::new(max_kbps, enc_base, fps, Instant::now());
     let mut decision = rc.decision();
     let kbps = decision.kbps;
     let mut out = base_out;
@@ -2148,13 +2159,13 @@ fn stream(
         }
     }
     let mut enc = enc.context("no se pudo abrir ningún codificador")?;
-    let announce = |enc: &Encoder, out: (u32, u32), kbps: u32| -> Result<()> {
+    let announce = |enc: &Encoder, out: (u32, u32), kbps: u32, fps: u32| -> Result<()> {
         let cfg = Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps, version: net::PROTO_VERSION };
         *shared.config.lock().unwrap() = Some(cfg.clone());
         send(&transport, &tx, kind::CONFIG, &serde_json::to_vec(&cfg)?);
         Ok(())
     };
-    announce(&enc, out, kbps)?;
+    announce(&enc, out, kbps, fps)?;
     let pacer = Pacer::spawn(transport.clone(), tx.clone());
 
     let mut vp: Option<VideoProc> = None;
@@ -2162,7 +2173,7 @@ fn stream(
     let mut out_views = HashMap::new();
     // Cada frame nuevo se codifica EN CUANTO llega (sin esperar a un "tick"), con un único límite:
     // no superar los FPS pedidos. Margen del 10 % para no descartar frames por variaciones mínimas.
-    let base_gap = 1_000_000 / fps as u64 * 9 / 10;
+    let mut base_gap = 1_000_000 / fps as u64 * 9 / 10;
     let mut min_gap = base_gap;
     let mut last_encode = 0u64;
     let mut captured_at = win::now_us(); // momento real de captura (para medir la latencia total)
@@ -2177,6 +2188,29 @@ fn stream(
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
 
     while !shared.stop.load(Ordering::Relaxed) {
+        // ---- Calidad pedida por el PC1 a mitad de partida (perfil del juego, batería).
+        let qreq = shared.quality.lock().unwrap().take();
+        if let Some(q) = qreq {
+            let nf = if q.fps == 0 { hello.fps } else { q.fps }.clamp(10, 240);
+            let nk = if q.kbps == 0 { hello.bitrate_kbps } else { q.kbps }.clamp(500, 150_000);
+            let nb = if q.height >= 240 && q.height < base_out.1 { (((base_out.0 as u64 * q.height as u64 / base_out.1 as u64) as u32) & !1, q.height & !1) } else { base_out };
+            if (nf, nk, nb) != (fps, cur_max_kbps, enc_base) {
+                info!("calidad pedida por el PC1: {}x{} · {} fps · máx. {} kbps", nb.0, nb.1, nf, nk);
+                (fps, cur_max_kbps, enc_base) = (nf, nk, nb);
+                rc = RateController::new(nk, nb, nf, Instant::now());
+                decision = rc.decision();
+                base_gap = 1_000_000 / fps as u64 * 9 / 10;
+                min_gap = base_gap;
+                let codec = enc.codec.clone();
+                drop(enc);
+                out = cc::level_size(enc_base, decision.level);
+                enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, decision.kbps)?;
+                vp = None;
+                announce(&enc, out, decision.kbps, fps)?;
+                first = true;
+                dirty = true;
+            }
+        }
         // ---- Control de congestión con los informes del cliente.
         let fbs: Vec<net::Feedback> = std::mem::take(&mut *shared.feedback.lock().unwrap());
         let sent_kbps = if fbs.is_empty() {
@@ -2193,14 +2227,14 @@ fn stream(
             let d = rc.on_feedback(fb, sent_kbps, Instant::now());
             if d.level != decision.level {
                 // Cambio de resolución: nuevo codificador (empieza con keyframe) y aviso al cliente.
-                let size = cc::level_size(base_out, d.level);
+                let size = cc::level_size(enc_base, d.level);
                 info!("red: resolución {}x{} → {}x{} ({} kbps)", out.0, out.1, size.0, size.1, d.kbps);
                 let codec = enc.codec.clone();
                 drop(enc);
                 enc = Encoder::open_any(hw.as_ref(), &codec, size, fps, d.kbps)?;
                 out = size;
                 vp = None;
-                announce(&enc, out, d.kbps)?;
+                announce(&enc, out, d.kbps, fps)?;
                 first = true;
             } else if d.kbps.abs_diff(decision.kbps) * 100 > decision.kbps * 3 && !enc.set_bitrate(d.kbps, fps) {
                 // Este codificador no cambia el bitrate en caliente: se reabre (solo si el cambio es notable).

@@ -7,6 +7,7 @@
 
 mod account;
 mod auth;
+mod calidad;
 mod cc;
 mod connect;
 mod ice;

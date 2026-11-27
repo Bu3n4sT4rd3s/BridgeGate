@@ -56,6 +56,7 @@ pub mod kind {
     pub const ROOM_ASK: u8 = 33; // host → admin: alguien pide unirse (JSON {id, user, device})
     pub const NOTICE: u8 = 34;
     pub const CHAT: u8 = 36; // los dos sentidos: texto del chat de la partida (C→H texto; H→C JSON {seq, from, text})
+    pub const QUALITY: u8 = 39; // cliente → host: calidad pedida a mitad de partida (calidad::Want::encode)
     pub const CONTROLS: u8 = 38; // cliente → host: controles del jugador para el juego (controls::Msg::encode)
     pub const VOICE: u8 = 37; // los dos sentidos: voz de la partida (C→H paquete Opus; H→C [id u32][paquete])
     pub const INVITE: u8 = 35; // host → cliente: invitación o código creado (JSON {kind, to, token, join}) // host → cliente: aviso de texto para enseñar (no corta la sesión)
