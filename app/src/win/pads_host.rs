@@ -21,6 +21,10 @@ pub struct Pads {
     /// Envíos fallidos seguidos por hueco (al recién creado le cuesta un poco estar listo: no
     /// se recrea por un fallo suelto, o el juego lo vería como un jugador nuevo cada vez).
     fails: [u32; MAX_PADS],
+    /// Último estado que el driver no aceptó (se reintenta en `retry`: si no, esa pulsación se
+    /// perdería hasta el siguiente cambio).
+    pending: [Option<(XGamepad, u16)>; MAX_PADS],
+    last_retry: Option<std::time::Instant>,
     /// Mandos creados en esta sesión (para el registro).
     created: u32,
     install_tried: bool,
@@ -31,7 +35,7 @@ pub struct Pads {
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], created: 0, install_tried: false, last_try: None, rumble: Arc::new(rumble) }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, created: 0, install_tried: false, last_try: None, rumble: Arc::new(rumble) }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -112,33 +116,61 @@ impl Pads {
             thumb_ry: st.ry,
         };
         if let Some(t) = self.targets[i].as_mut() {
+            self.pending[i] = None;
             match t.update(&g) {
                 Ok(()) => {
                     self.fails[i] = 0;
                     SENT.lock().unwrap()[i] = Some(st.buttons);
                 }
-                // recién creado: aún no está listo; se queda y lo coge el siguiente estado
-                Err(vigem_client::Error::TargetNotReady) if self.fails[i] < 200 => self.fails[i] += 1,
                 Err(e) => {
-                    self.fails[i] += 1;
-                    if self.fails[i] == 1 || self.fails[i] % 50 == 0 {
-                        warn!("mandos: fallo al mover el mando {} ({e:?}, {} seguidos)", i + 1, self.fails[i]);
-                    }
-                    // (muchos fallos seguidos: el mando se ha perdido; quitarlo bien y recrearlo)
-                    if self.fails[i] >= 100 {
-                        if let Some(mut t) = self.targets[i].take() {
-                            let r = t.unplug();
-                            warn!("mandos: el mando {} no responde: se recrea (quitar: {r:?})", i + 1);
+                    // (se reintenta en `retry`: si no, esta pulsación se perdería)
+                    self.pending[i] = Some((g, st.buttons));
+                    if matches!(e, vigem_client::Error::TargetNotReady) && self.fails[i] < 200 {
+                        // recién creado: aún no está listo
+                        self.fails[i] += 1;
+                    } else {
+                        self.fails[i] += 1;
+                        if self.fails[i] == 1 || self.fails[i] % 50 == 0 {
+                            warn!("mandos: fallo al mover el mando {} ({e:?}, {} seguidos)", i + 1, self.fails[i]);
                         }
-                        self.fails[i] = 0;
+                        // (muchos fallos seguidos: el mando se ha perdido; quitarlo bien y recrearlo)
+                        if self.fails[i] >= 100 {
+                            if let Some(mut t) = self.targets[i].take() {
+                                let r = t.unplug();
+                                warn!("mandos: el mando {} no responde: se recrea (quitar: {r:?})", i + 1);
+                            }
+                            self.fails[i] = 0;
+                            self.pending[i] = None;
+                        }
                     }
                 }
             }
         }
     }
 
+    /// Reintenta los estados que el driver no aceptó (llamar a menudo).
+    pub fn retry(&mut self) {
+        if self.pending.iter().all(|p| p.is_none()) || self.last_retry.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(15)) {
+            return;
+        }
+        self.last_retry = Some(std::time::Instant::now());
+        for i in 0..MAX_PADS {
+            let Some((g, b)) = self.pending[i] else { continue };
+            let Some(t) = self.targets[i].as_mut() else {
+                self.pending[i] = None;
+                continue;
+            };
+            if t.update(&g).is_ok() {
+                self.pending[i] = None;
+                self.fails[i] = 0;
+                SENT.lock().unwrap()[i] = Some(b);
+            }
+        }
+    }
+
     /// Deja quietos (sin soltarlos) todos los mandos de esta sesión.
     pub fn neutral_all(&mut self) {
+        self.pending = Default::default();
         for t in self.targets.iter_mut().flatten() {
             let _ = t.update(&XGamepad::default());
         }
