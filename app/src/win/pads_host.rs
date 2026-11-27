@@ -18,6 +18,11 @@ const INSTALLER: &str = "ViGEmBus_1.22.0_x64_x86_arm64.exe";
 pub struct Pads {
     client: Option<Arc<Client>>,
     targets: [Option<Xbox360Wired<Arc<Client>>>; MAX_PADS],
+    /// Envíos fallidos seguidos por hueco (al recién creado le cuesta un poco estar listo: no
+    /// se recrea por un fallo suelto, o el juego lo vería como un jugador nuevo cada vez).
+    fails: [u32; MAX_PADS],
+    /// Mandos creados en esta sesión (para el registro).
+    created: u32,
     install_tried: bool,
     last_try: Option<std::time::Instant>,
     /// Envía [hueco, motor grande, motor pequeño] al PC1.
@@ -26,7 +31,7 @@ pub struct Pads {
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), install_tried: false, last_try: None, rumble: Arc::new(rumble) }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], created: 0, install_tried: false, last_try: None, rumble: Arc::new(rumble) }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -63,16 +68,22 @@ impl Pads {
             return;
         }
         if !st.connected {
-            if self.targets[i].take().is_some() {
-                info!("mando {} retirado", i + 1);
+            if let Some(mut t) = self.targets[i].take() {
+                let r = t.unplug();
+                info!("mando {} retirado ({})", i + 1, if r.is_ok() { "ok".to_string() } else { format!("{r:?}") });
             }
             return;
         }
         if self.targets[i].is_none() {
             let Some(client) = self.client() else { return };
             let mut t = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
-            if let Err(e) = t.plugin().and_then(|_| t.wait_ready()) {
-                warn!("mandos: no se pudo crear el mando {} ({e:?})", i + 1);
+            if let Err(e) = t.plugin() {
+                warn!("mandos: no se pudo enchufar el mando {} ({e:?})", i + 1);
+                return;
+            }
+            if let Err(e) = t.wait_ready() {
+                warn!("mandos: el mando {} no se ha puesto listo ({e:?}); se quita", i + 1);
+                let _ = t.unplug();
                 return;
             }
             // Vibración: el driver avisa cuando el juego la cambia.
@@ -83,8 +94,12 @@ impl Pads {
                 }
                 Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
             }
-            info!("mando {} conectado en el PC2 (Xbox 360 virtual)", i + 1);
+            self.created += 1;
+            let xi = t.get_user_index().map(|u| format!("XInput {}", u + 1)).unwrap_or_else(|e| format!("XInput ? ({e:?})"));
+            let alive = self.targets.iter().filter(|t| t.is_some()).count() + 1;
+            info!("mando {} conectado en el PC2 (Xbox 360 virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {})", i + 1, self.created);
             self.targets[i] = Some(t);
+            self.fails[i] = 0;
         }
         let g = XGamepad {
             buttons: XButtons(st.buttons),
@@ -96,10 +111,31 @@ impl Pads {
             thumb_ry: st.ry,
         };
         if let Some(t) = self.targets[i].as_mut() {
-            if t.update(&g).is_err() {
-                self.targets[i] = None; // se volverá a crear con el siguiente estado
+            match t.update(&g) {
+                Ok(()) => self.fails[i] = 0,
+                // recién creado: aún no está listo; se queda y lo coge el siguiente estado
+                Err(vigem_client::Error::TargetNotReady) if self.fails[i] < 200 => self.fails[i] += 1,
+                Err(e) => {
+                    self.fails[i] += 1;
+                    if self.fails[i] == 1 || self.fails[i] % 50 == 0 {
+                        warn!("mandos: fallo al mover el mando {} ({e:?}, {} seguidos)", i + 1, self.fails[i]);
+                    }
+                    // (muchos fallos seguidos: el mando se ha perdido; quitarlo bien y recrearlo)
+                    if self.fails[i] >= 100 {
+                        if let Some(mut t) = self.targets[i].take() {
+                            let r = t.unplug();
+                            warn!("mandos: el mando {} no responde: se recrea (quitar: {r:?})", i + 1);
+                        }
+                        self.fails[i] = 0;
+                    }
+                }
             }
         }
+    }
+
+    /// Cuántos mandos virtuales tiene ahora esta sesión.
+    pub fn count(&self) -> usize {
+        self.targets.iter().filter(|t| t.is_some()).count()
     }
 }
 
