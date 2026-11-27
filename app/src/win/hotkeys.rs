@@ -1,0 +1,137 @@
+//! Ayudas de la sesión local (el dueño juega en su PC2 con gente conectada):
+//! - Atajos globales: Ctrl+Mayús+O abre o cierra el overlay; Ctrl+Mayús+B bloquea o desbloquea
+//!   los mandos de los demás.
+//! - Controles personalizados del dueño: si para el juego en marcha ha elegido «personalizados»,
+//!   un gancho de teclado cambia sus teclas (solo con el juego en primer plano).
+//! Todo vive en un hilo propio con su bucle de mensajes, desde `start` hasta `stop`.
+
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU32, Ordering},
+};
+use tracing::{info, warn};
+use windows::Win32::{
+    Foundation::{LPARAM, LRESULT, WPARAM},
+    System::Threading::GetCurrentThreadId,
+    UI::{
+        Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey},
+        WindowsAndMessaging::{
+            CallNextHookEx, DispatchMessageW, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
+            UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYUP, WM_QUIT, WM_SYSKEYUP, WM_TIMER,
+        },
+    },
+};
+
+static THREAD: AtomicU32 = AtomicU32::new(0);
+static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
+static LOCK_REQ: AtomicBool = AtomicBool::new(false);
+/// Remapeo activo del dueño (vacío = nada) y si el juego está delante.
+static MAP: Mutex<Vec<(u16, u16)>> = Mutex::new(Vec::new());
+static GAME_FG: AtomicBool = AtomicBool::new(false);
+
+/// ¿Ha pedido el dueño abrir o cerrar el overlay (Ctrl+Mayús+O)?
+pub fn take_overlay_request() -> bool {
+    OVERLAY_REQ.swap(false, Ordering::SeqCst)
+}
+
+/// ¿Ha pedido el dueño bloquear o desbloquear los mandos (Ctrl+Mayús+B)?
+pub fn take_lock_request() -> bool {
+    LOCK_REQ.swap(false, Ordering::SeqCst)
+}
+
+pub fn start() {
+    if THREAD.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("sesion-local".into()).spawn(run);
+}
+
+pub fn stop() {
+    let t = THREAD.swap(0, Ordering::SeqCst);
+    if t != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(t, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 && GAME_FG.load(Ordering::Relaxed) {
+            let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            if k.flags.0 & LLKHF_INJECTED.0 == 0 {
+                let sc = (k.scanCode as u16 & 0xff) | if k.flags.0 & LLKHF_EXTENDED.0 != 0 { 0x100 } else { 0 };
+                let to = MAP.lock().ok().and_then(|m| m.iter().find(|(f, _)| *f == sc).map(|(_, t)| *t));
+                if let Some(to) = to {
+                    let down = !(wp.0 as u32 == WM_KEYUP || wp.0 as u32 == WM_SYSKEYUP);
+                    crate::win::inject::apply(crate::net::InputEvent::Key { scancode: to, down });
+                    return LRESULT(1);
+                }
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+}
+
+fn run() {
+    unsafe {
+        THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
+        let o = RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O' as u32).is_ok();
+        let b = RegisterHotKey(None, 2, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'B' as u32).is_ok();
+        if !(o && b) {
+            warn!("sesión local: no se pudieron registrar todos los atajos (overlay {o}, mandos {b}): ¿los usa otro programa?");
+        }
+        let hk: Option<HHOOK> = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0).ok();
+        if hk.is_none() {
+            warn!("sesión local: sin gancho de teclado (los controles personalizados del dueño no se aplicarán)");
+        }
+        let _ = SetTimer(None, 0, 500, None);
+        info!("sesión local: atajos Ctrl+Mayús+O (overlay) y Ctrl+Mayús+B (mandos) activos");
+        let mut last = String::new();
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            match msg.message {
+                WM_HOTKEY if msg.wParam.0 == 1 => {
+                    OVERLAY_REQ.store(true, Ordering::SeqCst);
+                    crate::client::signal_event(windows::core::w!("Local\\PuenteOverlay"));
+                }
+                WM_HOTKEY if msg.wParam.0 == 2 => {
+                    LOCK_REQ.store(true, Ordering::SeqCst);
+                    crate::client::signal_event(windows::core::w!("Local\\PuenteOverlay"));
+                }
+                WM_TIMER => {
+                    // controles del dueño para el juego en marcha
+                    let st = crate::win::library::status();
+                    let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name.clone() } else { String::new() };
+                    let map = if game.is_empty() {
+                        Vec::new()
+                    } else {
+                        let c = crate::profile::controls_choice(&game);
+                        if c.custom { c.layout.keys } else { Vec::new() }
+                    };
+                    let desc = format!("{game}:{}", map.len());
+                    if desc != last {
+                        if !game.is_empty() {
+                            info!("controles del dueño para «{game}»: {}", if map.is_empty() { "por defecto".to_string() } else { format!("personalizados ({} teclas cambiadas)", map.len()) });
+                        }
+                        last = desc;
+                    }
+                    let has = !map.is_empty();
+                    *MAP.lock().unwrap() = map;
+                    GAME_FG.store(has && crate::win::library::game_is_foreground(), Ordering::Relaxed);
+                }
+                _ => {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        GAME_FG.store(false, Ordering::Relaxed);
+        if let Some(h) = hk {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        let _ = UnregisterHotKey(None, 1);
+        let _ = UnregisterHotKey(None, 2);
+        info!("sesión local: atajos y gancho de teclado quitados");
+    }
+}

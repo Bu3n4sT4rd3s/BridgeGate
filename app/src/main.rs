@@ -10,6 +10,7 @@ mod auth;
 mod cc;
 mod connect;
 mod ice;
+mod controls;
 mod keypad;
 mod library;
 mod net;

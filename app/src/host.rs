@@ -171,6 +171,7 @@ impl HostHandle {
             kick: Default::default(),
             ask: ask_tx,
         });
+        win::hotkeys::start();
         // (si ya había alguien conectado, el dueño manda en su PC)
         let _ = room.apply(None, &crate::room::RoomCmd::Admin { id });
         let _ = room.apply(None, &crate::room::RoomCmd::Keyboard { id });
@@ -182,6 +183,7 @@ impl HostHandle {
     /// Termina la sesión local: los que se habían unido salen también.
     pub fn local_stop(&self) {
         let Some(l) = LOCAL.lock().unwrap().take() else { return };
+        win::hotkeys::stop();
         for a in l.pending {
             let _ = a.reply.send(false);
         }
@@ -1390,6 +1392,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     keypad: Default::default(),
                     real_pad: false,
                     pads_locked: false,
+                    layout: None,
                     kp_log: Instant::now(),
                     who: String::new(),
                     mic: None,
@@ -1479,7 +1482,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     win::library::ensure_game_focus();
                 }
                 let keys = &mut s.keys;
+                let layout = s.layout.as_ref();
                 s.inputs.receive(payload, |e| {
+                    // (sus controles personalizados: su tecla → la del juego)
+                    let e = match (layout, e) {
+                        (Some(l), net::InputEvent::Key { scancode, down }) => net::InputEvent::Key { scancode: l.map_key(scancode), down },
+                        (_, e) => e,
+                    };
                     if let (true, net::InputEvent::Key { scancode, down }) = (game_only, &e) {
                         if !keys.allow_key(*scancode, *down) {
                             return;
@@ -1487,6 +1496,18 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                     inject::apply(e)
                 })
+            }
+            kind::CONTROLS => {
+                if let Some(m) = crate::controls::Msg::decode(payload) {
+                    if m.layout != s.layout {
+                        info!("controles de «{}» para «{}»: {}", s.who, m.game, match &m.layout {
+                            Some(l) => format!("personalizados ({} teclas al mando, {} teclas cambiadas, {} botones cambiados)", l.to_pad.len(), l.keys.len(), l.pad.len()),
+                            None => "por defecto".into(),
+                        });
+                        s.keypad.layout = m.layout.clone().unwrap_or_default();
+                        s.layout = m.layout;
+                    }
+                }
             }
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
             kind::FEEDBACK => {
@@ -1512,7 +1533,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                     if st.slot != crate::keypad::SLOT {
                         // (bloqueados: el mando sigue enchufado, pero quieto)
-                        let st = if s.pads_locked && st.connected { net::PadState { slot: st.slot, connected: true, ..Default::default() } } else { st };
+                        let st = if s.pads_locked && st.connected {
+                            net::PadState { slot: st.slot, connected: true, ..Default::default() }
+                        } else if let Some(l) = &s.layout {
+                            l.map_pad(&st)
+                        } else {
+                            st
+                        };
                         s.pads.update(&st);
                     }
                 }
@@ -1764,6 +1791,8 @@ struct Session {
     keypad: crate::keypad::KeyPad,
     /// Este PC1 usa un mando de verdad: su teclado no crea otro mando (sería un jugador de más).
     real_pad: bool,
+    /// Controles personalizados del jugador para el juego actual (None = por defecto).
+    layout: Option<crate::controls::Layout>,
     /// El admin ha bloqueado los mandos de los demás (menús): llegan, pero quietos.
     pads_locked: bool,
     /// Último resumen del mando del teclado en el registro.
