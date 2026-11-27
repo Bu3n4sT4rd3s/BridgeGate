@@ -258,6 +258,11 @@ impl HostHandle {
         }
     }
 
+    /// ¿Están bloqueados los mandos de los demás?
+    pub fn pads_locked(&self) -> bool {
+        self.active.lock().unwrap().pads_locked
+    }
+
     /// Orden del dueño del PC2 sobre la sala (puede todo).
     pub fn room_cmd(&self, cmd: &crate::room::RoomCmd) -> Result<(), String> {
         let applied = self.active.lock().unwrap().apply(None, cmd)?;
@@ -1164,6 +1169,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         info!("«{}» {} (el teclado lo tiene: {})", s.who, if kb { "tiene ahora el teclado y el ratón de verdad" } else { "ya no tiene el teclado: lo suyo va a un mando virtual" }, room.keyboard_label());
                     }
                     s.kb_ok = kb;
+                    let locked = room.pads_locked_for(link.id);
+                    if locked != s.pads_locked {
+                        s.pads_locked = locked;
+                        info!("mandos de «{}» {}", s.who, if locked { "bloqueados por el admin (quietos)" } else { "desbloqueados" });
+                        if locked {
+                            let _ = s.keypad.neutral();
+                            s.pads.neutral_all();
+                        }
+                    }
                     // (con el teclado de verdad, el mando del teclado se queda quieto pero
                     // enchufado: quitarlo y volverlo a crear sería un jugador nuevo en el juego)
                     if spec {
@@ -1375,6 +1389,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     pads,
                     keypad: Default::default(),
                     real_pad: false,
+                    pads_locked: false,
                     kp_log: Instant::now(),
                     who: String::new(),
                     mic: None,
@@ -1428,7 +1443,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
             kind::INPUT if s.spectator => {} // un espectador solo mira
             // (juega con un mando de verdad: su teclado no crea otro jugador)
-            kind::INPUT if !s.kb_ok && s.real_pad => s.inputs.receive(payload, |_| {}),
+            kind::INPUT if !s.kb_ok && (s.real_pad || s.pads_locked) => s.inputs.receive(payload, |_| {}),
             kind::INPUT if !s.kb_ok => {
                 // el teclado y el ratón del PC los tiene otro: los suyos van a un mando virtual
                 // propio (el juego lo ve como otro jugador)
@@ -1437,6 +1452,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 s.inputs.receive(payload, |e| started |= kp.event(&e));
                 if started {
                     info!("«{}» juega con teclado y ratón sin tener el teclado: van a su mando virtual {}", s.who, crate::keypad::SLOT + 1);
+                    // (el dueño verá «un mando nuevo» en Windows o en el juego: que sepa de quién es)
+                    link.room.lock().unwrap().post_system(&format!("🎮 «{}» juega con teclado y ratón: el juego lo ve como un mando nuevo", s.who));
                 }
                 if let Some(st) = kp.take_change() {
                     s.pads.update(&st);
@@ -1494,6 +1511,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         }
                     }
                     if st.slot != crate::keypad::SLOT {
+                        // (bloqueados: el mando sigue enchufado, pero quieto)
+                        let st = if s.pads_locked && st.connected { net::PadState { slot: st.slot, connected: true, ..Default::default() } } else { st };
                         s.pads.update(&st);
                     }
                 }
@@ -1745,6 +1764,8 @@ struct Session {
     keypad: crate::keypad::KeyPad,
     /// Este PC1 usa un mando de verdad: su teclado no crea otro mando (sería un jugador de más).
     real_pad: bool,
+    /// El admin ha bloqueado los mandos de los demás (menús): llegan, pero quietos.
+    pads_locked: bool,
     /// Último resumen del mando del teclado en el registro.
     kp_log: Instant,
     /// Nombre del jugador para el registro.

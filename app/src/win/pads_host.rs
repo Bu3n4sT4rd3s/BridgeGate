@@ -133,6 +133,13 @@ impl Pads {
         }
     }
 
+    /// Deja quietos (sin soltarlos) todos los mandos de esta sesión.
+    pub fn neutral_all(&mut self) {
+        for t in self.targets.iter_mut().flatten() {
+            let _ = t.update(&XGamepad::default());
+        }
+    }
+
     /// Cuántos mandos virtuales tiene ahora esta sesión.
     pub fn count(&self) -> usize {
         self.targets.iter().filter(|t| t.is_some()).count()
