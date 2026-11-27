@@ -558,3 +558,11 @@ Primero TODA la funcionalidad y la reorganización con el aspecto actual (egui);
 Versiones: R1 estructura (P-00, barra, P-70 Ajustes, P-11, P-21, quitar emparejamiento antiguo y voz, textos) ·
 R2 Accesos (P-32/P-33) · R3 lobby + overlay con pestañas + Puente en el overlay · R4 capas sobre el vídeo ·
 R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles personalizables (servidor).
+- **R1 hecha (2026-11-27)**: P-00 menú de inicio (Continuar, entradas, avisos con acción, entrar con código, amigos
+  jugando, Salir con confirmación), barra nueva («‹ Menú/Volver», título, 🔔, estado, avatar; Esc = volver), P-70
+  Ajustes (Cuenta y seguridad · Apariencia · Jugar en otro PC · Compartir este PC · Atajos (solo lista) · Avanzado),
+  P-10 con filtros y «+ Añadir juego», P-11 ficha del juego, P-21 ficha del PC (calidad por PC con preajustes →
+  Profile.pc_quality; sensibilidad; pantalla; ajustes remotos; encendido; renombrar; quitar con confirmación), P-22,
+  P-30 con interruptor Compartir (Profile.sharing; host::access_denied lo respeta), P-80 Ayuda. Quitado el
+  emparejamiento antiguo (AddHost/Password/AddClient, select_host, connect, play). Título del vídeo corto.
+  Código: app/src/ui/pantallas.rs (hijo de ui.rs). Pendiente para R3/R6: quitar atajos Ctrl+Alt+Mayús (faltan botones).

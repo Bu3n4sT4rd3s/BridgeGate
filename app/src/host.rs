@@ -866,6 +866,9 @@ fn local_offset_secs() -> i64 {
 /// ¿Puede entrar (o seguir) ahora este PC1? Some(motivo) si no. `session_secs`: lo que lleva
 /// la sesión actual.
 fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
+    if !crate::profile::profile_cached().sharing {
+        return Some("el dueño ha dejado de compartir este PC".into());
+    }
     let now = store::now_secs();
     if c.expires_at.is_some_and(|t| now >= t) {
         return Some("tu acceso de invitado ha caducado".into());

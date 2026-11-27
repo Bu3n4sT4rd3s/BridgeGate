@@ -1821,7 +1821,7 @@ fn update_title(hwnd: HWND) {
     let cfg = s.config.lock().unwrap().clone();
     let host_error = s.host_error.lock().unwrap().clone();
     let text = match cfg.clone() {
-        None if host_error.is_some() => format!("Puente — ERROR EN EL HOST: {} (detalles en puente.log del host)", host_error.unwrap()),
+        None if host_error.is_some() => format!("Puente — ERROR EN EL HOST: {} (detalles en puente.log del host)", host_error.clone().unwrap()),
         None => "Puente — iniciando el vídeo…".to_string(),
         Some(_) if silent => "Puente — sin señal del host…".to_string(),
         Some(c) => format!(
@@ -1875,7 +1875,19 @@ fn update_title(hwnd: HWND) {
         _ => ("sin señal…".to_string(), win::hud::color_for(999.0, 0.0)),
     });
     win::hud::update(hwnd, hud);
-    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    // Título corto (los datos técnicos están en las estadísticas, Ctrl+Mayús+I)
+    let game = GAME_LINE.lock().unwrap().clone();
+    let short = match &cfg {
+        None if host_error.is_some() => text.clone(),
+        None => "Puente — iniciando el vídeo…".to_string(),
+        Some(_) if silent => "Puente — sin señal del otro PC…".to_string(),
+        Some(_) => {
+            let g = game.split_once(": ").map(|(_, n)| n.to_string()).unwrap_or_default();
+            let hint = if captured { "" } else { " · clic para controlar" };
+            if g.is_empty() { format!("Puente{hint}") } else { format!("Puente — {g}{hint}") }
+        }
+    };
+    let wide: Vec<u16> = short.encode_utf16().chain([0]).collect();
     unsafe {
         let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
     }
