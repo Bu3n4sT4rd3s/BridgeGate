@@ -1243,6 +1243,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 // (en la sesión propia del dueño, los demás solo ven el juego mientras no tengan el teclado)
                 let local_guest = !s.kb_ok && link.room.lock().unwrap().by_key(crate::room::LOCAL_KEY).is_some();
                 s.shared.game_only.store(!win::desktop::is_agent() && (local_guest || !(cfg.as_ref().is_some_and(|p| p.desktop) && s.want_desktop)), Ordering::SeqCst);
+                // (si pide el escritorio y no se le enseña, que sepa por qué en vez de verlo en negro)
+                s.desk_why = if !s.want_desktop || win::desktop::is_agent() {
+                    String::new()
+                } else if local_guest {
+                    "el dueño está usando ese PC en su propia sesión y no tienes el teclado: solo se ve el juego".into()
+                } else if !cfg.as_ref().is_some_and(|p| p.desktop) {
+                    "ese PC no te ha dado permiso de escritorio (en ese PC: Este PC → este portátil → «Puede ver y controlar el escritorio completo»)".into()
+                } else {
+                    String::new()
+                };
                 s.clip_ok = cfg.as_ref().is_some_and(|p| p.clipboard);
                 s.files_ok = cfg.as_ref().is_some_and(|p| p.files);
                 let why = match &cfg {
@@ -1383,6 +1393,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     room_resent: Instant::now(),
                     kb_ok: false,
                     want_desktop: false,
+                    desk_why: String::new(),
                     spectator: false,
                     focus_at: Instant::now() - Duration::from_secs(1),
                     admin: false,
@@ -1775,6 +1786,8 @@ struct Session {
     kb_ok: bool,
     /// El PC1 quiere ver el escritorio («Ver el escritorio»).
     want_desktop: bool,
+    /// Por qué no se le enseña el escritorio aunque lo pida.
+    desk_why: String,
     /// Es espectador (solo mira).
     spectator: bool,
     /// Última vez que se puso el juego al frente.
@@ -1892,12 +1905,13 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
             state: "error".into(),
             name: g.name,
             msg: "el PC está bloqueado y no tiene PIN guardado: desbloquéalo con «Ver el escritorio» y se abrirá el juego".into(),
+            desk: String::new(),
         });
         return;
     };
     let retry = ATTEMPTS.fetch_add(1, Ordering::SeqCst) > 0;
     info!("juego pedido con el PC bloqueado: {} (desbloqueo automático{})", g.name, if retry { ", reintento" } else { "" });
-    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "desbloqueando".into(), name: g.name, msg: "Desbloqueando el PC…".into() });
+    *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "desbloqueando".into(), name: g.name, msg: "Desbloqueando el PC…".into(), desk: String::new() });
     UNLOCKING.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         win::desktop::type_unlock(&pin, retry);
@@ -1920,7 +1934,8 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
 
 /// Envía el estado del juego al PC1 si cambió, cada 2 s, o si `now`.
 fn send_game_status(transport: &Transport, s: &mut Session, now: bool) {
-    let st = if win::desktop::is_agent() { UNLOCK_STATUS.lock().unwrap().clone().unwrap_or_default() } else { win::library::tick() };
+    let mut st = if win::desktop::is_agent() { UNLOCK_STATUS.lock().unwrap().clone().unwrap_or_default() } else { win::library::tick() };
+    st.desk = s.desk_why.clone();
     // al salir del juego, de vuelta a la pantalla de bloqueo si la sesión empezó ahí
     if RELOCK.load(Ordering::SeqCst)
         && matches!(s.game_sent.1.state.as_str(), "abriendo" | "jugando" | "cerrando")

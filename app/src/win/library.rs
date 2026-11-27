@@ -1142,13 +1142,13 @@ pub fn take_session_games() -> Vec<String> {
     std::mem::take(&mut *SESSION_GAMES.lock().unwrap())
 }
 
-static STATE: Mutex<State> = Mutex::new(State { running: None, status: GameStatus { state: String::new(), name: String::new(), msg: String::new() } });
+static STATE: Mutex<State> = Mutex::new(State { running: None, status: GameStatus { state: String::new(), name: String::new(), msg: String::new(), desk: String::new() } });
 
 fn set_status(st: &mut State, state: &str, name: &str, msg: &str) {
     if st.status.state != state || st.status.name != name {
         info!("juego: {state} {name} {msg}");
     }
-    st.status = GameStatus { state: state.into(), name: name.into(), msg: msg.into() };
+    st.status = GameStatus { state: state.into(), name: name.into(), msg: msg.into(), desk: String::new() };
 }
 
 /// Abre un juego de la biblioteca.

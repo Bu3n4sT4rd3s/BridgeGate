@@ -42,6 +42,9 @@ pub struct GameStatus {
     pub name: String,
     #[serde(default)]
     pub msg: String,
+    /// Por qué no se ve el escritorio aunque el PC1 lo pida (vacío = se ve o no lo pide).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub desk: String,
 }
 
 pub mod action {
