@@ -222,6 +222,130 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     Ok(ok)
 }
 
+// ---------------------------------------------------------------- sesión local: mandos y controles
+
+/// Resultado de una comprobación del PC2 para que la cuente el PC1 (ok + detalle).
+fn put_result(out: &Path, name: &str, ok: bool, detail: &str) {
+    let _ = std::fs::create_dir_all(out.join("sync"));
+    let _ = std::fs::write(out.join("sync").join(name), format!("{}\n{detail}", if ok { "ok" } else { "no" }));
+}
+
+fn get_result(out: &Path, name: &str, secs: u64) -> (bool, String) {
+    match wait_for(Duration::from_secs(secs), || std::fs::read_to_string(out.join("sync").join(name)).ok().filter(|t| !t.is_empty())) {
+        Some(t) => {
+            let (ok, d) = t.split_once('\n').unwrap_or((&t, ""));
+            (ok == "ok", d.to_string())
+        }
+        None => (false, "el PC2 no ha contestado".into()),
+    }
+}
+
+/// Mandos XInput del PC2 en texto (para el informe).
+fn pads_text() -> String {
+    let p = crate::win::pads_host::xinput_snapshot();
+    if p.is_empty() {
+        return "ningún mando XInput en el PC2 (¿ViGEmBus instalado?)".into();
+    }
+    p.iter().map(|(i, b, lt, rt, lx)| format!("XInput {}: botones {b:#06x} LT {lt} RT {rt} LX {lx}", i + 1)).collect::<Vec<_>>().join(" · ")
+}
+
+/// ¿Algún mando del PC2 tiene pulsado este botón?
+fn pad_has(bit: u16) -> bool {
+    crate::win::pads_host::xinput_snapshot().iter().any(|(_, b, ..)| b & bit != 0)
+}
+
+/// El dueño abre el juego en su PC y se pone controles personalizados (su F → G del juego).
+fn local_host_prepare(out: &Path) {
+    let mut ch = crate::controls::Choice { custom: true, layout: Default::default() };
+    ch.layout.set_key(0x21, 0x22);
+    let _ = crate::profile::set_controls_choice(GAME_NAME, &ch);
+    let Some(g) = crate::win::library::list().1.into_iter().find(|g| g.name == GAME_NAME) else {
+        put_result(out, "h-r-juego", false, "el juego no está en la biblioteca");
+        return;
+    };
+    crate::win::library::launch(&g.id);
+    let ok = wait_for(Duration::from_secs(40), || (crate::win::library::tick().state == "jugando").then_some(()));
+    put_result(out, "h-r-juego", ok.is_some(), &format!("estado: {}", crate::win::library::status().state));
+}
+
+/// Comprobaciones del PC2 en la sesión local, según las va pidiendo el J2 (pc1c).
+#[derive(Default)]
+struct PadSteps {
+    owner_done: bool,
+    a: bool,
+    space: bool,
+    lock: bool,
+    lock_check: bool,
+}
+
+impl PadSteps {
+    fn run(&mut self, h: &crate::host::HostHandle, out: &Path) {
+        if !self.owner_done {
+            self.owner_done = true;
+            local_owner_steps(out);
+        }
+        if !self.a && flag(out, "c-j2-a") {
+            self.a = true;
+            let ok = wait_for(Duration::from_secs(8), || pad_has(0x1000).then_some(()));
+            put_result(out, "h-r-a", ok.is_some(), &pads_text());
+        }
+        if !self.space && flag(out, "c-j2-espacio") {
+            self.space = true;
+            std::thread::sleep(Duration::from_millis(1500));
+            let ok = !pad_has(0x1000) && !crate::win::pads_host::xinput_snapshot().is_empty();
+            put_result(out, "h-r-espacio", ok, &pads_text());
+        }
+        if !self.lock && flag(out, "c-j2-bloqueo-pide") {
+            self.lock = true;
+            h.room_cmd(&crate::room::RoomCmd::LockPads { on: true }).ok();
+            std::thread::sleep(Duration::from_millis(800));
+            touch(out, "h-bloqueado");
+        }
+        if !self.lock_check && flag(out, "c-j2-a2") {
+            self.lock_check = true;
+            std::thread::sleep(Duration::from_millis(1500));
+            let n = crate::win::pads_host::xinput_snapshot().len();
+            put_result(out, "h-r-bloqueo", n > 0 && !pad_has(0x1000), &pads_text());
+            h.room_cmd(&crate::room::RoomCmd::LockPads { on: false }).ok();
+        }
+    }
+}
+
+/// El dueño en su PC: atajos globales (overlay y bloqueo) y sus controles personalizados.
+fn local_owner_steps(out: &Path) {
+    use crate::win::inject::physical_key as key;
+    let combo = |sc: u16| {
+        key(0x1D, true);
+        key(0x2A, true);
+        key(sc, true);
+        key(sc, false);
+        key(0x2A, false);
+        key(0x1D, false);
+    };
+    let _ = crate::win::hotkeys::take_overlay_request();
+    combo(0x18); // O
+    let o = wait_for(Duration::from_secs(3), || crate::win::hotkeys::take_overlay_request().then_some(()));
+    let _ = crate::win::hotkeys::take_lock_request();
+    combo(0x30); // B
+    let b = wait_for(Duration::from_secs(3), || crate::win::hotkeys::take_lock_request().then_some(()));
+    put_result(out, "h-r-atajos", o.is_some() && b.is_some(), &format!("Ctrl+Mayús+O: {} · Ctrl+Mayús+B: {}", if o.is_some() { "sí" } else { "no" }, if b.is_some() { "sí" } else { "no" }));
+    // sus controles: con el juego delante, su F le llega al juego como G
+    crate::win::library::ensure_game_focus();
+    std::thread::sleep(Duration::from_millis(1200));
+    let before = game_log_lines(out).len();
+    key(0x21, true);
+    std::thread::sleep(Duration::from_millis(60));
+    key(0x21, false);
+    let got = wait_for(Duration::from_secs(4), || {
+        let l = game_log_lines(out);
+        l[before.min(l.len())..].iter().any(|x| x == "K 71").then_some(())
+    });
+    let l = game_log_lines(out);
+    let new = l[before.min(l.len())..].join(", ");
+    let no_f = !new.split(", ").any(|x| x == "K 70");
+    put_result(out, "h-r-dueno", got.is_some() && no_f, &format!("el juego recibe: {} · primer plano: {}", if new.is_empty() { "nada".into() } else { new.chars().take(120).collect::<String>() }, crate::win::library::game_is_foreground()));
+}
+
 // ---------------------------------------------------------------- PC2
 
 pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
@@ -257,6 +381,7 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     let mut registered = false;
     // sesión local (fase final): 0 = no pedida, 1 = esperando a que se vacíe, 2 = en marcha, 3 = hecha
     let (mut local, mut asked_at, mut chat_at) = (0u8, Instant::now(), None::<Instant>);
+    let mut pad_steps = PadSteps::default();
     loop {
         match local {
             0 if flag(out, "c-local-pide") => {
@@ -269,6 +394,7 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
                 if let Err(e) = h.invite_friend(&user_name(out, 'c'), false) {
                     warn!("autoprueba PC2: invitar en la sesión local: {e:#}");
                 }
+                local_host_prepare(out);
                 touch(out, "h-local-listo");
                 local = 2;
             }
@@ -278,8 +404,12 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
                     let _ = h.local_chat("hola invitado");
                     chat_at = Some(Instant::now());
                 }
-                if chat_at.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) || asked_at.elapsed() > Duration::from_secs(260) {
+                if chat_at.is_some() {
+                    pad_steps.run(&h, out);
+                }
+                if (chat_at.is_some() && flag(out, "c-local-fin")) || asked_at.elapsed() > Duration::from_secs(330) {
                     h.local_stop();
+                    crate::win::library::close();
                     local = 3;
                 }
             }
@@ -819,6 +949,39 @@ fn local_session_steps(c: &mut Client, out: &Path, st: &Store, skip: &str) {
     let _ = s.cmds.send(Cmd::Chat("hola dueño".into()));
     let got = wait_for(Duration::from_secs(20), || s.shared.lock().unwrap().chat.iter().any(|x| x.2 == "hola invitado").then_some(()));
     c.check("sesión local: chat con el dueño (ida y vuelta)", got.is_some() && flag(out, "h-chat-ok"), "");
+    let (ok, d) = get_result(out, "h-r-juego", 5);
+    c.check("sesión local: el dueño abre un juego en su PC", ok, d);
+    let (ok, d) = get_result(out, "h-r-atajos", 30);
+    c.check("sesión local: atajos del dueño (overlay y bloqueo)", ok, d);
+    let (ok, d) = get_result(out, "h-r-dueno", 20);
+    c.check("controles: los personalizados del dueño (su F → G del juego)", ok, d);
+    // J2: sus controles personalizados para este juego (la F hace de A; el espacio ya no)
+    let mut ch = crate::controls::Choice { custom: true, layout: Default::default() };
+    ch.layout.assign(0x21, crate::controls::Out::Button(crate::controls::A));
+    let _ = crate::profile::set_controls_choice(GAME_NAME, &ch);
+    crate::client::controls_changed();
+    std::thread::sleep(Duration::from_secs(2));
+    crate::client::test_input(InputEvent::Key { scancode: 0x21, down: true });
+    touch(out, "c-j2-a");
+    let (ok, d) = get_result(out, "h-r-a", 20);
+    crate::client::test_input(InputEvent::Key { scancode: 0x21, down: false });
+    c.check("J2: su teclado es un mando propio en el PC2 (F → A personalizado)", ok, d);
+    crate::client::test_input(InputEvent::Key { scancode: 0x39, down: true });
+    touch(out, "c-j2-espacio");
+    let (ok, d) = get_result(out, "h-r-espacio", 20);
+    crate::client::test_input(InputEvent::Key { scancode: 0x39, down: false });
+    c.check("J2: sin solapes (el espacio ya no es A)", ok, d);
+    touch(out, "c-j2-bloqueo-pide");
+    if wait_flag(out, "h-bloqueado", 20) {
+        crate::client::test_input(InputEvent::Key { scancode: 0x21, down: true });
+        touch(out, "c-j2-a2");
+        let (ok, d) = get_result(out, "h-r-bloqueo", 20);
+        crate::client::test_input(InputEvent::Key { scancode: 0x21, down: false });
+        c.check("mandos bloqueados: el mando del J2 sigue ahí pero quieto", ok, d);
+    } else {
+        c.check("mandos bloqueados: el mando del J2 sigue ahí pero quieto", false, "el PC2 no ha bloqueado");
+    }
+    touch(out, "c-local-fin");
     // el dueño termina la sesión: los que se unieron salen
     let out_ok = wait_for(Duration::from_secs(30), || (!s.shared.lock().unwrap().running).then_some(()));
     c.check("sesión local: al terminarla, los demás salen", out_ok.is_some(), "");
