@@ -23,6 +23,8 @@ jobs:
   windows:
     name: puente.exe (Windows)
     runs-on: windows-latest
+    permissions:
+      contents: write   # crear la Release con la actualización firmada
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -103,12 +105,16 @@ jobs:
           .\dist\puente\puente.exe --firmar-actualizacion $zip ${{ github.run_number }}
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-Content dist\upd\ultima.txt
-      - uses: actions/upload-artifact@v4
+      # La actualización va a una Release (no cuenta para el espacio de paquetes de GitHub, que se
+      # llenaba y bloqueaba las publicaciones). El servidor la recoge con publicar-actualizacion.sh.
+      - name: Publicar actualización (Release)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
-        with:
-          name: puente-actualizacion
-          path: dist/upd
-          retention-days: 3
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "upd-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Actualización ${{ github.run_number }}" --notes "Paquete firmado de la compilación ${{ github.run_number }}" --prerelease
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       # (el paquete suelto, el último: no debe impedir publicar si GitHub se queda sin espacio)
       - uses: actions/upload-artifact@v4
         continue-on-error: true
