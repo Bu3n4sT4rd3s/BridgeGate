@@ -1,5 +1,6 @@
-//! Estadísticas encima del vídeo (Ctrl+Mayús+I): ventanita semitransparente en la esquina
-//! superior izquierda de la ventana del vídeo. No recibe clics ni foco (no estorba al juego).
+//! Capas encima del vídeo: ventanitas semitransparentes en las esquinas de la ventana del vídeo
+//! (0 estadísticas arriba a la izquierda, 1 mi papel arriba a la derecha, 2 chat abajo a la
+//! izquierda). No reciben clics ni foco (no estorban al juego).
 
 use std::sync::Mutex;
 use windows::{
@@ -21,7 +22,16 @@ struct Hud {
     color: u32,
 }
 
-static HUD: Mutex<Hud> = Mutex::new(Hud { hwnd: 0, text: String::new(), color: 0x00FFFFFF });
+const EMPTY: Hud = Hud { hwnd: 0, text: String::new(), color: 0x00FFFFFF };
+static HUD: Mutex<[Hud; 3]> = Mutex::new([EMPTY, EMPTY, EMPTY]);
+
+/// Esquina de cada capa.
+#[derive(Clone, Copy)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+}
 
 /// Color del texto según cómo va: verde, amarillo o rojo (COLORREF = 0x00BBGGRR).
 pub fn color_for(latency_ms: f64, loss_pct: f64) -> u32 {
@@ -40,7 +50,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_PAINT => {
                 let (text, color) = {
                     let h = HUD.lock().unwrap();
-                    (h.text.clone(), h.color)
+                    h.iter().find(|x| x.hwnd == hwnd.0 as usize).map(|x| (x.text.clone(), x.color)).unwrap_or_default()
                 };
                 let mut ps = PAINTSTRUCT::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
@@ -94,12 +104,18 @@ fn create(owner: HWND) -> Option<HWND> {
     }
 }
 
-/// Lo llama la ventana del vídeo cada segundo. `None` = ocultar.
+/// Estadísticas (capa 0, arriba a la izquierda). `None` = ocultar.
 pub fn update(owner: HWND, text: Option<(String, u32)>) {
-    let mut h = HUD.lock().unwrap();
+    update_at(0, Corner::TopLeft, owner, text);
+}
+
+/// Pone o quita una capa. `None` = ocultar.
+pub fn update_at(slot: usize, corner: Corner, owner: HWND, text: Option<(String, u32)>) {
+    let mut all = HUD.lock().unwrap();
+    let h = &mut all[slot.min(2)];
     let mut hwnd = HWND(h.hwnd as *mut _);
     let visible_owner = unsafe { IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() };
-    let Some((text, color)) = text.filter(|_| visible_owner) else {
+    let Some((text, color)) = text.filter(|(t, _)| visible_owner && !t.is_empty()) else {
         if h.hwnd != 0 {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_HIDE);
@@ -113,14 +129,25 @@ pub fn update(owner: HWND, text: Option<(String, u32)>) {
         h.hwnd = n.0 as usize;
     }
     let lines = text.lines().count().max(1) as i32;
-    let width = 12 + 8 * text.lines().map(|l| l.chars().count()).max().unwrap_or(10) as i32;
+    let width = (14 + 8 * text.lines().map(|l| l.chars().count()).max().unwrap_or(10) as i32).min(900);
+    let height = 12 + 20 * lines;
+    let changed = h.text != text || h.color != color;
     h.text = text;
     h.color = color;
-    drop(h);
+    drop(all);
     unsafe {
-        let mut p = POINT { x: 12, y: 12 };
+        let mut rc = RECT::default();
+        let _ = GetClientRect(owner, &mut rc);
+        let (x, y) = match corner {
+            Corner::TopLeft => (12, 12),
+            Corner::TopRight => (rc.right - width - 12, 12),
+            Corner::BottomLeft => (12, rc.bottom - height - 48),
+        };
+        let mut p = POINT { x, y };
         let _ = ClientToScreen(owner, &mut p);
-        let _ = SetWindowPos(hwnd, None, p.x, p.y, width.min(900), 12 + 20 * lines, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
-        let _ = InvalidateRect(Some(hwnd), None, true);
+        let _ = SetWindowPos(hwnd, None, p.x, p.y, width, height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        if changed {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
     }
 }

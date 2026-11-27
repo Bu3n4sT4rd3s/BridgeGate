@@ -133,6 +133,56 @@ static PADS_LOCKED: AtomicBool = AtomicBool::new(false);
 static GAME_LINE: Mutex<String> = Mutex::new(String::new());
 /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
 static STATS_ON: AtomicBool = AtomicBool::new(false);
+/// Capas sobre el vídeo: chat translúcido y mi papel en la partida (se pueden quitar en Ajustes).
+static CHAT_LAYER: AtomicBool = AtomicBool::new(true);
+static BADGE_LAYER: AtomicBool = AtomicBool::new(true);
+/// Mi papel: (texto completo, corto, cuándo cambió).
+static BADGE: Mutex<(String, String, Option<Instant>)> = Mutex::new((String::new(), String::new(), None));
+/// Últimos mensajes del chat para la capa (texto, cuándo llegó).
+static HUD_CHAT: Mutex<std::collections::VecDeque<(String, Instant)>> = Mutex::new(std::collections::VecDeque::new());
+/// Escribiendo en el chat sin abrir el menú (Ctrl+Mayús+T): lo escrito hasta ahora.
+static CHAT_TYPING: Mutex<Option<String>> = Mutex::new(None);
+/// Mensajes escritos así, pendientes de mandar.
+static CHAT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn chat_typing() -> bool {
+    CHAT_TYPING.lock().unwrap().is_some()
+}
+
+/// Mi papel en la partida, para la insignia (vacío = no se enseña: estoy solo).
+fn badge_for(v: &crate::room::RoomView) -> (String, String) {
+    let Some(me) = v.me() else { return Default::default() };
+    if v.members.len() <= 1 && !me.spectator {
+        return Default::default();
+    }
+    if me.spectator {
+        return if me.queued > 0 {
+            (format!("👁 Mirando · en la cola ({}.º)", me.queued), format!("👁 Cola {}", me.queued))
+        } else {
+            ("👁 Estás mirando (espectador)".into(), "👁 Espectador".into())
+        };
+    }
+    let mut full = if me.slot > 0 { format!("🎮 Eres el J{}", me.slot) } else { "🎮 Jugador".into() };
+    let mut short = if me.slot > 0 { format!("🎮 J{}", me.slot) } else { "🎮".into() };
+    if me.keyboard {
+        full += " · ⌨ tienes el teclado";
+        short += " ⌨";
+    }
+    if me.admin {
+        full += " · 👑 admin";
+        short += " 👑";
+    }
+    if v.pads_locked && !me.admin {
+        full += " · 🔒 mandos bloqueados";
+        short += " 🔒";
+    }
+    (full, short)
+}
+
+pub fn set_layers(chat: bool, badge: bool) {
+    CHAT_LAYER.store(chat, Ordering::SeqCst);
+    BADGE_LAYER.store(badge, Ordering::SeqCst);
+}
 
 pub fn stats_overlay() -> bool {
     STATS_ON.load(Ordering::SeqCst)
@@ -268,7 +318,14 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
     });
 
-    STATS_ON.store(crate::profile::profile().stats_overlay, Ordering::SeqCst);
+    {
+        let p = crate::profile::profile();
+        STATS_ON.store(p.stats_overlay, Ordering::SeqCst);
+        set_layers(p.chat_overlay, p.role_badge);
+    }
+    *BADGE.lock().unwrap() = Default::default();
+    HUD_CHAT.lock().unwrap().clear();
+    *CHAT_TYPING.lock().unwrap() = None;
     let random: [u8; 32] = rand::random();
     let keys = net::session_keys(&conn.stream_secret, &random);
     let tx = Arc::new(Mutex::new(Crypto::new(&keys.c2h, Dir::ClientToHost)));
@@ -587,6 +644,10 @@ fn net_loop(
                 tx.lock().unwrap().seal(kind::LIBRARY_REQ, &[], &mut out);
                 let _ = sock.send(&out);
             }
+            for t in std::mem::take(&mut *CHAT_OUT.lock().unwrap()) {
+                tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
+                let _ = sock.send(&out);
+            }
             while let Ok(c) = cmd_rx.try_recv() {
                 if let crate::library::Cmd::Chat(t) = &c {
                     tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
@@ -832,6 +893,11 @@ fn net_loop(
             kind::ROOM => {
                 if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
                     PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
+                    let (full, short) = badge_for(&v);
+                    let mut b = BADGE.lock().unwrap();
+                    if b.0 != full {
+                        *b = (full, short, Some(Instant::now()));
+                    }
                 }
                 if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
                     sh.lock().unwrap().room = Some(v);
@@ -856,6 +922,11 @@ fn net_loop(
                     let mut g = sh.lock().unwrap();
                     if !g.chat.iter().any(|(n, _, _)| *n == seq) {
                         g.chat.push((seq, v["from"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()));
+                        let mut hc = HUD_CHAT.lock().unwrap();
+                        hc.push_back((format!("{}: {}", v["from"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or("")), Instant::now()));
+                        while hc.len() > 6 {
+                            hc.pop_front();
+                        }
                         g.chat.sort_by_key(|c| c.0);
                         if g.chat.len() > 100 {
                             g.chat.remove(0);
@@ -1432,6 +1503,7 @@ const SC_P: u16 = 0x19;
 const SC_G: u16 = 0x22;
 const SC_B: u16 = 0x30;
 const SC_I: u16 = 0x17;
+const SC_T: u16 = 0x14;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
@@ -1567,6 +1639,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 toggle_fullscreen(hwnd);
                 LRESULT(0)
             }
+            WM_CHAR if chat_typing() => {
+                let c = char::from_u32(wparam.0 as u32).unwrap_or('\0');
+                if let Some(t) = CHAT_TYPING.lock().unwrap().as_mut() {
+                    if c == '\u{8}' {
+                        t.pop();
+                    } else if !c.is_control() && t.chars().count() < 300 {
+                        t.push(c);
+                    }
+                }
+                update_layers(hwnd);
+                LRESULT(0)
+            }
             WM_KEYDOWN if wparam.0 == VK_F11.0 as usize => {
                 toggle_fullscreen(hwnd);
                 LRESULT(0)
@@ -1687,6 +1771,23 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             }
             let sc = k.MakeCode | if flags & RI_KEY_E0 != 0 { 0x100 } else { 0 };
             let down = flags & RI_KEY_BREAK == 0;
+            // Escribiendo en el chat (Ctrl+Mayús+T): nada llega al juego; Intro manda, Esc cancela.
+            if chat_typing() {
+                if down && (sc == 0x01 || sc == 0x1C || sc == 0x11C) {
+                    let text = CHAT_TYPING.lock().unwrap().take().unwrap_or_default();
+                    if sc != 0x01 && !text.trim().is_empty() {
+                        CHAT_OUT.lock().unwrap().push(text.trim().chars().take(300).collect());
+                    }
+                    set_captured(hwnd, &mut st, true);
+                }
+                return;
+            }
+            if down && sc == SC_T && mods_ctrl_shift() && !combo_held(&st) && CHAT_LAYER.load(Ordering::SeqCst) {
+                *CHAT_TYPING.lock().unwrap() = Some(String::new());
+                // (sin capturar llegan los caracteres de verdad, con acentos y mayúsculas)
+                set_captured(hwnd, &mut st, false);
+                return;
+            }
             if !down && sc == SC_O && O_DOWN.swap(false, Ordering::SeqCst) {
                 return; // (la O del atajo del menú: no llega al PC2)
             }
@@ -1876,6 +1977,7 @@ fn update_title(hwnd: HWND) {
         _ => ("sin señal…".to_string(), win::hud::color_for(999.0, 0.0)),
     });
     win::hud::update(hwnd, hud);
+    update_layers(hwnd);
     // Título corto (los datos técnicos están en las estadísticas, Ctrl+Mayús+I)
     let game = GAME_LINE.lock().unwrap().clone();
     let short = match &cfg {
@@ -2053,4 +2155,27 @@ pub fn save_clip() -> std::path::PathBuf {
         }
     });
     path
+}
+
+/// Insignia de mi papel (arriba a la derecha) y chat translúcido (abajo a la izquierda).
+fn update_layers(hwnd: HWND) {
+    use win::hud::{Corner, update_at};
+    // papel: grande 3 s al cambiar; luego corto
+    let badge = BADGE_LAYER.load(Ordering::SeqCst).then(|| {
+        let b = BADGE.lock().unwrap();
+        let t = if b.2.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) { b.0.clone() } else { b.1.clone() };
+        (t, 0x00FFD7A0)
+    });
+    update_at(1, Corner::TopRight, hwnd, badge);
+    // chat: los mensajes de los últimos 8 s (todos mientras se escribe) y lo que se está escribiendo
+    let typing = CHAT_TYPING.lock().unwrap().clone();
+    let chat = CHAT_LAYER.load(Ordering::SeqCst).then(|| {
+        let hc = HUD_CHAT.lock().unwrap();
+        let mut lines: Vec<String> = hc.iter().filter(|(_, t)| typing.is_some() || t.elapsed() < Duration::from_secs(8)).map(|(l, _)| l.chars().take(90).collect()).collect();
+        if let Some(t) = &typing {
+            lines.push(format!("› {t}▏   (Intro: enviar · Esc: cancelar)"));
+        }
+        (lines.join("\n"), 0x00F0F0F0)
+    });
+    update_at(2, Corner::BottomLeft, hwnd, chat);
 }

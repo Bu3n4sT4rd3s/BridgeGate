@@ -2908,6 +2908,9 @@ mod backend {
     pub fn set_stats_overlay(on: bool) {
         crate::client::set_stats_overlay(on)
     }
+    pub fn set_layers(chat: bool, badge: bool) {
+        crate::client::set_layers(chat, badge)
+    }
 
     pub fn add_custom(exe: std::path::PathBuf, name: String) -> anyhow::Result<()> {
         let mut list = crate::win::library::customs();
@@ -3245,6 +3248,7 @@ mod backend {
         p.stats_overlay
     }
     pub fn set_stats_overlay(_on: bool) {}
+    pub fn set_layers(_chat: bool, _badge: bool) {}
     pub fn add_custom(_exe: std::path::PathBuf, _name: String) -> anyhow::Result<()> {
         anyhow::bail!("solo funciona en Windows")
     }

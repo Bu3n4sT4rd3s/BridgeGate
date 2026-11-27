@@ -86,6 +86,12 @@ pub struct Profile {
     /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
     #[serde(default)]
     pub stats_overlay: bool,
+    /// Chat de la partida translúcido sobre el vídeo (para escribir: Ctrl+Mayús+T).
+    #[serde(default = "default_true")]
+    pub chat_overlay: bool,
+    /// Insignia con mi papel en la partida (J2, espectador, teclado…).
+    #[serde(default = "default_true")]
+    pub role_badge: bool,
     /// Con batería: 720p, 30 fps y menos Mbps.
     #[serde(default = "default_true")]
     pub battery_saver: bool,
@@ -129,6 +135,8 @@ impl Default for Profile {
             wake_on: true,
             wake_friends: false,
             stats_overlay: false,
+            chat_overlay: true,
+            role_badge: true,
             battery_saver: true,
             saver: Default::default(),
             sharing: true,

@@ -578,3 +578,8 @@ R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles 
   completa dentro: screen_content), overlay local con Partida · Juegos · Puente, pantalla de sesión en ventana con las
   mismas pestañas. ui/overlay.rs: botones de estirar, pantalla virtual, micrófono, modo del ratón, calidad del juego.
   Atajos Ctrl+Alt+Mayús: solo Z y F. Confirmación al cerrar juego, desconectar con juego abierto y terminar sesión.
+- **R4 hecha (2026-11-27)**: win/hud.rs con 3 capas (0 estadísticas arriba-izq., 1 papel arriba-der., 2 chat abajo-izq.).
+  client.rs: badge_for(RoomView) (J/espectador/cola/teclado/admin/mandos bloqueados; grande 3 s y luego corto; oculto si
+  estás solo), HUD_CHAT (últimos 6, visibles 8 s), Ctrl+Mayús+T = escribir sin overlay (suelta la captura para recibir
+  WM_CHAR; Intro manda por CHAT_OUT, Esc cancela; nada llega al juego). Profile.chat_overlay / role_badge (Ajustes ›
+  Jugar en otro PC).
