@@ -9,7 +9,7 @@ const BLUE: Color32 = Color32::from_rgb(110, 170, 255);
 const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
 
 /// Secciones de Ajustes (P-70), en orden.
-const SECTIONS: [(&str, &str); 7] = [
+const SECTIONS: [(&str, &str); 8] = [
     ("Cuenta y seguridad", "Account and security"),
     ("Apariencia", "Appearance"),
     ("Jugar en otro PC", "Playing on another PC"),
@@ -17,6 +17,7 @@ const SECTIONS: [(&str, &str); 7] = [
     ("Atajos de teclado", "Keyboard shortcuts"),
     ("Notificaciones", "Notifications"),
     ("Avanzado", "Advanced"),
+    ("Ayuda", "Help"),
 ];
 
 fn sec_name(i: u8) -> String {
@@ -48,6 +49,11 @@ fn pending_count() -> usize {
 }
 
 impl App {
+    /// Avisos pendientes (puntito de la foto y «Mi perfil»).
+    fn notice_count(&self) -> usize {
+        pending_count() + self.update_notice.is_some() as usize + self.host.as_ref().map(|h| h.join_asks().len()).unwrap_or(0)
+    }
+
     // ------------------------------------------------------------ barra superior
 
     fn screen_title(&self) -> String {
@@ -62,7 +68,7 @@ impl App {
             Screen::UserProfile(_) => tx!("Perfil", "Profile"),
             Screen::GameCfg(_) => tx!("Mis juegos", "My games"),
             Screen::Settings(_) => tx!("Ajustes", "Settings"),
-            Screen::Help => tx!("Ayuda", "Help"),
+            Screen::Help => tx!("Ajustes", "Settings"),
         }
     }
 
@@ -97,16 +103,17 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let tex = self.avatar_tex(&ctx);
-                if avatar_circle(ui, &self.prof.name, tex.as_ref(), 34.0).on_hover_text(tx!("Mi perfil", "My profile")).clicked() {
+                let n = self.notice_count();
+                let r = avatar_circle(ui, &self.prof.name, tex.as_ref(), 34.0).on_hover_text(if n > 0 { tx!("Mi perfil · {n} aviso(s)", "My profile · {n} notice(s)") } else { tx!("Mi perfil", "My profile") });
+                if n > 0 {
+                    // puntito con el número de avisos (se ven dentro de Mi perfil)
+                    let c = Pos2::new(r.rect.right() - 3.0, r.rect.top() + 3.0);
+                    ui.painter().circle_filled(c, 8.0, Color32::from_rgb(230, 70, 60));
+                    ui.painter().text(c, egui::Align2::CENTER_CENTER, if n > 9 { "9+".to_string() } else { n.to_string() }, FontId::proportional(10.0), Color32::WHITE);
+                }
+                if r.clicked() {
                     self.screen = Screen::Profile;
                 }
-                let n = pending_count();
-                let bell = if n > 0 { format!("🔔 {n}") } else { "🔔".into() };
-                let color = if n > 0 { AMBER } else { ui.visuals().weak_text_color() };
-                ui.menu_button(RichText::new(bell).color(color), |ui| {
-                    ui.set_min_width(340.0);
-                    self.notices_panel(ui);
-                });
                 ui.add_space(8.0);
                 ui.label(self.status_text());
             });
@@ -156,7 +163,7 @@ impl App {
                     Screen::GameCfg(id) => self.game_cfg_screen(ui, &id),
                     Screen::PcCfg(id) => self.pc_cfg_screen(ui, &id),
                     Screen::AddPc => self.add_pc_screen(ui),
-                    Screen::Help => self.help_screen(ui),
+                    Screen::Help => self.settings_screen(ui, 7),
                     Screen::Access => self.access_screen(ui),
                     Screen::Person(u) => self.person_screen(ui, &u),
                     Screen::UserProfile(u) => self.user_profile_screen(ui, &u),
@@ -226,14 +233,12 @@ impl App {
                     crate::account::send(AccReq::Get);
                     go = Some(Screen::Friends);
                 }
-                if menu_entry(ui, tx!("Mi perfil", "My profile"), String::new(), false) {
+                let n = self.notice_count();
+                if menu_entry(ui, tx!("Mi perfil", "My profile"), if n > 0 { tx!("🔴 {n} aviso(s) pendiente(s)", "🔴 {n} pending notice(s)") } else { String::new() }, false) {
                     go = Some(Screen::Profile);
                 }
-                if menu_entry(ui, tx!("Ajustes", "Settings"), String::new(), false) {
+                if menu_entry(ui, tx!("Ajustes", "Settings"), tx!("También la ayuda", "Help too"), false) {
                     go = Some(Screen::Settings(0));
-                }
-                if menu_entry(ui, tx!("Ayuda", "Help"), String::new(), false) {
-                    go = Some(Screen::Help);
                 }
                 if menu_entry(ui, tx!("Salir", "Quit"), String::new(), false) {
                     if self.host.is_some() && self.prof.sharing {
@@ -262,10 +267,9 @@ impl App {
                 }
             });
             ui.add_space(24.0);
-            // ---- panel lateral: avisos, amigos jugando, entrar con código
+            // ---- panel lateral: amigos jugando
             ui.vertical(|ui| {
                 ui.set_max_width(420.0);
-                self.notices_panel(ui);
                 if let Some(info) = &info {
                     let playing: Vec<(String, String)> = info
                         .friends
@@ -295,7 +299,7 @@ impl App {
     }
 
     /// Avisos pendientes con su acción (invitaciones, peticiones de amistad y de vincular PC).
-    fn notices_panel(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn notices_panel(&mut self, ui: &mut egui::Ui) {
         let info = crate::account::info();
         let invites = crate::account::invites();
         let n = pending_count();
@@ -418,7 +422,8 @@ impl App {
                         3 => self.settings_share(ui),
                         4 => self.settings_shortcuts(ui),
                         5 => self.settings_notifications(ui),
-                        _ => self.settings_advanced(ui),
+                        6 => self.settings_advanced(ui),
+                        _ => self.help_screen(ui),
                     }
                 });
             });
@@ -1006,7 +1011,7 @@ impl App {
     // ------------------------------------------------------------ P-80 · ayuda
 
     pub(super) fn help_screen(&mut self, ui: &mut egui::Ui) {
-        ui.heading(tx!("Conceptos", "Concepts"));
+        ui.label(RichText::new(tx!("Conceptos", "Concepts")).size(17.0).strong());
         let concepts = [
             (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
             (tx!("Compartir este PC", "Share this PC"), tx!("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
@@ -1022,10 +1027,10 @@ impl App {
             help(ui, d);
         }
         ui.add_space(8.0);
-        ui.heading(tx!("Atajos de teclado", "Keyboard shortcuts"));
+        ui.label(RichText::new(tx!("Atajos de teclado", "Keyboard shortcuts")).size(17.0).strong());
         shortcuts_table(ui);
         ui.add_space(8.0);
-        ui.heading(tx!("Si algo va mal", "If something goes wrong"));
+        ui.label(RichText::new(tx!("Si algo va mal", "If something goes wrong")).size(17.0).strong());
         let faq = [
             (tx!("No se ve nada", "Nothing is shown"), tx!("Si estás viendo el escritorio, puede que ese PC no te haya dado permiso. Abre un juego desde la lista.", "If you're viewing the desktop, that PC may not have given you permission. Open a game from the list.")),
             (tx!("Va a tirones", "It stutters"), tx!("Abre las estadísticas (Ctrl+Mayús+I). Si la pérdida está en rojo, acércate al router o usa cable; en la ficha del PC puedes bajar la calidad.", "Open the stats (Ctrl+Shift+I). If loss is red, get closer to the router or use a cable; you can lower the quality in the PC's page.")),

@@ -3838,7 +3838,7 @@ impl App {
                 Shot::Profile => Screen::Profile,
                 Shot::Hosts => Screen::Hosts,
                 Shot::Settings => Screen::Settings(3),
-                Shot::Help => Screen::Help,
+                Shot::Help => Screen::Settings(7),
                 Shot::Clients => Screen::Clients,
                 Shot::ClientCfg => Screen::ClientCfg("clave-cliente".into()),
                 Shot::Friends => Screen::Friends,
