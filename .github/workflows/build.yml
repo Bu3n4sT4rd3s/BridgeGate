@@ -136,7 +136,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "upd-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Actualización ${{ github.run_number }}" --notes "Paquete firmado de la compilación ${{ github.run_number }}" --prerelease
+          gh release create "upd-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Actualizacion ${{ github.run_number }}" --notes "Paquete firmado de la compilación ${{ github.run_number }}" --prerelease
           if ($LASTEXITCODE -ne 0) { exit 1 }
       # (el paquete suelto, el último: no debe impedir publicar si GitHub se queda sin espacio)
       - uses: actions/upload-artifact@v4
