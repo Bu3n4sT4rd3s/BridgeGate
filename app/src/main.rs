@@ -6,6 +6,7 @@
 //!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec auto|h264|hevc] [--relay]
 
 mod account;
+mod atajos;
 mod auth;
 mod calidad;
 mod cc;

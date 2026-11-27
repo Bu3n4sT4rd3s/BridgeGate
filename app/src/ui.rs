@@ -225,6 +225,8 @@ struct App {
     toasted: std::collections::HashSet<String>,
     /// «Puente se ha actualizado» (en el centro de avisos hasta que se cierre).
     update_notice: Option<String>,
+    /// Ajustes › Atajos: acción cuya combinación se está esperando.
+    sc_wait: Option<&'static str>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -464,6 +466,7 @@ impl App {
             rs_tab: 0,
             toasted: Default::default(),
             update_notice: None,
+            sc_wait: None,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
@@ -2475,6 +2478,12 @@ impl eframe::App for App {
             backend::tray(ctx.clone(), self.tray.clone());
         }
         self.notifications(&ctx);
+        if backend::take_controls_request() && matches!(self.conn, Conn::Playing) {
+            let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+            if matches!(st.state.as_str(), "abriendo" | "jugando") {
+                self.open_controls(&st.name);
+            }
+        }
         // Bandeja: compartir sí/no
         if self.tray.toggle_share.swap(false, Ordering::SeqCst) {
             self.prof.sharing = !self.prof.sharing;
@@ -2931,6 +2940,12 @@ mod backend {
     pub fn set_layers(chat: bool, badge: bool) {
         crate::client::set_layers(chat, badge)
     }
+    pub fn reload_shortcuts() {
+        crate::client::reload_shortcuts()
+    }
+    pub fn take_controls_request() -> bool {
+        crate::client::take_controls_request()
+    }
     pub fn toast(tag: &str, title: &str, body: &str, actions: &[(String, String)]) {
         let a: Vec<(&str, &str)> = actions.iter().map(|(x, y)| (x.as_str(), y.as_str())).collect();
         crate::win::toast::show(tag, title, body, &a)
@@ -3287,6 +3302,10 @@ mod backend {
     }
     pub fn set_stats_overlay(_on: bool) {}
     pub fn set_layers(_chat: bool, _badge: bool) {}
+    pub fn reload_shortcuts() {}
+    pub fn take_controls_request() -> bool {
+        false
+    }
     pub fn toast(_tag: &str, _title: &str, _body: &str, _actions: &[(String, String)]) {}
     pub fn toast_events() -> Vec<String> {
         Vec::new()
