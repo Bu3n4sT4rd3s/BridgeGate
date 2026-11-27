@@ -1737,7 +1737,8 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                     }
                 }
                 // Atajos locales (no llegan al host).
-                if combo_held(&st) && (matches!(sc, SC_Z | SC_F | SC_Q | SC_M | SC_S | SC_A | SC_V | SC_N | SC_K) || (SC_1..=SC_0).contains(&sc)) {
+                // (solo Z y F: lo demás está en el menú de la partida, Ctrl+Mayús+O)
+                if combo_held(&st) && matches!(sc, SC_Z | SC_F) {
                     match sc {
                         SC_K => CLOSE_GAME.store(true, Ordering::SeqCst),
                         SC_N => {
@@ -1975,6 +1976,46 @@ pub fn test_send_voice(p: &[u8]) {
 }
 
 /// Qué monitor del PC2 se ve (net::VIEW_DEFAULT = automático, VIEW_ALL = todos, o su número desde 0).
+/// Estirar la imagen: 0 auto, 1 sí, 2 no.
+pub fn stretch() -> u8 {
+    VIEW_STRETCH.load(Ordering::SeqCst)
+}
+
+pub fn set_stretch(v: u8) {
+    VIEW_STRETCH.store(v.min(2), Ordering::SeqCst);
+}
+
+/// Jugar en la pantalla virtual del otro PC.
+pub fn virtual_display() -> bool {
+    VIEW_VIRTUAL.load(Ordering::SeqCst) == 1
+}
+
+pub fn set_virtual_display(on: bool) {
+    VIEW_VIRTUAL.store(on as u8, Ordering::SeqCst);
+}
+
+/// Mandar el micrófono al otro PC.
+pub fn mic() -> bool {
+    MIC_ON.load(Ordering::SeqCst)
+}
+
+pub fn set_mic(on: bool) {
+    MIC_ON.store(on, Ordering::SeqCst);
+}
+
+/// Ratón en modo escritorio (absoluto, con el cursor de este PC) o juego (relativo).
+pub fn desktop_mouse() -> bool {
+    DESKTOP_MODE.load(Ordering::SeqCst)
+}
+
+pub fn set_desktop_mouse(on: bool) {
+    DESKTOP_MODE.store(on, Ordering::SeqCst);
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        apply_mouse_mode(HWND(h as *mut _));
+    }
+}
+
 pub fn view_monitor() -> u8 {
     VIEW_MONITOR.load(Ordering::Relaxed)
 }

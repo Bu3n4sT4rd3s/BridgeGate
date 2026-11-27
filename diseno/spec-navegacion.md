@@ -571,3 +571,10 @@ R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles 
   Guest) + excepción; emparejamientos antiguos con sus permisos. UI app/src/ui/accesos.rs: P-32 (niveles editables,
   personas, «poner una excepción» por usuario, conexiones antiguas) y P-33 (permitir/bloquear, Sí/No/Como su nivel,
   horario, límite, juegos, historial). Test profile::tests_accesos.
+- **R3 hecha (2026-11-27)**: lobby en room.rs (huecos J1-J8 con J1 = dueño delante, hueco guardado RESERVE_SECS=180
+  al desconectarse, cola si está llena (entra mirando), WantPlay / RequestKeyboard / Deny, estado esperando/menu/jugando,
+  mensajes de sistema; test lobby_huecos_cola_y_reconexion) + ui/lobby.rs (mismo lobby para dueño y PC1; menú por
+  jugador con confirmación). Overlay remoto con pestañas Partida · Juegos · Imagen y sonido · PC · Puente (la app
+  completa dentro: screen_content), overlay local con Partida · Juegos · Puente, pantalla de sesión en ventana con las
+  mismas pestañas. ui/overlay.rs: botones de estirar, pantalla virtual, micrófono, modo del ratón, calidad del juego.
+  Atajos Ctrl+Alt+Mayús: solo Z y F. Confirmación al cerrar juego, desconectar con juego abierto y terminar sesión.

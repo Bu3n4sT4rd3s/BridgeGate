@@ -133,6 +133,34 @@ impl App {
         }
     }
 
+    /// Contenido de la pantalla actual (en la ventana y dentro del overlay, pestaña Puente).
+    pub(super) fn screen_content(&mut self, ui: &mut egui::Ui) {
+        let screen = self.screen.clone();
+        match screen {
+            Screen::Menu => self.menu_screen(ui),
+            Screen::Home => self.home(ui),
+            Screen::Remote => self.remote_screen(ui),
+            Screen::ClientCfg(k) => self.client_cfg_screen(ui, &k),
+            Screen::Friends => self.friends_screen(ui),
+            Screen::Settings(t) => self.settings_screen(ui, t),
+            // (estas no tienen su propia barra: si no caben, se cortaba el texto)
+            other => {
+                egui::ScrollArea::vertical().id_salt(("pantalla_sc", std::mem::discriminant(&other))).auto_shrink([false, false]).show(ui, |ui| match other {
+                    Screen::Profile => self.profile_screen(ui),
+                    Screen::Hosts => self.hosts_screen(ui),
+                    Screen::Clients => self.clients_screen(ui),
+                    Screen::GameCfg(id) => self.game_cfg_screen(ui, &id),
+                    Screen::PcCfg(id) => self.pc_cfg_screen(ui, &id),
+                    Screen::AddPc => self.add_pc_screen(ui),
+                    Screen::Help => self.help_screen(ui),
+                    Screen::Access => self.access_screen(ui),
+                    Screen::Person(u) => self.person_screen(ui, &u),
+                    _ => {}
+                });
+            }
+        }
+    }
+
     // ------------------------------------------------------------ P-00 · menú de inicio
 
     pub(super) fn menu_screen(&mut self, ui: &mut egui::Ui) {
@@ -911,7 +939,7 @@ impl App {
 }
 
 /// Calidad del vídeo de un juego al jugarlo en otro PC (P-11 y menú del juego remoto).
-fn quality_kind_picker(ui: &mut egui::Ui, prof: &mut profile::Profile, game: &str) {
+pub(super) fn quality_kind_picker(ui: &mut egui::Ui, prof: &mut profile::Profile, game: &str) {
     use crate::calidad::Kind;
     let cur = prof.game_quality.get(game).copied().unwrap_or_default();
     let auto = match crate::calidad::classify(game) {

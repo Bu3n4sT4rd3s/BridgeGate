@@ -76,6 +76,7 @@ enum Screen {
 
 mod accesos;
 mod lobby;
+mod overlay;
 mod pantallas;
 
 enum Conn {
@@ -213,6 +214,10 @@ struct App {
     diag_out: Arc<Mutex<Option<String>>>,
     /// Lobby: expulsar / bloquear pendiente de confirmar.
     kick_confirm: lobby::KickConfirm,
+    /// Pestaña del overlay: 0 partida · 1 juegos · 2 imagen y sonido · 3 PC · 4 Puente.
+    ov_tab: u8,
+    /// Pestaña de la sesión en la ventana: 0 juegos · 1 partida · 2 imagen y sonido · 3 PC.
+    rs_tab: u8,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -448,6 +453,8 @@ impl App {
             unlink_confirm: None,
             diag_out: Default::default(),
             kick_confirm: None,
+            ov_tab: 0,
+            rs_tab: 0,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
@@ -659,137 +666,131 @@ impl App {
                     if ui.add(egui::Button::new(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).size(16.0).strong()).min_size(Vec2::new(170.0, 34.0))).clicked() {
                         close = true;
                     }
-                    if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                        self.send(Cmd::Close);
-                        close_game = true;
-                    }
-                    if matches!(status.state.as_str(), "abriendo" | "jugando") && ui.add(egui::Button::new(tx!("🎮 Mis controles", "🎮 My controls")).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                        self.open_controls(&status.name);
-                    }
-                    if ui.add(egui::Button::new(tx!("☰ Abrir Puente", "☰ Open Puente")).min_size(Vec2::new(0.0, 34.0))).on_hover_text(tx!("El programa completo (el juego sigue abierto)", "The full program (the game keeps running)")).clicked() {
-                        open_full = true;
-                    }
-                    if ui.add(egui::Button::new(tx!("Desconectar", "Disconnect")).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                        if let Some(s) = &self.shared {
-                            s.lock().unwrap().quit = true;
-                        }
-                        self.user_quit = true;
-                        close = true;
-                    }
-                });
-            });
-        });
-        // Izquierda: cambiar de juego
-        egui::Area::new(egui::Id::new("ov_games")).anchor(egui::Align2::LEFT_CENTER, [24.0, 20.0]).show(ctx, |ui| {
-            panel.show(ui, |ui| {
-                ui.set_width(330.0);
-                ui.label(RichText::new(tx!("Juegos", "Games")).size(16.0).strong().color(Color32::WHITE));
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(300.0));
-                let filter = self.search.to_lowercase();
-                let mut games = games.clone();
-                crate::library::sort_games(&mut games, 1);
-                egui::ScrollArea::vertical().max_height(screen.height() * 0.55).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).take(60) {
-                            let tex = self.remote_texture(ctx, &g.id);
-                            let r = card(ui, &g.name, tex.as_ref(), Vec2::new(90.0, 135.0)).on_hover_text(game_tip(g));
-                            if r.clicked() {
-                                self.launch_or_vote(g);
+                    if ui.add(egui::Button::new(tx!("Desconectar…", "Disconnect…")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                        if matches!(status.state.as_str(), "abriendo" | "jugando") {
+                            self.power_confirm = Some(8);
+                        } else {
+                            if let Some(s) = &self.shared {
+                                s.lock().unwrap().quit = true;
                             }
-                        }
-                    });
-                });
-            });
-        });
-        // Derecha: la partida
-        // (debajo de la barra de arriba y con desplazamiento: con jugadores y chat puede ser alto)
-        egui::Area::new(egui::Id::new("ov_side")).anchor(egui::Align2::RIGHT_TOP, [-24.0, 140.0]).show(ctx, |ui| {
-            panel.show(ui, |ui| {
-                ui.set_width(320.0);
-                egui::ScrollArea::vertical().max_height((screen.height() - 180.0).max(200.0)).show(ui, |ui| {
-                ui.label(RichText::new(tx!("Partida", "Session")).size(16.0).strong().color(Color32::WHITE));
-                let stats = backend::stats_text();
-                for part in stats.split(" · ").take(6) {
-                    ui.label(RichText::new(part).small().color(Color32::LIGHT_GRAY));
-                }
-                ui.separator();
-                let pads = backend::pads();
-                ui.label(RichText::new(tx!("Mandos", "Controllers")).strong().color(Color32::WHITE));
-                if pads.is_empty() {
-                    ui.label(RichText::new(tx!("Ninguno conectado", "None connected")).small().color(Color32::GRAY));
-                }
-                for p in &pads {
-                    let bat = p.battery.map(|b| format!(" · {b} %{}", if p.charging { " ⚡" } else { "" })).unwrap_or_default();
-                    let low = p.battery.is_some_and(|b| b <= 20) && !p.charging;
-                    let t = RichText::new(tx!("Jugador {}: {}{bat}", "Player {}: {}{bat}", p.player, p.name)).small();
-                    ui.label(if low { t.color(Color32::LIGHT_RED) } else { t.color(Color32::LIGHT_GRAY) });
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let fs = backend::video_fullscreen();
-                    if ui.selectable_label(fs, tx!("⛶ Pantalla completa", "⛶ Fullscreen")).clicked() && !fs {
-                        backend::set_video_fullscreen(true);
-                    }
-                    if ui.selectable_label(!fs, tx!("▭ Ventana", "▭ Window")).clicked() && fs {
-                        backend::set_video_fullscreen(false);
-                    }
-                });
-                self.sensitivity_slider(ui);
-                self.monitor_picker(ui);
-                self.capture_buttons(ui);
-                ui.separator();
-                self.room_panel(ui, false);
-                ui.separator();
-                self.chat_panel(ui, 8);
-                ui.separator();
-                if let Some(sh) = &self.shared {
-                    let mut g = sh.lock().unwrap();
-                    ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard"));
-                    ui.checkbox(&mut g.show_video, tx!("Ver el escritorio", "Show the desktop"));
-                    let fs = g.file_status.clone();
-                    drop(g);
-                    let mut st = backend::stats_overlay();
-                    if ui.checkbox(&mut st, tx!("📊 Estadísticas encima del vídeo (Ctrl+Mayús+I)", "📊 Stats over the video (Ctrl+Shift+I)")).changed() {
-                        backend::set_stats_overlay(st);
-                    }
-                    self.prof.stats_overlay = st;
-                    if ui.button(tx!("Enviar archivo…", "Send file…")).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().pick_file() {
-                            self.send(Cmd::SendFile(f));
+                            self.user_quit = true;
+                            close = true;
                         }
                     }
-                    if !fs.is_empty() {
-                        ui.label(RichText::new(fs).small().color(Color32::LIGHT_GRAY));
-                    }
-                }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.small_button(tx!("Suspender PC", "Suspend PC")).clicked() {
-                        self.power_confirm = Some(3);
-                    }
-                    if ui.small_button(tx!("Reiniciar PC", "Restart PC")).clicked() {
-                        self.power_confirm = Some(2);
-                    }
-                    if ui.small_button(tx!("Apagar PC", "Shut down PC")).clicked() {
-                        self.power_confirm = Some(1);
-                    }
                 });
-                if let Some(a) = self.power_confirm {
-                    let what = if en() { ["", "shut down", "restart", "suspend"] } else { ["", "apagar", "reiniciar", "suspender"] }[a as usize];
+                if self.power_confirm == Some(8) {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tx!("¿{what} el otro PC?", "{what} the other PC?")).color(Color32::WHITE));
-                        if ui.button(tx!("Sí", "Yes")).clicked() {
-                            self.send(Cmd::Power(a));
+                        ui.label(RichText::new(tx!("¿Desconectar? Se cerrará «{}».", "Disconnect? «{}» will close.", status.name)).color(Color32::WHITE));
+                        if ui.button(tx!("Sí, desconectar", "Yes, disconnect")).clicked() {
+                            if let Some(s) = &self.shared {
+                                s.lock().unwrap().quit = true;
+                            }
+                            self.user_quit = true;
                             self.power_confirm = None;
+                            close = true;
                         }
-                        if ui.button("No").clicked() {
+                        if ui.button(tx!("Cancelar", "Cancel")).clicked() {
                             self.power_confirm = None;
                         }
                     });
                 }
+                ui.horizontal(|ui| {
                 });
             });
         });
+        // Pestañas: Partida · Juegos · Imagen y sonido · PC · Puente
+        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos", "🎮 Games"), tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC"), tx!("☰ Puente", "☰ Puente")];
+        let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
+        egui::Area::new(egui::Id::new("ov_tabs")).anchor(egui::Align2::CENTER_TOP, [0.0, 118.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, t) in tabs.iter().enumerate() {
+                        let label = if i == 0 && unread > 0 && self.ov_tab != 0 { format!("{t} · 💬 {unread}") } else { t.clone() };
+                        if ui.add(egui::Button::selectable(self.ov_tab == i as u8, RichText::new(label).size(15.0)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                            self.ov_tab = i as u8;
+                        }
+                    }
+                });
+            });
+        });
+        let w = (screen.width() - 80.0).clamp(420.0, 1100.0);
+        let h = (screen.height() - 230.0).max(220.0);
+        egui::Area::new(egui::Id::new("ov_body")).anchor(egui::Align2::CENTER_TOP, [0.0, 178.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.set_width(w);
+                ui.set_max_height(h);
+                match self.ov_tab {
+                    0 => {
+                        egui::ScrollArea::vertical().id_salt("ov_partida").max_height(h).show(ui, |ui| {
+                            ui.columns(2, |c| {
+                                self.room_panel(&mut c[0], false);
+                                self.chat_panel(&mut c[1], 14);
+                            });
+                        });
+                    }
+                    1 => {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(260.0));
+                            if matches!(status.state.as_str(), "abriendo" | "jugando") {
+                                if ui.button(tx!("⌨ Mis controles", "⌨ My controls")).clicked() {
+                                    self.open_controls(&status.name);
+                                }
+                                if ui.button(tx!("Cerrar juego…", "Close game…")).clicked() {
+                                    self.power_confirm = Some(9);
+                                }
+                            }
+                        });
+                        if self.power_confirm == Some(9) {
+                            ui.horizontal(|ui| {
+                                ui.label(tx!("¿Cerrar «{}»? Lo que no esté guardado se perderá.", "Close «{}»? Anything unsaved will be lost.", status.name));
+                                if ui.button(tx!("Sí, cerrar", "Yes, close")).clicked() {
+                                    self.send(Cmd::Close);
+                                    self.power_confirm = None;
+                                    close_game = true;
+                                }
+                                if ui.button(tx!("Cancelar", "Cancel")).clicked() {
+                                    self.power_confirm = None;
+                                }
+                            });
+                        }
+                        ui.label(RichText::new(tx!("Clic = abrirlo (o proponerlo a votación si no puedes cambiar de juego)", "Click = open it (or propose it to a vote if you can't change games)")).small().color(Color32::GRAY));
+                        let filter = self.search.to_lowercase();
+                        let mut games = games.clone();
+                        crate::library::sort_games(&mut games, 1);
+                        egui::ScrollArea::vertical().id_salt("ov_juegos").max_height(h - 60.0).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).take(80) {
+                                    let tex = self.remote_texture(ctx, &g.id);
+                                    let r = card(ui, &g.name, tex.as_ref(), Vec2::new(96.0, 144.0)).on_hover_text(game_tip(g));
+                                    if r.clicked() {
+                                        self.launch_or_vote(g);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                    2 => {
+                        egui::ScrollArea::vertical().id_salt("ov_imagen").max_height(h).show(ui, |ui| {
+                            self.picture_and_sound(ui, &status);
+                        });
+                    }
+                    3 => {
+                        egui::ScrollArea::vertical().id_salt("ov_pc").max_height(h).show(ui, |ui| {
+                            self.remote_pc_tab(ui);
+                        });
+                    }
+                    _ => {
+                        // Puente dentro del overlay (como el overlay de Steam): la app completa
+                        self.header(ui);
+                        ui.separator();
+                        ui.allocate_ui(Vec2::new(w, h - 60.0), |ui| {
+                            self.screen_content(ui);
+                        });
+                    }
+                }
+            });
+        });
+        let _ = &mut open_full;
         ctx.set_visuals(saved_visuals);
         if close_game || open_full {
             self.overlay_to_window(ctx);
@@ -1022,60 +1023,106 @@ impl App {
                     if ui.add(egui::Button::new(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).size(16.0).strong()).min_size(Vec2::new(170.0, 34.0))).clicked() {
                         close = true;
                     }
-                    if playing {
-                        if ui.add(egui::Button::new(tx!("🎮 Mis controles", "🎮 My controls")).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                            ctl = Some(status.name.clone());
-                        }
-                        if ui.add(egui::Button::new(tx!("Cerrar juego", "Close game")).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                            backend::close_local_game();
-                        }
+                    if ui.add(egui::Button::new(tx!("■ Terminar sesión…", "■ End session…")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                        self.power_confirm = Some(7);
                     }
-                    if ui.add(egui::Button::new(tx!("☰ Abrir Puente", "☰ Open Puente")).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                        open_full = true;
-                    }
-                    if ui.add(egui::Button::new(tx!("■ Terminar sesión", "■ End session")).min_size(Vec2::new(0.0, 34.0))).on_hover_text(tx!("Los que se hayan unido salen también", "Everyone who joined leaves too")).clicked() {
-                        end = true;
+                });
+                if self.power_confirm == Some(7) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tx!("¿Terminar la sesión? Los que se hayan unido saldrán.", "End the session? Everyone who joined will leave.")).color(Color32::WHITE));
+                        if ui.button(tx!("Sí, terminar", "Yes, end it")).clicked() {
+                            self.power_confirm = None;
+                            end = true;
+                        }
+                        if ui.button(tx!("Cancelar", "Cancel")).clicked() {
+                            self.power_confirm = None;
+                        }
+                    });
+                }
+            });
+        });
+        // Pestañas: Partida · Juegos · Puente
+        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos de este PC", "🎮 Games on this PC"), tx!("☰ Puente", "☰ Puente")];
+        let tab = self.ov_tab.min(2);
+        egui::Area::new(egui::Id::new("lov_tabs")).anchor(egui::Align2::CENTER_TOP, [0.0, 118.0]).show(ctx, |ui| {
+            panel.show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, t) in tabs.iter().enumerate() {
+                        if ui.add(egui::Button::selectable(tab == i as u8, RichText::new(t.clone()).size(15.0)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                            self.ov_tab = i as u8;
+                        }
                     }
                 });
             });
         });
-        // Izquierda: los juegos de este PC
-        egui::Area::new(egui::Id::new("lov_games")).anchor(egui::Align2::LEFT_CENTER, [24.0, 20.0]).show(ctx, |ui| {
+        let w = (screen.width() - 80.0).clamp(420.0, 1100.0);
+        let h = (screen.height() - 230.0).max(220.0);
+        egui::Area::new(egui::Id::new("lov_body")).anchor(egui::Align2::CENTER_TOP, [0.0, 178.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
-                ui.set_width(330.0);
-                ui.label(RichText::new(tx!("Juegos de este PC", "Games on this PC")).size(16.0).strong().color(Color32::WHITE));
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(300.0));
-                let filter = self.search.to_lowercase();
-                let mut games = self.local.clone();
-                crate::library::sort_games(&mut games, 1);
-                egui::ScrollArea::vertical().id_salt("lov_games_sc").max_height(screen.height() * 0.55).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).take(60) {
-                            let tex = self.local_tex(ctx, &g.id);
-                            let r = card(ui, &g.name, tex.as_ref(), Vec2::new(90.0, 135.0)).on_hover_text(game_tip(g));
-                            if r.clicked() {
-                                backend::launch_local(&g.id);
+                ui.set_width(w);
+                ui.set_max_height(h);
+                match tab {
+                    0 => {
+                        egui::ScrollArea::vertical().id_salt("lov_partida").max_height(h).show(ui, |ui| {
+                            self.owner_room_panel(ui);
+                        });
+                    }
+                    1 => {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(260.0));
+                            if playing {
+                                if ui.button(tx!("⌨ Controles para los demás", "⌨ Controls for the others")).clicked() {
+                                    ctl = Some(status.name.clone());
+                                }
+                                if ui.button(tx!("Cerrar juego…", "Close game…")).clicked() {
+                                    self.power_confirm = Some(9);
+                                }
                             }
-                            r.context_menu(|ui| {
-                                if ui.button(tx!("🎮 Controles…", "🎮 Controls…")).clicked() {
-                                    ctl = Some(g.name.clone());
-                                    ui.close();
+                        });
+                        if self.power_confirm == Some(9) {
+                            ui.horizontal(|ui| {
+                                ui.label(tx!("¿Cerrar «{}»? Lo que no esté guardado se perderá.", "Close «{}»? Anything unsaved will be lost.", status.name));
+                                if ui.button(tx!("Sí, cerrar", "Yes, close")).clicked() {
+                                    backend::close_local_game();
+                                    self.power_confirm = None;
+                                }
+                                if ui.button(tx!("Cancelar", "Cancel")).clicked() {
+                                    self.power_confirm = None;
                                 }
                             });
                         }
-                    });
-                });
+                        let filter = self.search.to_lowercase();
+                        let mut games = self.local.clone();
+                        crate::library::sort_games(&mut games, 1);
+                        egui::ScrollArea::vertical().id_salt("lov_games_sc").max_height(h - 50.0).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for g in games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).take(80) {
+                                    let tex = self.local_tex(ctx, &g.id);
+                                    let r = card(ui, &g.name, tex.as_ref(), Vec2::new(96.0, 144.0)).on_hover_text(game_tip(g));
+                                    if r.clicked() {
+                                        backend::launch_local(&g.id);
+                                    }
+                                    r.context_menu(|ui| {
+                                        if ui.button(tx!("⌨ Controles para los demás…", "⌨ Controls for the others…")).clicked() {
+                                            ctl = Some(g.name.clone());
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            });
+                        });
+                    }
+                    _ => {
+                        self.header(ui);
+                        ui.separator();
+                        ui.allocate_ui(Vec2::new(w, h - 60.0), |ui| {
+                            self.screen_content(ui);
+                        });
+                    }
+                }
             });
         });
-        // Derecha: la sesión
-        egui::Area::new(egui::Id::new("lov_side")).anchor(egui::Align2::RIGHT_TOP, [-24.0, 140.0]).show(ctx, |ui| {
-            panel.show(ui, |ui| {
-                ui.set_width(380.0);
-                egui::ScrollArea::vertical().id_salt("lov_side_sc").max_height((screen.height() - 180.0).max(200.0)).show(ui, |ui| {
-                    self.owner_room_panel(ui);
-                });
-            });
-        });
+        let _ = &mut open_full;
         ctx.set_visuals(saved_visuals);
         if let Some(g) = ctl {
             self.open_controls(&g);
@@ -1734,14 +1781,52 @@ impl App {
             });
         }
         self.now_playing_card(ui, &games, &status);
-        // la partida (jugadores, invitar, chat), plegable para que no tape los juegos
-        let several = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().room.as_ref().is_some_and(|r| r.members.len() > 1));
+        // Pestañas (las mismas que en el menú de la partida, Ctrl+Mayús+O)
         let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
-        let title = if unread > 0 { tx!("👥 Partida · 💬 {unread} sin leer", "👥 Game · 💬 {unread} unread") } else { tx!("👥 Partida (jugadores, invitar, chat)", "👥 Game (players, invite, chat)") };
-        egui::CollapsingHeader::new(title).id_salt("partida").default_open(several).show(ui, |ui| {
-            self.room_panel(ui, true);
-            self.chat_panel(ui, 5);
+        ui.horizontal(|ui| {
+            let tabs = [tx!("🎮 Juegos", "🎮 Games"), if unread > 0 { tx!("👥 Partida · 💬 {unread}", "👥 Game · 💬 {unread}") } else { tx!("👥 Partida", "👥 Game") }, tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC")];
+            for (i, t) in tabs.into_iter().enumerate() {
+                if ui.add(egui::Button::selectable(self.rs_tab == i as u8, RichText::new(t).size(15.0))).clicked() {
+                    self.rs_tab = i as u8;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(tx!("Desconectar", "Disconnect")).clicked() {
+                    if let Some(s) = &self.shared {
+                        s.lock().unwrap().quit = true;
+                    }
+                    self.user_quit = true;
+                }
+            });
         });
+        if self.shared.as_ref().is_some_and(|s| s.lock().unwrap().locked) {
+            ui.label(RichText::new(tx!(
+                "🔒 Ese PC está bloqueado: al abrir un juego se desbloquea solo (si tiene el PIN guardado). En «Imagen y sonido» → Ver: Escritorio ves su pantalla de bloqueo.",
+                "🔒 That PC is locked: opening a game unlocks it (if its PIN is saved). In «Picture and sound» → Show: Desktop you see its lock screen."
+            )).color(Color32::from_rgb(230, 180, 80)));
+        }
+        ui.separator();
+        match self.rs_tab {
+            1 => {
+                egui::ScrollArea::vertical().id_salt("rs_partida").show(ui, |ui| {
+                    ui.columns(2, |c| {
+                        self.room_panel(&mut c[0], false);
+                        self.chat_panel(&mut c[1], 14);
+                    });
+                });
+                return;
+            }
+            2 => {
+                let st = status.clone();
+                egui::ScrollArea::vertical().id_salt("rs_imagen").show(ui, |ui| self.picture_and_sound(ui, &st));
+                return;
+            }
+            3 => {
+                egui::ScrollArea::vertical().id_salt("rs_pc").show(ui, |ui| self.remote_pc_tab(ui));
+                return;
+            }
+            _ => {}
+        }
         ui.horizontal(|ui| {
             ui.heading(tx!("Juegos del otro PC", "The other PC's games"));
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(tx!("Buscar…", "Search…")).desired_width(200.0));
@@ -1753,89 +1838,7 @@ impl App {
                 "bloqueado" | "error" => ui.label(RichText::new(format!("«{}»: {}", status.name, status.msg)).color(Color32::LIGHT_RED)),
                 _ => ui.label(RichText::new(tx!("Clic en un juego para jugarlo", "Click a game to play it")).weak()),
             };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("PC ⏻", |ui| {
-                    if ui.button(tx!("Apagar el otro PC", "Shut down the other PC")).clicked() {
-                        self.power_confirm = Some(1);
-                        ui.close();
-                    }
-                    if ui.button(tx!("Reiniciar el otro PC", "Restart the other PC")).clicked() {
-                        self.power_confirm = Some(2);
-                        ui.close();
-                    }
-                    if ui.button(tx!("Suspender el otro PC", "Suspend the other PC")).clicked() {
-                        self.power_confirm = Some(3);
-                        ui.close();
-                    }
-                });
-                if let Some(s) = &self.shared {
-                    let mut g = s.lock().unwrap();
-                    ui.checkbox(&mut g.show_video, tx!("Ver el escritorio", "Show the desktop")).on_hover_text(tx!("Solo si ese PC te ha dado permiso de escritorio completo; si no, se ve en negro", "Only if that PC gave you full desktop permission; otherwise it's black"));
-                }
-                if ui.button(tx!("Desconectar", "Disconnect")).clicked() {
-                    if let Some(s) = &self.shared {
-                        s.lock().unwrap().quit = true;
-                    }
-                }
-            });
         });
-        if matches!(status.state.as_str(), "abriendo" | "jugando") {
-            ui.label(RichText::new(backend::stats_text()).small().weak());
-        }
-        if self.shared.as_ref().is_some_and(|s| s.lock().unwrap().locked) {
-            ui.label(RichText::new(tx!(
-                "🔒 Ese PC está bloqueado: al abrir un juego se desbloquea solo (si tiene el PIN guardado). Con «Ver el escritorio» ves su pantalla de bloqueo y la manejas tú.",
-                "🔒 That PC is locked: opening a game unlocks it (if its PIN is saved). With «Show the desktop» you see its lock screen and control it yourself."
-            )).color(Color32::from_rgb(230, 180, 80)));
-        }
-        ui.horizontal(|ui| {
-            if let Some(sh) = &self.shared {
-                let mut g = sh.lock().unwrap();
-                ui.checkbox(&mut g.clipboard, tx!("Portapapeles compartido", "Shared clipboard")).on_hover_text(tx!("Necesita también el permiso en el otro PC", "Also needs permission on the other PC"));
-                drop(g);
-            }
-            self.sensitivity_slider(ui);
-            if ui.button(tx!("Enviar archivo…", "Send file…")).clicked() {
-                if let Some(f) = rfd::FileDialog::new().pick_file() {
-                    self.send(Cmd::SendFile(f));
-                }
-            }
-            let fs = self.shared.as_ref().map(|s| s.lock().unwrap().file_status.clone()).unwrap_or_default();
-            if !fs.is_empty() {
-                ui.label(RichText::new(fs).small());
-            }
-        });
-        self.monitor_picker(ui);
-        self.capture_buttons(ui);
-        let pads = backend::pads();
-        if !pads.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tx!("Mandos:", "Controllers:")).small());
-                for p in &pads {
-                    let bat = match (p.battery, p.charging) {
-                        (Some(b), true) => tx!(" · {b} % (cargando)", " · {b} % (charging)"),
-                        (Some(b), false) => format!(" · {b} %"),
-                        _ => String::new(),
-                    };
-                    let low = p.battery.is_some_and(|b| b <= 20) && !p.charging;
-                    let t = RichText::new(tx!("Jugador {}: {}{bat}", "Player {}: {}{bat}", p.player, p.name)).small();
-                    ui.label(if low { t.color(Color32::LIGHT_RED) } else { t });
-                }
-            });
-        }
-        if let Some(a) = self.power_confirm {
-            let what = if en() { ["", "shut down", "restart", "suspend"] } else { ["", "apagar", "reiniciar", "suspender"] }[a as usize];
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tx!("¿Seguro que quieres {what} el otro PC?", "Are you sure you want to {what} the other PC?")).strong());
-                if ui.button(tx!("Sí", "Yes")).clicked() {
-                    self.send(Cmd::Power(a));
-                    self.power_confirm = None;
-                }
-                if ui.button(tx!("No", "No")).clicked() {
-                    self.power_confirm = None;
-                }
-            });
-        }
         ui.add_space(6.0);
         ui.horizontal(|ui| sort_picker(ui, &mut self.sort_by));
         let filter = self.search.to_lowercase();
@@ -2515,30 +2518,7 @@ impl eframe::App for App {
                 });
             });
         }
-        let screen = self.screen.clone();
-        egui::CentralPanel::default_margins().show(ui, |ui| match screen {
-            Screen::Menu => self.menu_screen(ui),
-            Screen::Home => self.home(ui),
-            Screen::Remote => self.remote_screen(ui),
-            Screen::ClientCfg(k) => self.client_cfg_screen(ui, &k),
-            Screen::Friends => self.friends_screen(ui),
-            Screen::Settings(t) => self.settings_screen(ui, t),
-            // (estas no tienen su propia barra: si no caben, se cortaba el texto)
-            other => {
-                egui::ScrollArea::vertical().id_salt(("pantalla_sc", std::mem::discriminant(&other))).auto_shrink([false, false]).show(ui, |ui| match other {
-                    Screen::Profile => self.profile_screen(ui),
-                    Screen::Hosts => self.hosts_screen(ui),
-                    Screen::Clients => self.clients_screen(ui),
-                    Screen::GameCfg(id) => self.game_cfg_screen(ui, &id),
-                    Screen::PcCfg(id) => self.pc_cfg_screen(ui, &id),
-                    Screen::AddPc => self.add_pc_screen(ui),
-                    Screen::Help => self.help_screen(ui),
-                    Screen::Access => self.access_screen(ui),
-                    Screen::Person(u) => self.person_screen(ui, &u),
-                    _ => {}
-                });
-            }
-        });
+        egui::CentralPanel::default_margins().show(ui, |ui| self.screen_content(ui));
         self.approval_dialog(&ctx);
         ctx.request_repaint_after(Duration::from_millis(if matches!(self.conn, Conn::Idle) { 1000 } else { 250 }));
     }
@@ -2710,6 +2690,30 @@ mod backend {
 
     pub fn set_view_monitor(v: u8) {
         crate::client::set_view_monitor(v)
+    }
+    pub fn stretch() -> u8 {
+        crate::client::stretch()
+    }
+    pub fn set_stretch(v: u8) {
+        crate::client::set_stretch(v)
+    }
+    pub fn virtual_display() -> bool {
+        crate::client::virtual_display()
+    }
+    pub fn set_virtual_display(on: bool) {
+        crate::client::set_virtual_display(on)
+    }
+    pub fn mic() -> bool {
+        crate::client::mic()
+    }
+    pub fn set_mic(on: bool) {
+        crate::client::set_mic(on)
+    }
+    pub fn desktop_mouse() -> bool {
+        crate::client::desktop_mouse()
+    }
+    pub fn set_desktop_mouse(on: bool) {
+        crate::client::set_desktop_mouse(on)
     }
 
     pub fn set_voice(on: bool) {
@@ -3150,6 +3154,22 @@ mod backend {
         None
     }
     pub fn set_view_monitor(_v: u8) {}
+    pub fn stretch() -> u8 {
+        0
+    }
+    pub fn set_stretch(_v: u8) {}
+    pub fn virtual_display() -> bool {
+        false
+    }
+    pub fn set_virtual_display(_on: bool) {}
+    pub fn mic() -> bool {
+        false
+    }
+    pub fn set_mic(_on: bool) {}
+    pub fn desktop_mouse() -> bool {
+        false
+    }
+    pub fn set_desktop_mouse(_on: bool) {}
     pub fn set_voice(_on: bool) {}
     pub fn set_sensitivity(_k: f64) {}
     pub fn take_overlay_request() -> bool {
