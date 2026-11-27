@@ -550,3 +550,11 @@ Quitados: Ctrl+Alt+Mayús+Q/M/K/N/V/A/S/1-0 (pasan a botones o a atajos asignabl
 ### 8.4 Fuera de la interfaz (se quita)
 Emparejamiento antiguo (ID+código+contraseña+huella, pantallas AddHost/Password/AddClient), chat de voz, atajos
 Ctrl+Alt+Mayús salvo Z y F, menú de bandeja del modo consola, título largo del vídeo.
+
+---
+
+## 9. Plan de implementación (decidido 2026-11-27)
+Primero TODA la funcionalidad y la reorganización con el aspecto actual (egui); el diseño visual P3R va al final.
+Versiones: R1 estructura (P-00, barra, P-70 Ajustes, P-11, P-21, quitar emparejamiento antiguo y voz, textos) ·
+R2 Accesos (P-32/P-33) · R3 lobby + overlay con pestañas + Puente en el overlay · R4 capas sobre el vídeo ·
+R5 avisos + notificaciones de Windows · R6 atajos configurables · R7 perfiles personalizables (servidor).
