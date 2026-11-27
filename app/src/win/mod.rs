@@ -16,6 +16,7 @@ pub mod firewall;
 pub mod icon;
 pub mod hotkeys;
 pub mod hud;
+pub mod toast;
 pub mod inject;
 pub mod install;
 pub mod library;

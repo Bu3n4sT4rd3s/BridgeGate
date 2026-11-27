@@ -86,6 +86,12 @@ pub struct Profile {
     /// Estadísticas encima del vídeo (Ctrl+Mayús+I).
     #[serde(default)]
     pub stats_overlay: bool,
+    /// Avisos de Windows apagados (claves de ui::avisos::kinds).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notif_off: Vec<String>,
+    /// Última compilación con la que se abrió Puente (para avisar de la actualización).
+    #[serde(default)]
+    pub last_build: u32,
     /// Chat de la partida translúcido sobre el vídeo (para escribir: Ctrl+Mayús+T).
     #[serde(default = "default_true")]
     pub chat_overlay: bool,
@@ -135,6 +141,8 @@ impl Default for Profile {
             wake_on: true,
             wake_friends: false,
             stats_overlay: false,
+            notif_off: Vec::new(),
+            last_build: 0,
             chat_overlay: true,
             role_badge: true,
             battery_saver: true,

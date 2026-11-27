@@ -75,6 +75,7 @@ enum Screen {
 }
 
 mod accesos;
+mod avisos;
 mod lobby;
 mod overlay;
 mod pantallas;
@@ -93,6 +94,8 @@ type Approval = Arc<Mutex<Option<(String, String, mpsc::Sender<bool>)>>>;
 pub struct TrayFlags {
     pub show: AtomicBool,
     pub exit: AtomicBool,
+    /// Compartir este PC: cambiar (desde el menú de la bandeja).
+    pub toggle_share: AtomicBool,
 }
 
 struct App {
@@ -218,6 +221,10 @@ struct App {
     ov_tab: u8,
     /// Pestaña de la sesión en la ventana: 0 juegos · 1 partida · 2 imagen y sonido · 3 PC.
     rs_tab: u8,
+    /// Avisos de Windows ya enseñados (por clave).
+    toasted: std::collections::HashSet<String>,
+    /// «Puente se ha actualizado» (en el centro de avisos hasta que se cierre).
+    update_notice: Option<String>,
 }
 
 fn color_for(name: &str) -> Color32 {
@@ -455,6 +462,8 @@ impl App {
             kick_confirm: None,
             ov_tab: 0,
             rs_tab: 0,
+            toasted: Default::default(),
+            update_notice: None,
             capture: None,
             f_name: String::new(),
             f_friend: String::new(),
@@ -2465,6 +2474,17 @@ impl eframe::App for App {
             self.tray_started = true;
             backend::tray(ctx.clone(), self.tray.clone());
         }
+        self.notifications(&ctx);
+        // Bandeja: compartir sí/no
+        if self.tray.toggle_share.swap(false, Ordering::SeqCst) {
+            self.prof.sharing = !self.prof.sharing;
+            let _ = profile::save_profile(&self.prof);
+            if !self.prof.sharing {
+                if let Some(h) = &self.host {
+                    h.disconnect();
+                }
+            }
+        }
         // Bandeja: mostrar / salir. Cerrar la ventana = minimizar junto al reloj (sigue compartiendo).
         if self.tray.show.swap(false, Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -2911,6 +2931,13 @@ mod backend {
     pub fn set_layers(chat: bool, badge: bool) {
         crate::client::set_layers(chat, badge)
     }
+    pub fn toast(tag: &str, title: &str, body: &str, actions: &[(String, String)]) {
+        let a: Vec<(&str, &str)> = actions.iter().map(|(x, y)| (x.as_str(), y.as_str())).collect();
+        crate::win::toast::show(tag, title, body, &a)
+    }
+    pub fn toast_events() -> Vec<String> {
+        crate::win::toast::take_events()
+    }
 
     pub fn add_custom(exe: std::path::PathBuf, name: String) -> anyhow::Result<()> {
         let mut list = crate::win::library::customs();
@@ -2949,11 +2976,22 @@ mod backend {
             .spawn(move || {
                 let _ = crate::win::tray::run(
                     "Puente",
-                    || vec![(1, "Abrir Puente".into(), true), (0, String::new(), false), (2, "Salir (dejar de compartir)".into(), true)],
+                    || {
+                        let share = crate::profile::profile_cached().sharing;
+                        vec![
+                            (9, if share { "Puente · compartiendo este PC".into() } else { "Puente · sin compartir".into() }, false),
+                            (0, String::new(), false),
+                            (1, "Abrir Puente".into(), true),
+                            (3, if share { "✔ Compartir este PC".into() } else { "Compartir este PC".into() }, true),
+                            (0, String::new(), false),
+                            (2, "Salir".into(), true),
+                        ]
+                    },
                     move |id| {
                         match id {
                             1 => flags.show.store(true, Ordering::SeqCst),
                             2 => flags.exit.store(true, Ordering::SeqCst),
+                            3 => flags.toggle_share.store(true, Ordering::SeqCst),
                             _ => {}
                         }
                         // la ventana puede estar oculta: mostrarla para que procese la orden
@@ -3249,6 +3287,10 @@ mod backend {
     }
     pub fn set_stats_overlay(_on: bool) {}
     pub fn set_layers(_chat: bool, _badge: bool) {}
+    pub fn toast(_tag: &str, _title: &str, _body: &str, _actions: &[(String, String)]) {}
+    pub fn toast_events() -> Vec<String> {
+        Vec::new()
+    }
     pub fn add_custom(_exe: std::path::PathBuf, _name: String) -> anyhow::Result<()> {
         anyhow::bail!("solo funciona en Windows")
     }

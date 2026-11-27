@@ -9,12 +9,13 @@ const BLUE: Color32 = Color32::from_rgb(110, 170, 255);
 const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
 
 /// Secciones de Ajustes (P-70), en orden.
-const SECTIONS: [(&str, &str); 6] = [
+const SECTIONS: [(&str, &str); 7] = [
     ("Cuenta y seguridad", "Account and security"),
     ("Apariencia", "Appearance"),
     ("Jugar en otro PC", "Playing on another PC"),
     ("Compartir este PC", "Sharing this PC"),
     ("Atajos de teclado", "Keyboard shortcuts"),
+    ("Notificaciones", "Notifications"),
     ("Avanzado", "Advanced"),
 ];
 
@@ -100,9 +101,11 @@ impl App {
                 }
                 let n = pending_count();
                 let bell = if n > 0 { format!("🔔 {n}") } else { "🔔".into() };
-                if ui.add(egui::Button::new(RichText::new(bell).color(if n > 0 { AMBER } else { ui.visuals().weak_text_color() }))).on_hover_text(tx!("Avisos", "Notifications")).clicked() {
-                    self.screen = Screen::Menu;
-                }
+                let color = if n > 0 { AMBER } else { ui.visuals().weak_text_color() };
+                ui.menu_button(RichText::new(bell).color(color), |ui| {
+                    ui.set_min_width(340.0);
+                    self.notices_panel(ui);
+                });
                 ui.add_space(8.0);
                 ui.label(self.status_text());
             });
@@ -309,6 +312,30 @@ impl App {
         if let Some((m, err)) = crate::account::message() {
             ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
         }
+        if let Some(u) = self.update_notice.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("✨ {u}")).color(BLUE));
+                if ui.small_button("✕").clicked() {
+                    self.update_notice = None;
+                }
+            });
+        }
+        // quieren unirse a la partida de este PC
+        if let Some(h) = &self.host {
+            for (id, label) in h.join_asks() {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(tx!("«{label}» quiere unirse a tu partida", "«{label}» wants to join your game"));
+                    ui.horizontal(|ui| {
+                        if ui.button(tx!("Dejarle entrar", "Let them in")).clicked() {
+                            h.answer_ask(id, true);
+                        }
+                        if ui.button(tx!("No", "No")).clicked() {
+                            h.answer_ask(id, false);
+                        }
+                    });
+                });
+            }
+        }
         if info.as_ref().is_some_and(|i| !i.has_password && i.name.is_some()) {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(tx!("⚠ Tu cuenta no tiene contraseña.", "⚠ Your account has no password.")).color(AMBER));
@@ -397,6 +424,7 @@ impl App {
                     2 => self.settings_play(ui),
                     3 => self.settings_share(ui),
                     4 => self.settings_shortcuts(ui),
+                    5 => self.settings_notifications(ui),
                     _ => self.settings_advanced(ui),
                 }
             });
@@ -931,7 +959,7 @@ impl App {
             help(ui, d);
         }
         if ui.button(tx!("Comprobar que todo va bien", "Check that everything works")).clicked() {
-            self.screen = Screen::Settings(5);
+            self.screen = Screen::Settings(6);
         }
     }
 

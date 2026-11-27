@@ -911,7 +911,7 @@ fn net_loop(
                     let mut g = sh.lock().unwrap();
                     if !g.join_asks.iter().any(|(i, _, _)| *i == id) {
                         info!("«{label}» pide unirse a la partida");
-                        crate::win::tray::balloon("Puente", &format!("«{label}» quiere unirse a tu partida (Ctrl+Mayús+O para responder)"));
+                        // (el aviso de Windows con botones lo pone la ventana de Puente)
                         g.join_asks.push((id, label, Instant::now()));
                     }
                 }
