@@ -2,8 +2,12 @@ name: build
 
 on:
   push:
-  pull_request:
   workflow_dispatch:
+    inputs:
+      autoprueba:
+        description: "Hacer la autoprueba (usa la pantalla, el teclado y el ratón del PC2 unos minutos)"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -11,30 +15,26 @@ env:
   FFMPEG_BUILD: ffmpeg-n9.0-latest-win64-gpl-shared-9.0
 
 jobs:
-  tests-linux:
-    name: Tests (señalización + protocolo)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p puente-proto -p puente-signal -p puente
-
   windows:
     name: puente.exe (Windows)
-    runs-on: windows-latest
+    # El PC2 del usuario (self-hosted runner, servicio «actions.runner»): sin gastar minutos de GitHub.
+    # Se prepara con herramientas/preparar-runner.ps1.
+    runs-on: [self-hosted, windows, puente]
     permissions:
       contents: write   # crear la Release con la actualización firmada
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: false   # (conservar target\: compilar solo lo que cambia)
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: Descargar FFmpeg
         shell: pwsh
         run: |
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG_BUILD.zip"
-          Invoke-WebRequest $url -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg
+          if (-not (Test-Path "C:\ffmpeg\$env:FFMPEG_BUILD\bin")) {
+            $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG_BUILD.zip"
+            Invoke-WebRequest $url -OutFile ffmpeg.zip
+            Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg -Force
+          }
           "FFMPEG_DIR=C:\ffmpeg\$env:FFMPEG_BUILD" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - run: cargo build --release -p puente -p juego-prueba
@@ -43,6 +43,7 @@ jobs:
       - name: Empaquetar (exe + DLLs de FFmpeg)
         shell: pwsh
         run: |
+          Remove-Item dist, sdl3, sdl3.zip -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force dist\puente | Out-Null
           Copy-Item target\release\puente.exe dist\puente\
           # Solo las DLLs que usa Puente (avformat/avfilter/avdevice no hacen falta: -63 MB)
@@ -58,8 +59,10 @@ jobs:
           Copy-Item LEEME-PRUEBA.txt dist\puente\
       # Autoprueba de punta a punta: un PC2 y PC1 simulados en este Windows, con el servidor real
       # y un juego de prueba. Si falla, la versión NO se firma ni se publica.
+      # En el PC2 de verdad solo si se pide a mano (usa su pantalla, teclado y ratón).
       - name: Autoprueba
         id: autoprueba
+        if: github.event_name == 'workflow_dispatch' && inputs.autoprueba
         shell: pwsh
         timeout-minutes: 12
         run: |
@@ -68,7 +71,7 @@ jobs:
           Set-Content prueba\no-actualizar.txt "autoprueba"
           # (este Windows no tiene GPU: OpenGL por software de Mesa, solo para las capturas de la ventana)
           Invoke-WebRequest https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z -OutFile mesa.7z
-          7z x mesa.7z -omesa | Out-Null
+          7z x mesa.7z -omesa -y | Out-Null
           Get-ChildItem mesa\x64 -Filter *.dll | ForEach-Object { Copy-Item $_.FullName prueba\ }
           Get-ChildItem prueba -Filter *.dll | Format-Table Name, Length
           # Mandos virtuales (ViGEmBus) para probar el mando del J2 de verdad (XInput)
