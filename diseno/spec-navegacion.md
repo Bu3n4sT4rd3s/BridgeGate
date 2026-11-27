@@ -523,7 +523,7 @@ Pestañas:
 - **Insignia de papel** (F-101), esquina superior derecha: «🎮 J2» · «👁 Espectador» · «⌨ Tienes el teclado» ·
   «🔒 Mandos bloqueados» · «👑 Admin». Grande 3 s al cambiar; luego mínima.
 - **Chat translúcido** (F-100), esquina inferior izquierda: últimos mensajes, se desvanecen a los 8 s. Para escribir:
-  pulsar la tecla de chat (por defecto **T**? → ver atajos; configurable) → campo; Intro envía, Esc cancela.
+  pulsar la tecla de chat (por defecto **Ctrl+Mayús+T**, configurable; una tecla sola llegaría al juego) → campo; Intro envía, Esc cancela.
 - **Estadísticas** (F-40), esquina superior izquierda (Ctrl+Mayús+I).
 - **Título de la ventana**: solo «Puente — «juego» en «PC»».
 
