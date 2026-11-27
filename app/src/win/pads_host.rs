@@ -81,10 +81,10 @@ impl Pads {
                 warn!("mandos: no se pudo enchufar el mando {} ({e:?})", i + 1);
                 return;
             }
+            // (en algunos PCs el driver no confirma que está listo aunque funcione: se deja
+            // enchufado y los primeros envíos que fallen se toleran)
             if let Err(e) = t.wait_ready() {
-                warn!("mandos: el mando {} no se ha puesto listo ({e:?}); se quita", i + 1);
-                let _ = t.unplug();
-                return;
+                warn!("mandos: el mando {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
             }
             // Vibración: el driver avisa cuando el juego la cambia.
             match t.request_notification() {
