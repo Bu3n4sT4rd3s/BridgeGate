@@ -162,6 +162,11 @@ impl App {
 
     pub(super) fn profile_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+            ui.set_width(ui.available_width().min(560.0));
+            self.notices_panel(ui);
+        });
+        ui.add_space(8.0);
         let me = crate::account::my_name().unwrap_or_else(|| self.prof.name.clone());
         let playing = backend::game_status();
         let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
