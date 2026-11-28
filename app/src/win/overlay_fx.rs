@@ -333,13 +333,25 @@ pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
     std::thread::spawn(move || {
         let (fw, fh) = (480u32, 270u32);
         let t0 = std::time::Instant::now();
-        let mut frames = Vec::new();
-        for _ in 0..16 {
-            let t = t0.elapsed().as_millis();
-            if let Some(f) = grab(rect, fw as i32, fh as i32) {
-                frames.push((t, f));
+        // (DXGI ve lo mismo que la pantalla; GDI no ve bien las ventanas OpenGL en capas con NVIDIA)
+        let mut frames = match grab_dxgi(rect, fw, fh, 16) {
+            Ok(f) if !f.is_empty() => f,
+            r => {
+                if let Err(e) = r {
+                    tracing::info!("diagnóstico: sin captura DXGI ({e:#}): uso GDI");
+                }
+                Vec::new()
             }
-            std::thread::sleep(std::time::Duration::from_millis(30));
+        };
+        let method = if frames.is_empty() { "GDI" } else { "DXGI" };
+        if frames.is_empty() {
+            for _ in 0..16 {
+                let t = t0.elapsed().as_millis();
+                if let Some(f) = grab(rect, fw as i32, fh as i32) {
+                    frames.push((t, f));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
         }
         let mut sheet = image::RgbImage::new(fw * 4, fh * 4);
         for (i, (_, f)) in frames.iter().enumerate() {
@@ -358,7 +370,7 @@ pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
                 let _ = std::fs::write(dir.join(format!("puente-capturas-{what}.jpg")), out.into_inner());
             }
         }
-        tracing::info!("diagnóstico: capturas al {what} el overlay ({} fotogramas, ms: {})", frames.len(), times.join(" "));
+        tracing::info!("diagnóstico: capturas al {what} el overlay ({method}, {} fotogramas, ms: {})", frames.len(), times.join(" "));
         BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 }
@@ -392,4 +404,66 @@ fn grab(r: (i32, i32, i32, i32), ow: i32, oh: i32) -> Option<Vec<u8>> {
         }
         Some(px)
     }
+}
+
+/// Capturas con Desktop Duplication (lo que sale de verdad por el monitor): `n` fotogramas en ~0,6 s
+/// de la zona `r`, reducidos a ow×oh (RGBA).
+fn grab_dxgi(r: (i32, i32, i32, i32), ow: u32, oh: u32, n: usize) -> anyhow::Result<Vec<(u128, Vec<u8>)>> {
+    use anyhow::Context;
+    use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_SAMPLE_DESC};
+    let mons = super::capture::monitors()?;
+    let (cx, cy) = (r.0 + r.2 / 2, r.1 + r.3 / 2);
+    let mon = mons.iter().find(|m| cx >= m.desktop.left && cx < m.desktop.right && cy >= m.desktop.top && cy < m.desktop.bottom).or(mons.first()).context("sin monitores")?;
+    let (dev, ctx) = super::create_device(Some(&mon.adapter))?;
+    let mut cap = super::capture::Capture::new(&dev, &ctx, &mon.output)?;
+    let t0 = std::time::Instant::now();
+    let mut out = Vec::new();
+    let mut stage: Option<ID3D11Texture2D> = None;
+    let mut last: Option<Vec<u8>> = None;
+    while out.len() < n && t0.elapsed() < std::time::Duration::from_millis(1500) {
+        let new = cap.acquire(35).unwrap_or(false);
+        let t = t0.elapsed().as_millis();
+        if new || last.is_none() {
+            let Some(tex) = cap.texture.clone() else { continue };
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            unsafe { tex.GetDesc(&mut d) };
+            if stage.is_none() {
+                let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+                let mut st = None;
+                unsafe { dev.CreateTexture2D(&desc, None, Some(&mut st))? };
+                stage = st;
+            }
+            let st = stage.as_ref().unwrap();
+            let mut px = vec![0u8; (ow * oh * 4) as usize];
+            unsafe {
+                ctx.CopyResource(st, &tex);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                ctx.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                let pitch = m.RowPitch as usize;
+                let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize);
+                // zona pedida dentro del monitor
+                let (ox, oy) = ((r.0 - mon.desktop.left).max(0) as u32, (r.1 - mon.desktop.top).max(0) as u32);
+                let (rw, rh) = ((r.2 as u32).min(d.Width - ox.min(d.Width)), (r.3 as u32).min(d.Height - oy.min(d.Height)));
+                for y in 0..oh {
+                    let sy = (oy + y * rh / oh).min(d.Height - 1) as usize;
+                    for x in 0..ow {
+                        let sx = (ox + x * rw / ow).min(d.Width - 1) as usize;
+                        let i = sy * pitch + sx * 4;
+                        let o = ((y * ow + x) * 4) as usize;
+                        px[o] = src[i + 2];
+                        px[o + 1] = src[i + 1];
+                        px[o + 2] = src[i];
+                        px[o + 3] = 255;
+                    }
+                }
+                ctx.Unmap(st, 0);
+            }
+            last = Some(px);
+        }
+        if let Some(l) = &last {
+            out.push((t, l.clone()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(out)
 }
