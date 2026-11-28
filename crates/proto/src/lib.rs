@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 pub const SIGNAL_VERSION: u32 = 1;
 
 /// Tamaño máximo de un mensaje WebSocket aceptado por el servidor.
-pub const MAX_MSG_BYTES: usize = 512 * 1024;
+pub const MAX_MSG_BYTES: usize = 2 * 1024 * 1024;
 
 /// Contexto de dominio que firma el host para registrarse (evita reutilizar firmas en otro sitio).
 pub const HOST_AUTH_CONTEXT: &[u8] = b"puente-signal-host-auth-v1";
