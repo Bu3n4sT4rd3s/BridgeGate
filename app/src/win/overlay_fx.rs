@@ -323,7 +323,7 @@ pub fn layer_clear(thread: u32) {
 }
 
 /// Modo diagnóstico: graba lo que se ve en pantalla (overlay incluido) al abrir o cerrar el overlay,
-/// 16 fotogramas en ~0,5 s, y los deja en una hoja (4×4) junto a los registros, que se suben al
+/// 24 fotogramas en ~1 s, y los deja en una hoja (6×4) junto a los registros, que se suben al
 /// servidor (solo en los PCs autorizados). Así el soporte ve el destello / salto tal cual.
 pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -331,10 +331,11 @@ pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
         return;
     }
     std::thread::spawn(move || {
-        let (fw, fh) = (480u32, 270u32);
+        // (24 fotogramas cada ~40 ms ≈ 1 s, en una hoja de 6×4)
+        let (fw, fh, cols, n) = (400u32, 225u32, 6u32, 24usize);
         let t0 = std::time::Instant::now();
         // (DXGI ve lo mismo que la pantalla; GDI no ve bien las ventanas OpenGL en capas con NVIDIA)
-        let mut frames = match grab_dxgi(rect, fw, fh, 16) {
+        let mut frames = match grab_dxgi(rect, fw, fh, n) {
             Ok(f) if !f.is_empty() => f,
             r => {
                 if let Err(e) = r {
@@ -345,7 +346,7 @@ pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
         };
         let method = if frames.is_empty() { "GDI" } else { "DXGI" };
         if frames.is_empty() {
-            for _ in 0..16 {
+            for _ in 0..n {
                 let t = t0.elapsed().as_millis();
                 if let Some(f) = grab(rect, fw as i32, fh as i32) {
                     frames.push((t, f));
@@ -353,9 +354,10 @@ pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
         }
-        let mut sheet = image::RgbImage::new(fw * 4, fh * 4);
+        let rows = (n as u32).div_ceil(cols);
+        let mut sheet = image::RgbImage::new(fw * cols, fh * rows);
         for (i, (_, f)) in frames.iter().enumerate() {
-            let (cx, cy) = ((i as u32 % 4) * fw, (i as u32 / 4) * fh);
+            let (cx, cy) = ((i as u32 % cols) * fw, (i as u32 / cols) * fh);
             for y in 0..fh {
                 for x in 0..fw {
                     let o = ((y * fw + x) * 4) as usize;
@@ -420,7 +422,7 @@ fn grab_dxgi(r: (i32, i32, i32, i32), ow: u32, oh: u32, n: usize) -> anyhow::Res
     let mut out = Vec::new();
     let mut stage: Option<ID3D11Texture2D> = None;
     let mut last: Option<Vec<u8>> = None;
-    while out.len() < n && t0.elapsed() < std::time::Duration::from_millis(1500) {
+    while out.len() < n && t0.elapsed() < std::time::Duration::from_millis(2000) {
         let new = cap.acquire(35).unwrap_or(false);
         let t = t0.elapsed().as_millis();
         if new || last.is_none() {
@@ -463,8 +465,8 @@ fn grab_dxgi(r: (i32, i32, i32, i32), ow: u32, oh: u32, n: usize) -> anyhow::Res
         if let Some(l) = &last {
             out.push((t, l.clone()));
         }
-        // (un fotograma cada ~45 ms: 16 cubren ~0,7 s, el fundido y lo que viene después)
-        let next = (out.len() as u64) * 45;
+        // (un fotograma cada ~40 ms: 24 cubren ~1 s, el fundido y lo que viene después)
+        let next = (out.len() as u64) * 40;
         let now = t0.elapsed().as_millis() as u64;
         if next > now {
             std::thread::sleep(std::time::Duration::from_millis(next - now));

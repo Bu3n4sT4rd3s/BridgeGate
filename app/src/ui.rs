@@ -764,6 +764,9 @@ impl App {
             self.ov_focus = (0, None);
             self.ov_saw_game = false;
             self.ov_o_released = false;
+            // (hasta que empiece el fundido, la foto del juego tapa todo)
+            self.ov_alpha = 0.0;
+            self.ov_fade = None;
             tracing::info!("overlay abierto ({})", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" });
             self.backdrop = None;
             if self.overlay_local {
@@ -972,8 +975,9 @@ impl App {
             let k = (t0.elapsed().as_secs_f32() * 1000.0 / ms).clamp(0.0, 1.0);
             let e = k * k * (3.0 - 2.0 * k); // (suave al empezar y al acabar)
             let a = from + (to - from) * e;
+            // (la ventana ya está al 100 %: lo que se funde es el contenido, con la foto del juego por
+            // encima — una opacidad intermedia de la ventana salía blanca con NVIDIA)
             self.ov_alpha = a;
-            backend::layer_set((a * 255.0).round() as u8, false);
             if k >= 1.0 {
                 self.ov_fade = None;
                 if to <= 0.0 {
@@ -987,17 +991,43 @@ impl App {
         if self.ov_reveal == 0 || !self.overlay {
             return;
         }
+        // (sin la foto del juego todavía —la copia del vídeo tarda un poco— se espera un momento: es la
+        // que tapa el primer fotograma)
+        if self.backdrop.is_none() && self.overlay_since.elapsed() < Duration::from_millis(400) {
+            ctx.request_repaint();
+            return;
+        }
         self.ov_reveal -= 1;
         if self.ov_reveal == 0 {
-            if backend::layer_set(0, false) {
+            // (primero el fotograma con la foto del juego encima de todo: idéntico a lo que ya se ve)
+            self.ov_alpha = 0.0;
+            if backend::layer_set(255, false) {
                 tracing::info!("overlay: visible (capa) a los {} ms del atajo", self.overlay_since.elapsed().as_millis());
                 self.ov_layer_ok = true;
-                self.start_fade(0.0, 1.0, 120.0);
+                self.start_fade(0.0, 1.0, 140.0);
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Encima de todo, la foto del juego con la opacidad que falta (fundido del contenido).
+    fn overlay_cover(&self, ctx: &egui::Context) {
+        if self.ov_alpha >= 1.0 {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("ov_cover")));
+        let k = 1.0 - self.ov_alpha.clamp(0.0, 1.0);
+        match &self.backdrop {
+            Some((t, _)) => {
+                p.image(t.id(), screen, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha((k * 255.0) as u8));
+            }
+            None => {
+                p.rect_filled(screen, 0.0, Color32::from_black_alpha((k * 120.0) as u8));
+            }
+        }
     }
 
     fn start_fade(&mut self, from: f32, to: f32, ms: f32) {
@@ -1016,7 +1046,7 @@ impl App {
         if open {
             if self.overlay && self.overlay_closing() {
                 // (se estaba yendo: vuelve)
-                self.start_fade(self.ov_alpha, 1.0, 120.0);
+                self.start_fade(self.ov_alpha, 1.0, 140.0);
             } else {
                 self.set_overlay(ctx, true);
             }
@@ -1025,7 +1055,7 @@ impl App {
                 backend::diag_record(r, "cerrar");
             }
             if self.ov_layer_ok && self.ov_reveal == 0 && self.overlay_show_pending == 0 {
-                self.start_fade(self.ov_alpha, 0.0, 90.0);
+                self.start_fade(self.ov_alpha, 0.0, 110.0);
                 ctx.request_repaint();
             } else {
                 self.set_overlay(ctx, false);
@@ -1304,6 +1334,7 @@ impl App {
             self.overlay_show_step(ctx);
         }
         self.overlay_reveal_step(ctx);
+        self.overlay_cover(ctx);
         // (el juego de fondo se renueva a ~30 fps: antes se repintaba cada 200 ms y se veía a tirones)
         ctx.request_repaint_after(Duration::from_millis(33));
     }
@@ -1686,6 +1717,7 @@ impl App {
             self.overlay_show_step(ctx);
         }
         self.overlay_reveal_step(ctx);
+        self.overlay_cover(ctx);
         // (al final: lo que haya pedido un botón no debe volver a enseñar el cursor de Windows)
         if self.overlay {
             ctx.set_cursor_icon(egui::CursorIcon::None);
