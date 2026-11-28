@@ -153,8 +153,12 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
-    /// Zona del último overlay (para saber si la ventana oculta ya tiene esa forma).
-    overlay_rect_prev: Option<(i32, i32, i32, i32)>,
+    /// Cuándo se cerró el overlay (quedando como capa invisible).
+    ov_closed_at: Option<std::time::Instant>,
+    /// La ventana es la capa invisible del overlay (cerrado sin ocultarla).
+    ov_layer_hidden: bool,
+    /// Frames que faltan para hacer visible la capa la primera vez.
+    ov_reveal: u8,
     /// Forma normal de la ventana pendiente de recuperar (se quedó con la del overlay al cerrarlo).
     restore_pending: Option<Rect>,
     /// Desde que se abrió el overlay se ha soltado la O (para que Ctrl+Mayús+O lo cierre).
@@ -551,7 +555,9 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
-            overlay_rect_prev: None,
+            ov_closed_at: None,
+            ov_layer_hidden: false,
+            ov_reveal: 0,
             restore_pending: None,
             ov_o_released: false,
             ov_toggle_at: None,
@@ -720,15 +726,20 @@ impl App {
             let ppp = ctx.pixels_per_point();
             // (si la ventana se quedó con la forma del overlay, la forma normal es la guardada; y si ya
             // tiene la forma de ahora, se puede enseñar al momento: lo último que dibujó es transparente)
-            let reuse = self.restore_pending.is_some() && self.overlay_rect_prev == Some((x, y, w, h));
+            // (si quedó como capa invisible del overlay anterior, solo hay que hacerla visible)
+            let reuse = self.ov_layer_hidden;
             self.saved_rect = self.restore_pending.take().or_else(|| ctx.input(|i| i.viewport().outer_rect));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            if !reuse {
+                // la primera vez: la ventana se enseña siendo una capa todavía invisible (ventana «en capas»
+                // sin opacidad puesta) y se hace visible cuando ya ha dibujado el overlay
+                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(true));
+            }
             // se enseña cuando ya esté dibujado el overlay (sin parpadeo de la ventana normal)
             self.overlay_show_pending = if reuse { 0 } else { 30 };
-            self.overlay_rect_prev = Some((x, y, w, h));
             self.overlay_sized = 0;
             self.ov_focus = (0, None);
             self.ov_saw_game = false;
@@ -754,8 +765,12 @@ impl App {
                 backend::request_backdrop();
             }
             if reuse {
-                tracing::info!("overlay: se enseña al momento (ya tenía la forma del overlay)");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                // sin volver a enseñar la ventana (eso daba el destello): solo opacidad al 100 %
+                self.ov_layer_hidden = false;
+                if !backend::layer_set(255, false) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
+                }
+                tracing::info!("overlay: visible al momento (capa)");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 if self.overlay_local {
                     backend::overlay_take_focus(self.overlay_rect);
@@ -766,10 +781,29 @@ impl App {
             tracing::info!("overlay cerrado");
             self.overlay = false;
             self.overlay_rect = None;
+            self.ov_reveal = 0;
             backend::overlay_live_stop();
-            // (antes de ocultarla se dibuja un par de veces transparente: si no, al volver a abrir el
-            // overlay salía un instante lo último que tenía, como un destello)
-            self.ov_hide_frames = 2;
+            // La ventana no se oculta: se queda como capa invisible que deja pasar el ratón (al volver
+            // a enseñar una ventana OpenGL salía un fotograma vacío: el destello). Si no se puede, se
+            // oculta como antes (con un par de frames transparentes primero).
+            if backend::layer_set(0, true) {
+                self.ov_layer_hidden = true;
+                self.ov_closed_at = Some(std::time::Instant::now());
+                if let Some(r) = self.saved_rect.take() {
+                    self.restore_pending = Some(r);
+                }
+                let local = std::mem::take(&mut self.overlay_local);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(30));
+                    if local {
+                        backend::focus_local_game();
+                    } else {
+                        backend::focus_video();
+                    }
+                });
+            } else {
+                self.ov_hide_frames = 2;
+            }
             ctx.request_repaint();
         }
     }
@@ -799,6 +833,12 @@ impl App {
 
     /// La ventana vuelve a su forma normal (si se quedó con la del overlay al cerrarlo).
     fn restore_normal_window(&mut self, ctx: &egui::Context) {
+        if self.ov_layer_hidden || self.restore_pending.is_some() {
+            // (deja de ser capa del overlay)
+            self.ov_layer_hidden = false;
+            backend::layer_clear();
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
+        }
         if let Some(r) = self.restore_pending.take() {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
@@ -888,6 +928,23 @@ impl App {
         self.screen_content(&mut child);
     }
 
+    /// Primera vez: la ventana ya está enseñada pero invisible; tras unos frames ya dibujados, se
+    /// le pone la opacidad (así nunca se ve un fotograma vacío).
+    fn overlay_reveal_step(&mut self, ctx: &egui::Context) {
+        if self.ov_reveal == 0 || !self.overlay {
+            return;
+        }
+        self.ov_reveal -= 1;
+        if self.ov_reveal == 0 {
+            if backend::layer_set(255, false) {
+                tracing::info!("overlay: visible (capa) a los {} ms del atajo", self.overlay_since.elapsed().as_millis());
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// Enseña el overlay cuando ya tiene el tamaño del vídeo y se ha dibujado dos veces así (si no,
     /// salen paneles a medias o cortados); como mucho espera ~30 frames.
     fn overlay_show_step(&mut self, ctx: &egui::Context) {
@@ -898,8 +955,9 @@ impl App {
         let sized = matches!((want, have), (Some(w), Some(h)) if (w - h).length() < 4.0);
         self.overlay_sized = if sized { self.overlay_sized.saturating_add(1) } else { 0 };
         if self.overlay_show_pending == 0 || self.overlay_sized >= 2 {
-            tracing::info!("overlay: se enseña a los {} ms del atajo (tamaño correcto: {sized})", self.overlay_since.elapsed().as_millis());
+            tracing::info!("overlay: se enseña (aún invisible) a los {} ms del atajo (tamaño correcto: {sized})", self.overlay_since.elapsed().as_millis());
             self.overlay_show_pending = 0;
+            self.ov_reveal = 3;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if self.overlay_local {
@@ -1160,6 +1218,7 @@ impl App {
         } else if self.overlay_show_pending > 0 {
             self.overlay_show_step(ctx);
         }
+        self.overlay_reveal_step(ctx);
         // (el juego de fondo se renueva a ~30 fps: antes se repintaba cada 200 ms y se veía a tirones)
         ctx.request_repaint_after(Duration::from_millis(33));
     }
@@ -1543,6 +1602,7 @@ impl App {
         } else if self.overlay_show_pending > 0 {
             self.overlay_show_step(ctx);
         }
+        self.overlay_reveal_step(ctx);
         // (al final: lo que haya pedido un botón no debe volver a enseñar el cursor de Windows)
         if self.overlay {
             ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -2753,8 +2813,14 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if self.restore_pending.is_some() && !self.overlay && self.ov_hide_frames == 0 && ctx.input(|i| i.viewport().focused) == Some(true) {
+        let focused = ctx.input(|i| i.viewport().focused) == Some(true);
+        if self.restore_pending.is_some() && !self.overlay && self.ov_hide_frames == 0 && !self.ov_layer_hidden && focused {
             self.restore_normal_window(&ctx);
+        }
+        // (la capa invisible del overlay ha cogido el foco un rato, p. ej. clic en la barra de tareas o
+        // Alt+Tab: se enseña Puente normal)
+        if self.ov_layer_hidden && !self.overlay && focused && self.ov_closed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(800)) {
+            self.show_soon = 1;
         }
         if self.ov_hide_frames > 0 {
             self.ov_hide_frames -= 1;
@@ -3514,6 +3580,12 @@ mod backend {
     pub fn cursor_pos() -> Option<(i32, i32)> {
         crate::win::overlay_fx::cursor_pos()
     }
+    pub fn layer_set(alpha: u8, through: bool) -> bool {
+        crate::win::overlay_fx::layer_set(crate::win::overlay_fx::ui_thread(), alpha, through)
+    }
+    pub fn layer_clear() {
+        crate::win::overlay_fx::layer_clear(crate::win::overlay_fx::ui_thread())
+    }
     pub fn overlay_cursor_diag() -> String {
         crate::win::overlay_fx::cursor_diag(crate::win::overlay_fx::ui_thread())
     }
@@ -3942,6 +4014,10 @@ mod backend {
     pub fn cursor_pos() -> Option<(i32, i32)> {
         None
     }
+    pub fn layer_set(_alpha: u8, _through: bool) -> bool {
+        false
+    }
+    pub fn layer_clear() {}
     pub fn overlay_cursor_diag() -> String {
         String::new()
     }
