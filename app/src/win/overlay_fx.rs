@@ -93,25 +93,82 @@ pub fn ui_thread() -> u32 {
     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
 }
 
-/// ¿Está oculto el cursor ahora mismo? (el juego lo esconde mientras tiene el ratón)
+/// ¿Está oculto el cursor ahora mismo? El juego lo esconde (ShowCursor) o pone uno vacío/propio
+/// mientras tiene el ratón: cualquier cursor que no sea de los de Windows cuenta como oculto.
 pub fn cursor_hidden() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo};
+    use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe {
         let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
-        GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) == 0
+        if GetCursorInfo(&mut ci).is_err() {
+            return false;
+        }
+        if (ci.flags.0 & CURSOR_SHOWING.0) == 0 || ci.hCursor.is_invalid() {
+            return true;
+        }
+        let std_ids = [IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_SIZENWSE, IDC_SIZENESW, IDC_WAIT, IDC_APPSTARTING, IDC_NO, IDC_CROSS, IDC_HELP];
+        !std_ids.iter().any(|id| LoadCursorW(None, *id).is_ok_and(|c| c.0 == ci.hCursor.0))
     }
+}
+
+/// ¿La ventana de delante es la del juego? (entonces el overlay le quita el foco otra vez)
+pub fn foreground_is_game() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let Some(g) = crate::win::library::game_window() else { return false };
+    unsafe {
+        let fg = GetForegroundWindow();
+        let (mut p1, mut p2) = (0u32, 0u32);
+        GetWindowThreadProcessId(fg, Some(&mut p1));
+        GetWindowThreadProcessId(g, Some(&mut p2));
+        fg == g || (p1 != 0 && p1 == p2)
+    }
+}
+
+static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LIVE_FRAME: std::sync::Mutex<Option<(usize, usize, Vec<u8>)>> = std::sync::Mutex::new(None);
+
+/// Fondo en vivo del overlay: la ventana de Puente se excluye de las capturas (Windows 10 2004+)
+/// y así se puede fotografiar lo que hay debajo ~15 veces por segundo. Si no se puede excluir, no
+/// se hace (se vería a sí misma) y queda la foto fija del principio.
+pub fn live_start(thread: u32, rect: (i32, i32, i32, i32)) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY};
+    let Some(h) = our_window(thread) else { return };
+    if unsafe { SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(0x11)) }.is_err() {
+        tracing::info!("overlay: esta versión de Windows no deja excluir la ventana de las capturas (fondo fijo)");
+        return;
+    }
+    if LIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        while LIVE.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(f) = snapshot(rect.0, rect.1, rect.2, rect.3) {
+                *LIVE_FRAME.lock().unwrap() = Some(f);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(66));
+        }
+    });
+}
+
+pub fn live_stop(thread: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY};
+    if LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if let Some(h) = our_window(thread) {
+            unsafe {
+                let _ = SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(0));
+            }
+        }
+    }
+    *LIVE_FRAME.lock().unwrap() = None;
+}
+
+pub fn live_take() -> Option<(usize, usize, Vec<u8>)> {
+    LIVE_FRAME.lock().unwrap().take()
 }
 
 pub fn cursor_pos() -> Option<(i32, i32)> {
     let mut p = windows::Win32::Foundation::POINT::default();
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p).ok()? };
     Some((p.x, p.y))
-}
-
-/// ¿La ventana de delante es de este hilo (la de Puente)?
-pub fn is_foreground(thread: u32) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), None) == thread }
 }
 
 /// Suelta el ratón si el juego lo tiene encerrado en su ventana.
