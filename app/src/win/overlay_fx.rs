@@ -256,3 +256,32 @@ fn cursor_blank(c: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> bool {
     *CACHE.lock().unwrap() = Some((c.0 as isize, blank, std::time::Instant::now()));
     blank
 }
+
+/// Capa del overlay: la ventana se queda puesta (sin ocultarla nunca: al volver a enseñar una ventana
+/// OpenGL salía un fotograma vacío, el «destello») y solo cambia su opacidad. `alpha` 0 = invisible
+/// y `through` = el ratón la atraviesa (llega al juego / al vídeo de debajo).
+pub fn layer_set(thread: u32, alpha: u8, through: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    use windows::Win32::Foundation::COLORREF;
+    let Some(h) = our_window(thread) else { return false };
+    unsafe {
+        let mut ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 | WS_EX_LAYERED.0;
+        if through {
+            ex |= WS_EX_TRANSPARENT.0;
+        } else {
+            ex &= !WS_EX_TRANSPARENT.0;
+        }
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+        SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA).is_ok()
+    }
+}
+
+/// Quita la capa (vuelve a ser una ventana normal).
+pub fn layer_clear(thread: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    let Some(h) = our_window(thread) else { return };
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & !(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+    }
+}
