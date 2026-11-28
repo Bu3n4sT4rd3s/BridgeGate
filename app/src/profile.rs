@@ -33,8 +33,31 @@ fn short_hash(s: &str) -> String {
 }
 
 /// Convierte una imagen cualquiera en un PNG cuadrado/vertical pequeño (para enviarla o guardarla).
+/// Zona elegida de una imagen (fracciones de 0 a 1: x, y, ancho, alto).
+pub type Crop = [f32; 4];
+
+/// Recorta la zona elegida (si hay).
+fn apply_crop(img: image::DynamicImage, crop: Option<Crop>) -> image::DynamicImage {
+    let Some([x, y, w, h]) = crop else { return img };
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let px = (x.clamp(0.0, 1.0) * iw) as u32;
+    let py = (y.clamp(0.0, 1.0) * ih) as u32;
+    let pw = ((w * iw) as u32).clamp(1, img.width().saturating_sub(px).max(1));
+    let ph = ((h * ih) as u32).clamp(1, img.height().saturating_sub(py).max(1));
+    img.crop_imm(px, py, pw, ph)
+}
+
+/// Tamaño de una imagen (o del primer fotograma de un GIF) sin decodificarla entera.
+pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
 pub fn shrink_image(data: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
-    let img = image::load_from_memory(data)?;
+    shrink_image_crop(data, w, h, None)
+}
+
+fn shrink_image_crop(data: &[u8], w: u32, h: u32, crop: Option<Crop>) -> anyhow::Result<Vec<u8>> {
+    let img = apply_crop(image::load_from_memory(data)?, crop);
     let img = img.resize_to_fill(w, h, image::imageops::FilterType::Triangle);
     let mut out = std::io::Cursor::new(Vec::new());
     img.write_to(&mut out, image::ImageFormat::Png)?;
@@ -257,12 +280,17 @@ pub fn avatar() -> Option<Vec<u8>> {
 
 /// Cambia la foto de perfil a partir de cualquier imagen (los GIF animados se quedan animados).
 pub fn set_avatar(image: &[u8]) -> anyhow::Result<()> {
+    set_avatar_crop(image, None)
+}
+
+/// Foto de perfil con la zona elegida en el editor.
+pub fn set_avatar_crop(image: &[u8], crop: Option<Crop>) -> anyhow::Result<()> {
     std::fs::create_dir_all(base())?;
     if is_animated_gif(image) {
-        std::fs::write(avatar_gif_path(), shrink_gif(image, 128, 128, GIF_AVATAR_MAX)?)?;
+        std::fs::write(avatar_gif_path(), shrink_gif_crop(image, 128, 128, GIF_AVATAR_MAX, crop)?)?;
         let _ = std::fs::remove_file(avatar_path());
     } else {
-        std::fs::write(avatar_path(), shrink_image(image, 128, 128)?)?;
+        std::fs::write(avatar_path(), shrink_image_crop(image, 128, 128, crop)?)?;
         let _ = std::fs::remove_file(avatar_gif_path());
     }
     Ok(())
@@ -307,6 +335,10 @@ pub fn gif_frames(data: &[u8], max: usize) -> Vec<(image::RgbaImage, u32)> {
 
 /// GIF animado recortado a w×h y que ocupe como mucho `max` bytes (quita imágenes y lo achica si hace falta).
 pub fn shrink_gif(data: &[u8], w: u32, h: u32, max: usize) -> anyhow::Result<Vec<u8>> {
+    shrink_gif_crop(data, w, h, max, None)
+}
+
+fn shrink_gif_crop(data: &[u8], w: u32, h: u32, max: usize, crop: Option<Crop>) -> anyhow::Result<Vec<u8>> {
     use image::codecs::gif::{GifEncoder, Repeat};
     let frames = gif_frames(data, 120);
     anyhow::ensure!(!frames.is_empty(), "no se puede leer el GIF");
@@ -321,7 +353,7 @@ pub fn shrink_gif(data: &[u8], w: u32, h: u32, max: usize) -> anyhow::Result<Vec
             enc.set_repeat(Repeat::Infinite)?;
             for chunk in frames.chunks(step) {
                 let ms: u32 = chunk.iter().map(|c| c.1).sum();
-                let img = image::DynamicImage::ImageRgba8(chunk[0].0.clone()).resize_to_fill(fw, fh, image::imageops::FilterType::Triangle).to_rgba8();
+                let img = apply_crop(image::DynamicImage::ImageRgba8(chunk[0].0.clone()), crop).resize_to_fill(fw, fh, image::imageops::FilterType::Triangle).to_rgba8();
                 enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(ms, 1)))?;
             }
         }
@@ -1375,12 +1407,20 @@ fn banner_gif_path() -> PathBuf {
 }
 
 pub fn set_banner(image: &[u8]) -> anyhow::Result<()> {
+    set_banner_crop(image, None)
+}
+
+/// Fondo del perfil con la zona elegida en el editor.
+pub fn set_banner_crop(image: &[u8], crop: Option<Crop>) -> anyhow::Result<()> {
     std::fs::create_dir_all(base())?;
     if is_animated_gif(image) {
-        std::fs::write(banner_gif_path(), shrink_gif(image, 600, 200, GIF_BANNER_MAX)?)?;
+        std::fs::write(banner_gif_path(), shrink_gif_crop(image, 600, 200, GIF_BANNER_MAX, crop)?)?;
         let _ = std::fs::remove_file(banner_path());
     } else {
-        std::fs::write(banner_path(), to_jpeg(image, 600, 200, 75)?)?;
+        let img = apply_crop(image::load_from_memory(image)?, crop).resize_to_fill(600, 200, image::imageops::FilterType::Triangle).to_rgb8();
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&img)?;
+        std::fs::write(banner_path(), out.into_inner())?;
         let _ = std::fs::remove_file(banner_gif_path());
     }
     Ok(())
@@ -1484,6 +1524,26 @@ pub fn palette(image: &[u8]) -> Vec<[u8; 3]> {
 
 #[cfg(test)]
 mod tests_paleta {
+    use super::{image_size, shrink_image_crop};
+
+    #[test]
+    fn recorte_del_perfil() {
+        // imagen 200x100: mitad izquierda roja, derecha azul; recortar la derecha
+        let mut img = image::RgbImage::new(200, 100);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = if x < 100 { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 0, 255]) };
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert_eq!(image_size(&png), Some((200, 100)));
+        let out = shrink_image_crop(&png, 64, 64, Some([0.5, 0.0, 0.5, 1.0])).unwrap();
+        let o = image::load_from_memory(&out).unwrap().to_rgb8();
+        assert_eq!(o.dimensions(), (64, 64));
+        let px = o.get_pixel(32, 32).0;
+        assert!(px[2] > 200 && px[0] < 50, "se ve la parte azul: {px:?}");
+    }
+
     #[test]
     fn gif_animado_del_perfil() {
         use image::codecs::gif::GifEncoder;

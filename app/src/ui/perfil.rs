@@ -4,6 +4,19 @@
 use super::*;
 use puente_proto::AccReq;
 
+/// Editor de recorte abierto (foto o fondo del perfil).
+pub(super) struct CropEdit {
+    banner: bool,
+    bytes: Arc<Vec<u8>>,
+    /// Tamaño de la imagen (píxeles).
+    size: (f32, f32),
+    zoom: f32,
+    /// Centro de la zona elegida (píxeles de la imagen).
+    center: (f32, f32),
+    key: String,
+    busy: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+}
+
 const GREEN: Color32 = Color32::from_rgb(90, 200, 120);
 
 fn help(ui: &mut egui::Ui, text: String) {
@@ -272,6 +285,157 @@ impl App {
         self.profile_dirty = false;
     }
 
+    /// Abre el editor para elegir qué parte de la imagen se ve (foto o fondo).
+    fn open_crop(&mut self, bytes: Vec<u8>, banner: bool) {
+        match profile::image_size(&bytes) {
+            Some((w, h)) if w >= 8 && h >= 8 => {
+                self.crop_seq += 1;
+                self.crop = Some(CropEdit { banner, bytes: Arc::new(bytes), size: (w as f32, h as f32), zoom: 1.0, center: (w as f32 / 2.0, h as f32 / 2.0), key: format!("recorte:{}", self.crop_seq), busy: None });
+            }
+            _ => self.msg = tx!("Esa imagen no se puede abrir", "That image can't be opened"),
+        }
+    }
+
+    /// El editor (como el de Discord): la imagen entera, arrastrar para moverla, rueda o barra para
+    /// el zoom, y al lado cómo quedará en el perfil.
+    pub(super) fn crop_window(&mut self, ctx: &egui::Context) {
+        let Some(mut c) = self.crop.take() else { return };
+        // (guardando: en otro hilo, los GIF tardan un poco)
+        if let Some(rx) = &c.busy {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    if !c.banner {
+                        self.avatar = None;
+                    }
+                    self.banner_rev += 1;
+                    self.profile_edited();
+                    return;
+                }
+                Ok(Err(e)) => {
+                    self.msg = tx!("Esa imagen no vale: {e}", "That image can't be used: {e}");
+                    return;
+                }
+                Err(_) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+            }
+        }
+        let aspect = if c.banner { 3.0 } else { 1.0 };
+        let (iw, ih) = c.size;
+        // zona que se ve con zoom 1: lo más grande con esa forma que cabe en la imagen
+        let (bw, bh) = if iw / ih > aspect { (ih * aspect, ih) } else { (iw, iw / aspect) };
+        let clamp = |c: &mut CropEdit| {
+            c.zoom = c.zoom.clamp(1.0, 8.0);
+            let (cw, ch) = (bw / c.zoom, bh / c.zoom);
+            c.center.0 = c.center.0.clamp(cw / 2.0, iw - cw / 2.0);
+            c.center.1 = c.center.1.clamp(ch / 2.0, ih - ch / 2.0);
+        };
+        clamp(&mut c);
+        let tex = self.bytes_tex(ctx, c.key.clone(), &c.bytes.clone());
+        let mut open = true;
+        let (mut ok, mut cancel) = (false, false);
+        egui::Window::new(if c.banner { tx!("Ajustar el fondo", "Adjust the banner") } else { tx!("Ajustar la foto", "Adjust the photo") })
+            .id(egui::Id::new("editor_recorte"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    // ---- la imagen entera, con la zona elegida resaltada
+                    let frame = if c.banner { Vec2::new(480.0, 160.0) } else { Vec2::new(300.0, 300.0) };
+                    let canvas = frame + Vec2::splat(80.0);
+                    let (rect, resp) = ui.allocate_exact_size(canvas, Sense::drag());
+                    let p = ui.painter_at(rect);
+                    p.rect_filled(rect, 6.0, Color32::from_gray(20));
+                    let (cw, _) = (bw / c.zoom, bh / c.zoom);
+                    let scale = frame.x / cw;
+                    let fr = egui::Rect::from_center_size(rect.center(), frame);
+                    let img_rect = egui::Rect::from_min_size(fr.center() - Vec2::new(c.center.0, c.center.1) * scale, Vec2::new(iw, ih) * scale);
+                    if let Some(t) = &tex {
+                        p.image(t.id(), img_rect, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    // lo de fuera, oscurecido
+                    let dark = Color32::from_black_alpha(150);
+                    p.rect_filled(egui::Rect::from_min_max(rect.min, Pos2::new(rect.max.x, fr.min.y)), 0.0, dark);
+                    p.rect_filled(egui::Rect::from_min_max(Pos2::new(rect.min.x, fr.max.y), rect.max), 0.0, dark);
+                    p.rect_filled(egui::Rect::from_min_max(Pos2::new(rect.min.x, fr.min.y), Pos2::new(fr.min.x, fr.max.y)), 0.0, dark);
+                    p.rect_filled(egui::Rect::from_min_max(Pos2::new(fr.max.x, fr.min.y), Pos2::new(rect.max.x, fr.max.y)), 0.0, dark);
+                    if c.banner {
+                        p.rect_stroke(fr, 0.0, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
+                    } else {
+                        p.circle_stroke(fr.center(), frame.x / 2.0, egui::Stroke::new(2.0, Color32::WHITE));
+                        p.rect_stroke(fr, 0.0, egui::Stroke::new(1.0, Color32::from_white_alpha(60)), egui::StrokeKind::Outside);
+                    }
+                    if resp.dragged() {
+                        let d = resp.drag_delta() / scale;
+                        c.center.0 -= d.x;
+                        c.center.1 -= d.y;
+                    }
+                    if resp.hovered() {
+                        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                        if scroll != 0.0 {
+                            c.zoom *= (scroll * 0.003).exp();
+                        }
+                    }
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::Grab);
+                    let _ = resp;
+                    ui.add_space(12.0);
+                    // ---- vista previa
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(tx!("Así se verá", "How it will look")).strong());
+                        let (cw, ch) = (bw / c.zoom, bh / c.zoom);
+                        let uv = egui::Rect::from_min_size(Pos2::new((c.center.0 - cw / 2.0) / iw, (c.center.1 - ch / 2.0) / ih), Vec2::new(cw / iw, ch / ih));
+                        if let Some(t) = &tex {
+                            if c.banner {
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(240.0, 80.0), Sense::hover());
+                                egui::Image::from_texture(t).uv(uv).corner_radius(8.0).paint_at(ui, r);
+                            } else {
+                                for d in [96.0, 48.0, 26.0] {
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(d), Sense::hover());
+                                    egui::Image::from_texture(t).uv(uv).corner_radius(d / 2.0).paint_at(ui, r);
+                                }
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.label(tx!("Zoom", "Zoom"));
+                        ui.add(egui::Slider::new(&mut c.zoom, 1.0..=8.0).logarithmic(true).show_value(false));
+                        help(ui, tx!("Arrastra la imagen para moverla; la rueda del ratón también hace zoom.", "Drag the image to move it; the mouse wheel zooms too."));
+                        if profile::is_animated_gif(&c.bytes) {
+                            help(ui, tx!("GIF animado: se recorta entero (todas sus imágenes).", "Animated GIF: the whole animation is cropped."));
+                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if c.busy.is_some() {
+                                ui.spinner();
+                                ui.label(tx!("Guardando…", "Saving…"));
+                            } else {
+                                ok = ui.button(RichText::new(tx!("✔ Aplicar", "✔ Apply")).strong()).clicked();
+                                cancel = ui.button(tx!("Cancelar", "Cancel")).clicked();
+                            }
+                        });
+                    });
+                });
+            });
+        clamp(&mut c);
+        if !open || cancel {
+            return; // (se descarta)
+        }
+        if ok && c.busy.is_none() {
+            let (cw, ch) = (bw / c.zoom, bh / c.zoom);
+            let crop = [(c.center.0 - cw / 2.0) / iw, (c.center.1 - ch / 2.0) / ih, cw / iw, ch / ih];
+            let (bytes, banner) = (c.bytes.clone(), c.banner);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let r = if banner { profile::set_banner_crop(&bytes, Some(crop)) } else { profile::set_avatar_crop(&bytes, Some(crop)) };
+                let _ = tx.send(r.map_err(|e| format!("{e:#}")));
+            });
+            c.busy = Some(rx);
+        }
+        self.crop = Some(c);
+    }
+
     /// He cambiado mi perfil desde este PC: pasa a ser el de todos mis PCs.
     pub(super) fn profile_edited(&mut self) {
         self.prof.edited = crate::store::now_secs();
@@ -342,6 +506,7 @@ impl App {
 
     pub(super) fn profile_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        self.crop_window(&ctx);
         egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
             self.mark_notices_seen();
@@ -367,14 +532,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button(tx!("Cambiar foto…", "Change photo…")).clicked() {
                 if let Some(d) = pick_image() {
-                    match profile::set_avatar(&d) {
-                        Ok(()) => {
-                            self.avatar = None;
-                            self.banner_rev += 1;
-                            self.profile_edited();
-                        }
-                        Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
-                    }
+                    self.open_crop(d, false);
                 }
             }
             if ui.button(tx!("Quitar foto", "Remove photo")).clicked() {
@@ -385,13 +543,7 @@ impl App {
             }
             if ui.button(tx!("Cambiar fondo…", "Change banner…")).clicked() {
                 if let Some(d) = pick_image() {
-                    match profile::set_banner(&d) {
-                        Ok(()) => {
-                            self.banner_rev += 1;
-                            self.profile_edited();
-                        }
-                        Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
-                    }
+                    self.open_crop(d, true);
                 }
             }
             if profile::banner().is_some() && ui.button(tx!("Quitar fondo", "Remove banner")).clicked() {
