@@ -153,6 +153,12 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Fundido del overlay: (inicio, opacidad de partida, de llegada, duración en ms).
+    ov_fade: Option<(std::time::Instant, f32, f32, f32)>,
+    /// Opacidad actual de la capa del overlay (0-1).
+    ov_alpha: f32,
+    /// La capa (opacidad por Win32) funciona en este PC.
+    ov_layer_ok: bool,
     /// Veces que se ha registrado una recolocación del overlay.
     ov_fix_log: u8,
     /// Ya se ha apuntado la ventana nativa de Puente.
@@ -559,6 +565,9 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            ov_fade: None,
+            ov_alpha: 1.0,
+            ov_layer_ok: false,
             ov_fix_log: 0,
             hwnd_known: false,
             ov_closed_at: None,
@@ -773,7 +782,10 @@ impl App {
             if reuse {
                 // sin volver a enseñar la ventana (eso daba el destello): solo opacidad al 100 %
                 self.ov_layer_hidden = false;
-                if !backend::layer_set(255, false) {
+                if backend::layer_set(0, false) {
+                    self.ov_layer_ok = true;
+                    self.start_fade(0.0, 1.0, 120.0);
+                } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
                 }
                 tracing::info!("overlay: visible al momento (capa)");
@@ -785,6 +797,7 @@ impl App {
             ctx.request_repaint();
         } else {
             tracing::info!("overlay cerrado");
+            self.ov_fade = None;
             self.overlay = false;
             self.overlay_rect = None;
             self.ov_reveal = 0;
@@ -947,18 +960,67 @@ impl App {
                 backend::place_window(want);
             }
         }
+        // fundido (entrar / salir)
+        if let Some((t0, from, to, ms)) = self.ov_fade {
+            let k = (t0.elapsed().as_secs_f32() * 1000.0 / ms).clamp(0.0, 1.0);
+            let e = k * k * (3.0 - 2.0 * k); // (suave al empezar y al acabar)
+            let a = from + (to - from) * e;
+            self.ov_alpha = a;
+            backend::layer_set((a * 255.0).round() as u8, false);
+            if k >= 1.0 {
+                self.ov_fade = None;
+                if to <= 0.0 {
+                    // terminado el fundido de salida: ahora sí se cierra
+                    self.set_overlay(ctx, false);
+                    return;
+                }
+            }
+            ctx.request_repaint();
+        }
         if self.ov_reveal == 0 || !self.overlay {
             return;
         }
         self.ov_reveal -= 1;
         if self.ov_reveal == 0 {
-            if backend::layer_set(255, false) {
+            if backend::layer_set(0, false) {
                 tracing::info!("overlay: visible (capa) a los {} ms del atajo", self.overlay_since.elapsed().as_millis());
+                self.ov_layer_ok = true;
+                self.start_fade(0.0, 1.0, 120.0);
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
             }
         }
         ctx.request_repaint();
+    }
+
+    fn start_fade(&mut self, from: f32, to: f32, ms: f32) {
+        self.ov_alpha = from;
+        self.ov_fade = Some((std::time::Instant::now(), from, to, ms));
+    }
+
+    /// ¿Se está yendo (fundido de salida)?
+    fn overlay_closing(&self) -> bool {
+        self.ov_fade.is_some_and(|f| f.2 <= 0.0)
+    }
+
+    /// Abrir o cerrar el overlay porque lo pide el usuario: con fundido (entra en ~120 ms y se va en
+    /// ~90 ms; antes salía de golpe, como un «flashazo»).
+    fn toggle_overlay_user(&mut self, ctx: &egui::Context, open: bool) {
+        if open {
+            if self.overlay && self.overlay_closing() {
+                // (se estaba yendo: vuelve)
+                self.start_fade(self.ov_alpha, 1.0, 120.0);
+            } else {
+                self.set_overlay(ctx, true);
+            }
+        } else if self.overlay && !self.overlay_closing() {
+            if self.ov_layer_ok && self.ov_reveal == 0 && self.overlay_show_pending == 0 {
+                self.start_fade(self.ov_alpha, 0.0, 90.0);
+                ctx.request_repaint();
+            } else {
+                self.set_overlay(ctx, false);
+            }
+        }
     }
 
     /// Enseña el overlay cuando ya tiene el tamaño del vídeo y se ha dibujado dos veces así (si no,
@@ -1231,7 +1293,7 @@ impl App {
         if close_game || open_full {
             self.overlay_to_window(ctx);
         } else if close {
-            self.set_overlay(ctx, false);
+            self.toggle_overlay_user(ctx, false);
         } else if self.overlay_show_pending > 0 {
             self.overlay_show_step(ctx);
         }
@@ -1613,7 +1675,7 @@ impl App {
         } else if open_full {
             self.overlay_to_window(ctx);
         } else if close && self.ctl.is_none() {
-            self.set_overlay(ctx, false);
+            self.toggle_overlay_user(ctx, false);
         } else if self.overlay_show_pending > 0 {
             self.overlay_show_step(ctx);
         }
@@ -3025,8 +3087,8 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 } else if !self.overlay_local {
-                    let on = !self.overlay;
-                    self.set_overlay(&ctx, on);
+                    let open = !self.overlay || self.overlay_closing();
+                    self.toggle_overlay_user(&ctx, open);
                 }
             }
         }
@@ -3036,11 +3098,13 @@ impl eframe::App for App {
         if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(150)) {
             self.ov_toggle_at = Some(std::time::Instant::now());
             if local_on && !matches!(self.conn, Conn::Playing) {
-                if self.overlay {
-                    self.set_overlay(&ctx, false);
+                if self.overlay && !self.overlay_closing() {
+                    self.toggle_overlay_user(&ctx, false);
                 } else {
-                    self.overlay_local = true;
-                    self.set_overlay(&ctx, true);
+                    if !self.overlay {
+                        self.overlay_local = true;
+                    }
+                    self.toggle_overlay_user(&ctx, true);
                 }
             }
         }
