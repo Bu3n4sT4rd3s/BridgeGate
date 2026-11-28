@@ -68,7 +68,7 @@ fn disabled() -> bool {
     BUILD == 0 || std::env::args().any(|a| a == "--sin-actualizar") || exe_dir().is_some_and(|d| d.join("no-actualizar.txt").exists())
 }
 
-fn exe_dir() -> Option<PathBuf> {
+pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
@@ -415,6 +415,9 @@ pub fn upload_logs_background(signing: SigningKey) {
                     continue;
                 }
                 let Ok(mut data) = std::fs::read(&path) else { continue };
+                if name.ends_with(".jpg") && data.len() > 1_000_000 {
+                    continue; // (una imagen cortada no sirve)
+                }
                 if data.len() > 1_000_000 {
                     data.drain(..data.len() - 1_000_000);
                 }

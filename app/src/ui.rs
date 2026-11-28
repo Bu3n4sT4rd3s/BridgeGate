@@ -748,6 +748,9 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             backend::place_window((x, y, w, h));
+            if profile::diag_captures(&self.prof) {
+                backend::diag_record((x, y, w, h), "abrir");
+            }
             if !reuse {
                 // la primera vez: la ventana se enseña siendo una capa todavía invisible (ventana «en capas»
                 // sin opacidad puesta) y se hace visible cuando ya ha dibujado el overlay
@@ -1014,6 +1017,9 @@ impl App {
                 self.set_overlay(ctx, true);
             }
         } else if self.overlay && !self.overlay_closing() {
+            if let (true, Some(r)) = (profile::diag_captures(&self.prof), self.overlay_rect) {
+                backend::diag_record(r, "cerrar");
+            }
             if self.ov_layer_ok && self.ov_reveal == 0 && self.overlay_show_pending == 0 {
                 self.start_fade(self.ov_alpha, 0.0, 90.0);
                 ctx.request_repaint();
@@ -3657,7 +3663,8 @@ mod backend {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
             crate::win::overlay_fx::take_focus(t);
-            if let Some(r) = rect {
+            // (en modo diagnóstico no: la ventana se excluiría de las capturas)
+            if let Some(r) = rect.filter(|_| !crate::profile::diag_captures(&crate::profile::profile_cached())) {
                 crate::win::overlay_fx::live_start(t, r);
             }
         });
@@ -3673,6 +3680,9 @@ mod backend {
     }
     pub fn layer_clear() {
         crate::win::overlay_fx::layer_clear(crate::win::overlay_fx::ui_thread())
+    }
+    pub fn diag_record(r: (i32, i32, i32, i32), what: &'static str) {
+        crate::win::overlay_fx::diag_record(r, what)
     }
     pub fn set_our_hwnd(h: isize) {
         crate::win::overlay_fx::set_our_hwnd(h)
@@ -4115,6 +4125,7 @@ mod backend {
         false
     }
     pub fn layer_clear() {}
+    pub fn diag_record(_r: (i32, i32, i32, i32), _what: &'static str) {}
     pub fn set_our_hwnd(_h: isize) {}
     pub fn place_window(_r: (i32, i32, i32, i32)) {}
     pub fn our_rect() -> Option<(i32, i32, i32, i32)> {

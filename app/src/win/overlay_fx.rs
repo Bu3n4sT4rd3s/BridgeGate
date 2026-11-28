@@ -321,3 +321,75 @@ pub fn layer_clear(thread: u32) {
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
     }
 }
+
+/// Modo diagnóstico: graba lo que se ve en pantalla (overlay incluido) al abrir o cerrar el overlay,
+/// 16 fotogramas en ~0,5 s, y los deja en una hoja (4×4) junto a los registros, que se suben al
+/// servidor (solo en los PCs autorizados). Así el soporte ve el destello / salto tal cual.
+pub fn diag_record(rect: (i32, i32, i32, i32), what: &'static str) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let (fw, fh) = (480u32, 270u32);
+        let t0 = std::time::Instant::now();
+        let mut frames = Vec::new();
+        for _ in 0..16 {
+            let t = t0.elapsed().as_millis();
+            if let Some(f) = grab(rect, fw as i32, fh as i32) {
+                frames.push((t, f));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let mut sheet = image::RgbImage::new(fw * 4, fh * 4);
+        for (i, (_, f)) in frames.iter().enumerate() {
+            let (cx, cy) = ((i as u32 % 4) * fw, (i as u32 / 4) * fh);
+            for y in 0..fh {
+                for x in 0..fw {
+                    let o = ((y * fw + x) * 4) as usize;
+                    sheet.put_pixel(cx + x, cy + y, image::Rgb([f[o], f[o + 1], f[o + 2]]));
+                }
+            }
+        }
+        let times: Vec<String> = frames.iter().map(|(t, _)| t.to_string()).collect();
+        if let Some(dir) = crate::update::exe_dir() {
+            let mut out = std::io::Cursor::new(Vec::new());
+            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70).encode_image(&sheet).is_ok() {
+                let _ = std::fs::write(dir.join(format!("puente-capturas-{what}.jpg")), out.into_inner());
+            }
+        }
+        tracing::info!("diagnóstico: capturas al {what} el overlay ({} fotogramas, ms: {})", frames.len(), times.join(" "));
+        BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+}
+
+/// Una captura de la pantalla tal como se ve (con CAPTUREBLT: incluye las ventanas en capas, como
+/// el overlay), reducida a ow×oh, en RGBA.
+fn grab(r: (i32, i32, i32, i32), ow: i32, oh: i32) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::CAPTUREBLT;
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, ow, oh);
+        let old = SelectObject(mem, bmp.into());
+        SetStretchBltMode(mem, HALFTONE);
+        let ok = StretchBlt(mem, 0, 0, ow, oh, Some(screen), r.0, r.1, r.2, r.3, SRCCOPY | CAPTUREBLT).as_bool();
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: ow, biHeight: -oh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (ow * oh * 4) as usize];
+        SelectObject(mem, old);
+        let lines = if ok { GetDIBits(mem, bmp, 0, oh as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS) } else { 0 };
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        if lines == 0 {
+            return None;
+        }
+        for p in px.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        Some(px)
+    }
+}

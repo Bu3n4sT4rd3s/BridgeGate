@@ -145,6 +145,10 @@ pub struct Profile {
     /// Mis otros PCs (los de mi cuenta) entran sin pedir permiso.
     #[serde(default = "default_true")]
     pub own_pcs_direct: bool,
+    /// Modo diagnóstico apagado a mano (solo existe en los PCs del admin de Puente, donde va encendido
+    /// por defecto: graba la pantalla al abrir/cerrar el overlay para el soporte).
+    #[serde(default)]
+    pub diag_off: bool,
     /// Atajos cambiados por el usuario: acción → combinación («» = sin tecla). Ver atajos.rs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub shortcuts: HashMap<String, String>,
@@ -210,6 +214,7 @@ impl Default for Profile {
             connect_countdown: 5,
             countdown_connect: true,
             own_pcs_direct: true,
+            diag_off: false,
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
             last_build: 0,
@@ -252,6 +257,11 @@ pub fn profile() -> Profile {
 }
 
 /// El perfil leído como mucho una vez por segundo (para consultarlo a menudo sin leer el disco).
+/// ¿Grabar el overlay para el soporte? Solo en los PCs del admin de Puente (y si no lo ha apagado).
+pub fn diag_captures(p: &Profile) -> bool {
+    !p.diag_off && crate::account::is_admin()
+}
+
 pub fn profile_cached() -> Profile {
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, Profile)>> = std::sync::Mutex::new(None);
     let mut c = CACHE.lock().unwrap();

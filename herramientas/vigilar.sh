@@ -74,6 +74,9 @@ for d in sorted(glob.glob(f"{raiz}/servidor/registros/*/")):
         pass
     aviso = "" if v is None or ultima is None or v >= ultima else "  ⚠ no tiene la última"
     p(f"- {nombres.get(dev, dev)}: {v}{edad}{aviso}")
+    for cap in sorted(glob.glob(os.path.join(d, "puente-capturas-*.jpg"))):
+        mins = int((time.time() - os.path.getmtime(cap)) / 60)
+        p(f"  - 🎞 {os.path.basename(cap)} (hace {mins} min): {cap}")
 
 # ---- 3. Errores nuevos
 conocidos = []
