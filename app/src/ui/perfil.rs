@@ -218,6 +218,7 @@ impl App {
         let ctx = ui.ctx().clone();
         egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
             ui.set_width(ui.available_width().min(560.0));
+            self.mark_notices_seen();
             self.notices_panel(ui);
         });
         ui.add_space(8.0);

@@ -245,6 +245,8 @@ struct App {
     t_reply: HashMap<String, String>,
     /// «El soporte ha respondido» (aviso) y cuándo se miró por última vez.
     ticket_notice: Option<String>,
+    /// Avisos ya vistos al entrar en «Mi perfil» (no cuentan en el puntito rojo).
+    notices_seen: std::collections::HashSet<String>,
     tickets_at: Option<std::time::Instant>,
 }
 
@@ -496,6 +498,7 @@ impl App {
             t_sending: Default::default(),
             t_reply: HashMap::new(),
             ticket_notice: None,
+            notices_seen: Default::default(),
             tickets_at: None,
             capture: None,
             f_name: String::new(),
