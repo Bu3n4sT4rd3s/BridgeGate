@@ -92,3 +92,31 @@ pub fn take_focus(thread: u32) {
 pub fn ui_thread() -> u32 {
     unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
 }
+
+/// ¿Está oculto el cursor ahora mismo? (el juego lo esconde mientras tiene el ratón)
+pub fn cursor_hidden() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, GetCursorInfo};
+    unsafe {
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) == 0
+    }
+}
+
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p).ok()? };
+    Some((p.x, p.y))
+}
+
+/// ¿La ventana de delante es de este hilo (la de Puente)?
+pub fn is_foreground(thread: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), None) == thread }
+}
+
+/// Suelta el ratón si el juego lo tiene encerrado en su ventana.
+pub fn unclip() {
+    unsafe {
+        let _ = ClipCursor(None);
+    }
+}

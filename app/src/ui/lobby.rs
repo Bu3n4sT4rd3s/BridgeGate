@@ -123,7 +123,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
     cmd
 }
 
-/// Un jugador: su foto, iconos, nombre y su menú (botón «⋯», o clic derecho en el nombre).
+/// Un jugador: su foto, iconos, nombre y su menú (clic izquierdo o derecho en el nombre).
 fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, admin: bool, owner: bool, cmd: &mut Option<RoomCmd>, confirm: &mut KickConfirm, view: &mut Option<String>, avatars: &HashMap<String, egui::TextureHandle>) {
     let mine = m.id == room.you;
     let mut t = String::new();
@@ -145,7 +145,8 @@ fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, a
         if a.clicked() {
             *view = Some(m.user.clone());
         }
-        let r = ui.add(egui::Label::new(if mine { RichText::new(t).strong() } else { RichText::new(t) }).sense(Sense::click()));
+        // (el nombre se remarca al pasar por encima; clic izquierdo o derecho = su menú)
+        let r = ui.add(egui::Button::new(if mine { RichText::new(t).strong() } else { RichText::new(t) }).frame_when_inactive(false));
         let r = r.on_hover_text(if m.keyboard {
             tx!("⌨ Tiene el teclado y el ratón del PC", "⌨ Has the PC's keyboard and mouse")
         } else if m.spectator {
@@ -153,15 +154,9 @@ fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, a
         } else {
             tx!("🎮 Juega con mando (o con su teclado como mando)", "🎮 Plays with a controller (or their keyboard as one)")
         });
-        if r.double_clicked() {
-            *view = Some(m.user.clone());
-        }
-        r.context_menu(|ui| member_menu(ui, room, m, admin, owner, cmd, confirm, view));
-        ui.menu_button("⋯", |ui| member_menu(ui, room, m, admin, owner, cmd, confirm, view)).response.on_hover_text(if admin && !mine {
-            tx!("Papel, teclado, admin, silenciar, expulsar…", "Role, keyboard, admin, mute, kick…")
-        } else {
-            tx!("Ver perfil", "See profile")
-        });
+        egui::Popup::menu(&r)
+            .open_memory((r.clicked() || r.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle))
+            .show(|ui| member_menu(ui, room, m, admin, owner, cmd, confirm, view));
     });
 }
 
