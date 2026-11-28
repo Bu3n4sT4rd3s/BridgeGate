@@ -153,6 +153,9 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Editor para recortar la foto o el fondo del perfil.
+    crop: Option<perfil::CropEdit>,
+    crop_seq: u32,
     /// Había sesión en este PC en el frame anterior.
     was_local: bool,
     /// Overlay de la sesión en este PC: reintentos de coger el foco (y cuándo fue el último).
@@ -534,6 +537,8 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            crop: None,
+            crop_seq: 0,
             was_local: false,
             ov_focus: (0, None),
             connect_started: None,
