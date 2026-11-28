@@ -153,6 +153,10 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// El aviso de la cuenta atrás ya se ha enseñado (para traer Puente delante solo una vez).
+    toast_shown: bool,
+    /// Este overlay ha visto un juego abierto (para pasar a ventana normal solo si luego se cierra).
+    ov_saw_game: bool,
     /// Editor para recortar la foto o el fondo del perfil.
     crop: Option<perfil::CropEdit>,
     crop_seq: u32,
@@ -537,6 +541,8 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            toast_shown: false,
+            ov_saw_game: false,
             crop: None,
             crop_seq: 0,
             was_local: false,
@@ -705,6 +711,8 @@ impl App {
             self.overlay_show_pending = 30;
             self.overlay_sized = 0;
             self.ov_focus = (0, None);
+            self.ov_saw_game = false;
+            tracing::info!("overlay abierto ({})", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" });
             self.backdrop = None;
             if self.overlay_local {
                 // (el juego está en este PC: una foto de la pantalla antes de taparla)
@@ -717,6 +725,7 @@ impl App {
             }
             ctx.request_repaint();
         } else {
+            tracing::info!("overlay cerrado");
             self.overlay = false;
             self.overlay_rect = None;
             backend::overlay_live_stop();
@@ -745,20 +754,34 @@ impl App {
     fn connecting_toast(&mut self, ctx: &egui::Context) {
         if !matches!(self.conn, Conn::Connecting(_)) || self.reconnecting {
             self.connect_started = None;
+            self.toast_shown = false;
             return;
         }
         let Some(t0) = self.connect_started else { return };
         let secs = t0.elapsed().as_secs();
         let to = self.connected_to.clone().unwrap_or_default();
         let mut cancel = false;
-        egui::Area::new(egui::Id::new("conectando")).anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0]).order(egui::Order::Foreground).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).inner_margin(12.0).show(ui, |ui| {
+        if !self.toast_shown {
+            // (la primera vez: Puente delante y aviso en la barra de tareas, para que se vea seguro)
+            self.toast_shown = true;
+            let vis = ctx.input(|i| (i.viewport().focused, i.viewport().minimized));
+            tracing::info!("aviso de cuenta atrás en pantalla (ventana con foco: {:?}, minimizada: {:?})", vis.0, vis.1);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        // fondo oscurecido + aviso grande en el centro
+        let screen = ctx.content_rect();
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("conectando_fondo"))).rect_filled(screen, 0.0, Color32::from_black_alpha(140));
+        egui::Area::new(egui::Id::new("conectando")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Tooltip).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(20.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let go_now = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().go_now);
                     let left = (self.prof.connect_countdown as u64).saturating_sub(secs);
                     if left > 0 && !go_now {
                         // cuenta atrás: todavía no se ha empezado a conectar
-                        ui.label(RichText::new(format!("{left}")).size(30.0).strong().color(Color32::from_rgb(110, 170, 255)));
+                        ui.label(RichText::new(format!("{left}")).size(48.0).strong().color(Color32::from_rgb(110, 170, 255)));
                         ui.vertical(|ui| {
                             ui.label(RichText::new(tx!("Te conectas a «{to}»", "Connecting you to «{to}»")).strong());
                             ui.label(RichText::new(if self.prof.countdown_connect { tx!("en {left} s…", "in {left} s…") } else { tx!("acepta antes de {left} s o se cancela", "accept within {left} s or it's cancelled") }).weak());
@@ -1064,7 +1087,8 @@ impl App {
         } else if self.overlay_show_pending > 0 {
             self.overlay_show_step(ctx);
         }
-        ctx.request_repaint_after(Duration::from_millis(200));
+        // (el juego de fondo se renueva a ~30 fps: antes se repintaba cada 200 ms y se veía a tirones)
+        ctx.request_repaint_after(Duration::from_millis(33));
     }
 
 
@@ -1268,6 +1292,10 @@ impl App {
             let retake = self.ov_focus.1.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
             if retake {
                 self.ov_focus = (self.ov_focus.0.saturating_add(1), Some(std::time::Instant::now()));
+                // (registro: cómo está el ratón, cada ~2 s y como mucho 15 veces por overlay)
+                if self.ov_focus.0 % 5 == 1 && self.ov_focus.0 < 75 {
+                    tracing::info!("overlay local · {}", backend::overlay_cursor_diag());
+                }
             }
             if let (Some((cx, cy)), Some(r)) = (backend::overlay_cursor_watch(retake), self.overlay_rect) {
                 let ppp = ctx.pixels_per_point();
@@ -2840,10 +2868,16 @@ impl eframe::App for App {
         }
         self.was_local = local_on;
         // Si se cierra el juego con el menú abierto, el menú se queda como ventana normal.
+        // (solo si este overlay llegó a ver un juego abierto: en la sala de otro, el juego lo abre el
+        // J1 y aquí no consta como «jugando»; antes el overlay se convertía al momento en la ventana
+        // normal, que se quedaba detrás del vídeo, y parecía que no se abría)
         if self.overlay && !self.overlay_local {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.state.clone()).unwrap_or_default();
             let video = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video);
-            if !matches!(st.as_str(), "abriendo" | "jugando") && !video {
+            if matches!(st.as_str(), "abriendo" | "jugando") || video {
+                self.ov_saw_game = true;
+            } else if self.ov_saw_game {
+                tracing::info!("overlay: el juego se ha cerrado, pasa a ventana normal");
                 self.overlay_to_window(&ctx);
             }
         }
@@ -3372,6 +3406,9 @@ mod backend {
     pub fn overlay_live_stop() {
         crate::win::overlay_fx::live_stop(crate::win::overlay_fx::ui_thread());
     }
+    pub fn overlay_cursor_diag() -> String {
+        crate::win::overlay_fx::cursor_diag(crate::win::overlay_fx::ui_thread())
+    }
     pub fn overlay_live_take() -> Option<(usize, usize, Vec<u8>)> {
         crate::win::overlay_fx::live_take()
     }
@@ -3794,6 +3831,9 @@ mod backend {
     }
     pub fn overlay_take_focus(_r: Option<(i32, i32, i32, i32)>) {}
     pub fn overlay_live_stop() {}
+    pub fn overlay_cursor_diag() -> String {
+        String::new()
+    }
     pub fn overlay_live_take() -> Option<(usize, usize, Vec<u8>)> {
         None
     }
@@ -4395,7 +4435,7 @@ impl App {
                 Shot::Profile => Screen::Profile,
                 Shot::Hosts => Screen::Hosts,
                 Shot::Settings => Screen::Settings(3),
-                Shot::Help => Screen::Settings(7),
+                Shot::Help => Screen::Settings(6),
                 Shot::Clients => Screen::Clients,
                 Shot::ClientCfg => Screen::ClientCfg("clave-cliente".into()),
                 Shot::Friends => Screen::Friends,
