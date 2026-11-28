@@ -116,7 +116,8 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
     let card = egui::Frame::new().corner_radius(12.0).inner_margin(0.0).show(ui, |ui| {
         ui.set_width(w);
         // banner (o degradado de los colores)
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 150.0), Sense::hover());
+        // (el fondo se guarda a 600×200: se pinta con esa misma forma, sin estirarlo)
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, (w / 3.0).round()), Sense::hover());
         if let Some(b) = &c.banner {
             ui.painter().image(b.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         } else {
