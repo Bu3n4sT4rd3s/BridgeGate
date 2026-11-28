@@ -153,6 +153,8 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Desde que se abrió el overlay se ha soltado la O (para que Ctrl+Mayús+O lo cierre).
+    ov_o_released: bool,
     /// Último Ctrl+Mayús+O de la sesión local atendido.
     ov_toggle_at: Option<std::time::Instant>,
     /// Frames transparentes que faltan antes de ocultar la ventana al cerrar el overlay.
@@ -545,6 +547,7 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            ov_o_released: false,
             ov_toggle_at: None,
             ov_hide_frames: 0,
             toast_shown: false,
@@ -718,6 +721,7 @@ impl App {
             self.overlay_sized = 0;
             self.ov_focus = (0, None);
             self.ov_saw_game = false;
+            self.ov_o_released = false;
             tracing::info!("overlay abierto ({})", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" });
             self.backdrop = None;
             if self.overlay_local {
@@ -903,13 +907,21 @@ impl App {
         // (recién abierto, ignorar la repetición de las teclas que lo abrieron)
         let fresh = self.overlay_since.elapsed() < Duration::from_millis(250);
         // Esc, o una pulsación nueva de la O con Ctrl+Mayús (la repetición de la tecla no cuenta)
-        let close_keys = ctx.input(|i| {
-            i.events.iter().any(|e| match e {
+        // (la O solo cierra si se ha soltado desde que se abrió: al coger el foco con la O aún
+        // pulsada, la repetición de la tecla llegaba aquí como pulsación nueva y lo cerraba al momento)
+        let o_released = self.ov_o_released;
+        let (close_keys, o_up) = ctx.input(|i| {
+            let up = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::O, pressed: false, .. }));
+            let close = i.events.iter().any(|e| match e {
                 egui::Event::Key { key: egui::Key::Escape, pressed: true, .. } => true,
-                egui::Event::Key { key: egui::Key::O, pressed: true, repeat: false, modifiers, .. } => modifiers.ctrl && modifiers.shift,
+                egui::Event::Key { key: egui::Key::O, pressed: true, repeat: false, modifiers, .. } => o_released && modifiers.ctrl && modifiers.shift,
                 _ => false,
-            })
+            });
+            (close, up)
         });
+        if o_up || !backend::key_o_down() {
+            self.ov_o_released = true;
+        }
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
         // Siempre encima de la ventana de vídeo: si se mueve, se sigue; si se minimiza, se cierra.
         match backend::video_window_rect() {
@@ -2877,7 +2889,7 @@ impl eframe::App for App {
         // Sesión local: los mismos atajos, globales, en este PC (Ctrl+Mayús+O / Ctrl+Mayús+B).
         let local_on = self.host.as_ref().and_then(|h| h.local_id()).is_some();
         // (un segundo atajo justo después no cuenta: al mantener las teclas se abría y se cerraba)
-        if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(700)) {
+        if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
             self.ov_toggle_at = Some(std::time::Instant::now());
             if local_on && !matches!(self.conn, Conn::Playing) {
                 if self.overlay {
@@ -3443,6 +3455,11 @@ mod backend {
     pub fn cursor_pos() -> Option<(i32, i32)> {
         crate::win::overlay_fx::cursor_pos()
     }
+    /// ¿La tecla O está pulsada ahora mismo (en el teclado de verdad)?
+    pub fn key_o_down() -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        unsafe { (GetAsyncKeyState('O' as i32) as u16 & 0x8000) != 0 }
+    }
     pub fn overlay_cursor_diag() -> String {
         crate::win::overlay_fx::cursor_diag(crate::win::overlay_fx::ui_thread())
     }
@@ -3870,6 +3887,9 @@ mod backend {
     pub fn overlay_live_stop() {}
     pub fn cursor_pos() -> Option<(i32, i32)> {
         None
+    }
+    pub fn key_o_down() -> bool {
+        false
     }
     pub fn overlay_cursor_diag() -> String {
         String::new()
