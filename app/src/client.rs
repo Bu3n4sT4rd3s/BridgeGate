@@ -1985,11 +1985,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 set_captured(hwnd, &mut st, true);
                 LRESULT(0)
             }
+            // (al perder el foco, las teclas de atajo pulsadas se olvidan: su «soltar» le llega a otra
+            // ventana, p. ej. al overlay, y si no la siguiente pulsación contaba como repetición:
+            // había que pulsar dos veces Ctrl+Mayús+O)
             WM_ACTIVATE if (wparam.0 & 0xffff) as u32 == WA_INACTIVE => {
+                SWALLOW.lock().unwrap().clear();
                 set_captured(hwnd, &mut input.lock().unwrap(), false);
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
+                SWALLOW.lock().unwrap().clear();
                 set_captured(hwnd, &mut input.lock().unwrap(), false);
                 LRESULT(0)
             }
@@ -2068,6 +2073,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // (las teclas que se soltaron con el menú abierto no llegaron aquí)
                 st.pressed.clear();
                 O_DOWN.store(false, Ordering::SeqCst);
+                SWALLOW.lock().unwrap().clear();
                 set_captured(hwnd, &mut st, true);
                 LRESULT(0)
             }
