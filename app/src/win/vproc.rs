@@ -139,6 +139,25 @@ impl VideoProc {
 }
 
 /// Rectángulo destino que encaja `src` dentro de `dst` sin deformar (bandas negras si hace falta).
+/// Zoom del vídeo en el PC que mira (100 = sin zoom) y su centro (0..65535 en cada eje).
+pub static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+pub static ZOOM_CENTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x8000_8000);
+
+/// Parte de la imagen que se ve con el zoom actual.
+pub fn zoom_src(f: (u32, u32)) -> RECT {
+    use std::sync::atomic::Ordering;
+    let z = ZOOM.load(Ordering::Relaxed).clamp(100, 400) as f64 / 100.0;
+    if z <= 1.0 {
+        return RECT { left: 0, top: 0, right: f.0 as i32, bottom: f.1 as i32 };
+    }
+    let c = ZOOM_CENTER.load(Ordering::Relaxed);
+    let (cx, cy) = ((c >> 16) as f64 / 65535.0 * f.0 as f64, (c & 0xFFFF) as f64 / 65535.0 * f.1 as f64);
+    let (w, h) = (f.0 as f64 / z, f.1 as f64 / z);
+    let l = (cx - w / 2.0).clamp(0.0, f.0 as f64 - w);
+    let t = (cy - h / 2.0).clamp(0.0, f.1 as f64 - h);
+    RECT { left: l as i32, top: t as i32, right: (l + w) as i32, bottom: (t + h) as i32 }
+}
+
 pub fn letterbox(src: (u32, u32), dst: (u32, u32)) -> RECT {
     let (sw, sh) = (src.0 as f64, src.1 as f64);
     let (dw, dh) = (dst.0 as f64, dst.1 as f64);

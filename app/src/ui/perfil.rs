@@ -351,6 +351,39 @@ impl App {
         if !self.msg.is_empty() {
             ui.label(&self.msg);
         }
+        self.my_sessions_ui(ui, &me);
+    }
+
+    /// «Mis partidas»: historial privado (solo en este PC, no se manda al servidor).
+    fn my_sessions_ui(&mut self, ui: &mut egui::Ui, me: &str) {
+        ui.add_space(12.0);
+        ui.separator();
+        ui.label(RichText::new(tx!("Mis partidas", "My sessions")).size(17.0).strong());
+        ui.label(RichText::new(tx!("🔒 Solo lo ves tú: se guarda en este PC y no aparece en tu perfil público.", "🔒 Only you see this: it's kept on this PC and isn't on your public profile.")).small().weak());
+        let list = profile::my_sessions(me);
+        if list.is_empty() {
+            ui.label(RichText::new(tx!("Aún no hay partidas.", "No sessions yet.")).weak());
+            return;
+        }
+        let week = crate::store::now_secs().saturating_sub(7 * 86400);
+        let (n, secs) = list.iter().filter(|x| x.0 >= week).fold((0, 0), |a, x| (a.0 + 1, a.1 + x.1));
+        ui.label(tx!("Esta semana: {n} partidas · {}", "This week: {n} sessions · {}", dur(secs)));
+        egui::Grid::new("mis_partidas").striped(true).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
+            ui.label(RichText::new(tx!("Cuándo", "When")).small().strong());
+            ui.label(RichText::new(tx!("Dónde y a qué", "Where and what")).small().strong());
+            ui.label(RichText::new(tx!("Cuánto", "How long")).small().strong());
+            ui.label(RichText::new(tx!("Con quién", "With whom")).small().strong());
+            ui.end_row();
+            for (start, d, pc, games, players) in list.iter().take(40) {
+                ui.label(RichText::new(profile::ago(*start)).small());
+                let place = if pc.is_empty() { tx!("En este PC", "On this PC") } else { tx!("En «{pc}»", "On «{pc}»") };
+                let what = if games.is_empty() { place } else { format!("{place} · {}", games.join(", ")) };
+                ui.label(what);
+                ui.label(RichText::new(dur(*d)).small());
+                ui.label(RichText::new(if players.is_empty() { tx!("solo", "alone") } else { players.join(", ") }).small());
+                ui.end_row();
+            }
+        });
     }
 
     // ------------------------------------------------------------ P-51 · perfil de otra persona
@@ -427,4 +460,10 @@ impl App {
             ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
         }
     }
+}
+
+/// «1 h 20 min», «35 min».
+fn dur(secs: u64) -> String {
+    let m = secs / 60;
+    if m >= 60 { format!("{} h {} min", m / 60, m % 60) } else { format!("{m} min") }
 }

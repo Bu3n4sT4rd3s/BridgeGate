@@ -341,6 +341,9 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnM
 
 // ---------------------------------------------------------------- PC1: reproducción
 
+/// Volumen de lo que se reproduce por los altavoces (0-100; atajos de volumen y silencio).
+pub static GAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
 /// Reproductor en su propio hilo; `push` no bloquea nunca.
 #[derive(Clone)]
 pub struct Player {
@@ -477,8 +480,9 @@ fn play_session(target: Target, rx: &mpsc::Receiver<Vec<u8>>) -> Result<()> {
             let want = device_target.saturating_sub(padding).min(queue.len() / CH);
             if want > 0 {
                 let ptr = render.GetBuffer(want as u32)? as *mut f32;
+                let gain = if matches!(target, Target::Speakers) { GAIN.load(std::sync::atomic::Ordering::Relaxed).min(100) as f32 / 100.0 } else { 1.0 };
                 for i in 0..want * CH {
-                    *ptr.add(i) = queue.pop_front().unwrap_or(0.0);
+                    *ptr.add(i) = queue.pop_front().unwrap_or(0.0) * gain;
                 }
                 render.ReleaseBuffer(want as u32, 0)?;
             } else if queue.is_empty() && padding == 0 {

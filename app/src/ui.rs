@@ -166,6 +166,8 @@ struct App {
     reconnecting: bool,
     /// Juego en curso y desde cuándo (para el tiempo de la partida).
     play_started: Option<(String, std::time::Instant)>,
+    /// Partida en otro PC en curso (para «Mis partidas»).
+    remote_rec: Option<profile::PlayRec>,
     /// Autoprueba: capturas de cada pantalla.
     capture: Option<Capture>,
     /// Pantalla de amigos: lo que se está escribiendo.
@@ -247,6 +249,7 @@ struct App {
     ticket_notice: Option<String>,
     /// Avisos ya vistos al entrar en «Mi perfil» (no cuentan en el puntito rojo).
     notices_seen: std::collections::HashSet<String>,
+    t_admin_closed: bool,
     tickets_at: Option<std::time::Instant>,
 }
 
@@ -474,6 +477,7 @@ impl App {
             reconnect_at: None,
             reconnecting: false,
             play_started: None,
+            remote_rec: None,
             reconnects: 0,
             wake_res: Arc::new(Mutex::new(None)),
             waking: None,
@@ -499,6 +503,7 @@ impl App {
             t_reply: HashMap::new(),
             ticket_notice: None,
             notices_seen: Default::default(),
+            t_admin_closed: false,
             tickets_at: None,
             capture: None,
             f_name: String::new(),
@@ -826,8 +831,10 @@ impl App {
                     }
                     _ => {
                         // Puente dentro del overlay (como el overlay de Steam): la app completa
-                        self.header(ui);
-                        ui.separator();
+                        if self.screen != Screen::Menu {
+                            self.header(ui);
+                            ui.separator();
+                        }
                         ui.allocate_ui(Vec2::new(w, h - 60.0), |ui| {
                             self.screen_content(ui);
                         });
@@ -1158,8 +1165,10 @@ impl App {
                         });
                     }
                     _ => {
-                        self.header(ui);
-                        ui.separator();
+                        if self.screen != Screen::Menu {
+                            self.header(ui);
+                            ui.separator();
+                        }
                         ui.allocate_ui(Vec2::new(w, h - 60.0), |ui| {
                             self.screen_content(ui);
                         });
@@ -1757,6 +1766,7 @@ impl App {
 
 
     fn remote_screen(&mut self, ui: &mut egui::Ui) {
+        overlay::conn_banner(ui);
         // (con un juego abierto lo dice la tarjeta del juego; esta barra es para «Ver el escritorio»)
         let in_game = self.shared.as_ref().is_some_and(|s| {
             let g = s.lock().unwrap();
@@ -2423,6 +2433,28 @@ impl eframe::App for App {
                 self.play_started = None;
             }
         }
+        // Mis partidas en otro PC (historial privado).
+        if matches!(self.conn, Conn::Playing) {
+            let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+            let r = self.remote_rec.get_or_insert_with(|| profile::PlayRec { start: crate::store::now_secs(), pc: self.connected_to.clone().unwrap_or_default(), ..Default::default() });
+            r.end = crate::store::now_secs();
+            if matches!(st.state.as_str(), "abriendo" | "jugando") && !st.name.is_empty() && !r.games.contains(&st.name) {
+                r.games.push(st.name.clone());
+            }
+            if ctx.cumulative_frame_nr() % 120 == 0 {
+                for l in backend::room_labels() {
+                    if !r.players.contains(&l) {
+                        r.players.push(l);
+                    }
+                }
+            }
+        } else if !self.reconnecting && self.reconnect_at.is_none() && !matches!(self.conn, Conn::Connecting(_)) {
+            if let Some(r) = self.remote_rec.take() {
+                if r.end.saturating_sub(r.start) >= 60 {
+                    profile::add_play_history(r);
+                }
+            }
+        }
         // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
         if matches!(self.conn, Conn::Playing) && self.capture.is_none() && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
             self.conn = Conn::Idle;
@@ -2493,6 +2525,17 @@ impl eframe::App for App {
         }
         self.notifications(&ctx);
         self.publish_profile_maybe();
+        // Atajo «Copiar el código de la partida»
+        if backend::take_copy_code() {
+            let code = self.my_code.clone().or_else(|| self.shared.as_ref().and_then(|s| s.lock().unwrap().room_code.clone()));
+            match code.and_then(|c| c.split_whitespace().next().map(str::to_string)) {
+                Some(c) => {
+                    ctx.copy_text(c.clone());
+                    backend::show_flash(tx!("📋 Código {c} copiado", "📋 Code {c} copied"));
+                }
+                None => backend::show_flash(tx!("No hay código: créalo en el menú de la partida (Invitar)", "No code: create one in the game menu (Invite)")),
+            }
+        }
         if backend::take_controls_request() && matches!(self.conn, Conn::Playing) {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
             if matches!(st.state.as_str(), "abriendo" | "jugando") {
@@ -2544,11 +2587,14 @@ impl eframe::App for App {
             self.lock_screen(ui);
             return;
         }
-        egui::Panel::top("cabecera").show(ui, |ui| {
-            ui.add_space(4.0);
-            self.header(ui);
-            ui.add_space(4.0);
-        });
+        // (el menú de inicio no tiene barra: el puntito de avisos va en «Mi perfil»)
+        if self.screen != Screen::Menu {
+            egui::Panel::top("cabecera").show(ui, |ui| {
+                ui.add_space(4.0);
+                self.header(ui);
+                ui.add_space(4.0);
+            });
+        }
         if backend::offer_install() {
             egui::Panel::bottom("instalar").show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2708,6 +2754,10 @@ mod backend {
         crate::client::stats_text()
     }
 
+    pub fn room_labels() -> Vec<String> {
+        crate::client::room_labels()
+    }
+
     pub fn sensitivity() -> f64 {
         crate::client::sensitivity()
     }
@@ -2774,6 +2824,18 @@ mod backend {
 
     pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
         crate::client::video_window_rect()
+    }
+
+    pub fn conn_bad() -> bool {
+        crate::client::conn_bad()
+    }
+
+    pub fn low_quality() -> bool {
+        crate::client::low_quality()
+    }
+
+    pub fn set_low_quality(on: bool) {
+        crate::client::set_low_quality(on);
     }
 
     pub fn video_fullscreen() -> bool {
@@ -2957,6 +3019,12 @@ mod backend {
     }
     pub fn reload_shortcuts() {
         crate::client::reload_shortcuts()
+    }
+    pub fn take_copy_code() -> bool {
+        crate::client::COPY_CODE_REQ.swap(false, Ordering::SeqCst)
+    }
+    pub fn show_flash(t: String) {
+        crate::client::show_flash(t)
     }
     pub fn take_controls_request() -> bool {
         crate::client::take_controls_request()
@@ -3207,6 +3275,10 @@ mod backend {
     pub fn game_status() -> crate::library::GameStatus {
         Default::default()
     }
+    pub fn room_labels() -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn stats_text() -> String {
         String::new()
     }
@@ -3249,6 +3321,16 @@ mod backend {
     pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
         None
     }
+    pub fn conn_bad() -> bool {
+        false
+    }
+
+    pub fn low_quality() -> bool {
+        false
+    }
+
+    pub fn set_low_quality(_on: bool) {}
+
     pub fn video_fullscreen() -> bool {
         false
     }
@@ -3318,6 +3400,10 @@ mod backend {
     pub fn set_stats_overlay(_on: bool) {}
     pub fn set_layers(_chat: bool, _badge: bool) {}
     pub fn reload_shortcuts() {}
+    pub fn take_copy_code() -> bool {
+        false
+    }
+    pub fn show_flash(_t: String) {}
     pub fn take_controls_request() -> bool {
         false
     }

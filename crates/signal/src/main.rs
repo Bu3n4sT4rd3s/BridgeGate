@@ -700,6 +700,20 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
             let user = a.account_of(me).cloned().unwrap_or_else(|| me.to_string());
             vec![(None, AccResp::Tickets { json: serde_json::to_string(&tickets::list(&user)).unwrap_or_default() })]
         }
+        AccReq::TicketAdmin { action: op, id, text } => {
+            let user = a.account_of(me).cloned().unwrap_or_default();
+            let admin = std::env::var("PUENTE_ADMIN").unwrap_or_default();
+            if admin.is_empty() || user != admin {
+                return vec![];
+            }
+            if op != "list" {
+                if let Err(e) = tickets::admin(&op, &id, &text) {
+                    return err("ticket", e);
+                }
+                info!("ticket {id}: {op} (admin)");
+            }
+            vec![(None, AccResp::TicketsAdmin { json: serde_json::to_string(&tickets::admin_list()).unwrap_or_default() })]
+        }
         AccReq::GetProfile { user } => {
             let p = a.profile(&user).cloned().unwrap_or_default();
             let mut v = vec![(None, AccResp::Profile { user: user.clone(), json: p.json })];

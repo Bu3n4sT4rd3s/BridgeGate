@@ -4,6 +4,8 @@
 #   ./tickets.sh ver T0001       el ticket con sus mensajes (y dónde está el diagnóstico)
 #   ./tickets.sh responder T0001 "texto"
 #   ./tickets.sh cerrar T0001
+#   ./tickets.sh claude          los que el admin ha enviado a Claude desde el panel (con su nota)
+#   ./tickets.sh hecho T0001     quitarle la marca de Claude
 # El servidor lee los archivos en cada petición: la respuesta le llega al usuario sin reiniciar nada.
 DIR="$(cd "$(dirname "$0")" && pwd)/datos/tickets"
 python3 - "$DIR" "$@" <<'PY'
@@ -25,7 +27,8 @@ if not args:
     if not ts: print("No hay tickets.")
     for t in ts:
         last = t["messages"][-1]
-        print(f"{t['id']}  {t['status']:<10}  {t['user']:<16} {t['category']:<28} {ago(t['created']):<11} último: {last['from']} «{last['text'][:50]}»")
+        mark = "★" if t.get("claude") else " "
+        print(f"{mark}{t['id']}  {t['status']:<10}  {t['user']:<16} {t['category']:<28} {ago(t['created']):<11} último: {last['from']} «{last['text'][:50]}»")
 elif args[0] == "ver":
     t = load(args[1])
     print(f"{t['id']} · {t['status']} · {t['user']} (PC {t['device']}) · {t['category']} · {ago(t['created'])}")
@@ -41,6 +44,14 @@ elif args[0] == "responder" and len(args) >= 3:
     t["status"] = "respondido"; save(t); print(f"Respondido {t['id']}.")
 elif args[0] == "cerrar":
     t = load(args[1]); t["status"] = "cerrado"; save(t); print(f"Cerrado {t['id']}.")
+elif args[0] == "claude":
+    ts = [json.load(open(p)) for p in glob.glob(os.path.join(d, "T*.json"))]
+    ts = [t for t in ts if t.get("claude")]
+    if not ts: print("Nada enviado a Claude.")
+    for t in sorted(ts, key=lambda t: t["created"]):
+        print(f"{t['id']}  {t['status']:<10} {t['user']:<16} {t['category']:<28} nota: «{t.get('claude_note','')}»")
+elif args[0] == "hecho":
+    t = load(args[1]); t["claude"] = False; save(t); print(f"{t['id']} sin marca de Claude.")
 else:
     print(__doc__ or "uso: tickets.sh [ver|responder|cerrar] ID [texto]")
 PY

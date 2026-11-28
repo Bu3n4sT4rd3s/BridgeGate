@@ -23,6 +23,11 @@ pub struct Ticket {
     pub status: String,
     pub category: String,
     pub messages: Vec<Msg>,
+    /// Marcado desde el panel para que lo revise Claude (con una nota).
+    #[serde(default)]
+    pub claude: bool,
+    #[serde(default)]
+    pub claude_note: String,
 }
 
 fn now() -> u64 {
@@ -82,6 +87,8 @@ pub fn create(user: &str, device: &str, category: &str, text: &str, diag: &str) 
         status: "abierto".into(),
         category: clean(category, 40),
         messages: vec![Msg { from: "usuario".into(), text, ts: now() }],
+        claude: false,
+        claude_note: String::new(),
     };
     save(&t)?;
     if !diag.is_empty() {
@@ -115,6 +122,43 @@ pub fn close(user: &str, id: &str) -> Result<(), String> {
     save(&t)
 }
 
+/// Panel de soporte (solo el admin): todos los tickets, abiertos primero (los 100 últimos).
+pub fn admin_list() -> Vec<Ticket> {
+    let mut v = all();
+    let order = |s: &str| match s {
+        "abierto" => 0,
+        "respondido" => 1,
+        _ => 2,
+    };
+    v.sort_by(|a, b| order(&a.status).cmp(&order(&b.status)).then(b.created.cmp(&a.created)));
+    v.truncate(100);
+    v
+}
+
+/// Acción del admin sobre un ticket.
+pub fn admin(op: &str, id: &str, text: &str) -> Result<(), String> {
+    let mut t = load(id).ok_or("ese ticket no existe")?;
+    match op {
+        "reply" => {
+            let text = clean(text, 4000);
+            if text.is_empty() {
+                return Err("mensaje vacío".into());
+            }
+            t.messages.push(Msg { from: "soporte".into(), text, ts: now() });
+            t.status = "respondido".into();
+        }
+        "close" => t.status = "cerrado".into(),
+        "reopen" => t.status = "abierto".into(),
+        "claude" => {
+            t.claude = true;
+            t.claude_note = clean(text, 2000);
+        }
+        "unclaude" => t.claude = false,
+        _ => return Err("orden desconocida".into()),
+    }
+    save(&t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +178,10 @@ mod tests {
         assert_eq!(list("nova")[0].status, "cerrado");
         assert!(list("marc").is_empty());
         assert!(load("../x").is_none());
+        admin("reply", &id, "prueba a reiniciar").unwrap();
+        admin("claude", &id, "mira el diagnóstico").unwrap();
+        let t = &admin_list()[0];
+        assert_eq!((t.status.as_str(), t.claude, t.messages.last().unwrap().from.as_str()), ("respondido", true, "soporte"));
         let _ = std::fs::remove_dir_all(d);
     }
 }
