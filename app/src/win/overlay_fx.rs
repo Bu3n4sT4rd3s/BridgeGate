@@ -177,3 +177,27 @@ pub fn unclip() {
         let _ = ClipCursor(None);
     }
 }
+
+/// Para el registro: cómo está el ratón con el overlay abierto.
+pub fn cursor_diag(thread: u32) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        let ok = GetCursorInfo(&mut ci).is_ok();
+        let arrow = LoadCursorW(None, IDC_ARROW).map(|c| c.0 == ci.hCursor.0).unwrap_or(false);
+        let fg = GetForegroundWindow();
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let mut t = [0u16; 64];
+        let n = GetWindowTextW(fg, &mut t);
+        format!(
+            "cursor: {} (flags {:#x}, flecha de Windows: {arrow}, oculto para Puente: {}) · ventana de delante: «{}» ({}) · ventana de Puente encontrada: {} · juego delante: {}",
+            if ok { "leído" } else { "no se pudo leer" },
+            ci.flags.0,
+            cursor_hidden(),
+            String::from_utf16_lossy(&t[..n.max(0) as usize]),
+            if fg_thread == thread { "es Puente" } else { "otra" },
+            our_window(thread).is_some(),
+            foreground_is_game()
+        )
+    }
+}

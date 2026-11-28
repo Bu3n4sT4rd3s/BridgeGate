@@ -9,7 +9,7 @@ const BLUE: Color32 = Color32::from_rgb(110, 170, 255);
 const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
 
 /// Secciones de Ajustes (P-70), en orden.
-const SECTIONS: [(&str, &str); 8] = [
+const SECTIONS: [(&str, &str); 7] = [
     ("Cuenta y seguridad", "Account and security"),
     ("Apariencia", "Appearance"),
     ("Jugar en otro PC", "Playing on another PC"),
@@ -17,7 +17,6 @@ const SECTIONS: [(&str, &str); 8] = [
     ("Atajos de teclado", "Keyboard shortcuts"),
     ("Notificaciones", "Notifications"),
     ("Avanzado", "Advanced"),
-    ("Ayuda", "Help"),
 ];
 
 fn sec_name(i: u8) -> String {
@@ -197,7 +196,7 @@ impl App {
                     Screen::GameCfg(id) => self.game_cfg_screen(ui, &id),
                     Screen::PcCfg(id) => self.pc_cfg_screen(ui, &id),
                     Screen::AddPc => self.add_pc_screen(ui),
-                    Screen::Help => self.settings_screen(ui, 7),
+                    Screen::Help => self.settings_screen(ui, 6),
                     Screen::Access => self.access_screen(ui),
                     Screen::Person(u) => self.person_screen(ui, &u),
                     Screen::UserProfile(u) => self.user_profile_screen(ui, &u),
@@ -357,7 +356,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(format!("💬 {t}")).color(BLUE));
                 if ui.small_button(tx!("Ver", "View")).clicked() {
-                    self.screen = Screen::Settings(7);
+                    self.screen = Screen::Settings(6);
                 }
             });
         }
@@ -476,7 +475,6 @@ impl App {
                         3 => self.settings_share(ui),
                         4 => self.settings_shortcuts(ui),
                         5 => self.settings_notifications(ui),
-                        6 => self.settings_advanced(ui),
                         _ => self.help_screen(ui),
                     }
                 });
@@ -772,11 +770,8 @@ impl App {
         }
     }
 
-    fn settings_advanced(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tx!("Versión", "Version")).strong());
-        ui.label(crate::update::version_text());
-        help(ui, tx!("Puente se actualiza solo.", "Puente updates by itself."));
-        ui.add_space(8.0);
+    /// «Comprobar que todo va bien» (autodiagnóstico).
+    fn diag_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(tx!("Comprobar que todo va bien", "Check that everything works")).strong());
         help(ui, tx!("Revisa pantalla, gráfica, sonido, red y servidor. El resultado también llega al soporte de Puente.", "Checks screen, graphics, sound, network and server. The result also reaches Puente support."));
         if ui.button(tx!("Comprobar ahora", "Check now")).clicked() {
@@ -798,7 +793,12 @@ impl App {
                 }
             });
         }
-        ui.add_space(8.0);
+    }
+
+    /// Versión, instalar / desinstalar.
+    fn version_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(crate::update::version_text());
+        help(ui, tx!("Puente se actualiza solo.", "Puente updates by itself."));
         if backend::offer_install() {
             if ui.button(tx!("Instalar Puente en este PC", "Install Puente on this PC")).clicked() {
                 match backend::install() {
@@ -1089,23 +1089,9 @@ impl App {
 
     // ------------------------------------------------------------ P-80 · ayuda
 
+    /// Ajustes › Avanzado: si algo va mal, soporte, conceptos, versión (y el panel del admin).
     pub(super) fn help_screen(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tx!("Conceptos", "Concepts")).size(17.0).strong());
-        let concepts = [
-            (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
-            (tx!("Compartir este PC", "Share this PC"), tx!("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
-            (tx!("J1, J2, J3, J4", "P1, P2, P3, P4"), tx!("El número de jugador dentro del juego. J1 es el dueño del PC; los que se unen son J2, J3…", "The player number inside the game. P1 is the PC's owner; those who join are P2, P3…")),
-            (tx!("👑 Admin", "👑 Admin"), tx!("Quien manda en la partida: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the game: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
-            (tx!("⌨ Tener el teclado", "⌨ Having the keyboard"), tx!("Solo una persona controla el teclado y el ratón del PC a la vez; los demás juegan con mando (su teclado hace de mando).", "Only one person controls the PC's keyboard and mouse at a time; the others play with a controller (their keyboard acts as one).")),
-            (tx!("👁 Espectador", "👁 Spectator"), tx!("Ve la partida pero no juega.", "Watches the game but doesn't play.")),
-            (tx!("Solo el juego / escritorio", "Game only / desktop"), tx!("Normalmente solo se ve el juego. Ver el escritorio completo necesita permiso del dueño.", "Normally only the game is shown. Seeing the full desktop needs the owner's permission.")),
-            (tx!("Pantalla virtual", "Virtual display"), tx!("Una pantalla invisible con la resolución del PC desde el que juegas: el juego se ve perfecto aunque los monitores sean distintos o estén apagados.", "An invisible screen with the resolution of the PC you play from: the game looks right even if the monitors differ or are off.")),
-        ];
-        for (t, d) in concepts {
-            ui.label(RichText::new(t).strong());
-            help(ui, d);
-        }
-        ui.add_space(8.0);
+        // 1. Si algo va mal
         ui.label(RichText::new(tx!("Si algo va mal", "If something goes wrong")).size(17.0).strong());
         let faq = [
             (tx!("No se ve nada", "Nothing is shown"), tx!("Si estás viendo el escritorio, puede que ese PC no te haya dado permiso. Abre un juego desde la lista.", "If you're viewing the desktop, that PC may not have given you permission. Open a game from the list.")),
@@ -1117,13 +1103,37 @@ impl App {
             ui.label(RichText::new(t).strong());
             help(ui, d);
         }
-        if ui.button(tx!("Comprobar que todo va bien", "Check that everything works")).clicked() {
-            self.screen = Screen::Settings(6);
-        }
-        ui.add_space(14.0);
+        ui.add_space(6.0);
+        self.diag_ui(ui);
+        // 2. Soporte
+        ui.add_space(12.0);
         ui.separator();
         self.tickets_ui(ui);
-        // (solo para el admin de Puente: los tickets de todos, dentro de Ayuda)
+        // 3. Conceptos
+        ui.add_space(12.0);
+        ui.separator();
+        egui::CollapsingHeader::new(RichText::new(tx!("Conceptos de Puente", "Puente concepts")).size(17.0).strong()).id_salt("conceptos").show(ui, |ui| {
+        let concepts = [
+                (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
+                (tx!("Compartir este PC", "Share this PC"), tx!("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
+                (tx!("J1, J2, J3, J4", "P1, P2, P3, P4"), tx!("El número de jugador dentro del juego. J1 es el dueño del PC; los que se unen son J2, J3…", "The player number inside the game. P1 is the PC's owner; those who join are P2, P3…")),
+                (tx!("👑 Admin", "👑 Admin"), tx!("Quien manda en la partida: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the game: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
+                (tx!("⌨ Tener el teclado", "⌨ Having the keyboard"), tx!("Solo una persona controla el teclado y el ratón del PC a la vez; los demás juegan con mando (su teclado hace de mando).", "Only one person controls the PC's keyboard and mouse at a time; the others play with a controller (their keyboard acts as one).")),
+                (tx!("👁 Espectador", "👁 Spectator"), tx!("Ve la partida pero no juega.", "Watches the game but doesn't play.")),
+                (tx!("Solo el juego / escritorio", "Game only / desktop"), tx!("Normalmente solo se ve el juego. Ver el escritorio completo necesita permiso del dueño.", "Normally only the game is shown. Seeing the full desktop needs the owner's permission.")),
+                (tx!("Pantalla virtual", "Virtual display"), tx!("Una pantalla invisible con la resolución del PC desde el que juegas: el juego se ve perfecto aunque los monitores sean distintos o estén apagados.", "An invisible screen with the resolution of the PC you play from: the game looks right even if the monitors differ or are off.")),
+            ];
+            for (t, d) in concepts {
+                ui.label(RichText::new(t).strong());
+                help(ui, d);
+            }
+        });
+        // 4. Versión e instalación
+        ui.add_space(12.0);
+        ui.separator();
+        ui.label(RichText::new(tx!("Versión", "Version")).size(17.0).strong());
+        self.version_ui(ui);
+        // 5. Solo para el admin de Puente: los tickets de todos
         if crate::account::is_admin() {
             ui.add_space(14.0);
             ui.separator();

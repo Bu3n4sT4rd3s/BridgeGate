@@ -126,7 +126,7 @@ impl App {
                 ["friend", name] => crate::account::send(puente_proto::AccReq::FriendAdd { name: name.to_string() }),
                 ["cancelshutdown"] => backend::wake_cancel_shutdown(),
                 ["tickets"] => {
-                    self.screen = Screen::Settings(7);
+                    self.screen = Screen::Settings(6);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
