@@ -78,10 +78,14 @@ fn our_window(thread: u32) -> Option<HWND> {
 pub fn take_focus(thread: u32) {
     let Some(h) = our_window(thread) else { return };
     unsafe {
-        // (Windows solo deja pasar al frente a quien ha recibido la última tecla: un Alt suelto lo permite)
-        keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
-        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
-        let _ = SetForegroundWindow(h);
+        let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        if fg != h {
+            // (Windows solo deja pasar al frente a quien ha recibido la última tecla: un Alt suelto lo
+            // permite; solo si hace falta, porque con Ctrl+Mayús+O aún pulsado el atajo se repetía)
+            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+            let _ = SetForegroundWindow(h);
+        }
         let _ = ClipCursor(None);
         if let Ok(c) = LoadCursorW(None, IDC_ARROW) {
             SetCursor(Some(c));

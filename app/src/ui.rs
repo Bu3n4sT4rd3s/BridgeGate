@@ -153,6 +153,10 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Último Ctrl+Mayús+O de la sesión local atendido.
+    ov_toggle_at: Option<std::time::Instant>,
+    /// Frames transparentes que faltan antes de ocultar la ventana al cerrar el overlay.
+    ov_hide_frames: u8,
     /// El aviso de la cuenta atrás ya se ha enseñado (para traer Puente delante solo una vez).
     toast_shown: bool,
     /// Este overlay ha visto un juego abierto (para pasar a ventana normal solo si luego se cierra).
@@ -541,6 +545,8 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            ov_toggle_at: None,
+            ov_hide_frames: 0,
             toast_shown: false,
             ov_saw_game: false,
             crop: None,
@@ -729,6 +735,16 @@ impl App {
             self.overlay = false;
             self.overlay_rect = None;
             backend::overlay_live_stop();
+            // (antes de ocultarla se dibuja un par de veces transparente: si no, al volver a abrir el
+            // overlay salía un instante lo último que tenía, como un destello)
+            self.ov_hide_frames = 2;
+            ctx.request_repaint();
+        }
+    }
+
+    /// Termina de cerrar el overlay (tras los frames transparentes).
+    fn finish_overlay_hide(&mut self, ctx: &egui::Context) {
+        {
             // Puente se aparta (oculta; vuelve al cerrar el juego o con el icono del reloj), recupera
             // su forma de ventana normal y, después, el juego toma el control.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -1297,7 +1313,11 @@ impl App {
                     tracing::info!("overlay local · {}", backend::overlay_cursor_diag());
                 }
             }
-            if let (Some((cx, cy)), Some(r)) = (backend::overlay_cursor_watch(retake), self.overlay_rect) {
+            // (siempre la flecha de Puente y sin la de Windows encima del overlay: algunos juegos, como
+            // Brawlhalla, esconden el ratón desde la gráfica y Windows no se entera)
+            let _ = backend::overlay_cursor_watch(retake);
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+            if let (Some((cx, cy)), Some(r)) = (backend::cursor_pos(), self.overlay_rect) {
                 let ppp = ctx.pixels_per_point();
                 let p = Pos2::new((cx - r.0) as f32 / ppp, (cy - r.1) as f32 / ppp);
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("cursor_propio")));
@@ -1462,6 +1482,10 @@ impl App {
             self.set_overlay(ctx, false);
         } else if self.overlay_show_pending > 0 {
             self.overlay_show_step(ctx);
+        }
+        // (al final: lo que haya pedido un botón no debe volver a enseñar el cursor de Windows)
+        if self.overlay {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
         }
         ctx.request_repaint_after(Duration::from_millis(300));
     }
@@ -2661,11 +2685,19 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        if self.overlay { [0.0, 0.0, 0.0, 0.0] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+        if self.overlay || self.ov_hide_frames > 0 { [0.0, 0.0, 0.0, 0.0] } else { visuals.panel_fill.to_normalized_gamma_f32() }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.ov_hide_frames > 0 {
+            self.ov_hide_frames -= 1;
+            if self.ov_hide_frames == 0 {
+                self.finish_overlay_hide(&ctx);
+            }
+            ctx.request_repaint();
+            return;
+        }
         if self.capture.is_some() {
             self.tray_started = true; // (sin icono junto al reloj)
             self.capture_step(&ctx);
@@ -2844,7 +2876,9 @@ impl eframe::App for App {
         }
         // Sesión local: los mismos atajos, globales, en este PC (Ctrl+Mayús+O / Ctrl+Mayús+B).
         let local_on = self.host.as_ref().and_then(|h| h.local_id()).is_some();
-        if backend::local_overlay_request() {
+        // (un segundo atajo justo después no cuenta: al mantener las teclas se abría y se cerraba)
+        if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(700)) {
+            self.ov_toggle_at = Some(std::time::Instant::now());
             if local_on && !matches!(self.conn, Conn::Playing) {
                 if self.overlay {
                     self.set_overlay(&ctx, false);
@@ -3406,6 +3440,9 @@ mod backend {
     pub fn overlay_live_stop() {
         crate::win::overlay_fx::live_stop(crate::win::overlay_fx::ui_thread());
     }
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        crate::win::overlay_fx::cursor_pos()
+    }
     pub fn overlay_cursor_diag() -> String {
         crate::win::overlay_fx::cursor_diag(crate::win::overlay_fx::ui_thread())
     }
@@ -3831,6 +3868,9 @@ mod backend {
     }
     pub fn overlay_take_focus(_r: Option<(i32, i32, i32, i32)>) {}
     pub fn overlay_live_stop() {}
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        None
+    }
     pub fn overlay_cursor_diag() -> String {
         String::new()
     }
