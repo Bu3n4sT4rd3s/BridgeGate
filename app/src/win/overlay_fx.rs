@@ -105,6 +105,11 @@ pub fn cursor_hidden() -> bool {
         if (ci.flags.0 & CURSOR_SHOWING.0) == 0 || ci.hCursor.is_invalid() {
             return true;
         }
+        // (Brawlhalla y otros cambian la flecha de Windows por una transparente: el cursor «se ve»
+        // y es la flecha, pero no tiene dibujo)
+        if cursor_blank(ci.hCursor) {
+            return true;
+        }
         let std_ids = [IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_SIZENWSE, IDC_SIZENESW, IDC_WAIT, IDC_APPSTARTING, IDC_NO, IDC_CROSS, IDC_HELP];
         !std_ids.iter().any(|id| LoadCursorW(None, *id).is_ok_and(|c| c.0 == ci.hCursor.0))
     }
@@ -190,9 +195,10 @@ pub fn cursor_diag(thread: u32) -> String {
         let mut t = [0u16; 64];
         let n = GetWindowTextW(fg, &mut t);
         format!(
-            "cursor: {} (flags {:#x}, flecha de Windows: {arrow}, oculto para Puente: {}) · ventana de delante: «{}» ({}) · ventana de Puente encontrada: {} · juego delante: {}",
+            "cursor: {} (flags {:#x}, flecha de Windows: {arrow}, dibujo transparente: {}, oculto para Puente: {}) · ventana de delante: «{}» ({}) · ventana de Puente encontrada: {} · juego delante: {}",
             if ok { "leído" } else { "no se pudo leer" },
             ci.flags.0,
+            ok && cursor_blank(ci.hCursor),
             cursor_hidden(),
             String::from_utf16_lossy(&t[..n.max(0) as usize]),
             if fg_thread == thread { "es Puente" } else { "otra" },
@@ -200,4 +206,49 @@ pub fn cursor_diag(thread: u32) -> String {
             foreground_is_game()
         )
     }
+}
+
+/// ¿El dibujo de este cursor es transparente del todo? Se pinta sobre blanco y sobre negro: si no
+/// cambia nada en ninguno de los dos, no se ve. (Con caché por cursor durante medio segundo.)
+fn cursor_blank(c: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> bool {
+    use windows::Win32::Graphics::Gdi::{CreateDIBSection, DIB_RGB_COLORS};
+    use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
+    static CACHE: std::sync::Mutex<Option<(isize, bool, std::time::Instant)>> = std::sync::Mutex::new(None);
+    if let Some((h, b, t)) = *CACHE.lock().unwrap() {
+        if h == c.0 as isize && t.elapsed() < std::time::Duration::from_millis(500) {
+            return b;
+        }
+    }
+    const N: i32 = 48;
+    let blank = unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: N, biHeight: -N, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut blank = false;
+        if let Ok(bmp) = CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mem, bmp.into());
+            let px = std::slice::from_raw_parts_mut(bits as *mut u32, (N * N) as usize);
+            blank = true;
+            for bg in [0x00FF_FFFFu32, 0] {
+                px.fill(bg);
+                let _ = DrawIconEx(mem, 0, 0, HICON(c.0), N, N, 0, None, DI_NORMAL);
+                let _ = windows::Win32::Graphics::Gdi::GdiFlush();
+                if px.iter().any(|p| (p & 0x00FF_FFFF) != bg) {
+                    blank = false;
+                    break;
+                }
+            }
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp.into());
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        blank
+    };
+    *CACHE.lock().unwrap() = Some((c.0 as isize, blank, std::time::Instant::now()));
+    blank
 }
