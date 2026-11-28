@@ -32,6 +32,9 @@ pub struct Renderer {
     vproc: Option<VideoProc>,
     in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
     out_views: HashMap<usize, ID3D11VideoProcessorOutputView>,
+    /// Copia para el fondo del overlay (y si hay una pendiente de leer).
+    bd_stage: Option<(ID3D11Texture2D, (u32, u32))>,
+    bd_pending: bool,
     // Ruta software (decodificación sin GPU): textura NV12 que se rellena desde la CPU.
     sw_tex: Option<(ID3D11Texture2D, (u32, u32))>,
     sws: *mut ff::SwsContext,
@@ -97,6 +100,8 @@ impl Renderer {
                 vproc: None,
                 in_views: HashMap::new(),
                 out_views: HashMap::new(),
+                bd_stage: None,
+                bd_pending: false,
                 sw_tex: None,
                 sws: std::ptr::null_mut(),
                 sw_buf: Vec::new(),
@@ -191,35 +196,45 @@ impl Renderer {
         Ok(())
     }
 
-    /// Copia del back buffer a la mitad de tamaño en RGBA (fondo del overlay).
-    fn read_backdrop(&self, back: &ID3D11Texture2D) -> Result<()> {
+    /// Copia del back buffer a la mitad de tamaño en RGBA (fondo del overlay). Sin parar la GPU:
+    /// se copia ahora y se lee la copia de la vez anterior (ya terminada).
+    fn read_backdrop(&mut self, back: &ID3D11Texture2D) -> Result<()> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { back.GetDesc(&mut d) };
-        let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
-        let mut st = None;
-        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut st))? };
-        let st = st.context("textura de lectura")?;
-        let (w, h) = (d.Width as usize / 2, d.Height as usize / 2);
-        let mut out = vec![0u8; w * h * 4];
-        unsafe {
-            self.ctx.CopyResource(&st, back);
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let pitch = m.RowPitch as usize;
-            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize);
-            for y in 0..h {
-                let row = &src[y * 2 * pitch..];
-                for x in 0..w {
-                    let (i, o) = (x * 8, (y * w + x) * 4);
-                    out[o] = row[i + 2];
-                    out[o + 1] = row[i + 1];
-                    out[o + 2] = row[i];
-                    out[o + 3] = 255;
+        // leer la copia anterior (si es del mismo tamaño)
+        if let Some((st, size)) = self.bd_stage.as_ref().filter(|_| self.bd_pending) {
+            if *size == (d.Width, d.Height) {
+                let (w, h) = (d.Width as usize / 2, d.Height as usize / 2);
+                let mut out = vec![0u8; w * h * 4];
+                unsafe {
+                    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                    self.ctx.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                    let pitch = m.RowPitch as usize;
+                    let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize);
+                    for y in 0..h {
+                        let row = &src[y * 2 * pitch..];
+                        for x in 0..w {
+                            let (i, o) = (x * 8, (y * w + x) * 4);
+                            out[o] = row[i + 2];
+                            out[o + 1] = row[i + 1];
+                            out[o + 2] = row[i];
+                            out[o + 3] = 255;
+                        }
+                    }
+                    self.ctx.Unmap(st, 0);
                 }
+                *BACKDROP.lock().unwrap() = Some((w, h, out));
             }
-            self.ctx.Unmap(&st, 0);
         }
-        *BACKDROP.lock().unwrap() = Some((w, h, out));
+        if self.bd_stage.as_ref().is_none_or(|(_, s)| *s != (d.Width, d.Height)) {
+            let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+            let mut st = None;
+            unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut st))? };
+            self.bd_stage = Some((st.context("textura de lectura")?, (d.Width, d.Height)));
+        }
+        let st = &self.bd_stage.as_ref().unwrap().0;
+        unsafe { self.ctx.CopyResource(st, back) };
+        self.bd_pending = true;
         Ok(())
     }
 

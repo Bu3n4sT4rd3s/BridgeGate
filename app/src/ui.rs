@@ -431,6 +431,7 @@ pub fn wake_ui() {
 fn countdown(sh: &Shared) -> bool {
     let p = profile::profile_cached();
     let secs = p.connect_countdown as u64;
+    tracing::info!("cuenta atrás antes de conectar: {secs} s (al acabar: {})", if p.countdown_connect { "conectar" } else { "cancelar" });
     let t0 = std::time::Instant::now();
     loop {
         {
@@ -678,6 +679,8 @@ impl App {
             // Solo encima del vídeo si se está viendo; si no, la ventana normal de Puente hace de menú.
             let rect = if self.overlay_local { backend::local_overlay_rect() } else { backend::video_window_rect() };
             let Some((x, y, w, h)) = rect else {
+                tracing::info!("overlay: no se ve la ventana del {} (minimizada u oculta): se abre Puente normal", if self.overlay_local { "juego" } else { "vídeo" });
+                self.overlay_local = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -711,6 +714,7 @@ impl App {
         } else {
             self.overlay = false;
             self.overlay_rect = None;
+            backend::overlay_live_stop();
             // Puente se aparta (oculta; vuelve al cerrar el juego o con el icono del reloj), recupera
             // su forma de ventana normal y, después, el juego toma el control.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -813,7 +817,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if self.overlay_local {
-                backend::overlay_take_focus();
+                backend::overlay_take_focus(self.overlay_rect);
             }
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -824,9 +828,9 @@ impl App {
     /// El overlay: el juego se sigue viendo detrás (oscurecido) y encima van los paneles.
     fn overlay_ui(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        // De fondo, lo último que se ha visto del juego (se renueva 4 veces por segundo): así nunca sale
+        // De fondo, lo último que se ha visto del juego (se renueva ~25 veces por segundo): así nunca sale
         // negro aunque la transparencia de la ventana falle (pasa con algunas gráficas).
-        if self.backdrop_at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+        if self.backdrop_at.is_none_or(|t| t.elapsed() > Duration::from_millis(40)) {
             self.backdrop_at = Some(std::time::Instant::now());
             backend::request_backdrop();
         }
@@ -1236,6 +1240,18 @@ impl App {
     /// (jugadores, teclado, mandos, invitar, chat), los juegos de este PC y los controles.
     fn local_overlay_ui(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
+        // (fondo: la foto del principio y, si Windows deja, en vivo)
+        if let Some((w, h, rgba)) = backend::overlay_live_take() {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            match &mut self.backdrop {
+                Some((t, at)) => {
+                    t.set(img, egui::TextureOptions::LINEAR);
+                    *at = std::time::Instant::now();
+                }
+                None => self.backdrop = Some((ctx.load_texture("ov_backdrop", img, egui::TextureOptions::LINEAR), std::time::Instant::now())),
+            }
+        }
+        ctx.request_repaint_after(Duration::from_millis(66));
         let bg = ctx.layer_painter(egui::LayerId::background());
         if let Some((t, _)) = &self.backdrop {
             bg.image(t.id(), screen, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -1244,9 +1260,9 @@ impl App {
         // El ratón: si el juego se ha quedado con el foco, se recupera (unas pocas veces); si lo
         // tiene escondido, se dibuja aquí uno propio.
         if self.overlay_show_pending == 0 {
-            let retake = self.ov_focus.0 < 6 && self.ov_focus.1.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
+            let retake = self.ov_focus.1.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
             if retake {
-                self.ov_focus = (self.ov_focus.0 + 1, Some(std::time::Instant::now()));
+                self.ov_focus = (self.ov_focus.0.saturating_add(1), Some(std::time::Instant::now()));
             }
             if let (Some((cx, cy)), Some(r)) = (backend::overlay_cursor_watch(retake), self.overlay_rect) {
                 let ppp = ctx.pixels_per_point();
@@ -1515,6 +1531,7 @@ impl App {
 
     /// Del overlay a la ventana normal de Puente (p. ej. al cerrar el juego), sin volver al vídeo.
     fn overlay_to_window(&mut self, ctx: &egui::Context) {
+        backend::overlay_live_stop();
         if std::mem::take(&mut self.overlay_local) {
             if self.overlay {
                 self.overlay = false;
@@ -1903,7 +1920,7 @@ impl App {
             }
         }
         if let Some(pc) = go {
-            self.connect_own(pc.id.clone());
+            self.connect_own_click(pc.id.clone());
         }
     }
 
@@ -1968,9 +1985,23 @@ impl App {
     }
 
     /// Conectar con otro PC de mi cuenta (por su ID; los datos para conectar, frescos).
+    /// Conectar porque lo pide el usuario (no es una reconexión: con cuenta atrás y todo).
+    pub(super) fn connect_own_click(&mut self, id: String) {
+        self.reconnecting = false;
+        self.reconnect_at = None;
+        self.reconnects = 0;
+        self.connect_own(id);
+    }
+
     fn connect_own(&mut self, id: String) {
-        let Some(pc) = crate::account::my_pcs().into_iter().find(|p| p.id == id) else { return };
+        // (si una reconexión no puede ni empezar, se deja de reconectar: si no, la siguiente
+        // conexión a mano se trataba como reconexión, sin cuenta atrás)
+        let Some(pc) = crate::account::my_pcs().into_iter().find(|p| p.id == id) else {
+            self.reconnecting = false;
+            return;
+        };
         let Some(join) = pc.join.clone() else {
+            self.reconnecting = false;
             self.msg = tx!("«{}» no está disponible ahora", "«{}» isn't available now", pc.label);
             return;
         };
@@ -2760,9 +2791,23 @@ impl eframe::App for App {
             }
         }
         // Overlay: Ctrl+Mayús+O en la ventana del juego abre/cierra este menú encima.
-        if backend::take_overlay_request() && matches!(self.conn, Conn::Playing) && !self.overlay_local {
-            let on = !self.overlay;
-            self.set_overlay(&ctx, on);
+        if backend::take_overlay_request() {
+            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+            tracing::info!("overlay pedido (abierto: {}, con foco: {focused}, conectado: {}, local: {})", self.overlay, matches!(self.conn, Conn::Playing), self.overlay_local);
+            if matches!(self.conn, Conn::Playing) {
+                // (si había quedado un overlay local colgado, no debe impedir este)
+                if self.overlay_local && !self.overlay {
+                    self.overlay_local = false;
+                }
+                if self.overlay && !focused && self.overlay_show_pending == 0 {
+                    // estaba «abierto» pero escondido detrás del juego: se enseña en vez de cerrarlo
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else if !self.overlay_local {
+                    let on = !self.overlay;
+                    self.set_overlay(&ctx, on);
+                }
+            }
         }
         // Sesión local: los mismos atajos, globales, en este PC (Ctrl+Mayús+O / Ctrl+Mayús+B).
         let local_on = self.host.as_ref().and_then(|h| h.local_id()).is_some();
@@ -3303,17 +3348,27 @@ mod backend {
     pub fn overlay_cursor_watch(retake: bool) -> Option<(i32, i32)> {
         use crate::win::overlay_fx as fx;
         fx::unclip();
-        if retake && !fx::is_foreground(fx::ui_thread()) {
+        if retake && fx::foreground_is_game() {
             fx::take_focus(fx::ui_thread());
         }
         if fx::cursor_hidden() { fx::cursor_pos() } else { None }
     }
-    pub fn overlay_take_focus() {
+    /// (y empieza el fondo en vivo, ya con la ventana enseñada)
+    pub fn overlay_take_focus(rect: Option<(i32, i32, i32, i32)>) {
         let t = crate::win::overlay_fx::ui_thread();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(120));
             crate::win::overlay_fx::take_focus(t);
+            if let Some(r) = rect {
+                crate::win::overlay_fx::live_start(t, r);
+            }
         });
+    }
+    pub fn overlay_live_stop() {
+        crate::win::overlay_fx::live_stop(crate::win::overlay_fx::ui_thread());
+    }
+    pub fn overlay_live_take() -> Option<(usize, usize, Vec<u8>)> {
+        crate::win::overlay_fx::live_take()
     }
     pub fn focus_local_game() {
         crate::win::library::ensure_game_focus()
@@ -3732,7 +3787,11 @@ mod backend {
     pub fn screen_snapshot(_r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
         None
     }
-    pub fn overlay_take_focus() {}
+    pub fn overlay_take_focus(_r: Option<(i32, i32, i32, i32)>) {}
+    pub fn overlay_live_stop() {}
+    pub fn overlay_live_take() -> Option<(usize, usize, Vec<u8>)> {
+        None
+    }
     pub fn overlay_cursor_watch(_retake: bool) -> Option<(i32, i32)> {
         None
     }
@@ -4484,6 +4543,8 @@ impl App {
         let (res_tx, res_rx) = mpsc::channel();
         let link = UiLink { cmds: cmd_rx, shared: shared.clone() };
         self.connected_to = Some(if join.pc.is_empty() { join.host.clone() } else { join.pc.clone() });
+        self.reconnecting = false;
+        self.reconnect_at = None;
         self.last_host = None;
         self.own_target = None;
         self.session_pw.clear(); // (sin reconexión automática como invitado)

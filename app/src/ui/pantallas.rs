@@ -9,7 +9,7 @@ const BLUE: Color32 = Color32::from_rgb(110, 170, 255);
 const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
 
 /// Secciones de Ajustes (P-70), en orden.
-const SECTIONS: [(&str, &str); 9] = [
+const SECTIONS: [(&str, &str); 8] = [
     ("Cuenta y seguridad", "Account and security"),
     ("Apariencia", "Appearance"),
     ("Jugar en otro PC", "Playing on another PC"),
@@ -18,7 +18,6 @@ const SECTIONS: [(&str, &str); 9] = [
     ("Notificaciones", "Notifications"),
     ("Avanzado", "Advanced"),
     ("Ayuda", "Help"),
-    ("Soporte (admin)", "Support (admin)"),
 ];
 
 fn sec_name(i: u8) -> String {
@@ -458,11 +457,7 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(190.0);
-                let admin = crate::account::is_admin();
                 for i in 0..SECTIONS.len() as u8 {
-                    if i == 8 && !admin {
-                        continue;
-                    }
                     if ui.add(egui::Button::selectable(tab == i, RichText::new(sec_name(i)).size(15.0)).min_size(Vec2::new(180.0, 32.0))).clicked() {
                         self.screen = Screen::Settings(i);
                     }
@@ -482,7 +477,6 @@ impl App {
                         4 => self.settings_shortcuts(ui),
                         5 => self.settings_notifications(ui),
                         6 => self.settings_advanced(ui),
-                        8 if crate::account::is_admin() => self.admin_tickets_ui(ui),
                         _ => self.help_screen(ui),
                     }
                 });
@@ -914,7 +908,7 @@ impl App {
         ui.heading(crate::account::display(&user, &pc.label, crate::account::my_pc_count()));
         ui.label(if pc.online { RichText::new(tx!("● Encendido", "● On")).color(GREEN) } else { RichText::new(tx!("○ Apagado", "○ Off")).weak() });
         if pc.online && pc.join.is_some() && !pc.away && matches!(self.conn, Conn::Idle) && ui.button(RichText::new(tx!("▶ Jugar", "▶ Play")).strong()).clicked() {
-            self.connect_own(pc.id.clone());
+            self.connect_own_click(pc.id.clone());
             return;
         }
         ui.add_space(10.0);
@@ -1112,9 +1106,6 @@ impl App {
             help(ui, d);
         }
         ui.add_space(8.0);
-        ui.label(RichText::new(tx!("Atajos de teclado", "Keyboard shortcuts")).size(17.0).strong());
-        shortcuts_table(ui);
-        ui.add_space(8.0);
         ui.label(RichText::new(tx!("Si algo va mal", "If something goes wrong")).size(17.0).strong());
         let faq = [
             (tx!("No se ve nada", "Nothing is shown"), tx!("Si estás viendo el escritorio, puede que ese PC no te haya dado permiso. Abre un juego desde la lista.", "If you're viewing the desktop, that PC may not have given you permission. Open a game from the list.")),
@@ -1132,6 +1123,13 @@ impl App {
         ui.add_space(14.0);
         ui.separator();
         self.tickets_ui(ui);
+        // (solo para el admin de Puente: los tickets de todos, dentro de Ayuda)
+        if crate::account::is_admin() {
+            ui.add_space(14.0);
+            ui.separator();
+            ui.label(RichText::new(tx!("Soporte (admin)", "Support (admin)")).size(17.0).strong());
+            self.admin_tickets_ui(ui);
+        }
     }
 
     /// «+ Añadir juego»: elegir un .exe.
@@ -1210,17 +1208,3 @@ pub(super) fn quality_kind_picker(ui: &mut egui::Ui, prof: &mut profile::Profile
     }
 }
 
-/// Atajos en vigor (los asignados; se cambian en Ajustes › Atajos de teclado).
-fn shortcuts_table(ui: &mut egui::Ui) {
-    let map = crate::atajos::effective(&profile::profile_cached().shortcuts);
-    egui::Grid::new(ui.next_auto_id()).striped(true).num_columns(2).show(ui, |ui| {
-        for (k, c) in map.iter().filter_map(|(k, c)| c.map(|c| (k, c))) {
-            ui.label(RichText::new(c.label(en())).monospace());
-            ui.label(crate::atajos::name(k, en()));
-            ui.end_row();
-        }
-        ui.label(RichText::new("F11 · Alt+Intro").monospace());
-        ui.label(tx!("Pantalla completa", "Fullscreen"));
-        ui.end_row();
-    });
-}
