@@ -207,6 +207,7 @@ impl HostHandle {
             crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
         }
         info!("sesión local terminada");
+        crate::ui::wake_ui();
     }
 
     /// Id del dueño en la partida (None = no hay sesión local).

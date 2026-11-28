@@ -547,6 +547,29 @@ impl App {
 
     fn settings_play(&mut self, ui: &mut egui::Ui) {
         help(ui, tx!("Cómo se ve y se juega cuando usas los juegos de otro PC. La calidad de cada PC está en su ficha (Jugar en otro PC › ⋯).", "How it looks and plays when you use another PC's games. Each PC's quality is in its page (Play on another PC › ⋯)."));
+        // Cuenta atrás antes de conectar
+        ui.horizontal(|ui| {
+            ui.label(tx!("⏳ Cuenta atrás antes de conectar:", "⏳ Countdown before connecting:"));
+            let mut secs = self.prof.connect_countdown;
+            if ui.add(egui::Slider::new(&mut secs, 0..=30).suffix(" s")).changed() {
+                self.prof.connect_countdown = secs;
+                let _ = profile::save_profile(&self.prof);
+            }
+        });
+        if self.prof.connect_countdown > 0 {
+            ui.horizontal(|ui| {
+                ui.label(tx!("Si se acaba el tiempo:", "When time runs out:"));
+                let mut c = self.prof.countdown_connect;
+                ui.radio_value(&mut c, true, tx!("conectar", "connect"));
+                ui.radio_value(&mut c, false, tx!("cancelar", "cancel"));
+                if c != self.prof.countdown_connect {
+                    self.prof.countdown_connect = c;
+                    let _ = profile::save_profile(&self.prof);
+                }
+            });
+        }
+        help(ui, tx!("Antes de conectarte a otro PC sale un aviso con «Aceptar» y «Cancelar». 0 = conectar enseguida.", "Before connecting to another PC a notice shows «Accept» and «Cancel». 0 = connect right away."));
+        ui.add_space(6.0);
         manual_quality_ui(ui, &mut self.prof);
         ui.add_space(6.0);
         let mut changed = false;
