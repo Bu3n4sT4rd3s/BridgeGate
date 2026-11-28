@@ -16,3 +16,8 @@ DuplicateOutput1 no disponible
 \[h(264|evc)_amf @
 # encendido a distancia (en pausa por decisión del usuario)
 FALLO Encendido a distancia
+# el agente (PC bloqueado, como SYSTEM) no puede lanzar PowerShell; la regla ya la comprueba la sesión normal
+firewall de Windows: no se pudo comprobar
+# PC bloqueado / pantalla segura: la captura normal no tiene acceso (lo atiende el agente)
+captura no disponible: no se puede capturar la pantalla \(DuplicateOutput\)
+acceso a la captura perdido
