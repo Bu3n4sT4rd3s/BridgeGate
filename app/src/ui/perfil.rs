@@ -4,6 +4,9 @@
 use super::*;
 use puente_proto::AccReq;
 
+/// Texturas de fotos: con mipmaps, para que al pintarlas más pequeñas no salgan con dientes.
+const SMOOTH: egui::TextureOptions = egui::TextureOptions { magnification: egui::TextureFilter::Linear, minification: egui::TextureFilter::Linear, wrap_mode: egui::TextureWrapMode::ClampToEdge, mipmap_mode: Some(egui::TextureFilter::Linear) };
+
 /// Editor de recorte abierto (foto o fondo del perfil).
 pub(super) struct CropEdit {
     banner: bool,
@@ -116,7 +119,7 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
     let card = egui::Frame::new().corner_radius(12.0).inner_margin(0.0).show(ui, |ui| {
         ui.set_width(w);
         // banner (o degradado de los colores)
-        // (el fondo se guarda a 600×200: se pinta con esa misma forma, sin estirarlo)
+        // (el fondo se guarda con forma 3:1: se pinta con esa misma forma, sin estirarlo)
         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, (w / 3.0).round()), Sense::hover());
         if let Some(b) = &c.banner {
             ui.painter().image(b.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -195,7 +198,7 @@ impl App {
                     .enumerate()
                     .map(|(i, (img, ms))| {
                         let size = [img.width() as usize, img.height() as usize];
-                        (ctx.load_texture(format!("{key}#{i}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), Default::default()), ms)
+                        (ctx.load_texture(format!("{key}#{i}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), SMOOTH), ms)
                     })
                     .collect();
                 self.anims.insert(key.clone(), frames);
@@ -220,7 +223,7 @@ impl App {
         let t = image::load_from_memory(bytes).ok().map(|img| {
             let img = img.to_rgba8();
             let size = [img.width() as usize, img.height() as usize];
-            ctx.load_texture(&key, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), Default::default())
+            ctx.load_texture(&key, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), SMOOTH)
         });
         self.textures.insert(key, t.clone());
         t
@@ -276,7 +279,7 @@ impl App {
         let json = profile::public_json(&self.prof, &me, &playing);
         let (avatar, banner, frame) = if self.profile_dirty {
             // (los GIF van tal cual; el marco propio ya no existe: se borra el que hubiera)
-            let a = profile::avatar().and_then(|d| if profile::is_gif(&d) { Some(d) } else { profile::to_jpeg(&d, 128, 128, 85).ok() }).unwrap_or_default();
+            let a = profile::avatar().and_then(|d| if profile::is_gif(&d) { Some(d) } else { profile::to_jpeg(&d, 256, 256, 88).ok() }).unwrap_or_default();
             (Some(a), Some(profile::banner().unwrap_or_default()), Some(Vec::new()))
         } else {
             (None, None, None)
@@ -343,7 +346,9 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
+                // (fondo: la vista previa va debajo y al tamaño real de la tarjeta)
+                let layout = if c.banner { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
+                ui.with_layout(layout, |ui| {
                     // ---- la imagen entera, con la zona elegida resaltada
                     let frame = if c.banner { Vec2::new(480.0, 160.0) } else { Vec2::new(300.0, 300.0) };
                     let canvas = frame + Vec2::splat(80.0);
@@ -390,7 +395,7 @@ impl App {
                         let uv = egui::Rect::from_min_size(Pos2::new((c.center.0 - cw / 2.0) / iw, (c.center.1 - ch / 2.0) / ih), Vec2::new(cw / iw, ch / ih));
                         if let Some(t) = &tex {
                             if c.banner {
-                                let (r, _) = ui.allocate_exact_size(Vec2::new(240.0, 80.0), Sense::hover());
+                                let (r, _) = ui.allocate_exact_size(Vec2::new(560.0, 187.0), Sense::hover());
                                 egui::Image::from_texture(t).uv(uv).corner_radius(8.0).paint_at(ui, r);
                             } else {
                                 for d in [96.0, 48.0, 26.0] {
@@ -553,7 +558,7 @@ impl App {
                 self.profile_edited();
             }
         });
-        help(ui, tx!("El fondo se recorta a 600×200. La foto y el fondo pueden ser GIF animados (se achican si son muy grandes).", "The banner is cropped to 600×200. The photo and banner can be animated GIFs (they're shrunk if too big)."));
+        help(ui, tx!("Al elegir la foto o el fondo puedes moverlos y hacer zoom. Pueden ser GIF animados (si son muy grandes, se achican).", "When picking the photo or banner you can move and zoom them. They can be animated GIFs (shrunk if too big)."));
         ui.horizontal(|ui| {
             ui.label(tx!("Frase:", "Phrase:"));
             ui.add(egui::TextEdit::singleline(&mut self.prof.card.phrase).char_limit(80).hint_text(tx!("p. ej. «¿Una partidita?»", "e.g. «Up for a game?»")).desired_width(320.0));

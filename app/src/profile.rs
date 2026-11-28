@@ -287,10 +287,10 @@ pub fn set_avatar(image: &[u8]) -> anyhow::Result<()> {
 pub fn set_avatar_crop(image: &[u8], crop: Option<Crop>) -> anyhow::Result<()> {
     std::fs::create_dir_all(base())?;
     if is_animated_gif(image) {
-        std::fs::write(avatar_gif_path(), shrink_gif_crop(image, 128, 128, GIF_AVATAR_MAX, crop)?)?;
+        std::fs::write(avatar_gif_path(), shrink_gif_crop(image, 192, 192, GIF_AVATAR_MAX, crop)?)?;
         let _ = std::fs::remove_file(avatar_path());
     } else {
-        std::fs::write(avatar_path(), shrink_image_crop(image, 128, 128, crop)?)?;
+        std::fs::write(avatar_path(), shrink_image_crop(image, 256, 256, crop)?)?;
         let _ = std::fs::remove_file(avatar_gif_path());
     }
     Ok(())
@@ -302,8 +302,8 @@ pub fn clear_avatar() {
 }
 
 /// Tamaño máximo de los GIF del perfil (caben en un mensaje al servidor).
-pub const GIF_AVATAR_MAX: usize = 180_000;
-pub const GIF_BANNER_MAX: usize = 250_000;
+pub const GIF_AVATAR_MAX: usize = 400_000;
+pub const GIF_BANNER_MAX: usize = 1_000_000;
 
 pub fn is_gif(data: &[u8]) -> bool {
     data.starts_with(b"GIF8")
@@ -343,7 +343,7 @@ fn shrink_gif_crop(data: &[u8], w: u32, h: u32, max: usize, crop: Option<Crop>) 
     let frames = gif_frames(data, 120);
     anyhow::ensure!(!frames.is_empty(), "no se puede leer el GIF");
     // (como mucho ~40 imágenes: si tiene más, se salta alguna y cada una dura más)
-    let mut step = frames.len().div_ceil(40).max(1);
+    let mut step = frames.len().div_ceil(60).max(1);
     let mut scale = 1.0f32;
     for _ in 0..8 {
         let (fw, fh) = (((w as f32 * scale) as u32).max(16), ((h as f32 * scale) as u32).max(16));
@@ -1418,9 +1418,10 @@ pub fn set_banner_crop(image: &[u8], crop: Option<Crop>) -> anyhow::Result<()> {
         std::fs::write(banner_gif_path(), shrink_gif_crop(image, 600, 200, GIF_BANNER_MAX, crop)?)?;
         let _ = std::fs::remove_file(banner_path());
     } else {
-        let img = apply_crop(image::load_from_memory(image)?, crop).resize_to_fill(600, 200, image::imageops::FilterType::Triangle).to_rgb8();
+        // (a 1200×400: la tarjeta lo pinta a ~560×187 y en pantallas con escala se nota la diferencia)
+        let img = apply_crop(image::load_from_memory(image)?, crop).resize_to_fill(1200, 400, image::imageops::FilterType::Lanczos3).to_rgb8();
         let mut out = std::io::Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&img)?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&img)?;
         std::fs::write(banner_path(), out.into_inner())?;
         let _ = std::fs::remove_file(banner_gif_path());
     }
