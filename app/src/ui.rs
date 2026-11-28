@@ -724,7 +724,9 @@ impl App {
         }
         if on {
             // Solo encima del vídeo si se está viendo; si no, la ventana normal de Puente hace de menú.
-            let rect = if self.overlay_local { backend::local_overlay_rect() } else { backend::video_window_rect() };
+            // (encima del vídeo: justo su zona de imagen, sin el marco ni la barra de título; así el
+            // fondo del overlay coincide con el juego sin hacer cuentas)
+            let rect = if self.overlay_local { backend::local_overlay_rect() } else { backend::video_window_rect().and(backend::video_client_rect()) };
             let Some((x, y, w, h)) = rect else {
                 tracing::info!("overlay: no se ve la ventana del {} (minimizada u oculta): se abre Puente normal", if self.overlay_local { "juego" } else { "vídeo" });
                 self.overlay_local = false;
@@ -787,7 +789,9 @@ impl App {
                 self.ov_layer_hidden = false;
                 if backend::layer_set(0, false) {
                     self.ov_layer_ok = true;
-                    self.start_fade(0.0, 1.0, 120.0);
+                    // (el fundido empieza cuando el overlay ya está dibujado: si no, los primeros
+                    // fotogramas enseñaban lo que tuviera la ventana, claro, y se veía un destello)
+                    self.ov_reveal = 3;
                 } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
                 }
@@ -1076,14 +1080,10 @@ impl App {
             }
         }
         let bg = ctx.layer_painter(egui::LayerId::background());
-        if let (Some((t, _)), Some(win)) = (&self.backdrop, self.overlay_rect) {
-            // (la imagen es la zona de dentro de la ventana de vídeo; el overlay tapa la ventana entera)
-            let ppp = ctx.pixels_per_point();
-            let inner = backend::video_client_rect().map(|c| {
-                egui::Rect::from_min_size(Pos2::new((c.0 - win.0) as f32 / ppp, (c.1 - win.1) as f32 / ppp), Vec2::new(c.2 as f32 / ppp, c.3 as f32 / ppp))
-            }).unwrap_or(screen);
+        if let Some((t, _)) = &self.backdrop {
+            // (el overlay ocupa justo la zona de imagen del vídeo: la copia va a pantalla completa)
             bg.rect_filled(screen, 0.0, Color32::BLACK);
-            bg.image(t.id(), inner, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            bg.image(t.id(), screen, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         bg.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         // cerrar: Esc, Ctrl+Mayús+O o clic fuera de los paneles
@@ -1109,7 +1109,7 @@ impl App {
         }
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
         // Siempre encima de la ventana de vídeo: si se mueve, se sigue; si se minimiza, se cierra.
-        match backend::video_window_rect() {
+        match backend::video_window_rect().and(backend::video_client_rect()) {
             None if self.capture.is_some() => {}
             None => {
                 tracing::info!("overlay: se cierra porque no se ve la ventana del vídeo (minimizada u oculta)");
