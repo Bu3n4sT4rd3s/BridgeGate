@@ -609,7 +609,8 @@ fn connect_with(store: &Store, server: &ServerInfo, host_id: &str, host_noise: &
     cs.send(&ik1)?;
     let mut sec = ini.finish(&cs.next(Duration::from_secs(15))?)?;
     cs.send(&sec.seal(&auth)?)?;
-    let secret: [u8; 32] = match sec.open(&cs.next(Duration::from_secs(15))?)? {
+    // (el otro PC puede estar esperando a que alguien acepte la petición: hasta ~2 min)
+    let secret: [u8; 32] = match sec.open(&cs.next(Duration::from_secs(135))?)? {
         Ctrl::AuthOk { stream_secret, .. } => B64.decode(stream_secret)?.try_into().map_err(|_| anyhow::anyhow!("secreto inválido"))?,
         Ctrl::AuthFail { reason } => bail!("{reason}"),
         _ => bail!("respuesta inesperada"),

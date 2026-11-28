@@ -4144,7 +4144,7 @@ impl App {
         let Some(sh) = self.shared.clone() else { return };
         let (room, asks, notice) = {
             let mut g = sh.lock().unwrap();
-            g.join_asks.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(45));
+            g.join_asks.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(125));
             if g.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(8)) {
                 g.notice = None;
             }
@@ -4322,6 +4322,7 @@ impl App {
             changed |= ui.radio_value(&mut self.prof.room_approval, 2, tx!("yo (el dueño)", "me (the owner)")).changed();
             changed |= ui.radio_value(&mut self.prof.room_approval, 0, tx!("entran directamente", "they join directly")).changed();
         });
+        changed |= ui.checkbox(&mut self.prof.own_pcs_direct, tx!("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking")).on_hover_text(tx!("Los PCs de tu misma cuenta entran a tus partidas directamente, sin petición", "PCs on your own account join your games directly, without a request")).changed();
         ui.horizontal_wrapped(|ui| {
             ui.label(tx!("Espectadores como máximo:", "Max spectators:"));
             let mut m = self.prof.room_spectators as u32;
