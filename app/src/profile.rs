@@ -142,6 +142,9 @@ pub struct Profile {
     /// Al acabar la cuenta atrás: true = conectar, false = cancelar.
     #[serde(default = "default_true")]
     pub countdown_connect: bool,
+    /// Mis otros PCs (los de mi cuenta) entran sin pedir permiso.
+    #[serde(default = "default_true")]
+    pub own_pcs_direct: bool,
     /// Atajos cambiados por el usuario: acción → combinación («» = sin tecla). Ver atajos.rs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub shortcuts: HashMap<String, String>,
@@ -206,6 +209,7 @@ impl Default for Profile {
             manual_quality: None,
             connect_countdown: 5,
             countdown_connect: true,
+            own_pcs_direct: true,
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
             last_build: 0,

@@ -473,7 +473,8 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     return Some(why);
                 }
                 // «#entrar»: no es un emparejamiento, es permiso para esta conexión
-                if c.ask_each_time && !approver(c.shown_name(), "#entrar") {
+                let own_direct = crate::account::owner(key).is_some() && crate::profile::profile_cached().own_pcs_direct;
+                if c.ask_each_time && !own_direct && !approver(c.shown_name(), "#entrar") {
                     return Some("el dueño de este PC no ha aceptado la conexión".into());
                 }
                 // Ya hay alguien jugando: ¿puede unirse a la partida?
@@ -496,7 +497,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                     // (por invitación ya está aprobado por quien invitó)
                     // (por invitación, o si es uno de mis PCs, sin aprobación)
-                    let direct = guest.as_ref().is_some_and(|g| g.invited) || crate::account::owner(key).is_some();
+                    let direct = guest.as_ref().is_some_and(|g| g.invited) || (crate::account::owner(key).is_some() && prof.own_pcs_direct);
                     (if direct { 0 } else { prof.room_approval }, room.admin().map(|a| a.ask.clone()))
                 };
                 let label = match c.profile_name.as_deref() {
@@ -511,7 +512,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                             let (rtx, rrx) = mpsc::channel();
                             let id = active.lock().unwrap().next_id();
                             let ask = crate::room::JoinAsk { id, user: c.profile_name.clone().unwrap_or_default(), device: c.name.clone(), reply: rtx };
-                            tx.send(ask).is_ok() && rrx.recv_timeout(Duration::from_secs(40)).unwrap_or(false)
+                            tx.send(ask).is_ok() && rrx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
                         }
                         None => false,
                     },

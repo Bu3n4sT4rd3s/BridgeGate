@@ -94,7 +94,9 @@ fn run() {
         if hk.is_none() {
             warn!("sesión local: sin gancho de teclado (los controles personalizados del dueño no se aplicarán)");
         }
-        let _ = SetTimer(None, 0, 500, None);
+        let slow = SetTimer(None, 0, 500, None);
+        // (cada 40 ms: ¿se ha soltado la O? el gancho no siempre ve el «soltar»)
+        let fast = SetTimer(None, 0, 40, None);
         info!("sesión local: atajos Ctrl+Mayús+O (overlay) y Ctrl+Mayús+B (mandos) activos");
         let mut last = String::new();
         let mut msg = MSG::default();
@@ -113,7 +115,13 @@ fn run() {
                     LOCK_REQ.store(true, Ordering::SeqCst);
                     crate::client::signal_event(windows::core::w!("Local\\PuenteOverlay"));
                 }
-                WM_TIMER => {
+                WM_TIMER if msg.wParam.0 == fast => {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                    if (GetAsyncKeyState('O' as i32) as u16 & 0x8000) == 0 {
+                        O_UP.store(true, Ordering::SeqCst);
+                    }
+                }
+                WM_TIMER if msg.wParam.0 == slow => {
                     // controles del dueño para el juego en marcha
                     let st = crate::win::library::status();
                     let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name.clone() } else { String::new() };
