@@ -1133,6 +1133,15 @@ impl App {
         ui.separator();
         ui.label(RichText::new(tx!("Versión", "Version")).size(17.0).strong());
         self.version_ui(ui);
+        // (solo en los PCs del admin de Puente)
+        if crate::account::is_admin() {
+            let mut on = !self.prof.diag_off;
+            if ui.checkbox(&mut on, tx!("🎞 Modo diagnóstico: grabar la pantalla al abrir y cerrar el overlay", "🎞 Diagnostic mode: record the screen when opening and closing the overlay")).changed() {
+                self.prof.diag_off = !on;
+                let _ = profile::save_profile(&self.prof);
+            }
+            help(ui, tx!("Solo en tus PCs: unas capturas pequeñas (medio segundo) que van con los registros, para revisar fallos visuales.", "Only on your PCs: a few small screenshots (half a second) sent with the logs, to review visual glitches."));
+        }
         // 5. Solo para el admin de Puente: los tickets de todos
         if crate::account::is_admin() {
             ui.add_space(14.0);

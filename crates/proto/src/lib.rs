@@ -20,7 +20,7 @@ pub const HOST_AUTH_CONTEXT: &[u8] = b"puente-signal-host-auth-v1";
 /// `LOG_UPLOAD_CONTEXT || ts (texto) || "|" || nombre || "|" || cuerpo`.
 pub const LOG_UPLOAD_CONTEXT: &[u8] = b"puente-log-upload-v1|";
 /// Logs que se pueden subir.
-pub const LOG_NAMES: &[&str] = &["puente.log", "puente-agente.log", "puente-servicio.log", "puente-servicio-instalar.log", "puente-diagnostico.log"];
+pub const LOG_NAMES: &[&str] = &["puente.log", "puente-agente.log", "puente-servicio.log", "puente-servicio-instalar.log", "puente-diagnostico.log", "puente-capturas-abrir.jpg", "puente-capturas-cerrar.jpg"];
 
 pub fn log_upload_message(ts: u64, name: &str, body: &[u8]) -> Vec<u8> {
     let mut m = LOG_UPLOAD_CONTEXT.to_vec();
