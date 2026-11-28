@@ -153,6 +153,8 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Zona del último overlay (para saber si la ventana oculta ya tiene esa forma).
+    overlay_rect_prev: Option<(i32, i32, i32, i32)>,
     /// Forma normal de la ventana pendiente de recuperar (se quedó con la del overlay al cerrarlo).
     restore_pending: Option<Rect>,
     /// Desde que se abrió el overlay se ha soltado la O (para que Ctrl+Mayús+O lo cierre).
@@ -549,6 +551,7 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            overlay_rect_prev: None,
             restore_pending: None,
             ov_o_released: false,
             ov_toggle_at: None,
@@ -704,6 +707,7 @@ impl App {
             let Some((x, y, w, h)) = rect else {
                 tracing::info!("overlay: no se ve la ventana del {} (minimizada u oculta): se abre Puente normal", if self.overlay_local { "juego" } else { "vídeo" });
                 self.overlay_local = false;
+                self.restore_normal_window(ctx);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -714,14 +718,17 @@ impl App {
             self.overlay_since = std::time::Instant::now();
             self.overlay_rect = Some((x, y, w, h));
             let ppp = ctx.pixels_per_point();
-            // (si la ventana se quedó con la forma del overlay, la forma normal es la guardada)
+            // (si la ventana se quedó con la forma del overlay, la forma normal es la guardada; y si ya
+            // tiene la forma de ahora, se puede enseñar al momento: lo último que dibujó es transparente)
+            let reuse = self.restore_pending.is_some() && self.overlay_rect_prev == Some((x, y, w, h));
             self.saved_rect = self.restore_pending.take().or_else(|| ctx.input(|i| i.viewport().outer_rect));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             // se enseña cuando ya esté dibujado el overlay (sin parpadeo de la ventana normal)
-            self.overlay_show_pending = 30;
+            self.overlay_show_pending = if reuse { 0 } else { 30 };
+            self.overlay_rect_prev = Some((x, y, w, h));
             self.overlay_sized = 0;
             self.ov_focus = (0, None);
             self.ov_saw_game = false;
@@ -745,6 +752,14 @@ impl App {
                 }
             } else {
                 backend::request_backdrop();
+            }
+            if reuse {
+                tracing::info!("overlay: se enseña al momento (ya tenía la forma del overlay)");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                if self.overlay_local {
+                    backend::overlay_take_focus(self.overlay_rect);
+                }
             }
             ctx.request_repaint();
         } else {
@@ -772,7 +787,7 @@ impl App {
             }
             let local = std::mem::take(&mut self.overlay_local);
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(40));
                 if local {
                     backend::focus_local_game();
                 } else {
@@ -2731,7 +2746,9 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        if self.overlay || self.ov_hide_frames > 0 { [0.0, 0.0, 0.0, 0.0] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+        // (con la forma del overlay, aunque esté oculta, siempre transparente: lo último dibujado es lo que
+        // Windows enseña al volver a abrirla, y si era la pantalla normal salía un destello claro)
+        if self.overlay || self.ov_hide_frames > 0 || self.restore_pending.is_some() { [0.0, 0.0, 0.0, 0.0] } else { visuals.panel_fill.to_normalized_gamma_f32() }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -3030,6 +3047,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
+        if !self.overlay && self.restore_pending.is_some() {
+            // oculta con la forma del overlay: no se dibuja nada (ver clear_color)
+            return;
+        }
         if self.overlay {
             self.approval_dialog(&ctx);
             if self.overlay_local {
