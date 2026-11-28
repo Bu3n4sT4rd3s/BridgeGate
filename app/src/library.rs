@@ -455,6 +455,8 @@ pub struct LibShared {
     pub running: bool,
     /// La UI pide terminar la sesión.
     pub quit: bool,
+    /// «Conectar ya» durante la cuenta atrás de antes de conectar.
+    pub go_now: bool,
     /// La UI pide ver la ventana de vídeo aunque no haya juego (permiso de escritorio).
     pub show_video: bool,
     /// Portapapeles compartido activado en este PC.

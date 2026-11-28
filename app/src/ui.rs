@@ -153,6 +153,8 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Overlay de la sesión en este PC: reintentos de coger el foco (y cuándo fue el último).
+    ov_focus: (u8, Option<std::time::Instant>),
     /// Cuándo empezó a conectar (para el contador con «Cancelar»).
     connect_started: Option<std::time::Instant>,
     /// Mi foto si es un GIF (para animarla).
@@ -412,6 +414,26 @@ fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle
     resp
 }
 
+/// Segundos de cuenta atrás antes de conectar a otro PC (para poder cancelar a tiempo).
+const COUNTDOWN_SECS: u64 = 3;
+
+/// Espera la cuenta atrás (o «Conectar ya»). false = cancelado.
+fn countdown(sh: &Shared) -> bool {
+    let t0 = std::time::Instant::now();
+    loop {
+        {
+            let g = sh.lock().unwrap();
+            if g.quit {
+                return false;
+            }
+            if g.go_now || t0.elapsed() >= Duration::from_secs(COUNTDOWN_SECS) {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn add_button(ui: &mut egui::Ui, label: &str) -> bool {
     let mut clicked = false;
     ui.vertical(|ui| {
@@ -487,6 +509,7 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            ov_focus: (0, None),
             connect_started: None,
             avatar_gif: None,
             overlay_sized: 0,
@@ -648,6 +671,7 @@ impl App {
             // se enseña cuando ya esté dibujado el overlay (sin parpadeo de la ventana normal)
             self.overlay_show_pending = 30;
             self.overlay_sized = 0;
+            self.ov_focus = (0, None);
             self.backdrop = None;
             if self.overlay_local {
                 // (el juego está en este PC: una foto de la pantalla antes de taparla)
@@ -696,12 +720,29 @@ impl App {
         egui::Area::new(egui::Id::new("conectando")).anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0]).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(12.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(tx!("Conectando a «{to}»…", "Connecting to «{to}»…")).strong());
-                        ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).monospace().weak());
-                    });
-                    ui.add_space(8.0);
+                    let go_now = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().go_now);
+                    let left = COUNTDOWN_SECS.saturating_sub(secs);
+                    if left > 0 && !go_now {
+                        // cuenta atrás: todavía no se ha empezado a conectar
+                        ui.label(RichText::new(format!("{left}")).size(30.0).strong().color(Color32::from_rgb(110, 170, 255)));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(tx!("Te conectas a «{to}»", "Connecting you to «{to}»")).strong());
+                            ui.label(RichText::new(tx!("en {left} s…", "in {left} s…")).weak());
+                        });
+                        ui.add_space(8.0);
+                        if ui.button(tx!("▶ Ya", "▶ Now")).clicked() {
+                            if let Some(s) = &self.shared {
+                                s.lock().unwrap().go_now = true;
+                            }
+                        }
+                    } else {
+                        ui.spinner();
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(tx!("Conectando a «{to}»…", "Connecting to «{to}»…")).strong());
+                            ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).monospace().weak());
+                        });
+                        ui.add_space(8.0);
+                    }
                     cancel = ui.button(tx!("✖ Cancelar", "✖ Cancel")).clicked();
                 });
             });
@@ -718,7 +759,7 @@ impl App {
             self.msg.clear();
             crate::account::set_message(&tx!("Conexión cancelada", "Connection cancelled"), false);
         }
-        ctx.request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(200));
     }
 
     /// Puente dentro del overlay: en un hueco de tamaño fijo y recortado (si alguna pantalla se
@@ -893,6 +934,10 @@ impl App {
                     for (i, t) in tabs.iter().enumerate() {
                         let label = if i == 0 && unread > 0 && self.ov_tab != 0 { format!("{t} · 💬 {unread}") } else { t.clone() };
                         if ui.add(egui::Button::selectable(self.ov_tab == i as u8, RichText::new(label).size(15.0)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                            // («Puente» abre en los ajustes)
+                            if i == 4 && self.ov_tab != 4 {
+                                self.screen = Screen::Settings(0);
+                            }
                             self.ov_tab = i as u8;
                         }
                     }
@@ -1171,6 +1216,25 @@ impl App {
             bg.image(t.id(), screen, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         bg.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        // El ratón: si el juego se ha quedado con el foco, se recupera (unas pocas veces); si lo
+        // tiene escondido, se dibuja aquí uno propio.
+        if self.overlay_show_pending == 0 {
+            let retake = self.ov_focus.0 < 6 && self.ov_focus.1.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
+            if retake {
+                self.ov_focus = (self.ov_focus.0 + 1, Some(std::time::Instant::now()));
+            }
+            if let (Some((cx, cy)), Some(r)) = (backend::overlay_cursor_watch(retake), self.overlay_rect) {
+                let ppp = ctx.pixels_per_point();
+                let p = Pos2::new((cx - r.0) as f32 / ppp, (cy - r.1) as f32 / ppp);
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("cursor_propio")));
+                let at = |v: &[(f32, f32)]| v.iter().map(|(x, y)| p + Vec2::new(*x, *y)).collect::<Vec<_>>();
+                // (flecha: punta + cola, rellenas por separado porque no es convexa; luego el borde)
+                painter.add(egui::Shape::convex_polygon(at(&[(0.0, 0.0), (0.0, 17.0), (12.5, 12.0)]), Color32::WHITE, egui::Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(at(&[(4.5, 13.0), (7.5, 19.5), (10.0, 18.5), (7.0, 12.0)]), Color32::WHITE, egui::Stroke::NONE));
+                painter.add(egui::Shape::closed_line(at(&[(0.0, 0.0), (0.0, 17.0), (4.5, 13.0), (7.5, 19.5), (10.0, 18.5), (7.0, 12.0), (12.5, 12.0)]), egui::Stroke::new(1.2, Color32::BLACK)));
+                ctx.request_repaint();
+            }
+        }
         let fresh = self.overlay_since.elapsed() < Duration::from_millis(250);
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.ctl.as_ref().is_none_or(|c| c.wait.is_none());
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
@@ -1232,6 +1296,9 @@ impl App {
                 ui.horizontal(|ui| {
                     for (i, t) in tabs.iter().enumerate() {
                         if ui.add(egui::Button::selectable(tab == i as u8, RichText::new(t.clone()).size(15.0)).min_size(Vec2::new(0.0, 30.0))).clicked() {
+                            if i == 2 && tab != 2 {
+                                self.screen = Screen::Settings(0);
+                            }
                             self.ov_tab = i as u8;
                         }
                     }
@@ -1903,7 +1970,16 @@ impl App {
         backend::set_sensitivity(pc_sensitivity(&id) as f64);
         backend::set_view_monitor(pc_monitor(&id).unwrap_or(crate::net::VIEW_DEFAULT));
         let args = profile::pc_quality(&self.prof, &id).args();
-        std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play_owner(join, args, link, res_tx)).ok();
+        let (sh, wait) = (shared.clone(), !self.reconnecting);
+        std::thread::Builder::new()
+            .name("sesion".into())
+            .spawn(move || {
+                if wait && !countdown(&sh) {
+                    return;
+                }
+                backend::play_owner(join, args, link, res_tx)
+            })
+            .ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
         self.remote_tex.clear();
@@ -3188,6 +3264,16 @@ mod backend {
         crate::win::overlay_fx::snapshot(r.0, r.1, r.2, r.3)
     }
     /// El overlay de la sesión en este PC coge el foco y el ratón (un poco después de enseñarse).
+    /// Mientras está abierto el overlay de la sesión en este PC: soltar el ratón, recuperar el foco
+    /// si el juego se lo queda y decir dónde dibujar el cursor si el juego lo ha escondido.
+    pub fn overlay_cursor_watch(retake: bool) -> Option<(i32, i32)> {
+        use crate::win::overlay_fx as fx;
+        fx::unclip();
+        if retake && !fx::is_foreground(fx::ui_thread()) {
+            fx::take_focus(fx::ui_thread());
+        }
+        if fx::cursor_hidden() { fx::cursor_pos() } else { None }
+    }
     pub fn overlay_take_focus() {
         let t = crate::win::overlay_fx::ui_thread();
         std::thread::spawn(move || {
@@ -3611,6 +3697,9 @@ mod backend {
         None
     }
     pub fn overlay_take_focus() {}
+    pub fn overlay_cursor_watch(_retake: bool) -> Option<(i32, i32)> {
+        None
+    }
     pub fn focus_local_game() {}
     pub fn local_status() -> crate::library::GameStatus {
         Default::default()
@@ -3971,6 +4060,24 @@ impl App {
                     }
                 }
                 self.local_session_extras(&mut c[1]);
+            });
+            // (los juegos de este PC, para abrir uno para todos sin salir de la sala)
+            egui::CollapsingHeader::new(tx!("🎮 Juegos de este PC", "🎮 Games on this PC")).id_salt("sala_juegos").default_open(true).show(ui, |ui| {
+                let ctx = ui.ctx().clone();
+                let mut games = self.local.clone();
+                crate::library::sort_games(&mut games, 1);
+                if games.is_empty() {
+                    ui.label(RichText::new(tx!("No se ha encontrado ningún juego en este PC.", "No games found on this PC.")).weak());
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for g in games.iter().take(60) {
+                        let tex = self.local_tex(&ctx, &g.id);
+                        let r = card(ui, &g.name, tex.as_ref(), Vec2::new(80.0, 120.0)).on_hover_text(game_tip(g));
+                        if r.clicked() {
+                            backend::launch_local(&g.id);
+                        }
+                    }
+                });
             });
             return;
         }
@@ -4345,7 +4452,16 @@ impl App {
         self.own_target = None;
         self.session_pw.clear(); // (sin reconexión automática como invitado)
         self.user_quit = false;
-        std::thread::Builder::new().name("sesion".into()).spawn(move || backend::play_guest(join, via, link, res_tx)).ok();
+        let sh = shared.clone();
+        std::thread::Builder::new()
+            .name("sesion".into())
+            .spawn(move || {
+                if !countdown(&sh) {
+                    return;
+                }
+                backend::play_guest(join, via, link, res_tx)
+            })
+            .ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
         self.remote_tex.clear();
