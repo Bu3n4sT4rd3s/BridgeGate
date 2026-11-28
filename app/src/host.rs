@@ -1316,7 +1316,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 buf[..p.len()].copy_from_slice(&p);
                 (p.len(), path)
             }
-            None => match transport.recv(&mut buf, Duration::from_millis(100))? {
+            // (con el ratón de un J2 moviendo su stick, despertar a menudo para que vuelva al centro a tiempo)
+            None => match transport.recv(&mut buf, Duration::from_millis(if session.as_ref().is_some_and(|s| s.keypad.moving()) { 5 } else { 100 }))? {
                 Some(x) => x,
                 None => continue,
             },

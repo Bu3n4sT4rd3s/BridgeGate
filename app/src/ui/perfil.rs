@@ -231,6 +231,28 @@ impl App {
         if !crate::account::online() {
             return;
         }
+        // Mis PCs comparten perfil: si en otro se ha editado después, se copia aquí antes de publicar
+        // (si no, cada PC publicaría el suyo y se pisarían).
+        if self.profile_check.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            self.profile_check = Some(std::time::Instant::now());
+            let srv = crate::account::public_profile(&me);
+            match srv {
+                // (las imágenes llegan justo detrás del texto: se espera un momento)
+                Some(pp) if pp.at.elapsed() > Duration::from_secs(2) => {
+                    let edited = pp.json["edited"].as_u64().unwrap_or(0);
+                    if edited > self.prof.edited {
+                        self.adopt_profile(&pp, edited);
+                    }
+                    self.profile_synced = true;
+                }
+                Some(_) => {}
+                None if self.profile_wait.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_secs(20) => self.profile_synced = true,
+                None => {}
+            }
+        }
+        if !self.profile_synced {
+            return;
+        }
         let due = self.profile_dirty || self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
         if !due {
             return;
@@ -248,6 +270,60 @@ impl App {
         crate::account::publish_profile(json, avatar, banner, frame);
         self.profile_pub = Some(std::time::Instant::now());
         self.profile_dirty = false;
+    }
+
+    /// He cambiado mi perfil desde este PC: pasa a ser el de todos mis PCs.
+    pub(super) fn profile_edited(&mut self) {
+        self.prof.edited = crate::store::now_secs();
+        let _ = profile::save_profile(&self.prof);
+        self.profile_dirty = true;
+    }
+
+    /// Copia aquí el perfil que se editó en otro de mis PCs (nombre, tarjeta, foto y fondo).
+    fn adopt_profile(&mut self, pp: &crate::account::PublicProfile, edited: u64) {
+        let j = &pp.json;
+        if let Some(n) = j["name"].as_str().filter(|n| !n.trim().is_empty()) {
+            self.prof.name = n.to_string();
+        }
+        let c = &mut self.prof.card;
+        if let Some(x) = j["phrase"].as_str() {
+            c.phrase = x.to_string();
+        }
+        if let Some(a) = j["accent"].as_array().filter(|a| a.len() == 3) {
+            c.accent = [0, 1, 2].map(|i| a[i].as_u64().unwrap_or(0).min(255) as u8);
+        }
+        if let Some(x) = j["frame"].as_u64() {
+            c.frame = x as u8;
+        }
+        if let Some(x) = j["show_game"].as_bool() {
+            c.show_game = x;
+        }
+        if let Some(h) = j["hide"].as_array() {
+            c.hide = h.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        }
+        if !c.hide.iter().any(|h| h == "fav_game") {
+            if let Some(x) = j["fav_game"].as_str() {
+                c.fav_game = x.to_string();
+            }
+        }
+        match pp.avatar.as_deref().filter(|a| !a.is_empty()) {
+            Some(a) => {
+                let _ = profile::set_avatar(a);
+            }
+            None => profile::clear_avatar(),
+        }
+        match pp.banner.as_deref().filter(|b| !b.is_empty()) {
+            Some(b) => {
+                let _ = profile::set_banner(b);
+            }
+            None => profile::clear_banner(),
+        }
+        self.prof.edited = edited;
+        let _ = profile::save_profile(&self.prof);
+        self.avatar = None;
+        self.banner_rev += 1;
+        self.profile_dirty = false;
+        tracing::info!("perfil copiado del servidor (editado en otro de mis PCs)");
     }
 
     /// Abre el perfil de alguien (dentro del overlay si está abierto).
@@ -295,7 +371,7 @@ impl App {
                         Ok(()) => {
                             self.avatar = None;
                             self.banner_rev += 1;
-                            self.profile_dirty = true;
+                            self.profile_edited();
                         }
                         Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
                     }
@@ -305,14 +381,14 @@ impl App {
                 profile::clear_avatar();
                 self.avatar = None;
                 self.banner_rev += 1;
-                self.profile_dirty = true;
+                self.profile_edited();
             }
             if ui.button(tx!("Cambiar fondo…", "Change banner…")).clicked() {
                 if let Some(d) = pick_image() {
                     match profile::set_banner(&d) {
                         Ok(()) => {
                             self.banner_rev += 1;
-                            self.profile_dirty = true;
+                            self.profile_edited();
                         }
                         Err(e) => self.msg = tx!("Esa imagen no vale: {e:#}", "That image can't be used: {e:#}"),
                     }
@@ -321,7 +397,7 @@ impl App {
             if profile::banner().is_some() && ui.button(tx!("Quitar fondo", "Remove banner")).clicked() {
                 profile::clear_banner();
                 self.banner_rev += 1;
-                self.profile_dirty = true;
+                self.profile_edited();
             }
         });
         help(ui, tx!("El fondo se recorta a 600×200. La foto y el fondo pueden ser GIF animados (se achican si son muy grandes).", "The banner is cropped to 600×200. The photo and banner can be animated GIFs (they're shrunk if too big)."));
@@ -377,7 +453,7 @@ impl App {
         }
         if (self.prof.name.clone(), self.prof.card.clone()) != before {
             let _ = profile::save_profile(&self.prof);
-            self.profile_dirty = true;
+            self.profile_edited();
         }
         if !self.msg.is_empty() {
             ui.label(&self.msg);
