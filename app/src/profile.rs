@@ -211,21 +211,96 @@ fn avatar_path() -> PathBuf {
     base().join("perfil.png")
 }
 
-/// Foto de perfil (PNG 128x128), si hay.
-pub fn avatar() -> Option<Vec<u8>> {
-    std::fs::read(avatar_path()).ok()
+fn avatar_gif_path() -> PathBuf {
+    base().join("perfil.gif")
 }
 
-/// Cambia la foto de perfil a partir de cualquier imagen.
+/// Foto de perfil (PNG 128x128, o GIF animado), si hay.
+pub fn avatar() -> Option<Vec<u8>> {
+    std::fs::read(avatar_gif_path()).or_else(|_| std::fs::read(avatar_path())).ok()
+}
+
+/// Cambia la foto de perfil a partir de cualquier imagen (los GIF animados se quedan animados).
 pub fn set_avatar(image: &[u8]) -> anyhow::Result<()> {
-    let png = shrink_image(image, 128, 128)?;
     std::fs::create_dir_all(base())?;
-    std::fs::write(avatar_path(), png)?;
+    if is_animated_gif(image) {
+        std::fs::write(avatar_gif_path(), shrink_gif(image, 128, 128, GIF_AVATAR_MAX)?)?;
+        let _ = std::fs::remove_file(avatar_path());
+    } else {
+        std::fs::write(avatar_path(), shrink_image(image, 128, 128)?)?;
+        let _ = std::fs::remove_file(avatar_gif_path());
+    }
     Ok(())
 }
 
 pub fn clear_avatar() {
     let _ = std::fs::remove_file(avatar_path());
+    let _ = std::fs::remove_file(avatar_gif_path());
+}
+
+/// Tamaño máximo de los GIF del perfil (caben en un mensaje al servidor).
+pub const GIF_AVATAR_MAX: usize = 180_000;
+pub const GIF_BANNER_MAX: usize = 250_000;
+
+pub fn is_gif(data: &[u8]) -> bool {
+    data.starts_with(b"GIF8")
+}
+
+/// ¿GIF con más de una imagen?
+pub fn is_animated_gif(data: &[u8]) -> bool {
+    use image::AnimationDecoder;
+    if !is_gif(data) {
+        return false;
+    }
+    image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)).map(|d| d.into_frames().take(2).filter(|f| f.is_ok()).count() > 1).unwrap_or(false)
+}
+
+/// Imágenes de un GIF con su duración en ms (como mucho `max` imágenes).
+pub fn gif_frames(data: &[u8], max: usize) -> Vec<(image::RgbaImage, u32)> {
+    use image::AnimationDecoder;
+    let Ok(d) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(data)) else { return Vec::new() };
+    d.into_frames()
+        .take(max)
+        .filter_map(|f| f.ok())
+        .map(|f| {
+            let (n, dd) = f.delay().numer_denom_ms();
+            let ms = if dd == 0 { 100 } else { (n / dd).max(20) };
+            (f.into_buffer(), ms)
+        })
+        .collect()
+}
+
+/// GIF animado recortado a w×h y que ocupe como mucho `max` bytes (quita imágenes y lo achica si hace falta).
+pub fn shrink_gif(data: &[u8], w: u32, h: u32, max: usize) -> anyhow::Result<Vec<u8>> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let frames = gif_frames(data, 120);
+    anyhow::ensure!(!frames.is_empty(), "no se puede leer el GIF");
+    // (como mucho ~40 imágenes: si tiene más, se salta alguna y cada una dura más)
+    let mut step = frames.len().div_ceil(40).max(1);
+    let mut scale = 1.0f32;
+    for _ in 0..8 {
+        let (fw, fh) = (((w as f32 * scale) as u32).max(16), ((h as f32 * scale) as u32).max(16));
+        let mut out = Vec::new();
+        {
+            let mut enc = GifEncoder::new_with_speed(&mut out, 10);
+            enc.set_repeat(Repeat::Infinite)?;
+            for chunk in frames.chunks(step) {
+                let ms: u32 = chunk.iter().map(|c| c.1).sum();
+                let img = image::DynamicImage::ImageRgba8(chunk[0].0.clone()).resize_to_fill(fw, fh, image::imageops::FilterType::Triangle).to_rgba8();
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(ms, 1)))?;
+            }
+        }
+        if out.len() <= max {
+            return Ok(out);
+        }
+        // demasiado grande: primero menos imágenes, luego más pequeño
+        if frames.len() / (step * 2) >= 8 {
+            step *= 2;
+        } else {
+            scale *= 0.8;
+        }
+    }
+    anyhow::bail!("el GIF es demasiado grande (prueba con uno más corto o más sencillo)")
 }
 
 /// Foto de otro PC (recibida al conectar), por su clave.
@@ -1227,7 +1302,7 @@ pub struct Card {
     /// Color de acento (RGB).
     #[serde(default = "default_accent")]
     pub accent: [u8; 3],
-    /// Marco del avatar: 0 ninguno · 1 de mi color · 2 dorado · 3 neón · 4 colores de mi foto · 5 imagen propia.
+    /// Marco del perfil: 1 = de mi color; cualquier otro = degradado con los colores de mi foto.
     #[serde(default)]
     pub frame: u8,
     /// Estadísticas que NO se enseñan: "hours", "games", "sessions", "partners", "fav_game".
@@ -1257,18 +1332,28 @@ fn banner_path() -> PathBuf {
 
 /// Banner del perfil (JPEG 600x200).
 pub fn banner() -> Option<Vec<u8>> {
-    std::fs::read(banner_path()).ok()
+    std::fs::read(banner_gif_path()).or_else(|_| std::fs::read(banner_path())).ok()
+}
+
+fn banner_gif_path() -> PathBuf {
+    base().join("perfil_banner.gif")
 }
 
 pub fn set_banner(image: &[u8]) -> anyhow::Result<()> {
-    let jpg = to_jpeg(image, 600, 200, 75)?;
     std::fs::create_dir_all(base())?;
-    std::fs::write(banner_path(), jpg)?;
+    if is_animated_gif(image) {
+        std::fs::write(banner_gif_path(), shrink_gif(image, 600, 200, GIF_BANNER_MAX)?)?;
+        let _ = std::fs::remove_file(banner_path());
+    } else {
+        std::fs::write(banner_path(), to_jpeg(image, 600, 200, 75)?)?;
+        let _ = std::fs::remove_file(banner_gif_path());
+    }
     Ok(())
 }
 
 pub fn clear_banner() {
     let _ = std::fs::remove_file(banner_path());
+    let _ = std::fs::remove_file(banner_gif_path());
 }
 
 /// Imagen recortada al tamaño y en JPEG (para el servidor: cabe en un mensaje).
@@ -1318,29 +1403,6 @@ pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
     .to_string()
 }
 
-fn frame_path() -> PathBuf {
-    base().join("perfil_marco.png")
-}
-
-/// Marco propio del avatar (PNG 160x160 con transparencia).
-pub fn frame_image() -> Option<Vec<u8>> {
-    std::fs::read(frame_path()).ok()
-}
-
-pub fn set_frame_image(image: &[u8]) -> anyhow::Result<()> {
-    let png = shrink_image(image, 160, 160)?;
-    if png.len() > 34_000 {
-        anyhow::bail!("la imagen es demasiado detallada para un marco (prueba con una más sencilla)");
-    }
-    std::fs::create_dir_all(base())?;
-    std::fs::write(frame_path(), png)?;
-    Ok(())
-}
-
-pub fn clear_frame_image() {
-    let _ = std::fs::remove_file(frame_path());
-}
-
 /// Los 3 colores más llamativos de una imagen (para el marco degradado). Por zonas de tono,
 /// dando más peso a lo saturado y luminoso.
 pub fn palette(image: &[u8]) -> Vec<[u8; 3]> {
@@ -1384,6 +1446,27 @@ pub fn palette(image: &[u8]) -> Vec<[u8; 3]> {
 
 #[cfg(test)]
 mod tests_paleta {
+    #[test]
+    fn gif_animado_del_perfil() {
+        use image::codecs::gif::GifEncoder;
+        let mut gif = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut gif);
+            for i in 0..30u8 {
+                let img = image::RgbaImage::from_pixel(300, 300, image::Rgba([i * 8, 100, 255 - i * 8, 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(50, 1))).unwrap();
+            }
+        }
+        assert!(super::is_animated_gif(&gif));
+        let small = super::shrink_gif(&gif, 128, 128, super::GIF_AVATAR_MAX).unwrap();
+        assert!(small.len() <= super::GIF_AVATAR_MAX);
+        let f = super::gif_frames(&small, 200);
+        assert!(f.len() > 1 && f[0].0.width() <= 128);
+        assert!(!super::palette(&small).is_empty(), "la paleta sale del primer fotograma");
+        let png = super::shrink_image(&gif, 64, 64).unwrap();
+        assert!(!super::is_animated_gif(&png));
+    }
+
     #[test]
     fn paleta_de_la_foto() {
         // mitad roja, mitad azul → dos colores dominantes: rojo y azul

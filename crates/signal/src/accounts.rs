@@ -76,7 +76,8 @@ pub struct PublicProfile {
 }
 
 /// Tamaño máximo de cada imagen del perfil (base64): cabe holgada en un mensaje.
-pub const PROFILE_IMAGE_MAX: usize = 48_000;
+/// (los GIF animados del perfil pueden llegar a ~250 KB → ~340 KB en base64)
+pub const PROFILE_IMAGE_MAX: usize = 360_000;
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct WakeEntry {

@@ -239,6 +239,8 @@ struct App {
     banner_rev: u32,
     /// Colores de las fotos de perfil (marco degradado).
     palettes: HashMap<String, Vec<[u8; 3]>>,
+    /// GIF animados del perfil: imágenes y su duración (ms).
+    anims: HashMap<String, Vec<(egui::TextureHandle, u32)>>,
     /// Tickets: categoría, texto, adjuntar diagnóstico, enviando, respuestas a medias.
     t_subject: String,
     t_text: String,
@@ -496,6 +498,7 @@ impl App {
             profile_dirty: true,
             banner_rev: 0,
             palettes: HashMap::new(),
+            anims: HashMap::new(),
             t_subject: String::new(),
             t_text: String::new(),
             t_diag: true,
