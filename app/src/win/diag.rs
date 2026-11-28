@@ -2,6 +2,9 @@
 //! que GitHub no puede probar (GPU y NVENC, captura, sonido, mandos, servicio, red…) y lo deja en
 //! `puente-diagnostico.log`, que se sube con los demás logs (si el PC está autorizado).
 
+use std::os::windows::process::CommandExt;
+/// (sin ventana de consola)
+const NO_WINDOW: u32 = 0x0800_0000;
 use std::{fmt::Write as _, time::Instant};
 
 struct Report {
@@ -24,7 +27,7 @@ impl Report {
 }
 
 fn reg_string(path: &str, name: &str) -> Option<String> {
-    let o = std::process::Command::new("reg").args(["query", path, "/v", name]).output().ok()?;
+    let o = std::process::Command::new("reg").args(["query", path, "/v", name]).creation_flags(NO_WINDOW).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout).to_string();
     s.lines().find(|l| l.contains(name)).and_then(|l| l.split_whitespace().last()).map(String::from)
 }
@@ -72,7 +75,7 @@ pub fn run() -> String {
     r.line(None, "Pantalla virtual", if super::vdisplay::present() { "driver instalado" } else { "sin driver" });
 
     // sonido y mandos
-    let audio = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-CimInstance Win32_SoundDevice | Select-Object -ExpandProperty Name"]).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+    let audio = std::process::Command::new("powershell").args(["-NoProfile", "-Command", "Get-CimInstance Win32_SoundDevice | Select-Object -ExpandProperty Name"]).creation_flags(NO_WINDOW).output().map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
     r.line(Some(!audio.is_empty()), "Tarjetas de sonido", if audio.is_empty() { "ninguna".into() } else { audio });
     let vigem = reg_string(r"HKLM\SYSTEM\CurrentControlSet\Services\ViGEmBus", "Start").is_some();
     r.line(None, "Mandos virtuales (ViGEmBus, para PC2)", if vigem { "instalado" } else { "no instalado (se instala al primer mando)" });
@@ -98,7 +101,7 @@ pub fn run() -> String {
     let t = Instant::now();
     let ok = crate::signal_client::tls_stream(crate::signal_client::SIGNAL_ADDR, crate::signal_client::SIGNAL_CERT_SHA256, std::time::Duration::from_secs(10)).is_ok();
     r.line(Some(ok), "Servidor de Puente", if ok { format!("responde ({} ms)", t.elapsed().as_millis()) } else { "no responde".into() });
-    let fw = std::process::Command::new("netsh").args(["advfirewall", "firewall", "show", "rule", "name=Puente"]).output().map(|o| o.status.success()).unwrap_or(false);
+    let fw = std::process::Command::new("netsh").args(["advfirewall", "firewall", "show", "rule", "name=Puente"]).creation_flags(NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false);
     r.line(Some(fw), "Regla del cortafuegos", if fw { "existe" } else { "no existe" });
 
     let head = format!("Autodiagnóstico de Puente · {} · {} fallos · {:.1} s\n", crate::update::version_text(), r.fails, t0.elapsed().as_secs_f32());
