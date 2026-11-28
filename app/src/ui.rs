@@ -153,6 +153,10 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Cuándo empezó a conectar (para el contador con «Cancelar»).
+    connect_started: Option<std::time::Instant>,
+    /// Mi foto si es un GIF (para animarla).
+    avatar_gif: Option<Arc<Vec<u8>>>,
     /// Frames seguidos que el overlay lleva dibujado ya a su tamaño.
     overlay_sized: u8,
     /// Fondo del overlay: lo último que se ha visto del juego (por si la transparencia falla).
@@ -397,7 +401,7 @@ fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle
     let p = ui.painter_at(rect);
     match tex {
         Some(t) => {
-            p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            egui::Image::from_texture(t).corner_radius(d / 2.0).paint_at(ui, rect);
         }
         None => {
             p.circle_filled(rect.center(), d / 2.0, color_for(name));
@@ -483,6 +487,8 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            connect_started: None,
+            avatar_gif: None,
             overlay_sized: 0,
             backdrop: None,
             backdrop_at: None,
@@ -643,7 +649,15 @@ impl App {
             self.overlay_show_pending = 30;
             self.overlay_sized = 0;
             self.backdrop = None;
-            backend::request_backdrop();
+            if self.overlay_local {
+                // (el juego está en este PC: una foto de la pantalla antes de taparla)
+                if let Some((w, h, rgba)) = backend::screen_snapshot((x, y, w, h)) {
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    self.backdrop = Some((ctx.load_texture("ov_backdrop", img, egui::TextureOptions::LINEAR), std::time::Instant::now()));
+                }
+            } else {
+                backend::request_backdrop();
+            }
             ctx.request_repaint();
         } else {
             self.overlay = false;
@@ -669,6 +683,56 @@ impl App {
         }
     }
 
+    /// Mientras se conecta a otro PC: un contador abajo a la derecha con «Cancelar».
+    fn connecting_toast(&mut self, ctx: &egui::Context) {
+        if !matches!(self.conn, Conn::Connecting(_)) || self.reconnecting {
+            self.connect_started = None;
+            return;
+        }
+        let Some(t0) = self.connect_started else { return };
+        let secs = t0.elapsed().as_secs();
+        let to = self.connected_to.clone().unwrap_or_default();
+        let mut cancel = false;
+        egui::Area::new(egui::Id::new("conectando")).anchor(egui::Align2::RIGHT_BOTTOM, [-16.0, -16.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(12.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(tx!("Conectando a «{to}»…", "Connecting to «{to}»…")).strong());
+                        ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).monospace().weak());
+                    });
+                    ui.add_space(8.0);
+                    cancel = ui.button(tx!("✖ Cancelar", "✖ Cancel")).clicked();
+                });
+            });
+        });
+        if cancel {
+            tracing::info!("conexión cancelada por el usuario");
+            self.user_quit = true;
+            if let Some(sh) = &self.shared {
+                sh.lock().unwrap().quit = true;
+            }
+            self.conn = Conn::Idle;
+            self.joining_guest = false;
+            self.connect_started = None;
+            self.msg.clear();
+            crate::account::set_message(&tx!("Conexión cancelada", "Connection cancelled"), false);
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// Puente dentro del overlay: en un hueco de tamaño fijo y recortado (si alguna pantalla se
+    /// pasaba de ancho, el panel crecía sin parar y todo se descolocaba).
+    fn overlay_app(&mut self, ui: &mut egui::Ui, w: f32, h: f32) {
+        let used = ui.min_rect().height();
+        let size = Vec2::new(w, (h - used - 8.0).max(160.0));
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.set_max_width(w);
+        self.screen_content(&mut child);
+    }
+
     /// Enseña el overlay cuando ya tiene el tamaño del vídeo y se ha dibujado dos veces así (si no,
     /// salen paneles a medias o cortados); como mucho espera ~30 frames.
     fn overlay_show_step(&mut self, ctx: &egui::Context) {
@@ -682,6 +746,9 @@ impl App {
             self.overlay_show_pending = 0;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if self.overlay_local {
+                backend::overlay_take_focus();
+            }
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
@@ -904,9 +971,7 @@ impl App {
                             self.header(ui);
                             ui.separator();
                         }
-                        ui.allocate_ui(Vec2::new(w, h - 60.0), |ui| {
-                            self.screen_content(ui);
-                        });
+                        self.overlay_app(ui, w, h);
                     }
                 }
             });
@@ -1101,7 +1166,11 @@ impl App {
     /// (jugadores, teclado, mandos, invitar, chat), los juegos de este PC y los controles.
     fn local_overlay_ui(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        ctx.layer_painter(egui::LayerId::background()).rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        let bg = ctx.layer_painter(egui::LayerId::background());
+        if let Some((t, _)) = &self.backdrop {
+            bg.image(t.id(), screen, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        bg.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         let fresh = self.overlay_since.elapsed() < Duration::from_millis(250);
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.ctl.as_ref().is_none_or(|c| c.wait.is_none());
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
@@ -1231,9 +1300,7 @@ impl App {
                             self.header(ui);
                             ui.separator();
                         }
-                        ui.allocate_ui(Vec2::new(w, h - 60.0), |ui| {
-                            self.screen_content(ui);
-                        });
+                        self.overlay_app(ui, w, h);
                     }
                 }
             });
@@ -1436,9 +1503,46 @@ impl App {
 
     fn avatar_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         if self.avatar.is_none() {
-            self.avatar = Some(profile::avatar().and_then(|d| load_tex(ctx, "avatar", &d, 128, 128)));
+            let d = profile::avatar();
+            self.avatar_gif = d.as_ref().filter(|d| profile::is_gif(d)).map(|d| Arc::new(d.clone()));
+            self.avatar = Some(d.and_then(|d| load_tex(ctx, "avatar", &d, 128, 128)));
+        }
+        // (si es un GIF, animado)
+        if let Some(g) = self.avatar_gif.clone() {
+            return self.bytes_tex(ctx, format!("mi_foto:{}", self.banner_rev), &g);
         }
         self.avatar.clone().flatten()
+    }
+
+    /// Foto de perfil de cualquiera (la mía o la de su perfil público), animada si es un GIF.
+    fn user_avatar_tex(&mut self, ctx: &egui::Context, user: &str) -> Option<egui::TextureHandle> {
+        if user.is_empty() {
+            return None;
+        }
+        if crate::account::my_name().is_some_and(|me| me.eq_ignore_ascii_case(user)) {
+            return self.avatar_tex(ctx);
+        }
+        let bytes = crate::account::public_profile(user)?.avatar?;
+        if bytes.is_empty() {
+            return None;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut h);
+        self.bytes_tex(ctx, format!("foto:{}:{:x}", user.to_lowercase(), h.finish()), &bytes)
+    }
+
+    /// Fotos de los de la partida (para el lobby).
+    fn room_avatars(&mut self, ctx: &egui::Context, room: &crate::room::RoomView) -> HashMap<String, egui::TextureHandle> {
+        let mut m = HashMap::new();
+        for mb in &room.members {
+            if !m.contains_key(&mb.user) {
+                if let Some(t) = self.user_avatar_tex(ctx, &mb.user) {
+                    m.insert(mb.user.clone(), t);
+                }
+            }
+        }
+        m
     }
 
     fn peer_tex(&mut self, ctx: &egui::Context, key: &str) -> Option<egui::TextureHandle> {
@@ -1805,6 +1909,7 @@ impl App {
         self.remote_tex.clear();
         self.conn = Conn::Connecting(res_rx);
         if !self.reconnecting {
+            self.connect_started = Some(std::time::Instant::now());
             self.joining_guest = true; // (mismo manejo: al conectar, a la pantalla de juegos)
             self.msg = tx!("Conectando…", "Connecting…").into();
         }
@@ -2018,6 +2123,12 @@ impl App {
             let ctx = ui.ctx().clone();
             self.start_sharing(ctx);
         }
+        // Con la sesión en este PC en marcha, lo primero es la sala.
+        let local_on = self.host.as_ref().and_then(|h| h.local_id()).is_some();
+        if local_on {
+            self.owner_room_panel(ui);
+            ui.separator();
+        }
         // Interruptor principal
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -2070,8 +2181,10 @@ impl App {
         ui.add_space(8.0);
         ui.separator();
         // Jugar aquí con amigos (sesión en este PC + lobby)
-        self.owner_room_panel(ui);
-        ui.separator();
+        if !local_on {
+            self.owner_room_panel(ui);
+            ui.separator();
+        }
         self.access_summary(ui);
         ui.add_space(6.0);
         egui::CollapsingHeader::new(tx!("🕘 Historial de partidas en este PC", "🕘 Game history on this PC")).id_salt("historial").show(ui, |ui| {
@@ -2608,6 +2721,7 @@ impl eframe::App for App {
             }
         }
         // Bandeja: mostrar / salir. Cerrar la ventana = minimizar junto al reloj (sigue compartiendo).
+        self.connecting_toast(&ctx);
         // (se dibuja un par de veces todavía oculta y luego se enseña: si no, sale un instante lo
         // último que tenía, p. ej. medio overlay, o la pantalla a medio dibujar)
         if self.tray.show.swap(false, Ordering::SeqCst) && !self.overlay {
@@ -3070,6 +3184,17 @@ mod backend {
     pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
         crate::win::library::overlay_rect()
     }
+    pub fn screen_snapshot(r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
+        crate::win::overlay_fx::snapshot(r.0, r.1, r.2, r.3)
+    }
+    /// El overlay de la sesión en este PC coge el foco y el ratón (un poco después de enseñarse).
+    pub fn overlay_take_focus() {
+        let t = crate::win::overlay_fx::ui_thread();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            crate::win::overlay_fx::take_focus(t);
+        });
+    }
     pub fn focus_local_game() {
         crate::win::library::ensure_game_focus()
     }
@@ -3209,8 +3334,12 @@ mod backend {
                 return;
             }
         };
+        // (cancelado mientras conectaba: no se abre el vídeo)
+        if res.send(Ok(())).is_err() || shared.lock().unwrap().quit {
+            tracing::info!("conexión cancelada: no se abre la sesión");
+            return;
+        }
         shared.lock().unwrap().running = true;
-        let _ = res.send(Ok(()));
         let args = crate::client::ClientArgs { res: q.0, fps: q.1, mbps: q.2, codec: q.3 };
         if let Err(e) = crate::client::run(args, conn, Some(link)) {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
@@ -3232,8 +3361,12 @@ mod backend {
                 return;
             }
         };
+        // (cancelado mientras conectaba: no se abre el vídeo)
+        if res.send(Ok(())).is_err() || shared.lock().unwrap().quit {
+            tracing::info!("conexión cancelada: no se abre la sesión");
+            return;
+        }
         shared.lock().unwrap().running = true;
-        let _ = res.send(Ok(()));
         let args = crate::client::ClientArgs { res: None, fps: 60, mbps: 15, codec: "auto".into() };
         if let Err(e) = crate::client::run(args, conn, Some(link)) {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
@@ -3474,6 +3607,10 @@ mod backend {
     pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
         None
     }
+    pub fn screen_snapshot(_r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
+        None
+    }
+    pub fn overlay_take_focus() {}
     pub fn focus_local_game() {}
     pub fn local_status() -> crate::library::GameStatus {
         Default::default()
@@ -3625,7 +3762,8 @@ impl App {
             ui.label(RichText::new(tx!("👥 Solo tú en la partida · otros PCs con permiso pueden unirse", "👥 Only you in the game · other PCs with permission can join")).small().weak());
         } else {
             let mut view = None;
-            if let Some(c) = lobby::lobby(ui, &room, admin, false, &mut self.kick_confirm, &mut view) {
+            let avatars = self.room_avatars(ui.ctx(), &room);
+            if let Some(c) = lobby::lobby(ui, &room, admin, false, &mut self.kick_confirm, &mut view, &avatars) {
                 cmd = Some(c);
             }
             if let Some(u) = view {
@@ -3822,26 +3960,41 @@ impl App {
             }
         });
         if local.is_some() {
-            if let Some(h) = &self.host {
-                let locked = h.pads_locked();
-                if pads_lock_button(ui, locked) {
-                    h.room_cmd(RoomCmd::LockPads { on: !locked });
+            // La sala como la ve un J2: jugadores a la izquierda (con su menú «⋯» para cambiarles el
+            // papel) y el chat a la derecha.
+            ui.columns(2, |c| {
+                self.owner_lobby(&mut c[0], true);
+                if let Some(h) = &self.host {
+                    let locked = h.pads_locked();
+                    if pads_lock_button(&mut c[0], locked) {
+                        h.room_cmd(RoomCmd::LockPads { on: !locked });
+                    }
                 }
-            }
-            self.local_session_extras(ui);
+                self.local_session_extras(&mut c[1]);
+            });
+            return;
         }
         if members.is_empty() {
             return;
         }
-        ui.label(RichText::new(tx!("Partida en curso", "Game in progress")).strong());
+        self.owner_lobby(ui, false);
+    }
+
+    /// Lobby de la partida en este PC (el dueño puede todo).
+    fn owner_lobby(&mut self, ui: &mut egui::Ui, local: bool) {
+        use crate::room::RoomCmd;
+        ui.label(RichText::new(if local { tx!("👥 La sala", "👥 The room") } else { tx!("Partida en curso", "Game in progress") }).strong());
         self.invite_controls(ui, true);
         let mut cmd: Option<RoomCmd> = None;
         if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
             let mut prof = None;
-            cmd = lobby::lobby(ui, &view, true, true, &mut self.kick_confirm, &mut prof);
+            let avatars = self.room_avatars(ui.ctx(), &view);
+            cmd = lobby::lobby(ui, &view, true, true, &mut self.kick_confirm, &mut prof, &avatars);
             if let Some(u) = prof {
                 self.open_profile(u);
             }
+        } else if local {
+            ui.label(RichText::new(tx!("Solo tú por ahora · invita a alguien o pásale un código", "Only you for now · invite someone or give them a code")).weak());
         }
         if let (Some(c), Some(h)) = (cmd, &self.host) {
             h.room_cmd(c);
@@ -4198,6 +4351,7 @@ impl App {
         self.remote_tex.clear();
         self.conn = Conn::Connecting(res_rx);
         self.joining_guest = true;
+        self.connect_started = Some(std::time::Instant::now());
         crate::account::set_message(&tx!("Entrando en la partida…", "Joining the game…"), false);
     }
 

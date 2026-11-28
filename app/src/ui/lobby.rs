@@ -14,7 +14,7 @@ pub(super) type KickConfirm = Option<(u32, bool, String)>;
 
 /// Dibuja el lobby. `admin` = puedo mandar; `owner` = soy el dueño del PC (puedo todo).
 /// Devuelve la orden a mandar (si se pulsa algo).
-pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool, confirm: &mut KickConfirm, view: &mut Option<String>) -> Option<RoomCmd> {
+pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool, confirm: &mut KickConfirm, view: &mut Option<String>, avatars: &HashMap<String, egui::TextureHandle>) -> Option<RoomCmd> {
     let mut cmd: Option<RoomCmd> = None;
     let me = room.me();
     let me_id = room.you;
@@ -35,7 +35,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
         for n in 1..=max {
             ui.label(RichText::new(format!("J{n}")).strong().color(BLUE));
             if let Some(m) = room.members.iter().find(|m| m.slot == n) {
-                member_row(ui, room, m, admin, owner, &mut cmd, confirm, view);
+                member_row(ui, room, m, admin, owner, &mut cmd, confirm, view, avatars);
             } else if let Some((_, name, secs)) = room.reserved.iter().find(|r| r.0 == n) {
                 ui.label(RichText::new(tx!("{name} (reconectando · se guarda {}:{:02})", "{name} (reconnecting · kept {}:{:02})", secs / 60, secs % 60)).italics().weak());
             } else {
@@ -51,7 +51,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
         ui.label(RichText::new(tx!("👁 Espectadores ({}/{})", "👁 Spectators ({}/{})", specs.len(), room.max_spectators)).strong());
         for m in specs {
             ui.horizontal_wrapped(|ui| {
-                member_row(ui, room, m, admin, owner, &mut cmd, confirm, view);
+                member_row(ui, room, m, admin, owner, &mut cmd, confirm, view, avatars);
                 if m.queued > 0 {
                     ui.label(RichText::new(tx!("· en la cola ({}.º)", "· queued (#{})", m.queued)).small().color(AMBER));
                 }
@@ -123,8 +123,8 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
     cmd
 }
 
-/// Un jugador: iconos, nombre y su menú (clic en el nombre).
-fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, admin: bool, owner: bool, cmd: &mut Option<RoomCmd>, confirm: &mut KickConfirm, view: &mut Option<String>) {
+/// Un jugador: su foto, iconos, nombre y su menú (botón «⋯», o clic derecho en el nombre).
+fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, admin: bool, owner: bool, cmd: &mut Option<RoomCmd>, confirm: &mut KickConfirm, view: &mut Option<String>, avatars: &HashMap<String, egui::TextureHandle>) {
     let mine = m.id == room.you;
     let mut t = String::new();
     if m.admin {
@@ -140,55 +140,70 @@ fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, a
     if m.muted {
         t += " 🔇";
     }
-    let r = ui.add(egui::Label::new(if mine { RichText::new(t).strong() } else { RichText::new(t) }).sense(Sense::click()));
-    let r = r.on_hover_text(if m.keyboard {
-        tx!("⌨ Tiene el teclado y el ratón del PC", "⌨ Has the PC's keyboard and mouse")
-    } else if m.spectator {
-        tx!("👁 Solo mira", "👁 Only watching")
-    } else {
-        tx!("🎮 Juega con mando (o con su teclado como mando)", "🎮 Plays with a controller (or their keyboard as one)")
-    });
-    if r.double_clicked() {
-        *view = Some(m.user.clone());
-    }
-    r.context_menu(|ui| {
-        if ui.button(tx!("👤 Ver perfil", "👤 See profile")).clicked() {
+    ui.horizontal(|ui| {
+        let a = avatar_circle(ui, &m.label(), avatars.get(&m.user), 26.0);
+        if a.clicked() {
             *view = Some(m.user.clone());
-            ui.close();
         }
-        if mine {
-            return;
-        }
-        if admin {
-            if !m.keyboard && ui.button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
-                *cmd = Some(RoomCmd::Keyboard { id: m.id });
-                ui.close();
-            }
-            if !m.admin && ui.button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
-                *cmd = Some(RoomCmd::Admin { id: m.id });
-                ui.close();
-            }
-            if ui.button(if m.spectator { tx!("🎮 Pasar a jugador", "🎮 Make player") } else { tx!("👁 Pasar a espectador", "👁 Make spectator") }).clicked() {
-                *cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
-                ui.close();
-            }
-            if ui.button(if m.muted { tx!("Quitar silencio en el chat", "Unmute in chat") } else { tx!("Silenciar en el chat", "Mute in chat") }).clicked() {
-                *cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
-                ui.close();
-            }
-            if (owner || !m.admin) && ui.button(tx!("Expulsar…", "Kick…")).clicked() {
-                *confirm = Some((m.id, false, m.label()));
-                ui.close();
-            }
-            if (owner || !m.admin) && ui.button(tx!("Bloquear…", "Block…")).clicked() {
-                *confirm = Some((m.id, true, m.label()));
-                ui.close();
-            }
-        } else if !m.admin && room.vote.is_none() && !room.me().is_some_and(|x| x.spectator) && ui.button(tx!("🗳 Votar para echarle", "🗳 Vote to kick")).clicked() {
-            *cmd = Some(RoomCmd::StartVote { vote: crate::room::VoteKind::Kick { id: m.id, name: m.label() } });
-            ui.close();
+        let r = ui.add(egui::Label::new(if mine { RichText::new(t).strong() } else { RichText::new(t) }).sense(Sense::click()));
+        let r = r.on_hover_text(if m.keyboard {
+            tx!("⌨ Tiene el teclado y el ratón del PC", "⌨ Has the PC's keyboard and mouse")
+        } else if m.spectator {
+            tx!("👁 Solo mira", "👁 Only watching")
         } else {
-            ui.label(RichText::new(tx!("Solo el admin puede cambiar su papel", "Only the admin can change their role")).weak());
+            tx!("🎮 Juega con mando (o con su teclado como mando)", "🎮 Plays with a controller (or their keyboard as one)")
+        });
+        if r.double_clicked() {
+            *view = Some(m.user.clone());
         }
+        r.context_menu(|ui| member_menu(ui, room, m, admin, owner, cmd, confirm, view));
+        ui.menu_button("⋯", |ui| member_menu(ui, room, m, admin, owner, cmd, confirm, view)).response.on_hover_text(if admin && !mine {
+            tx!("Papel, teclado, admin, silenciar, expulsar…", "Role, keyboard, admin, mute, kick…")
+        } else {
+            tx!("Ver perfil", "See profile")
+        });
     });
+}
+
+/// El menú de un jugador (lo que puedo hacer con él).
+fn member_menu(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, admin: bool, owner: bool, cmd: &mut Option<RoomCmd>, confirm: &mut KickConfirm, view: &mut Option<String>) {
+    let mine = m.id == room.you;
+    if ui.button(tx!("👤 Ver perfil", "👤 See profile")).clicked() {
+        *view = Some(m.user.clone());
+        ui.close();
+    }
+    if mine {
+        return;
+    }
+    if admin {
+        if !m.keyboard && ui.button(tx!("⌨ Dar teclado", "⌨ Give keyboard")).clicked() {
+            *cmd = Some(RoomCmd::Keyboard { id: m.id });
+            ui.close();
+        }
+        if !m.admin && ui.button(tx!("👑 Hacer admin", "👑 Make admin")).clicked() {
+            *cmd = Some(RoomCmd::Admin { id: m.id });
+            ui.close();
+        }
+        if ui.button(if m.spectator { tx!("🎮 Pasar a jugador", "🎮 Make player") } else { tx!("👁 Pasar a espectador", "👁 Make spectator") }).clicked() {
+            *cmd = Some(RoomCmd::Role { id: m.id, spectator: !m.spectator });
+            ui.close();
+        }
+        if ui.button(if m.muted { tx!("Quitar silencio en el chat", "Unmute in chat") } else { tx!("Silenciar en el chat", "Mute in chat") }).clicked() {
+            *cmd = Some(RoomCmd::Mute { id: m.id, on: !m.muted });
+            ui.close();
+        }
+        if (owner || !m.admin) && ui.button(tx!("Expulsar…", "Kick…")).clicked() {
+            *confirm = Some((m.id, false, m.label()));
+            ui.close();
+        }
+        if (owner || !m.admin) && ui.button(tx!("Bloquear…", "Block…")).clicked() {
+            *confirm = Some((m.id, true, m.label()));
+            ui.close();
+        }
+    } else if !m.admin && room.vote.is_none() && !room.me().is_some_and(|x| x.spectator) && ui.button(tx!("🗳 Votar para echarle", "🗳 Vote to kick")).clicked() {
+        *cmd = Some(RoomCmd::StartVote { vote: crate::room::VoteKind::Kick { id: m.id, name: m.label() } });
+        ui.close();
+    } else {
+        ui.label(RichText::new(tx!("Solo el admin puede cambiar su papel", "Only the admin can change their role")).weak());
+    }
 }
