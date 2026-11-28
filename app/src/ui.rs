@@ -1001,6 +1001,9 @@ impl App {
         if self.ov_reveal == 0 {
             // (primero el fotograma con la foto del juego encima de todo: idéntico a lo que ya se ve)
             self.ov_alpha = 0.0;
+            if self.overlay_local {
+                backend::overlay_focus_now();
+            }
             if backend::layer_set(255, false) {
                 tracing::info!("overlay: visible (capa) a los {} ms del atajo", self.overlay_since.elapsed().as_millis());
                 self.ov_layer_ok = true;
@@ -3692,8 +3695,11 @@ mod backend {
     /// (y empieza el fondo en vivo, ya con la ventana enseñada)
     pub fn overlay_take_focus(rect: Option<(i32, i32, i32, i32)>) {
         let t = crate::win::overlay_fx::ui_thread();
+        // (al momento: si el juego sigue delante, mantiene su pantalla completa exclusiva y la imagen
+        // alterna entre él y el overlay —un parpadeo—; y otra vez un poco después, por si acaso)
+        crate::win::overlay_fx::take_focus(t);
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(60));
             crate::win::overlay_fx::take_focus(t);
             // (en modo diagnóstico no: la ventana se excluiría de las capturas)
             if let Some(r) = rect.filter(|_| !crate::profile::diag_captures(&crate::profile::profile_cached())) {
@@ -3703,6 +3709,9 @@ mod backend {
     }
     pub fn overlay_live_stop() {
         crate::win::overlay_fx::live_stop(crate::win::overlay_fx::ui_thread());
+    }
+    pub fn overlay_focus_now() {
+        crate::win::overlay_fx::take_focus(crate::win::overlay_fx::ui_thread());
     }
     pub fn cursor_pos() -> Option<(i32, i32)> {
         crate::win::overlay_fx::cursor_pos()
@@ -4150,6 +4159,7 @@ mod backend {
     }
     pub fn overlay_take_focus(_r: Option<(i32, i32, i32, i32)>) {}
     pub fn overlay_live_stop() {}
+    pub fn overlay_focus_now() {}
     pub fn cursor_pos() -> Option<(i32, i32)> {
         None
     }
