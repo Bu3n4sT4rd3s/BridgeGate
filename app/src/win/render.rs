@@ -35,6 +35,7 @@ pub struct Renderer {
     /// Copia para el fondo del overlay (y si hay una pendiente de leer).
     bd_stage: Option<(ID3D11Texture2D, (u32, u32))>,
     bd_pending: bool,
+    bd_last: Option<std::time::Instant>,
     // Ruta software (decodificación sin GPU): textura NV12 que se rellena desde la CPU.
     sw_tex: Option<(ID3D11Texture2D, (u32, u32))>,
     sws: *mut ff::SwsContext,
@@ -102,6 +103,7 @@ impl Renderer {
                 out_views: HashMap::new(),
                 bd_stage: None,
                 bd_pending: false,
+                bd_last: None,
                 sw_tex: None,
                 sws: std::ptr::null_mut(),
                 sw_buf: Vec::new(),
@@ -201,6 +203,12 @@ impl Renderer {
     fn read_backdrop(&mut self, back: &ID3D11Texture2D) -> Result<()> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { back.GetDesc(&mut d) };
+        // (si hace rato que no se pedía, la copia pendiente es de la vez anterior que se abrió el
+        // overlay: vieja; enseñarla hacía que la imagen «saltara» al abrirlo)
+        if self.bd_last.is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(300)) {
+            self.bd_pending = false;
+        }
+        self.bd_last = Some(std::time::Instant::now());
         // leer la copia anterior (si es del mismo tamaño)
         if let Some((st, size)) = self.bd_stage.as_ref().filter(|_| self.bd_pending) {
             if *size == (d.Width, d.Height) {
