@@ -1,0 +1,18 @@
+# Errores y avisos conocidos que NO hay que arreglar (expresiones regulares, una por línea).
+# herramientas/vigilar.sh no los enseña. Añadir solo lo que esté entendido y sea inofensivo.
+
+# reintentos normales de la señalización (wifi, servidor reiniciado, dos instancias un momento)
+señalización: .*reintento en
+señalización: error UnknownSession
+# FFmpeg al cerrar el audio / probando codificadores que este PC no tiene
+libopus .* frames left in the queue on closing
+DLL amfrt\d+\.dll failed to open
+Cannot load nvcuda\.dll
+\[h(264|evc)_qsv @
+# DXGI: si DuplicateOutput1 no está, se usa la normal
+DuplicateOutput1 no disponible
+# servicio no instalado al desinstalar/reinstalar
+\[SC\] OpenService ERROR
+\[h(264|evc)_amf @
+# encendido a distancia (en pausa por decisión del usuario)
+FALLO Encendido a distancia
