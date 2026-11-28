@@ -113,6 +113,12 @@ pub struct Profile {
     /// Calidad elegida a mano al jugar en otro PC (manda sobre la automática; se aplica al momento).
     #[serde(default)]
     pub manual_quality: Option<ManualQuality>,
+    /// Cuenta atrás antes de conectar a otro PC (segundos; 0 = sin cuenta atrás).
+    #[serde(default = "default_countdown")]
+    pub connect_countdown: u32,
+    /// Al acabar la cuenta atrás: true = conectar, false = cancelar.
+    #[serde(default = "default_true")]
+    pub countdown_connect: bool,
     /// Atajos cambiados por el usuario: acción → combinación («» = sin tecla). Ver atajos.rs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub shortcuts: HashMap<String, String>,
@@ -175,6 +181,8 @@ impl Default for Profile {
             card: Card::default(),
             edited: 0,
             manual_quality: None,
+            connect_countdown: 5,
+            countdown_connect: true,
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
             last_build: 0,
@@ -194,6 +202,10 @@ impl Default for Profile {
 
 fn default_room_max() -> u8 {
     4
+}
+
+fn default_countdown() -> u32 {
+    5
 }
 
 fn default_true() -> bool {

@@ -153,6 +153,8 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Había sesión en este PC en el frame anterior.
+    was_local: bool,
     /// Overlay de la sesión en este PC: reintentos de coger el foco (y cuándo fue el último).
     ov_focus: (u8, Option<std::time::Instant>),
     /// Cuándo empezó a conectar (para el contador con «Cancelar»).
@@ -414,20 +416,41 @@ fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle
     resp
 }
 
-/// Segundos de cuenta atrás antes de conectar a otro PC (para poder cancelar a tiempo).
-const COUNTDOWN_SECS: u64 = 3;
+/// La interfaz (para despertarla desde otros hilos aunque la ventana esté oculta).
+static UI_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
-/// Espera la cuenta atrás (o «Conectar ya»). false = cancelado.
+/// Despierta la ventana (p. ej. al acabar una sesión: tiene que volver a enseñarse).
+pub fn wake_ui() {
+    if let Some(c) = UI_CTX.get() {
+        c.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        c.request_repaint();
+    }
+}
+
+/// Espera la cuenta atrás de antes de conectar (Ajustes › Jugar en otro PC). true = conectar.
 fn countdown(sh: &Shared) -> bool {
+    let p = profile::profile_cached();
+    let secs = p.connect_countdown as u64;
     let t0 = std::time::Instant::now();
     loop {
         {
-            let g = sh.lock().unwrap();
+            let mut g = sh.lock().unwrap();
             if g.quit {
                 return false;
             }
-            if g.go_now || t0.elapsed() >= Duration::from_secs(COUNTDOWN_SECS) {
+            if g.go_now || secs == 0 {
                 return true;
+            }
+            if t0.elapsed() >= Duration::from_secs(secs) {
+                if p.countdown_connect {
+                    return true;
+                }
+                // (se acabó el tiempo sin aceptar y está puesto «cancelar»)
+                g.quit = true;
+                drop(g);
+                crate::account::set_message(&tx!("No has aceptado a tiempo: conexión cancelada", "You didn't accept in time: connection cancelled"), false);
+                wake_ui();
+                return false;
             }
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -460,6 +483,7 @@ fn pick_image() -> Option<Vec<u8>> {
 
 impl App {
     fn new(ctx: &egui::Context, tray: Arc<TrayFlags>) -> Self {
+        let _ = UI_CTX.set(ctx.clone());
         let store = Store::open().ok();
         let mut a = Self {
             screen: Screen::Menu,
@@ -509,6 +533,7 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            was_local: false,
             ov_focus: (0, None),
             connect_started: None,
             avatar_gif: None,
@@ -721,16 +746,16 @@ impl App {
             egui::Frame::popup(ui.style()).inner_margin(12.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let go_now = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().go_now);
-                    let left = COUNTDOWN_SECS.saturating_sub(secs);
+                    let left = (self.prof.connect_countdown as u64).saturating_sub(secs);
                     if left > 0 && !go_now {
                         // cuenta atrás: todavía no se ha empezado a conectar
                         ui.label(RichText::new(format!("{left}")).size(30.0).strong().color(Color32::from_rgb(110, 170, 255)));
                         ui.vertical(|ui| {
                             ui.label(RichText::new(tx!("Te conectas a «{to}»", "Connecting you to «{to}»")).strong());
-                            ui.label(RichText::new(tx!("en {left} s…", "in {left} s…")).weak());
+                            ui.label(RichText::new(if self.prof.countdown_connect { tx!("en {left} s…", "in {left} s…") } else { tx!("acepta antes de {left} s o se cancela", "accept within {left} s or it's cancelled") }).weak());
                         });
                         ui.add_space(8.0);
-                        if ui.button(tx!("▶ Ya", "▶ Now")).clicked() {
+                        if ui.button(RichText::new(tx!("✔ Aceptar", "✔ Accept")).strong()).clicked() {
                             if let Some(s) = &self.shared {
                                 s.lock().unwrap().go_now = true;
                             }
@@ -2729,6 +2754,10 @@ impl eframe::App for App {
                 self.screen = Screen::Hosts;
             }
             self.set_overlay(&ctx, false);
+            // (Puente estaba apartado detrás del juego: vuelve a enseñarse, no se queda «cerrado»)
+            if !self.tray.exit.load(Ordering::SeqCst) {
+                self.show_soon = 3;
+            }
         }
         // Overlay: Ctrl+Mayús+O en la ventana del juego abre/cierra este menú encima.
         if backend::take_overlay_request() && matches!(self.conn, Conn::Playing) && !self.overlay_local {
@@ -2755,6 +2784,11 @@ impl eframe::App for App {
         if self.overlay_local && !local_on && self.capture.is_none() {
             self.overlay_to_window(&ctx);
         }
+        // Al terminar la sesión en este PC, Puente vuelve a enseñarse (estaba oculto detrás del juego).
+        if self.was_local && !local_on && !self.overlay && self.capture.is_none() && !self.tray.exit.load(Ordering::SeqCst) {
+            self.show_soon = 3;
+        }
+        self.was_local = local_on;
         // Si se cierra el juego con el menú abierto, el menú se queda como ventana normal.
         if self.overlay && !self.overlay_local {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.state.clone()).unwrap_or_default();
@@ -3431,6 +3465,7 @@ mod backend {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
         }
         shared.lock().unwrap().running = false;
+        super::wake_ui();
     }
 
     pub fn play_guest(join: crate::account::JoinInfo, via: crate::account::GuestVia, link: UiLink, res: mpsc::Sender<Result<(), String>>) {
@@ -3458,6 +3493,7 @@ mod backend {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
         }
         shared.lock().unwrap().running = false;
+        super::wake_ui();
     }
 
 
