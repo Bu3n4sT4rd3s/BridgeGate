@@ -243,7 +243,7 @@ impl App {
                         go = Some(Screen::Remote);
                     }
                 } else if self.host.as_ref().and_then(|h| h.local_id()).is_some() {
-                    if menu_entry(ui, tx!("▶ Volver a tu partida", "▶ Back to your game"), tx!("Estás jugando aquí con amigos", "You're playing here with friends"), true) {
+                    if menu_entry(ui, tx!("👥 Ver la sala", "👥 See the room"), tx!("Estás jugando aquí con amigos: jugadores, papeles y chat", "You're playing here with friends: players, roles and chat"), true) {
                         go = Some(Screen::Clients);
                     }
                 }

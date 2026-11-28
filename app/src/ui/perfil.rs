@@ -173,7 +173,7 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
 
 impl App {
     /// Textura desde bytes de imagen (caché por clave). Los GIF animados se animan solos.
-    fn bytes_tex(&mut self, ctx: &egui::Context, key: String, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    pub(super) fn bytes_tex(&mut self, ctx: &egui::Context, key: String, bytes: &[u8]) -> Option<egui::TextureHandle> {
         if profile::is_gif(bytes) {
             if !self.anims.contains_key(&key) {
                 let frames: Vec<(egui::TextureHandle, u32)> = profile::gif_frames(bytes, 120)
