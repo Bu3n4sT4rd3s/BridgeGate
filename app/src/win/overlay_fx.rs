@@ -52,8 +52,44 @@ pub fn snapshot(x: i32, y: i32, w: i32, h: i32) -> Option<(usize, usize, Vec<u8>
     }
 }
 
+/// La ventana de Puente (la da la interfaz en cuanto arranca).
+static OUR_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn set_our_hwnd(h: isize) {
+    OUR_HWND.store(h, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Coloca la ventana de Puente en píxeles reales, encima de todo (sin pasar por los «puntos» de la
+/// interfaz: con monitores de distinta escala, Windows la redimensionaba y salía más pequeña).
+pub fn place(x: i32, y: i32, w: i32, h: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos};
+    let raw = OUR_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(HWND(raw as *mut _), Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    }
+}
+
+/// Zona que ocupa ahora la ventana de Puente (píxeles reales).
+pub fn our_rect() -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
+    let raw = OUR_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if raw == 0 {
+        return None;
+    }
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(HWND(raw as *mut _), &mut r).ok()? };
+    Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
+
 /// La ventana de Puente (la del hilo de la interfaz).
 fn our_window(thread: u32) -> Option<HWND> {
+    let raw = OUR_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if raw != 0 {
+        return Some(HWND(raw as *mut _));
+    }
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> windows::core::BOOL {
         unsafe {
             let out = &mut *(l.0 as *mut Option<HWND>);
