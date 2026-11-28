@@ -1075,8 +1075,6 @@ impl App {
     // ------------------------------------------------------------ P-80 · ayuda
 
     pub(super) fn help_screen(&mut self, ui: &mut egui::Ui) {
-        self.tickets_ui(ui);
-        ui.add_space(10.0);
         ui.label(RichText::new(tx!("Conceptos", "Concepts")).size(17.0).strong());
         let concepts = [
             (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
@@ -1110,6 +1108,9 @@ impl App {
         if ui.button(tx!("Comprobar que todo va bien", "Check that everything works")).clicked() {
             self.screen = Screen::Settings(6);
         }
+        ui.add_space(14.0);
+        ui.separator();
+        self.tickets_ui(ui);
     }
 
     /// «+ Añadir juego»: elegir un .exe.

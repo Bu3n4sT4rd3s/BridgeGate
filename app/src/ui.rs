@@ -240,7 +240,7 @@ struct App {
     /// Colores de las fotos de perfil (marco degradado).
     palettes: HashMap<String, Vec<[u8; 3]>>,
     /// Tickets: categoría, texto, adjuntar diagnóstico, enviando, respuestas a medias.
-    t_cat: usize,
+    t_subject: String,
     t_text: String,
     t_diag: bool,
     t_sending: Arc<AtomicBool>,
@@ -496,7 +496,7 @@ impl App {
             profile_dirty: true,
             banner_rev: 0,
             palettes: HashMap::new(),
-            t_cat: 0,
+            t_subject: String::new(),
             t_text: String::new(),
             t_diag: true,
             t_sending: Default::default(),
