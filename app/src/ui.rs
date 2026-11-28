@@ -153,6 +153,10 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Veces que se ha registrado una recolocación del overlay.
+    ov_fix_log: u8,
+    /// Ya se ha apuntado la ventana nativa de Puente.
+    hwnd_known: bool,
     /// Cuándo se cerró el overlay (quedando como capa invisible).
     ov_closed_at: Option<std::time::Instant>,
     /// La ventana es la capa invisible del overlay (cerrado sin ocultarla).
@@ -555,6 +559,8 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            ov_fix_log: 0,
+            hwnd_known: false,
             ov_closed_at: None,
             ov_layer_hidden: false,
             ov_reveal: 0,
@@ -729,10 +735,10 @@ impl App {
             // (si quedó como capa invisible del overlay anterior, solo hay que hacerla visible)
             let reuse = self.ov_layer_hidden;
             self.saved_rect = self.restore_pending.take().or_else(|| ctx.input(|i| i.viewport().outer_rect));
+            let _ = ppp;
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            backend::place_window((x, y, w, h));
             if !reuse {
                 // la primera vez: la ventana se enseña siendo una capa todavía invisible (ventana «en capas»
                 // sin opacidad puesta) y se hace visible cuando ya ha dibujado el overlay
@@ -931,6 +937,16 @@ impl App {
     /// Primera vez: la ventana ya está enseñada pero invisible; tras unos frames ya dibujados, se
     /// le pone la opacidad (así nunca se ve un fotograma vacío).
     fn overlay_reveal_step(&mut self, ctx: &egui::Context) {
+        // (si Windows le ha cambiado el tamaño, p. ej. al pasar a un monitor con otra escala, se recoloca)
+        if let (Some(want), Some(have)) = (self.overlay_rect, backend::our_rect()) {
+            if want != have && self.overlay {
+                if self.ov_fix_log < 5 {
+                    self.ov_fix_log += 1;
+                    tracing::info!("overlay: la ventana estaba en {have:?} en vez de {want:?}: se recoloca");
+                }
+                backend::place_window(want);
+            }
+        }
         if self.ov_reveal == 0 || !self.overlay {
             return;
         }
@@ -952,7 +968,10 @@ impl App {
         let ppp = ctx.pixels_per_point();
         let want = self.overlay_rect.map(|r| Vec2::new(r.2 as f32, r.3 as f32) / ppp);
         let have = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
-        let sized = matches!((want, have), (Some(w), Some(h)) if (w - h).length() < 4.0);
+        let sized = match (backend::our_rect(), self.overlay_rect) {
+            (Some(a), Some(b)) => a == b,
+            _ => matches!((want, have), (Some(w), Some(h)) if (w - h).length() < 4.0),
+        };
         self.overlay_sized = if sized { self.overlay_sized.saturating_add(1) } else { 0 };
         if self.overlay_show_pending == 0 || self.overlay_sized >= 2 {
             tracing::info!("overlay: se enseña (aún invisible) a los {} ms del atajo (tamaño correcto: {sized})", self.overlay_since.elapsed().as_millis());
@@ -1030,10 +1049,8 @@ impl App {
                 return;
             }
             Some(r) if Some(r) != self.overlay_rect => {
-                let ppp = ctx.pixels_per_point();
                 self.overlay_rect = Some(r);
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(r.0 as f32 / ppp, r.1 as f32 / ppp)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(r.2 as f32 / ppp, r.3 as f32 / ppp)));
+                backend::place_window(r);
             }
             _ => {}
         }
@@ -1451,10 +1468,8 @@ impl App {
         // (sigue a la ventana del juego si se mueve)
         if let Some(r) = backend::local_overlay_rect().filter(|_| self.capture.is_none()) {
             if Some(r) != self.overlay_rect {
-                let ppp = ctx.pixels_per_point();
                 self.overlay_rect = Some(r);
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(r.0 as f32 / ppp, r.1 as f32 / ppp)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(r.2 as f32 / ppp, r.3 as f32 / ppp)));
+                backend::place_window(r);
             }
         }
         let status = backend::local_status();
@@ -2813,6 +2828,15 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.hwnd_known {
+            self.hwnd_known = true;
+            use raw_window_handle::HasWindowHandle;
+            if let Ok(h) = _frame.window_handle() {
+                if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
+                    backend::set_our_hwnd(w.hwnd.get());
+                }
+            }
+        }
         let focused = ctx.input(|i| i.viewport().focused) == Some(true);
         if self.restore_pending.is_some() && !self.overlay && self.ov_hide_frames == 0 && !self.ov_layer_hidden && focused {
             self.restore_normal_window(&ctx);
@@ -3586,6 +3610,15 @@ mod backend {
     pub fn layer_clear() {
         crate::win::overlay_fx::layer_clear(crate::win::overlay_fx::ui_thread())
     }
+    pub fn set_our_hwnd(h: isize) {
+        crate::win::overlay_fx::set_our_hwnd(h)
+    }
+    pub fn place_window(r: (i32, i32, i32, i32)) {
+        crate::win::overlay_fx::place(r.0, r.1, r.2, r.3)
+    }
+    pub fn our_rect() -> Option<(i32, i32, i32, i32)> {
+        crate::win::overlay_fx::our_rect()
+    }
     pub fn overlay_cursor_diag() -> String {
         crate::win::overlay_fx::cursor_diag(crate::win::overlay_fx::ui_thread())
     }
@@ -4018,6 +4051,11 @@ mod backend {
         false
     }
     pub fn layer_clear() {}
+    pub fn set_our_hwnd(_h: isize) {}
+    pub fn place_window(_r: (i32, i32, i32, i32)) {}
+    pub fn our_rect() -> Option<(i32, i32, i32, i32)> {
+        None
+    }
     pub fn overlay_cursor_diag() -> String {
         String::new()
     }

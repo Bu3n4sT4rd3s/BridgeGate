@@ -2811,6 +2811,7 @@ dependencies = [
  "md-5",
  "puente-proto",
  "rand 0.10.4",
+ "raw-window-handle",
  "reed-solomon-simd",
  "rfd",
  "rpassword",
