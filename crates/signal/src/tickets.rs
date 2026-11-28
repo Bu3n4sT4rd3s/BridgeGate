@@ -74,6 +74,9 @@ pub fn create(user: &str, device: &str, category: &str, text: &str, diag: &str) 
     if text.is_empty() {
         return Err("cuenta qué pasa".into());
     }
+    if clean(category, 80).is_empty() {
+        return Err("ponle un asunto".into());
+    }
     let mine = all();
     if mine.iter().filter(|t| t.user == user && t.status != "cerrado").count() >= 5 {
         return Err("ya tienes 5 tickets abiertos: responde o cierra alguno".into());
@@ -85,7 +88,7 @@ pub fn create(user: &str, device: &str, category: &str, text: &str, diag: &str) 
         device: device.into(),
         created: now(),
         status: "abierto".into(),
-        category: clean(category, 40),
+        category: clean(category, 80),
         messages: vec![Msg { from: "usuario".into(), text, ts: now() }],
         claude: false,
         claude_note: String::new(),

@@ -172,38 +172,20 @@ impl App {
     }
 }
 
-/// Categorías de los tickets.
-fn ticket_categories() -> Vec<String> {
-    vec![
-        tx!("No se ve / pantalla negra", "Nothing shows / black screen"),
-        tx!("Va a tirones o con retraso", "Stutters or lags"),
-        tx!("Sonido o micrófono", "Sound or microphone"),
-        tx!("Mandos o teclado", "Controllers or keyboard"),
-        tx!("No conecta", "Can't connect"),
-        tx!("Cuenta o amigos", "Account or friends"),
-        tx!("Otra cosa", "Something else"),
-    ]
-}
-
 impl App {
     /// Ajustes › Ayuda: abrir un ticket y ver mis tickets.
     pub(super) fn tickets_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(tx!("¿Tienes un problema?", "Got a problem?")).size(17.0).strong());
         ui.label(RichText::new(tx!("Cuéntalo aquí y te responderemos en esta misma pantalla (y con un aviso).", "Tell us here and we'll answer on this same screen (and with a notice).")).small().weak());
-        let cats = ticket_categories();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width().min(620.0));
-            egui::ComboBox::from_id_salt("ticket_cat").selected_text(cats[self.t_cat.min(cats.len() - 1)].clone()).show_ui(ui, |ui| {
-                for (i, c) in cats.iter().enumerate() {
-                    ui.selectable_value(&mut self.t_cat, i, c.clone());
-                }
-            });
-            ui.add(egui::TextEdit::multiline(&mut self.t_text).hint_text(tx!("¿Qué pasa? ¿Cuándo empezó? ¿Qué estabas haciendo?", "What happens? When did it start? What were you doing?")).desired_rows(4).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut self.t_subject).hint_text(tx!("Asunto (p. ej. «No se oye el juego»)", "Subject (e.g. «No game sound»)")).char_limit(80).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut self.t_text).hint_text(tx!("Explicación: ¿qué pasa? ¿cuándo empezó? ¿qué estabas haciendo?", "Explanation: what happens? when did it start? what were you doing?")).desired_rows(4).desired_width(f32::INFINITY));
             ui.checkbox(&mut self.t_diag, tx!("Adjuntar el diagnóstico y el registro de Puente", "Attach Puente's diagnostics and log"));
             ui.label(RichText::new(tx!("Ayuda mucho a encontrar el fallo. No incluye contraseñas ni tus archivos.", "It helps a lot to find the problem. It doesn't include passwords or your files.")).small().weak());
             let busy = self.t_sending.load(Ordering::SeqCst);
-            if ui.add_enabled(!busy && !self.t_text.trim().is_empty(), egui::Button::new(if busy { tx!("Enviando…", "Sending…") } else { tx!("Enviar ticket", "Send ticket") })).clicked() {
-                let (cat, text, diag, flag) = (cats[self.t_cat.min(cats.len() - 1)].clone(), self.t_text.trim().to_string(), self.t_diag, self.t_sending.clone());
+            if ui.add_enabled(!busy && !self.t_text.trim().is_empty() && !self.t_subject.trim().is_empty(), egui::Button::new(if busy { tx!("Enviando…", "Sending…") } else { tx!("Enviar ticket", "Send ticket") })).clicked() {
+                let (cat, text, diag, flag) = (self.t_subject.trim().to_string(), self.t_text.trim().to_string(), self.t_diag, self.t_sending.clone());
                 flag.store(true, Ordering::SeqCst);
                 std::thread::spawn(move || {
                     let d = if diag { ticket_diag() } else { String::new() };
@@ -211,6 +193,7 @@ impl App {
                     flag.store(false, Ordering::SeqCst);
                 });
                 self.t_text.clear();
+                self.t_subject.clear();
             }
         });
         if let Some((m, err)) = crate::account::message() {
