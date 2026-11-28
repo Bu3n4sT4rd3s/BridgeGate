@@ -42,7 +42,17 @@ fn menu_entry(ui: &mut egui::Ui, title: String, sub: String, strong: bool) -> bo
     ui.add(egui::Button::new(job).min_size(Vec2::new(360.0, if sub.is_empty() { 44.0 } else { 58.0 })).corner_radius(10)).clicked()
 }
 
-/// Avisos pendientes (para el número de la campana).
+/// Claves de los avisos pendientes de la cuenta (invitaciones, amistad, vincular PC).
+fn pending_keys() -> Vec<String> {
+    let mut k: Vec<String> = crate::account::invites().iter().map(|i| format!("inv:{}", i.token)).collect();
+    if let Some(i) = crate::account::info() {
+        k.extend(i.requests_in.iter().map(|r| format!("fr:{r}")));
+        k.extend(i.link_requests.iter().map(|r| format!("link:{}", r.id)));
+    }
+    k
+}
+
+/// Avisos pendientes (para el título del panel).
 fn pending_count() -> usize {
     let info = crate::account::info();
     crate::account::invites().len() + info.as_ref().map(|i| i.requests_in.len() + i.link_requests.len()).unwrap_or(0)
@@ -50,8 +60,28 @@ fn pending_count() -> usize {
 
 impl App {
     /// Avisos pendientes (puntito de la foto y «Mi perfil»).
+    /// Solo cuentan los que no se han visto aún en «Mi perfil».
     fn notice_count(&self) -> usize {
-        pending_count() + self.update_notice.is_some() as usize + self.ticket_notice.is_some() as usize + self.host.as_ref().map(|h| h.join_asks().len()).unwrap_or(0)
+        self.notice_keys().iter().filter(|k| !self.notices_seen.contains(*k)).count()
+    }
+
+    fn notice_keys(&self) -> Vec<String> {
+        let mut k = pending_keys();
+        if let Some(u) = &self.update_notice {
+            k.push(format!("upd:{u}"));
+        }
+        if let Some(t) = &self.ticket_notice {
+            k.push(format!("tk:{t}"));
+        }
+        if let Some(h) = &self.host {
+            k.extend(h.join_asks().into_iter().map(|(id, _)| format!("ask:{id}")));
+        }
+        k
+    }
+
+    /// Al abrir «Mi perfil» los avisos que hay pasan a vistos (el puntito se quita).
+    pub(super) fn mark_notices_seen(&mut self) {
+        self.notices_seen = self.notice_keys().into_iter().collect();
     }
 
     // ------------------------------------------------------------ barra superior
