@@ -997,6 +997,15 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        // (ni visible hasta tener justo el tamaño del juego: al pasar a un monitor con otra escala,
+        // Windows la cambiaba y salía un fotograma «duplicado», más pequeño)
+        if let (Some(want), Some(have)) = (self.overlay_rect, backend::our_rect()) {
+            if want != have && self.overlay_since.elapsed() < Duration::from_millis(600) {
+                backend::place_window(want);
+                ctx.request_repaint();
+                return;
+            }
+        }
         self.ov_reveal -= 1;
         if self.ov_reveal == 0 {
             // (primero el fotograma con la foto del juego encima de todo: idéntico a lo que ya se ve)
@@ -3138,7 +3147,11 @@ impl eframe::App for App {
         // (un segundo atajo justo después no cuenta: al mantener las teclas se abría y se cerraba)
         if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(150)) {
             self.ov_toggle_at = Some(std::time::Instant::now());
-            if local_on && !matches!(self.conn, Conn::Playing) {
+            // (el overlay de la sesión en este PC solo tiene sentido con un juego abierto)
+            let game_open = matches!(backend::local_status().state.as_str(), "abriendo" | "jugando");
+            if local_on && !matches!(self.conn, Conn::Playing) && !self.overlay && !game_open {
+                tracing::info!("sesión local: Ctrl+Mayús+O sin ningún juego abierto: no se abre el overlay");
+            } else if local_on && !matches!(self.conn, Conn::Playing) {
                 if self.overlay && !self.overlay_closing() {
                     self.toggle_overlay_user(&ctx, false);
                 } else {
