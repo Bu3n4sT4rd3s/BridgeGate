@@ -5,6 +5,11 @@
 //!   PC1:  puente --emparejar <ID_PC2> <CÓDIGO>  (solo la primera vez)
 //!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec auto|h264|hevc] [--relay]
 
+// Programa de ventanas: así Windows no abre una consola cada vez que se arranca Puente (al abrirlo,
+// al reiniciarse tras una actualización, los ayudantes…). Los modos de texto se enganchan a la
+// consola desde la que se lancen (ver `attach_console`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod account;
 mod atajos;
 mod auth;
@@ -85,7 +90,28 @@ fn opt<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>> {
     }
 }
 
+/// Modos de texto (no la ventana): escribir en la consola desde la que se lanzó Puente, o en una
+/// nueva si se pide el menú de texto (`--consola`).
+#[cfg(windows)]
+fn attach_console(new_if_none: bool) {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
+    unsafe {
+        if AttachConsole(ATTACH_PARENT_PROCESS).is_err() && new_if_none {
+            let _ = AllocConsole();
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    {
+        let a1 = std::env::args().nth(1);
+        let gui = matches!(a1.as_deref(), None | Some("--segundo-plano") | Some("--sin-actualizar")) || std::env::args().any(|a| a == "--segundo-plano");
+        let silent = matches!(a1.as_deref(), Some("--servicio") | Some("--agente") | Some("--firewall") | Some("--autoarranque"));
+        if !gui && !silent {
+            attach_console(a1.as_deref() == Some("--consola"));
+        }
+    }
     // Antes de crear nada: coordenadas en píxeles reales (lo exige la captura moderna de DXGI y
     // evita que Windows escale/emborrone la ventana del cliente).
     #[cfg(windows)]

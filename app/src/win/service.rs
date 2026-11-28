@@ -255,7 +255,8 @@ pub fn set_installed(on: bool) -> bool {
         let _ = std::fs::create_dir_all(&dir);
         // el usuario debe poder escribir la copia de sus datos (la hace su Puente)
         let d = dir.display().to_string();
-        let _ = std::process::Command::new("icacls").args([d.as_str(), "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/Q"]).output();
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("icacls").args([d.as_str(), "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/Q"]).creation_flags(0x0800_0000).output();
         let bin = format!("\"{}\" --servicio", exe.display());
         sc(&["stop", NAME]);
         sc(&["delete", NAME]);

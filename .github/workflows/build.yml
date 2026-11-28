@@ -125,8 +125,9 @@ jobs:
           New-Item -ItemType Directory -Force dist\upd | Out-Null
           $zip = "dist\upd\puente-${{ github.run_number }}.zip"
           Compress-Archive -Path dist\puente\* -DestinationPath $zip
-          .\dist\puente\puente.exe --firmar-actualizacion $zip ${{ github.run_number }}
-          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # (puente.exe es un programa de ventanas: Start-Process -Wait para esperar a que termine)
+          $p = Start-Process -FilePath .\dist\puente\puente.exe -ArgumentList "--firmar-actualizacion", $zip, "${{ github.run_number }}" -PassThru -Wait -NoNewWindow
+          if ($p.ExitCode -ne 0) { exit 1 }
           Get-Content dist\upd\ultima.txt
       # La actualización va a una Release (no cuenta para el espacio de paquetes de GitHub, que se
       # llenaba y bloqueaba las publicaciones). El servidor la recoge con publicar-actualizacion.sh.
