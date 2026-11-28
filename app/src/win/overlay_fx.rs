@@ -463,7 +463,12 @@ fn grab_dxgi(r: (i32, i32, i32, i32), ow: u32, oh: u32, n: usize) -> anyhow::Res
         if let Some(l) = &last {
             out.push((t, l.clone()));
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        // (un fotograma cada ~45 ms: 16 cubren ~0,7 s, el fundido y lo que viene después)
+        let next = (out.len() as u64) * 45;
+        let now = t0.elapsed().as_millis() as u64;
+        if next > now {
+            std::thread::sleep(std::time::Duration::from_millis(next - now));
+        }
     }
     Ok(out)
 }
