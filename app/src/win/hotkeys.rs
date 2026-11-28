@@ -28,6 +28,8 @@ static LOCK_REQ: AtomicBool = AtomicBool::new(false);
 /// Remapeo activo del dueño (vacío = nada) y si el juego está delante.
 static MAP: Mutex<Vec<(u16, u16)>> = Mutex::new(Vec::new());
 static GAME_FG: AtomicBool = AtomicBool::new(false);
+/// La O se ha soltado desde el último Ctrl+Mayús+O (si no, es la misma pulsación: no cuenta).
+static O_UP: AtomicBool = AtomicBool::new(true);
 
 /// ¿Ha pedido el dueño abrir o cerrar el overlay (Ctrl+Mayús+O)?
 pub fn take_overlay_request() -> bool {
@@ -57,6 +59,12 @@ pub fn stop() {
 
 unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if code >= 0 {
+            let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            if k.vkCode == 'O' as u32 && (wp.0 as u32 == WM_KEYUP || wp.0 as u32 == WM_SYSKEYUP) {
+                O_UP.store(true, Ordering::SeqCst);
+            }
+        }
         if code >= 0 && GAME_FG.load(Ordering::Relaxed) {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
             // (lo que inyecta Puente lleva su marca: ni las teclas de los PC1 ni sus propios remapeos)
@@ -92,9 +100,14 @@ fn run() {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match msg.message {
-                WM_HOTKEY if msg.wParam.0 == 1 => {
+                // (solo si la O se soltó desde la vez anterior: el Alt que pone el overlay delante
+                // hacía que Windows volviera a disparar el atajo con las teclas aún pulsadas)
+                WM_HOTKEY if msg.wParam.0 == 1 && O_UP.swap(false, Ordering::SeqCst) => {
                     OVERLAY_REQ.store(true, Ordering::SeqCst);
                     crate::client::signal_event(windows::core::w!("Local\\PuenteOverlay"));
+                }
+                WM_HOTKEY if msg.wParam.0 == 1 => {
+                    info!("sesión local: Ctrl+Mayús+O repetido sin soltar la O: no cuenta");
                 }
                 WM_HOTKEY if msg.wParam.0 == 2 => {
                     LOCK_REQ.store(true, Ordering::SeqCst);
