@@ -349,7 +349,8 @@ fn shrink_gif_crop(data: &[u8], w: u32, h: u32, max: usize, crop: Option<Crop>) 
         let (fw, fh) = (((w as f32 * scale) as u32).max(16), ((h as f32 * scale) as u32).max(16));
         let mut out = Vec::new();
         {
-            let mut enc = GifEncoder::new_with_speed(&mut out, 10);
+            // (velocidad 1 = la mejor paleta de colores; con 10 los colores se perdían mucho)
+            let mut enc = GifEncoder::new_with_speed(&mut out, 1);
             enc.set_repeat(Repeat::Infinite)?;
             for chunk in frames.chunks(step) {
                 let ms: u32 = chunk.iter().map(|c| c.1).sum();
