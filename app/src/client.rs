@@ -30,7 +30,7 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::{
             BLACK_BRUSH, ClientToScreen, GetMonitorInfoW, GetStockObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromWindow, ValidateRect,
+            MonitorFromWindow, ScreenToClient, ValidateRect,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -155,12 +155,66 @@ static INPUT_PAUSED: AtomicBool = AtomicBool::new(false);
 static ROOM_OUT: Mutex<Vec<crate::room::RoomCmd>> = Mutex::new(Vec::new());
 /// Última vista de la partida (para los atajos y la lista de jugadores).
 static ROOM_LAST: Mutex<Option<crate::room::RoomView>> = Mutex::new(None);
+
+/// Quién está en la partida del otro PC (para mi historial).
+pub fn room_labels() -> Vec<String> {
+    ROOM_LAST.lock().unwrap().as_ref().map(|r| r.members.iter().filter(|m| m.id != r.you).map(|m| m.label()).collect()).unwrap_or_default()
+}
 /// Pedir una imagen completa nueva («arreglar la imagen»).
 static FIX_IMAGE: AtomicBool = AtomicBool::new(false);
 /// Cambiar entre solo el juego y el escritorio (lo aplica el hilo de red).
 static DESKTOP_TOGGLE: AtomicBool = AtomicBool::new(false);
 /// «Bajar la calidad ya»: mitad de Mbps y como mucho 720p hasta quitarlo.
 static LOW_QUALITY: AtomicBool = AtomicBool::new(false);
+/// Volumen del sonido del otro PC (0-100) y silencio (atajos).
+static STREAM_VOLUME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+static STREAM_MUTED: AtomicBool = AtomicBool::new(false);
+/// Peticiones de atajos que hace la ventana de Puente (copiar el código, reconectar).
+pub static COPY_CODE_REQ: AtomicBool = AtomicBool::new(false);
+pub static RECONNECT_REQ: AtomicBool = AtomicBool::new(false);
+/// La conexión va mal desde hace unos segundos (la UI ofrece «Bajar la calidad»).
+static CONN_BAD: AtomicBool = AtomicBool::new(false);
+static BAD_SECS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static BAD_WARNED: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn conn_bad() -> bool {
+    CONN_BAD.load(Ordering::SeqCst) && !LOW_QUALITY.load(Ordering::SeqCst)
+}
+
+pub fn low_quality() -> bool {
+    LOW_QUALITY.load(Ordering::SeqCst)
+}
+
+pub fn set_low_quality(on: bool) {
+    LOW_QUALITY.store(on, Ordering::SeqCst);
+    if on {
+        CONN_BAD.store(false, Ordering::SeqCst);
+        BAD_SECS.store(0, Ordering::SeqCst);
+    }
+}
+
+/// Cada segundo: ¿va mal? (mucha pérdida o latencia alta durante ~8 s) → aviso, como mucho cada 3 min.
+fn check_conn(loss: f64, lat: f64) {
+    let bad = loss > 3.0 || lat > 120.0;
+    let n = if bad { BAD_SECS.load(Ordering::SeqCst) + 1 } else { BAD_SECS.load(Ordering::SeqCst).saturating_sub(2) };
+    BAD_SECS.store(n.min(30), Ordering::SeqCst);
+    if n == 0 {
+        CONN_BAD.store(false, Ordering::SeqCst);
+    }
+    if n >= 8 && !LOW_QUALITY.load(Ordering::SeqCst) {
+        CONN_BAD.store(true, Ordering::SeqCst);
+        let mut w = BAD_WARNED.lock().unwrap();
+        if w.is_none_or(|t| t.elapsed() > Duration::from_secs(180)) {
+            *w = Some(Instant::now());
+            let keys = crate::atajos::effective(&crate::profile::profile_cached().shortcuts);
+            let how = match keys.iter().find(|k| k.0 == "lower_quality").and_then(|k| k.1) {
+                Some(c) => format!("pulsa {} para bajar la calidad", c.label(false)),
+                None => "bájala en el menú de la partida (Imagen y sonido)".to_string(),
+            };
+            flash(format!("📶 Tu conexión va justa: {how}"));
+        }
+    }
+}
 /// La ventana de Puente debe abrir los controles del juego (atajo).
 pub static CONTROLS_REQ: AtomicBool = AtomicBool::new(false);
 /// Ver los jugadores hasta este momento (atajo).
@@ -177,6 +231,11 @@ pub fn reload_shortcuts() {
 
 pub fn take_controls_request() -> bool {
     CONTROLS_REQ.swap(false, Ordering::SeqCst)
+}
+
+/// Mensaje grande un momento encima del vídeo (también desde la ventana de Puente).
+pub fn show_flash(text: impl Into<String>) {
+    flash(text);
 }
 
 fn flash(text: impl Into<String>) {
@@ -284,7 +343,7 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
         }
         "lower_quality" => {
             let on = !LOW_QUALITY.load(Ordering::SeqCst);
-            LOW_QUALITY.store(on, Ordering::SeqCst);
+            set_low_quality(on);
             flash(if on { "⬇ Calidad bajada (vuelve a pulsarlo para quitarlo)" } else { "Calidad normal" });
         }
         "quality_kind" => {
@@ -342,6 +401,51 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
                 *armed = Some(Instant::now());
                 flash("Pulsa otra vez para cerrar el juego");
             }
+        }
+        "zoom" => {
+            use crate::win::vproc::{ZOOM, ZOOM_CENTER};
+            let next = match ZOOM.load(Ordering::SeqCst) {
+                0..=100 => 150,
+                101..=150 => 200,
+                _ => 100,
+            };
+            if next == 150 {
+                // centrado donde está el ratón (en modo escritorio) o en el centro
+                let mut c = 0x8000_8000u32;
+                if DESKTOP_MODE.load(Ordering::SeqCst) || !CAPTURED.load(Ordering::SeqCst) {
+                    let mut p = POINT::default();
+                    unsafe {
+                        let _ = GetCursorPos(&mut p);
+                        let _ = ScreenToClient(hwnd, &mut p);
+                    }
+                    if let Some((x, y)) = video_coords(hwnd, p.x, p.y) {
+                        c = (x as u32) << 16 | y as u32;
+                    }
+                }
+                ZOOM_CENTER.store(c, Ordering::SeqCst);
+            }
+            ZOOM.store(next, Ordering::SeqCst);
+            flash(if next > 100 { format!("🔍 Zoom ×{:.1} (otra vez para más / quitarlo)", next as f64 / 100.0) } else { "🔍 Sin zoom".to_string() });
+        }
+        "volume_up" | "volume_down" => {
+            let v = STREAM_VOLUME.load(Ordering::SeqCst) as i32 + if action == "volume_up" { 10 } else { -10 };
+            let v = v.clamp(0, 100) as u32;
+            STREAM_VOLUME.store(v, Ordering::SeqCst);
+            crate::win::audio::GAIN.store(if STREAM_MUTED.load(Ordering::SeqCst) { 0 } else { v }, Ordering::SeqCst);
+            flash(format!("🔊 Volumen {v} %"));
+        }
+        "mute" => {
+            let on = !STREAM_MUTED.load(Ordering::SeqCst);
+            STREAM_MUTED.store(on, Ordering::SeqCst);
+            crate::win::audio::GAIN.store(if on { 0 } else { STREAM_VOLUME.load(Ordering::SeqCst) }, Ordering::SeqCst);
+            flash(if on { "🔇 Sonido del otro PC: silenciado" } else { "🔊 Sonido del otro PC: activado" });
+        }
+        "copy_code" => {
+            COPY_CODE_REQ.store(true, Ordering::SeqCst);
+        }
+        "reconnect" => {
+            RECONNECT_REQ.store(true, Ordering::SeqCst);
+            flash("🔄 Reconectando…");
         }
         "input_pause" => {
             let on = !INPUT_PAUSED.load(Ordering::SeqCst);
@@ -536,6 +640,10 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     reload_shortcuts();
     INPUT_PAUSED.store(false, Ordering::SeqCst);
     LOW_QUALITY.store(false, Ordering::SeqCst);
+    crate::win::vproc::ZOOM.store(100, Ordering::SeqCst);
+    crate::win::audio::GAIN.store(if STREAM_MUTED.load(Ordering::SeqCst) { 0 } else { STREAM_VOLUME.load(Ordering::SeqCst) }, Ordering::SeqCst);
+    CONN_BAD.store(false, Ordering::SeqCst);
+    BAD_SECS.store(0, Ordering::SeqCst);
     *BADGE.lock().unwrap() = Default::default();
     HUD_CHAT.lock().unwrap().clear();
     *CHAT_TYPING.lock().unwrap() = None;
@@ -976,6 +1084,14 @@ fn net_loop(
                 lib.power = if n >= 2 { None } else { Some((a, n + 1)) };
             }
             if let Some(sh) = &shared {
+                // Atajo «Reconectar»: como si se hubiera perdido (la ventana de Puente reconecta).
+                if RECONNECT_REQ.swap(false, Ordering::SeqCst) {
+                    let mut g = sh.lock().unwrap();
+                    info!("reconexión pedida con el atajo");
+                    g.lost = true;
+                    g.error = Some("reconectando".into());
+                    g.quit = true;
+                }
                 // Sin noticias del otro PC en 10 s: conexión perdida (la ventana de Puente reconecta).
                 if win::now_us().saturating_sub(stats.last_rx_us.load(Ordering::Relaxed)) > 10_000_000 && stats.last_rx_us.load(Ordering::Relaxed) > 0 {
                     let mut g = sh.lock().unwrap();
@@ -1671,7 +1787,11 @@ fn video_coords(hwnd: HWND, mx: i32, my: i32) -> Option<(u16, u16)> {
     let pic = crate::win::vproc::letterbox((cfg.width, cfg.height), (r.right.max(1) as u32, r.bottom.max(1) as u32));
     let fx = ((mx - pic.left) as f64 / (pic.right - pic.left).max(1) as f64).clamp(0.0, 1.0);
     let fy = ((my - pic.top) as f64 / (pic.bottom - pic.top).max(1) as f64).clamp(0.0, 1.0);
-    Some(((fx * 65535.0) as u16, (fy * 65535.0) as u16))
+    // con zoom solo se ve una parte de la imagen
+    let z = crate::win::vproc::zoom_src((cfg.width, cfg.height));
+    let fx = (z.left as f64 + fx * (z.right - z.left) as f64) / cfg.width.max(1) as f64;
+    let fy = (z.top as f64 + fy * (z.bottom - z.top) as f64) / cfg.height.max(1) as f64;
+    Some(((fx.clamp(0.0, 1.0) * 65535.0) as u16, (fy.clamp(0.0, 1.0) * 65535.0) as u16))
 }
 
 fn clip_to_window(hwnd: HWND) {
@@ -2120,6 +2240,10 @@ fn update_title(hwnd: HWND) {
             }
         ),
     };
+    if cfg.is_some() && !silent {
+        let net_ms = s.rtt_us.load(Ordering::Relaxed) as f64 / 2000.0;
+        check_conn(s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0, if e2e > 0.0 { e2e } else { net_ms });
+    }
     // Estadísticas encima del vídeo
     let hud = STATS_ON.load(Ordering::SeqCst).then(|| match &cfg {
         Some(c) if !silent => {

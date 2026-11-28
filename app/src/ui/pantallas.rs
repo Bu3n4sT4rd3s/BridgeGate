@@ -9,7 +9,7 @@ const BLUE: Color32 = Color32::from_rgb(110, 170, 255);
 const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
 
 /// Secciones de Ajustes (P-70), en orden.
-const SECTIONS: [(&str, &str); 8] = [
+const SECTIONS: [(&str, &str); 9] = [
     ("Cuenta y seguridad", "Account and security"),
     ("Apariencia", "Appearance"),
     ("Jugar en otro PC", "Playing on another PC"),
@@ -18,6 +18,7 @@ const SECTIONS: [(&str, &str); 8] = [
     ("Notificaciones", "Notifications"),
     ("Avanzado", "Advanced"),
     ("Ayuda", "Help"),
+    ("Soporte (admin)", "Support (admin)"),
 ];
 
 fn sec_name(i: u8) -> String {
@@ -33,13 +34,17 @@ fn help(ui: &mut egui::Ui, text: String) {
 
 /// Entrada grande del menú de inicio: título y subtexto. Devuelve true al pulsarla.
 fn menu_entry(ui: &mut egui::Ui, title: String, sub: String, strong: bool) -> bool {
+    menu_entry_r(ui, title, sub, strong).clicked()
+}
+
+fn menu_entry_r(ui: &mut egui::Ui, title: String, sub: String, strong: bool) -> egui::Response {
     let mut job = egui::text::LayoutJob::default();
     let fg = ui.visuals().strong_text_color();
     job.append(&title, 0.0, egui::TextFormat { font_id: FontId::proportional(if strong { 22.0 } else { 19.0 }), color: if strong { GREEN } else { fg }, ..Default::default() });
     if !sub.is_empty() {
         job.append(&format!("\n{sub}"), 0.0, egui::TextFormat { font_id: FontId::proportional(12.5), color: ui.visuals().weak_text_color(), ..Default::default() });
     }
-    ui.add(egui::Button::new(job).min_size(Vec2::new(360.0, if sub.is_empty() { 44.0 } else { 58.0 })).corner_radius(10)).clicked()
+    ui.add(egui::Button::new(job).min_size(Vec2::new(360.0, if sub.is_empty() { 44.0 } else { 58.0 })).corner_radius(10))
 }
 
 /// Claves de los avisos pendientes de la cuenta (invitaciones, amistad, vincular PC).
@@ -215,7 +220,16 @@ impl App {
         let friends_on = info.as_ref().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).count()).unwrap_or(0);
         let invites = crate::account::invites().len();
         let mut go: Option<Screen> = None;
-        ui.add_space(10.0);
+        // (sin barra de arriba: título y estado aquí)
+        if self.ctl.is_none() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.exit_confirm = false;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Puente").size(26.0).strong());
+            ui.add_space(10.0);
+            ui.label(self.status_text());
+        });
+        ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             // ---- entradas
             ui.vertical(|ui| {
@@ -264,7 +278,14 @@ impl App {
                     go = Some(Screen::Friends);
                 }
                 let n = self.notice_count();
-                if menu_entry(ui, tx!("Mi perfil", "My profile"), if n > 0 { tx!("🔴 {n} aviso(s) pendiente(s)", "🔴 {n} pending notice(s)") } else { String::new() }, false) {
+                let r = menu_entry_r(ui, tx!("Mi perfil", "My profile"), if n > 0 { tx!("{n} aviso(s) nuevo(s)", "{n} new notice(s)") } else { tx!("Tu foto, tu marco, tus estadísticas y tus partidas", "Your photo, frame, stats and sessions") }, false);
+                if n > 0 {
+                    // puntito con el número (se quita al entrar)
+                    let c = Pos2::new(r.rect.right() - 18.0, r.rect.center().y);
+                    ui.painter().circle_filled(c, 10.0, Color32::from_rgb(230, 70, 60));
+                    ui.painter().text(c, egui::Align2::CENTER_CENTER, if n > 9 { "9+".to_string() } else { n.to_string() }, FontId::proportional(11.0), Color32::WHITE);
+                }
+                if r.clicked() {
                     go = Some(Screen::Profile);
                 }
                 if menu_entry(ui, tx!("Ajustes", "Settings"), tx!("También la ayuda", "Help too"), false) {
@@ -441,7 +462,11 @@ impl App {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(190.0);
+                let admin = crate::account::is_admin();
                 for i in 0..SECTIONS.len() as u8 {
+                    if i == 8 && !admin {
+                        continue;
+                    }
                     if ui.add(egui::Button::selectable(tab == i, RichText::new(sec_name(i)).size(15.0)).min_size(Vec2::new(180.0, 32.0))).clicked() {
                         self.screen = Screen::Settings(i);
                     }
@@ -461,6 +486,7 @@ impl App {
                         4 => self.settings_shortcuts(ui),
                         5 => self.settings_notifications(ui),
                         6 => self.settings_advanced(ui),
+                        8 if crate::account::is_admin() => self.admin_tickets_ui(ui),
                         _ => self.help_screen(ui),
                     }
                 });

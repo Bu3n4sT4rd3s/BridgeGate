@@ -270,7 +270,38 @@ pub fn on_resp(resp: AccResp) {
         AccResp::Tickets { json } => {
             *TICKETS.lock().unwrap() = Some((serde_json::from_str(&json).unwrap_or_default(), Instant::now()));
         }
+        AccResp::TicketsAdmin { json } => {
+            *ADMIN_TICKETS.lock().unwrap() = Some((serde_json::from_str(&json).unwrap_or_default(), Instant::now()));
+        }
     }
+}
+
+// ---------------------------------------------------------------- panel de soporte (admin)
+
+static ADMIN_TICKETS: Mutex<Option<(Vec<serde_json::Value>, Instant)>> = Mutex::new(None);
+static ADMIN_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Todos los tickets (solo si el servidor dice que soy el admin; si no, None siempre).
+pub fn admin_tickets(max_age: Duration) -> Option<Vec<serde_json::Value>> {
+    let cur = ADMIN_TICKETS.lock().unwrap().clone();
+    if cur.as_ref().is_none_or(|(_, t)| t.elapsed() > max_age) && online() {
+        let mut a = ADMIN_ASKED.lock().unwrap();
+        if a.is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
+            *a = Some(Instant::now());
+            send(AccReq::TicketAdmin { action: "list".into(), id: String::new(), text: String::new() });
+        }
+    }
+    cur.map(|c| c.0)
+}
+
+/// ¿Soy el admin de soporte? (el servidor me ha mandado el panel alguna vez)
+pub fn is_admin() -> bool {
+    let _ = admin_tickets(Duration::from_secs(120));
+    ADMIN_TICKETS.lock().unwrap().is_some()
+}
+
+pub fn ticket_admin(op: &str, id: &str, text: &str) {
+    send(AccReq::TicketAdmin { action: op.into(), id: id.into(), text: text.into() });
 }
 
 // ---------------------------------------------------------------- tickets de soporte

@@ -14,9 +14,14 @@ fn title(ui: &mut egui::Ui, text: String) {
 
 impl App {
     pub(super) fn picture_and_sound(&mut self, ui: &mut egui::Ui, status: &crate::library::GameStatus) {
+        conn_banner(ui);
         ui.columns(2, |c| {
             let ui = &mut c[0];
             title(ui, tx!("Imagen", "Picture"));
+            let mut low = backend::low_quality();
+            if ui.checkbox(&mut low, tx!("⬇ Bajar la calidad (si va a tirones)", "⬇ Lower the quality (if it stutters)")).changed() {
+                backend::set_low_quality(low);
+            }
             ui.horizontal(|ui| {
                 let fs = backend::video_fullscreen();
                 if ui.selectable_label(fs, tx!("⛶ Pantalla completa", "⛶ Fullscreen")).clicked() && !fs {
@@ -160,4 +165,19 @@ impl App {
             });
         }
     }
+}
+
+/// «Tu conexión va justa» con el botón para bajar la calidad (solo mientras va mal).
+pub(super) fn conn_banner(ui: &mut egui::Ui) {
+    if !backend::conn_bad() {
+        return;
+    }
+    egui::Frame::group(ui.style()).fill(Color32::from_rgb(70, 50, 20)).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tx!("📶 Tu conexión va justa: se pierden imágenes o hay retraso.", "📶 Your connection is struggling: frames are lost or delayed.")).color(Color32::from_rgb(240, 200, 120)));
+            if ui.button(tx!("⬇ Bajar la calidad", "⬇ Lower the quality")).clicked() {
+                backend::set_low_quality(true);
+            }
+        });
+    });
 }

@@ -168,7 +168,7 @@ impl Renderer {
                 v
             }
         };
-        let src = RECT { left: 0, top: 0, right: fsize.0 as i32, bottom: fsize.1 as i32 };
+        let src = super::vproc::zoom_src(fsize);
         vproc.blt(&input, &output, src, letterbox(fsize, self.size))?;
         // ¿se pidió una captura? lo que se va a ver, tal cual (antes de presentarlo)
         if let Some(path) = super::clip::take_shot() {

@@ -265,6 +265,86 @@ impl App {
         }
     }
 
+    /// Panel de soporte (solo la cuenta admin del servidor): todos los tickets, responder,
+    /// cerrar y «Enviar a Claude» (lo marca para que Claude lo revise con `tickets.sh claude`).
+    pub(super) fn admin_tickets_ui(&mut self, ui: &mut egui::Ui) {
+        let list = crate::account::admin_tickets(Duration::from_secs(20)).unwrap_or_default();
+        let open = list.iter().filter(|t| t["status"] == "abierto").count();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tx!("{} tickets · {open} sin responder", "{} tickets · {open} unanswered", list.len())).strong());
+            if ui.small_button(tx!("⟳ Actualizar", "⟳ Refresh")).clicked() {
+                crate::account::ticket_admin("list", "", "");
+            }
+            ui.checkbox(&mut self.t_admin_closed, tx!("Ver también los cerrados", "Show closed ones too"));
+        });
+        if let Some((m, err)) = crate::account::message() {
+            ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
+        }
+        if list.is_empty() {
+            ui.label(RichText::new(tx!("No hay tickets.", "No tickets.")).weak());
+            return;
+        }
+        for t in list.iter().filter(|t| self.t_admin_closed || t["status"] != "cerrado") {
+            let id = t["id"].as_str().unwrap_or("").to_string();
+            let status = t["status"].as_str().unwrap_or("");
+            let claude = t["claude"].as_bool().unwrap_or(false);
+            let msgs = t["messages"].as_array().cloned().unwrap_or_default();
+            let color = match status {
+                "abierto" => Color32::from_rgb(230, 180, 80),
+                "respondido" => Color32::from_rgb(90, 200, 120),
+                _ => Color32::GRAY,
+            };
+            let title = RichText::new(format!(
+                "{}{id} · {} · {} · {} · {}",
+                if claude { "🤖 " } else { "" },
+                t["user"].as_str().unwrap_or(""),
+                t["category"].as_str().unwrap_or(""),
+                status,
+                profile::ago(t["created"].as_u64().unwrap_or(0))
+            ))
+            .color(color);
+            egui::CollapsingHeader::new(title).id_salt(("admin_ticket", &id)).default_open(status == "abierto").show(ui, |ui| {
+                ui.label(RichText::new(tx!("PC {}", "PC {}", t["device"].as_str().unwrap_or(""))).small().weak());
+                for m in &msgs {
+                    let support = m["from"] == "soporte";
+                    let who = if support { tx!("Soporte (tú)", "Support (you)") } else { t["user"].as_str().unwrap_or("").to_string() };
+                    ui.label(RichText::new(format!("{who} · {}", profile::ago(m["ts"].as_u64().unwrap_or(0)))).small().weak());
+                    let txt = RichText::new(m["text"].as_str().unwrap_or(""));
+                    ui.label(if support { txt.color(Color32::from_rgb(110, 170, 255)) } else { txt });
+                    ui.add_space(4.0);
+                }
+                if claude {
+                    let note = t["claude_note"].as_str().unwrap_or("");
+                    ui.label(RichText::new(tx!("🤖 Enviado a Claude{}", "🤖 Sent to Claude{}", if note.is_empty() { String::new() } else { format!(": «{note}»") })).small().color(Color32::from_rgb(110, 170, 255)));
+                }
+                let r = self.t_reply.entry(format!("admin:{id}")).or_default();
+                ui.add(egui::TextEdit::multiline(r).hint_text(tx!("Respuesta, o nota para Claude…", "Answer, or a note for Claude…")).desired_rows(2).desired_width(f32::INFINITY));
+                let text = self.t_reply.get(&format!("admin:{id}")).cloned().unwrap_or_default();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!text.trim().is_empty(), egui::Button::new(tx!("Responder", "Answer"))).clicked() {
+                        crate::account::ticket_admin("reply", &id, text.trim());
+                        self.t_reply.remove(&format!("admin:{id}"));
+                    }
+                    if !claude {
+                        if ui.button(tx!("🤖 Enviar a Claude", "🤖 Send to Claude")).on_hover_text(tx!("Lo marca para que Claude lo revise (con el diagnóstico). El texto de arriba va como nota. Luego dile a Claude «mira los tickets».", "Marks it for Claude to review (with the diagnostics). The text above goes as a note. Then tell Claude «check the tickets».")).clicked() {
+                            crate::account::ticket_admin("claude", &id, text.trim());
+                            self.t_reply.remove(&format!("admin:{id}"));
+                        }
+                    } else if ui.button(tx!("Quitar de Claude", "Remove from Claude")).clicked() {
+                        crate::account::ticket_admin("unclaude", &id, "");
+                    }
+                    if status == "cerrado" {
+                        if ui.button(tx!("Reabrir", "Reopen")).clicked() {
+                            crate::account::ticket_admin("reopen", &id, "");
+                        }
+                    } else if ui.button(tx!("Cerrar", "Close")).clicked() {
+                        crate::account::ticket_admin("close", &id, "");
+                    }
+                });
+            });
+        }
+    }
+
     /// Cada 5 min: ¿ha respondido el soporte a alguno de mis tickets?
     pub(super) fn check_tickets(&mut self) {
         let Some(list) = crate::account::tickets(Duration::from_secs(300)) else { return };

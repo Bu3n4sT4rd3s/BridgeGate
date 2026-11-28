@@ -86,6 +86,9 @@ pub enum AccReq {
     TicketClose { id: String },
     /// Mis tickets.
     TicketList,
+    /// Panel de soporte (solo la cuenta PUENTE_ADMIN del servidor): `action` = "list", "reply",
+    /// "close", "reopen" o "claude" (marcarlo para que lo revise Claude; `text` = nota).
+    TicketAdmin { action: String, #[serde(default)] id: String, #[serde(default)] text: String },
     /// Cambia el nombre de uno de mis PCs (None = este).
     Rename { device: String, label: String },
     /// Crea o cambia un grupo de amigos (nombre → miembros). Sin miembros, se borra.
@@ -215,6 +218,8 @@ pub enum AccResp {
     ProfileImage { user: String, kind: String, b64: String },
     /// Mis tickets de soporte (JSON: lista con sus mensajes).
     Tickets { json: String },
+    /// (solo al admin) todos los tickets para el panel de soporte.
+    TicketsAdmin { json: String },
 }
 
 /// Mensajes que envía el servidor a un peer.

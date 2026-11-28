@@ -356,6 +356,44 @@ pub fn add_room_history(r: RoomRec) {
     let _ = write("partidas.json", &h);
 }
 
+/// Una partida mía en otro PC (solo la veo yo, en «Mi perfil › Mis partidas»).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct PlayRec {
+    pub start: u64,
+    pub end: u64,
+    /// El PC al que me conecté.
+    pub pc: String,
+    pub games: Vec<String>,
+    /// Con quién (los demás de la partida).
+    pub players: Vec<String>,
+}
+
+pub fn play_history() -> Vec<PlayRec> {
+    read("mis_partidas.json")
+}
+
+pub fn add_play_history(r: PlayRec) {
+    let mut h = play_history();
+    h.push(r);
+    let n = h.len();
+    if n > 200 {
+        h.drain(..n - 200);
+    }
+    let _ = write("mis_partidas.json", &h);
+}
+
+/// Todas mis partidas (en otro PC y en este), las más nuevas primero:
+/// (inicio, duración en s, dónde — vacío = este PC —, juegos, con quién).
+pub fn my_sessions(me: &str) -> Vec<(u64, u64, String, Vec<String>, Vec<String>)> {
+    let mut v: Vec<_> = play_history().into_iter().map(|r| (r.start, r.end.saturating_sub(r.start), r.pc, r.games, r.players)).collect();
+    for r in room_history() {
+        let others: Vec<String> = r.players.into_iter().filter(|p| !p.split(['-', ' ']).next().unwrap_or(p).eq_ignore_ascii_case(me) && p != crate::room::LOCAL_KEY).collect();
+        v.push((r.start, r.end.saturating_sub(r.start), String::new(), r.games, others));
+    }
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v
+}
+
 /// "hace 5 min", "hace 3 h", "hace 2 días".
 pub fn ago(secs: u64) -> String {
     let now = crate::store::now_secs();
