@@ -246,10 +246,6 @@ impl App {
                     if menu_entry(ui, tx!("▶ Volver a tu partida", "▶ Back to your game"), tx!("Estás jugando aquí con amigos", "You're playing here with friends"), true) {
                         go = Some(Screen::Clients);
                     }
-                } else if let Some(g) = self.local.iter().filter(|g| g.last > 0).max_by_key(|g| g.last).cloned() {
-                    if menu_entry(ui, tx!("▶ Jugar a «{}»", "▶ Play «{}»", g.name), tx!("El último al que jugaste en este PC", "The last one you played on this PC"), true) {
-                        backend::launch_local(&g.id);
-                    }
                 }
                 if menu_entry(ui, tx!("Mis juegos", "My games"), tx!("Juega en este PC · {} juegos", "Play on this PC · {} games", self.local.len()), false) {
                     go = Some(Screen::Home);
@@ -551,6 +547,8 @@ impl App {
 
     fn settings_play(&mut self, ui: &mut egui::Ui) {
         help(ui, tx!("Cómo se ve y se juega cuando usas los juegos de otro PC. La calidad de cada PC está en su ficha (Jugar en otro PC › ⋯).", "How it looks and plays when you use another PC's games. Each PC's quality is in its page (Play on another PC › ⋯)."));
+        manual_quality_ui(ui, &mut self.prof);
+        ui.add_space(6.0);
         let mut changed = false;
         changed |= ui.checkbox(&mut self.prof.auto_quality, tx!("Calidad según el juego", "Quality by game")).changed();
         help(ui, tx!("Competitivos (Valorant, CS2, FC…): más fps y menos retraso. Tranquilos (Stardew…): menos fps y mejor imagen. Puedes elegirlo por juego con clic derecho.", "Competitive (Valorant, CS2, FC…): more fps, less delay. Calm (Stardew…): fewer fps, better picture. You can pick it per game with right click."));
@@ -1122,6 +1120,44 @@ impl App {
                 Err(e) => self.msg = format!("{e:#}"),
             }
         }
+    }
+}
+
+/// Calidad a mano al jugar en otro PC (Ajustes › Jugar en otro PC y overlay). Se aplica al momento.
+pub(super) fn manual_quality_ui(ui: &mut egui::Ui, prof: &mut profile::Profile) {
+    let before = prof.manual_quality;
+    let mut on = prof.manual_quality.is_some();
+    if ui.checkbox(&mut on, tx!("🎛 Elegir yo la calidad", "🎛 Choose the quality myself")).changed() {
+        prof.manual_quality = on.then(profile::ManualQuality::default);
+    }
+    if let Some(m) = prof.manual_quality.as_mut() {
+        egui::Grid::new("calidad_mano").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            ui.label(tx!("Resolución", "Resolution"));
+            let res_name = |h: u32| if h == 0 { tx!("La máxima", "Highest") } else { format!("{h}p") };
+            egui::ComboBox::from_id_salt("cm_res").selected_text(res_name(m.height)).show_ui(ui, |ui| {
+                for h in [0, 1440, 1080, 900, 720, 540] {
+                    ui.selectable_value(&mut m.height, h, res_name(h));
+                }
+            });
+            ui.end_row();
+            ui.label(tx!("Fotogramas", "Frame rate"));
+            egui::ComboBox::from_id_salt("cm_fps").selected_text(format!("{} fps", m.fps)).show_ui(ui, |ui| {
+                for f in [30, 45, 60, 90, 120, 144] {
+                    ui.selectable_value(&mut m.fps, f, format!("{f} fps"));
+                }
+            });
+            ui.end_row();
+            ui.label(tx!("Mbps máximos", "Max Mbps"));
+            ui.add(egui::Slider::new(&mut m.mbps, 2..=80).suffix(" Mbps"));
+            ui.end_row();
+        });
+        help(ui, tx!(
+            "Más Mbps = imagen más nítida (Wi-Fi: 10-20, cable: 30-50). Más fps = más fluido, pero gasta más. Si la red va justa, Puente baja un poco por debajo de esto para que no se corte.",
+            "More Mbps = sharper picture (Wi-Fi: 10-20, cable: 30-50). More fps = smoother, but uses more. If the network struggles, Puente goes a bit below this so it doesn't cut out."
+        ));
+    }
+    if prof.manual_quality != before {
+        let _ = profile::save_profile(prof);
     }
 }
 

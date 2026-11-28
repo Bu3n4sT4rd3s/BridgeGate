@@ -43,6 +43,20 @@ pub fn shrink_image(data: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
 
 // ---------------------------------------------------------------- perfil
 
+/// Calidad a mano: fps, Mbps máximos y altura máxima del vídeo (0 = la de la conexión).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ManualQuality {
+    pub fps: u32,
+    pub mbps: u32,
+    pub height: u32,
+}
+
+impl Default for ManualQuality {
+    fn default() -> Self {
+        Self { fps: 60, mbps: 20, height: 0 }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Profile {
     pub name: String,
@@ -92,6 +106,13 @@ pub struct Profile {
     /// Tarjeta del perfil público (la ve cualquiera con quien coincidas).
     #[serde(default)]
     pub card: Card,
+    /// Cuándo se editó el perfil por última vez (unix). Entre los PCs de una misma cuenta gana el
+    /// más reciente: los demás lo copian del servidor.
+    #[serde(default)]
+    pub edited: u64,
+    /// Calidad elegida a mano al jugar en otro PC (manda sobre la automática; se aplica al momento).
+    #[serde(default)]
+    pub manual_quality: Option<ManualQuality>,
     /// Atajos cambiados por el usuario: acción → combinación («» = sin tecla). Ver atajos.rs.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub shortcuts: HashMap<String, String>,
@@ -152,6 +173,8 @@ impl Default for Profile {
             stats_overlay: false,
             tickets_seen: HashMap::new(),
             card: Card::default(),
+            edited: 0,
+            manual_quality: None,
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
             last_build: 0,
@@ -1397,6 +1420,9 @@ pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
         "accent": p.card.accent,
         "frame": p.card.frame,
         "fav_game": if hidden("fav_game") { "" } else { p.card.fav_game.as_str() },
+        "show_game": p.card.show_game,
+        "hide": p.card.hide,
+        "edited": p.edited,
         "playing": if p.card.show_game { playing } else { "" },
         "stats": stats,
     })

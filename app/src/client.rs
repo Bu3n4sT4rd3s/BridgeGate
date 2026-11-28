@@ -1052,7 +1052,12 @@ fn net_loop(
                     want.kbps = (want.kbps / 2).max(1500);
                     want.height = if want.height == 0 { 720 } else { want.height.min(720) };
                 }
+                let manual = prof.manual_quality;
+                if let Some(m) = manual {
+                    want = crate::calidad::Want { fps: m.fps.clamp(10, 240), kbps: m.mbps.clamp(1, 150) * 1000, height: m.height };
+                }
                 *QUALITY_LINE.lock().unwrap() = match (saver, qkind) {
+                    _ if manual.is_some() => "a mano".into(),
                     (true, _) => "ahorro de batería".into(),
                     (_, crate::calidad::Kind::Competitive) => "competitivo".into(),
                     (_, crate::calidad::Kind::Calm) => "tranquilo".into(),
@@ -1915,6 +1920,22 @@ pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
         let mut r = RECT::default();
         GetWindowRect(hwnd, &mut r).ok()?;
         Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+}
+
+/// Zona de dentro de la ventana de vídeo (sin bordes), en coordenadas de pantalla.
+pub fn video_client_rect() -> Option<(i32, i32, i32, i32)> {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h == 0 {
+        return None;
+    }
+    unsafe {
+        let hwnd = HWND(h as *mut _);
+        let mut r = RECT::default();
+        GetClientRect(hwnd, &mut r).ok()?;
+        let mut tl = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(hwnd, &mut tl);
+        Some((tl.x, tl.y, r.right - r.left, r.bottom - r.top))
     }
 }
 

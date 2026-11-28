@@ -151,6 +151,13 @@ struct App {
     overlay_since: std::time::Instant,
     overlay_rect: Option<(i32, i32, i32, i32)>,
     overlay_show_pending: u8,
+    /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
+    show_soon: u8,
+    /// Frames seguidos que el overlay lleva dibujado ya a su tamaño.
+    overlay_sized: u8,
+    /// Fondo del overlay: lo último que se ha visto del juego (por si la transparencia falla).
+    backdrop: Option<(egui::TextureHandle, std::time::Instant)>,
+    backdrop_at: Option<std::time::Instant>,
     /// El overlay es el de la sesión local (encima del juego de este PC, no del vídeo).
     overlay_local: bool,
     /// Editor de controles abierto.
@@ -235,6 +242,10 @@ struct App {
     /// Mi perfil público: cuándo se publicó y si hay que volver a mandarlo (con imágenes).
     profile_pub: Option<std::time::Instant>,
     profile_dirty: bool,
+    /// Perfil comparado con el del servidor (mis otros PCs) al menos una vez.
+    profile_synced: bool,
+    profile_check: Option<std::time::Instant>,
+    profile_wait: Option<std::time::Instant>,
     /// Sube al cambiar el fondo del perfil (para refrescar su textura).
     banner_rev: u32,
     /// Colores de las fotos de perfil (marco degradado).
@@ -417,7 +428,7 @@ fn load_tex(ctx: &egui::Context, key: &str, data: &[u8], w: u32, h: u32) -> Opti
 }
 
 fn pick_image() -> Option<Vec<u8>> {
-    let f = rfd::FileDialog::new().add_filter("Imágenes", &["png", "jpg", "jpeg"]).pick_file()?;
+    let f = rfd::FileDialog::new().add_filter("Imágenes", &["png", "jpg", "jpeg", "gif"]).pick_file()?;
     std::fs::read(f).ok()
 }
 
@@ -471,6 +482,10 @@ impl App {
             overlay_since: std::time::Instant::now(),
             overlay_rect: None,
             overlay_show_pending: 0,
+            show_soon: 0,
+            overlay_sized: 0,
+            backdrop: None,
+            backdrop_at: None,
             overlay_local: false,
             ctl: None,
             last_host: None,
@@ -496,6 +511,9 @@ impl App {
             sc_wait: None,
             profile_pub: None,
             profile_dirty: true,
+            profile_synced: false,
+            profile_check: None,
+            profile_wait: None,
             banner_rev: 0,
             palettes: HashMap::new(),
             anims: HashMap::new(),
@@ -573,7 +591,7 @@ impl App {
                 let (tx, rx) = mpsc::channel();
                 *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
                 tray.show.store(true, Ordering::SeqCst);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                 ctx.request_repaint();
                 let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
                 *approval.lock().unwrap() = None;
@@ -622,7 +640,10 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             // se enseña cuando ya esté dibujado el overlay (sin parpadeo de la ventana normal)
-            self.overlay_show_pending = 2;
+            self.overlay_show_pending = 30;
+            self.overlay_sized = 0;
+            self.backdrop = None;
+            backend::request_backdrop();
             ctx.request_repaint();
         } else {
             self.overlay = false;
@@ -648,10 +669,55 @@ impl App {
         }
     }
 
+    /// Enseña el overlay cuando ya tiene el tamaño del vídeo y se ha dibujado dos veces así (si no,
+    /// salen paneles a medias o cortados); como mucho espera ~30 frames.
+    fn overlay_show_step(&mut self, ctx: &egui::Context) {
+        self.overlay_show_pending -= 1;
+        let ppp = ctx.pixels_per_point();
+        let want = self.overlay_rect.map(|r| Vec2::new(r.2 as f32, r.3 as f32) / ppp);
+        let have = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+        let sized = matches!((want, have), (Some(w), Some(h)) if (w - h).length() < 4.0);
+        self.overlay_sized = if sized { self.overlay_sized.saturating_add(1) } else { 0 };
+        if self.overlay_show_pending == 0 || self.overlay_sized >= 2 {
+            self.overlay_show_pending = 0;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+        ctx.request_repaint();
+    }
+
     /// El overlay: el juego se sigue viendo detrás (oscurecido) y encima van los paneles.
     fn overlay_ui(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        ctx.layer_painter(egui::LayerId::background()).rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        // De fondo, lo último que se ha visto del juego (se renueva 4 veces por segundo): así nunca sale
+        // negro aunque la transparencia de la ventana falle (pasa con algunas gráficas).
+        if self.backdrop_at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+            self.backdrop_at = Some(std::time::Instant::now());
+            backend::request_backdrop();
+        }
+        if let Some((w, h, rgba)) = backend::take_backdrop() {
+            let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+            match &mut self.backdrop {
+                Some((t, at)) => {
+                    t.set(img, egui::TextureOptions::LINEAR);
+                    *at = std::time::Instant::now();
+                }
+                None => self.backdrop = Some((ctx.load_texture("ov_backdrop", img, egui::TextureOptions::LINEAR), std::time::Instant::now())),
+            }
+        }
+        let bg = ctx.layer_painter(egui::LayerId::background());
+        if let (Some((t, _)), Some(win)) = (&self.backdrop, self.overlay_rect) {
+            // (la imagen es la zona de dentro de la ventana de vídeo; el overlay tapa la ventana entera)
+            let ppp = ctx.pixels_per_point();
+            let inner = backend::video_client_rect().map(|c| {
+                egui::Rect::from_min_size(Pos2::new((c.0 - win.0) as f32 / ppp, (c.1 - win.1) as f32 / ppp), Vec2::new(c.2 as f32 / ppp, c.3 as f32 / ppp))
+            }).unwrap_or(screen);
+            bg.rect_filled(screen, 0.0, Color32::BLACK);
+            bg.image(t.id(), inner, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        bg.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         // cerrar: Esc, Ctrl+Mayús+O o clic fuera de los paneles
         // (recién abierto, ignorar la repetición de las teclas que lo abrieron)
         let fresh = self.overlay_since.elapsed() < Duration::from_millis(250);
@@ -852,14 +918,7 @@ impl App {
         } else if close {
             self.set_overlay(ctx, false);
         } else if self.overlay_show_pending > 0 {
-            self.overlay_show_pending -= 1;
-            if self.overlay_show_pending == 0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-            }
-            ctx.request_repaint();
+            self.overlay_show_step(ctx);
         }
         ctx.request_repaint_after(Duration::from_millis(200));
     }
@@ -1194,14 +1253,7 @@ impl App {
         } else if close && self.ctl.is_none() {
             self.set_overlay(ctx, false);
         } else if self.overlay_show_pending > 0 {
-            self.overlay_show_pending -= 1;
-            if self.overlay_show_pending == 0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-            }
-            ctx.request_repaint();
+            self.overlay_show_step(ctx);
         }
         ctx.request_repaint_after(Duration::from_millis(300));
     }
@@ -2556,9 +2608,20 @@ impl eframe::App for App {
             }
         }
         // Bandeja: mostrar / salir. Cerrar la ventana = minimizar junto al reloj (sigue compartiendo).
-        if self.tray.show.swap(false, Ordering::SeqCst) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // (se dibuja un par de veces todavía oculta y luego se enseña: si no, sale un instante lo
+        // último que tenía, p. ej. medio overlay, o la pantalla a medio dibujar)
+        if self.tray.show.swap(false, Ordering::SeqCst) && !self.overlay {
+            self.show_soon = 3;
+        }
+        if self.show_soon > 0 {
+            self.show_soon -= 1;
+            if self.show_soon == 0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            }
+            ctx.request_repaint();
         }
         let exiting = self.tray.exit.load(Ordering::SeqCst);
         if ctx.input(|i| i.viewport().close_requested()) && !exiting && self.host.is_some() {
@@ -2829,6 +2892,18 @@ mod backend {
         crate::client::video_window_rect()
     }
 
+    pub fn video_client_rect() -> Option<(i32, i32, i32, i32)> {
+        crate::client::video_client_rect()
+    }
+
+    pub fn request_backdrop() {
+        crate::win::render::BACKDROP_REQ.store(true, Ordering::SeqCst);
+    }
+
+    pub fn take_backdrop() -> Option<(usize, usize, Vec<u8>)> {
+        crate::win::render::BACKDROP.lock().unwrap().take()
+    }
+
     pub fn conn_bad() -> bool {
         crate::client::conn_bad()
     }
@@ -3068,7 +3143,7 @@ mod backend {
                     break;
                 }
                 flags.show.store(true, Ordering::SeqCst);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                 ctx.request_repaint();
             });
         }
@@ -3096,7 +3171,11 @@ mod backend {
                             _ => {}
                         }
                         // la ventana puede estar oculta: mostrarla para que procese la orden
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(id == 1));
+                        if id == 1 {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        }
                         ctx.request_repaint();
                         if id == 2 {
                             // por si la ventana no llega a procesarlo
@@ -3322,6 +3401,13 @@ mod backend {
         false
     }
     pub fn video_window_rect() -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn video_client_rect() -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn request_backdrop() {}
+    pub fn take_backdrop() -> Option<(usize, usize, Vec<u8>)> {
         None
     }
     pub fn conn_bad() -> bool {

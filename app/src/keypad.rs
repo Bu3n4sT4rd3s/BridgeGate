@@ -16,13 +16,17 @@ const A: u16 = 0x1000;
 #[cfg(test)]
 const B: u16 = 0x2000;
 
+/// Ventana de tiempo para la velocidad del ratón (stick derecho).
+const LOOK_WINDOW: Duration = Duration::from_millis(40);
+
 #[derive(Default)]
 pub struct KeyPad {
     keys: std::collections::HashSet<u16>,
     mouse: [bool; 5],
-    /// Stick derecho por el ratón (vuelve al centro si deja de moverse).
-    look: (f32, f32),
-    last_move: Option<Instant>,
+    /// Movimientos del ratón de los últimos `LOOK_WINDOW` (el stick derecho va según la velocidad
+    /// media en ese rato: suave aunque los paquetes lleguen a golpes por la Wi-Fi, y vuelve al
+    /// centro poco a poco al parar).
+    moves: std::collections::VecDeque<(Instant, i32, i32)>,
     sent: Option<PadState>,
     active: bool,
     /// Controles de este jugador para el juego actual (por defecto o personalizados).
@@ -52,9 +56,10 @@ impl KeyPad {
             }
             InputEvent::MouseMove { dx, dy } => {
                 self.stats[2] += 1;
-                self.look.0 = (self.look.0 * 0.5 + dx as f32 * 0.08).clamp(-1.0, 1.0);
-                self.look.1 = (self.look.1 * 0.5 + dy as f32 * 0.08).clamp(-1.0, 1.0);
-                self.last_move = Some(Instant::now());
+                self.moves.push_back((Instant::now(), dx as i32, dy as i32));
+                if self.moves.len() > 256 {
+                    self.moves.pop_front();
+                }
             }
             _ => {}
         }
@@ -84,8 +89,7 @@ impl KeyPad {
         }
         self.keys.clear();
         self.mouse = [false; 5];
-        self.look = (0.0, 0.0);
-        self.last_move = None;
+        self.moves.clear();
         self.take_change()
     }
 
@@ -98,7 +102,20 @@ impl KeyPad {
             }
         };
         let s = self.layout.sens.clamp(0.1, 5.0);
-        self.layout.pad_state(SLOT, held, ((self.look.0 * s).clamp(-1.0, 1.0), (self.look.1 * s).clamp(-1.0, 1.0)))
+        let look = self.look();
+        self.layout.pad_state(SLOT, held, ((look.0 * s).clamp(-1.0, 1.0), (look.1 * s).clamp(-1.0, 1.0)))
+    }
+
+    /// Stick derecho (-1..1) según la velocidad del ratón: a fondo a ~1,5 píxeles por ms.
+    fn look(&self) -> (f32, f32) {
+        let (sx, sy) = self.moves.iter().fold((0i32, 0i32), |a, m| (a.0 + m.1, a.1 + m.2));
+        let k = 0.64 / LOOK_WINDOW.as_millis() as f32;
+        ((sx as f32 * k).clamp(-1.0, 1.0), (sy as f32 * k).clamp(-1.0, 1.0))
+    }
+
+    /// ¿Se está moviendo el ratón? (entonces conviene llamar a `take_change` a menudo)
+    pub fn moving(&self) -> bool {
+        !self.moves.is_empty()
     }
 
     /// El estado del mando si ha cambiado desde lo último enviado (llamar a menudo: el stick del
@@ -107,9 +124,8 @@ impl KeyPad {
         if !self.active {
             return None;
         }
-        if self.last_move.is_some_and(|t| t.elapsed() > Duration::from_millis(50)) {
-            self.look = (0.0, 0.0);
-            self.last_move = None;
+        while self.moves.front().is_some_and(|m| m.0.elapsed() > LOOK_WINDOW) {
+            self.moves.pop_front();
         }
         let st = self.state();
         if self.sent.as_ref() == Some(&st) {

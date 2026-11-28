@@ -17,6 +17,11 @@ use windows::{
     core::Interface,
 };
 
+/// El overlay pide una copia de lo que se ve (su fondo, por si la transparencia de la ventana falla).
+pub static BACKDROP_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// La última copia: ancho, alto y RGBA (a la mitad de tamaño).
+pub static BACKDROP: std::sync::Mutex<Option<(usize, usize, Vec<u8>)>> = std::sync::Mutex::new(None);
+
 pub struct Renderer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -176,8 +181,45 @@ impl Renderer {
                 super::clip::set_result(format!("no se pudo hacer la captura: {e:#}"), false);
             }
         }
+        if BACKDROP_REQ.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            if let Err(e) = self.read_backdrop(&back) {
+                tracing::debug!("fondo del overlay: {e:#}");
+            }
+        }
         let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
         unsafe { self.swap.Present(0, flags).ok().context("Present")? };
+        Ok(())
+    }
+
+    /// Copia del back buffer a la mitad de tamaño en RGBA (fondo del overlay).
+    fn read_backdrop(&self, back: &ID3D11Texture2D) -> Result<()> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { back.GetDesc(&mut d) };
+        let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+        let mut st = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut st))? };
+        let st = st.context("textura de lectura")?;
+        let (w, h) = (d.Width as usize / 2, d.Height as usize / 2);
+        let mut out = vec![0u8; w * h * 4];
+        unsafe {
+            self.ctx.CopyResource(&st, back);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let pitch = m.RowPitch as usize;
+            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize);
+            for y in 0..h {
+                let row = &src[y * 2 * pitch..];
+                for x in 0..w {
+                    let (i, o) = (x * 8, (y * w + x) * 4);
+                    out[o] = row[i + 2];
+                    out[o + 1] = row[i + 1];
+                    out[o + 2] = row[i];
+                    out[o + 3] = 255;
+                }
+            }
+            self.ctx.Unmap(&st, 0);
+        }
+        *BACKDROP.lock().unwrap() = Some((w, h, out));
         Ok(())
     }
 

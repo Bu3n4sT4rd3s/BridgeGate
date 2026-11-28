@@ -76,8 +76,10 @@ impl App {
                 backend::set_virtual_display(vd);
             }
             help(ui, tx!("El otro PC crea una pantalla invisible con la resolución de la tuya: se ve perfecto aunque sus monitores sean distintos o estén apagados.", "The other PC creates an invisible screen with your resolution: it looks right even if its monitors differ or are off."));
-            if matches!(status.state.as_str(), "abriendo" | "jugando") {
-                title(ui, tx!("Calidad para «{}»", "Quality for «{}»", status.name));
+            title(ui, tx!("Calidad", "Quality"));
+            pantallas::manual_quality_ui(ui, &mut self.prof);
+            if self.prof.manual_quality.is_none() && matches!(status.state.as_str(), "abriendo" | "jugando") {
+                help(ui, tx!("Automática para «{}»:", "Automatic for «{}»:", status.name));
                 pantallas::quality_kind_picker(ui, &mut self.prof, &status.name);
             }
             self.sensitivity_slider(ui);
