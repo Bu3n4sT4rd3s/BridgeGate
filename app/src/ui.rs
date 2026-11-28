@@ -153,6 +153,8 @@ struct App {
     overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
+    /// Forma normal de la ventana pendiente de recuperar (se quedó con la del overlay al cerrarlo).
+    restore_pending: Option<Rect>,
     /// Desde que se abrió el overlay se ha soltado la O (para que Ctrl+Mayús+O lo cierre).
     ov_o_released: bool,
     /// Último Ctrl+Mayús+O de la sesión local atendido.
@@ -547,6 +549,7 @@ impl App {
             overlay_rect: None,
             overlay_show_pending: 0,
             show_soon: 0,
+            restore_pending: None,
             ov_o_released: false,
             ov_toggle_at: None,
             ov_hide_frames: 0,
@@ -711,7 +714,8 @@ impl App {
             self.overlay_since = std::time::Instant::now();
             self.overlay_rect = Some((x, y, w, h));
             let ppp = ctx.pixels_per_point();
-            self.saved_rect = ctx.input(|i| i.viewport().outer_rect);
+            // (si la ventana se quedó con la forma del overlay, la forma normal es la guardada)
+            self.saved_rect = self.restore_pending.take().or_else(|| ctx.input(|i| i.viewport().outer_rect));
             ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(Pos2::new(x as f32 / ppp, y as f32 / ppp)));
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(w as f32 / ppp, h as f32 / ppp)));
@@ -749,14 +753,13 @@ impl App {
     /// Termina de cerrar el overlay (tras los frames transparentes).
     fn finish_overlay_hide(&mut self, ctx: &egui::Context) {
         {
-            // Puente se aparta (oculta; vuelve al cerrar el juego o con el icono del reloj), recupera
-            // su forma de ventana normal y, después, el juego toma el control.
+            // Puente se aparta (oculta; vuelve al cerrar el juego o con el icono del reloj) y el juego
+            // toma el control. Se queda con la forma del overlay (y transparente): si recuperara ya su
+            // forma normal, al volver a abrir el overlay salía un instante el fondo blanco de la ventana.
+            // La forma normal vuelve cuando se enseñe como ventana normal (restore_normal_window).
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
             if let Some(r) = self.saved_rect.take() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
+                self.restore_pending = Some(r);
             }
             let local = std::mem::take(&mut self.overlay_local);
             std::thread::spawn(move || {
@@ -767,6 +770,16 @@ impl App {
                     backend::focus_video();
                 }
             });
+        }
+    }
+
+    /// La ventana vuelve a su forma normal (si se quedó con la del overlay al cerrarlo).
+    fn restore_normal_window(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.restore_pending.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
         }
     }
 
@@ -865,7 +878,8 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if self.overlay_local {
-                backend::overlay_take_focus(self.overlay_rect);
+                // (sin fondo en vivo por ahora: se prueba si el destello del PC2 venía de ahí)
+                backend::overlay_take_focus(None);
             }
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -1601,6 +1615,7 @@ impl App {
     /// Del overlay a la ventana normal de Puente (p. ej. al cerrar el juego), sin volver al vídeo.
     fn overlay_to_window(&mut self, ctx: &egui::Context) {
         backend::overlay_live_stop();
+        self.restore_normal_window(ctx);
         if std::mem::take(&mut self.overlay_local) {
             if self.overlay {
                 self.overlay = false;
@@ -2702,6 +2717,9 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.restore_pending.is_some() && !self.overlay && self.ov_hide_frames == 0 && ctx.input(|i| i.viewport().focused) == Some(true) {
+            self.restore_normal_window(&ctx);
+        }
         if self.ov_hide_frames > 0 {
             self.ov_hide_frames -= 1;
             if self.ov_hide_frames == 0 {
@@ -2968,6 +2986,7 @@ impl eframe::App for App {
             self.show_soon = 3;
         }
         if self.show_soon > 0 {
+            self.restore_normal_window(&ctx);
             self.show_soon -= 1;
             if self.show_soon == 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
