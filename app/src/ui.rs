@@ -730,7 +730,16 @@ impl App {
             self.backdrop = None;
             if self.overlay_local {
                 // (el juego está en este PC: una foto de la pantalla antes de taparla)
-                if let Some((w, h, rgba)) = backend::screen_snapshot((x, y, w, h)) {
+                let snap = backend::screen_snapshot((x, y, w, h));
+                match &snap {
+                    Some((_, _, px)) => {
+                        let n = (px.len() / 4).max(1) as u64;
+                        let luma: u64 = px.chunks_exact(4).map(|p| (p[0] as u64 * 3 + p[1] as u64 * 6 + p[2] as u64) / 10).sum::<u64>() / n;
+                        tracing::info!("overlay: foto de fondo {}x{}, brillo medio {luma}/255", w, h);
+                    }
+                    None => tracing::info!("overlay: sin foto de fondo (no se pudo o salió negra)"),
+                }
+                if let Some((w, h, rgba)) = snap {
                     let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
                     self.backdrop = Some((ctx.load_texture("ov_backdrop", img, egui::TextureOptions::LINEAR), std::time::Instant::now()));
                 }
@@ -874,6 +883,7 @@ impl App {
         let sized = matches!((want, have), (Some(w), Some(h)) if (w - h).length() < 4.0);
         self.overlay_sized = if sized { self.overlay_sized.saturating_add(1) } else { 0 };
         if self.overlay_show_pending == 0 || self.overlay_sized >= 2 {
+            tracing::info!("overlay: se enseña a los {} ms del atajo (tamaño correcto: {sized})", self.overlay_since.elapsed().as_millis());
             self.overlay_show_pending = 0;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -941,6 +951,7 @@ impl App {
         match backend::video_window_rect() {
             None if self.capture.is_some() => {}
             None => {
+                tracing::info!("overlay: se cierra porque no se ve la ventana del vídeo (minimizada u oculta)");
                 self.set_overlay(ctx, false);
                 return;
             }
@@ -960,6 +971,9 @@ impl App {
         let saved_visuals = ctx.global_style().visuals.clone();
         ctx.set_visuals(egui::Visuals::dark());
         let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
+        if close_keys || click_out {
+            tracing::info!("overlay: se cierra por {} ({} ms abierto)", if click_out { "un clic fuera de los paneles" } else { "la tecla (Esc o Ctrl+Mayús+O)" }, self.overlay_since.elapsed().as_millis());
+        }
         let mut close = close_keys || click_out;
         let mut close_game = false;
         let mut open_full = false;
@@ -1372,6 +1386,9 @@ impl App {
         let saved_visuals = ctx.global_style().visuals.clone();
         ctx.set_visuals(egui::Visuals::dark());
         let panel = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238)).corner_radius(12.0).inner_margin(14.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(25)));
+        if esc || click_out {
+            tracing::info!("overlay local: se cierra por {} ({} ms abierto)", if click_out { "un clic fuera de los paneles" } else { "Esc" }, self.overlay_since.elapsed().as_millis());
+        }
         let mut close = esc || click_out;
         let mut open_full = false;
         let mut end = false;
