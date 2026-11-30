@@ -2304,7 +2304,9 @@ fn stream(
                 let switch = match (target, cap.is_window()) {
                     (Some(h), Some(cur)) => h != cur || !cap.available(),
                     (Some(_), None) => true,
-                    (None, _) => !cap.is_blank(),
+                    // (minimizado —pantalla completa exclusiva que ha perdido el foco, p. ej. por el overlay—:
+                    // se queda la última imagen en vez de negro)
+                    (None, _) => !cap.is_blank() && !win::library::game_minimized(),
                 };
                 // La captura de la ventana no da imagen (algunos juegos): plan B, recortar el monitor.
                 if !switch && cap.window_stalled() {

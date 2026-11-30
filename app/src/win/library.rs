@@ -1280,6 +1280,18 @@ pub fn ensure_game_focus() {
         drop(st);
         windows_of(&pids_in(&d))
     };
+    // (si el juego se minimizó —pantalla completa exclusiva al perder el foco—, se restaura)
+    if wins.is_empty() {
+        if let Some(h) = minimized_game_window() {
+            info!("el juego estaba minimizado: se restaura");
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(h, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
+                crate::win::inject::nudge_foreground();
+                let _ = SetForegroundWindow(h);
+            }
+        }
+        return;
+    }
     let Some(&first) = wins.first() else { return };
     unsafe {
         let fg = GetForegroundWindow();
@@ -1463,6 +1475,42 @@ fn adopt_foreground(st: &mut State) {
 pub fn game_window() -> Option<HWND> {
     let dir = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone())?;
     windows_of(&pids_in(&dir)).first().copied()
+}
+
+/// La ventana del juego si está minimizada (los juegos en pantalla completa exclusiva se minimizan
+/// al perder el foco, p. ej. al abrir el overlay).
+pub fn minimized_game_window() -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    struct Ctx {
+        pids: Vec<u32>,
+        out: Option<HWND>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let ctx = &mut *(lp.0 as *mut Ctx);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if ctx.pids.contains(&pid) && IsWindowVisible(hwnd).as_bool() && GetWindow(hwnd, GW_OWNER).is_err() && IsIconic(hwnd).as_bool() {
+                ctx.out = Some(hwnd);
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+    }
+    let dir = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone())?;
+    let mut ctx = Ctx { pids: pids_in(&dir), out: None };
+    if ctx.pids.is_empty() {
+        return None;
+    }
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.out
+}
+
+/// ¿El juego está minimizado (y no tiene otra ventana normal)?
+pub fn game_minimized() -> bool {
+    game_window().is_none() && minimized_game_window().is_some()
 }
 
 /// ¿Está el juego en marcha en primer plano? (para remapear las teclas del dueño solo en el juego)
