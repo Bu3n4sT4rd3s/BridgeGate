@@ -240,6 +240,11 @@ pub fn show(on: bool) {
     }
 }
 
+/// ¿Se ve la ventana del overlay (para la prueba automática)?
+pub fn is_visible() -> bool {
+    our_window(0).is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool())
+}
+
 /// ¿Está el overlay delante (con el foco)?
 pub fn is_foreground() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;

@@ -82,6 +82,7 @@ mod lobby;
 mod overlay;
 mod pantallas;
 mod perfil;
+mod prueba;
 
 enum Conn {
     Idle,
@@ -163,6 +164,8 @@ struct App {
     ov_size_ok: u8,
     /// Atajos globales puestos porque este PC hace de anfitrión con un juego abierto.
     host_hotkeys: bool,
+    /// Modo de prueba del overlay (puente --prueba-overlay).
+    prueba: Option<prueba::PruebaOv>,
     /// La ventana del overlay existe (se crea al abrirlo la primera vez y ya no se quita).
     ov_alive: bool,
     /// Ya se sabe cuál es la ventana nativa del overlay.
@@ -576,6 +579,7 @@ impl App {
             ov_fix_log: 0,
             ov_size_ok: 0,
             host_hotkeys: false,
+            prueba: prueba::from_env(),
             ov_alive: false,
             ov_hwnd: false,
             ov_init_rect: None,
@@ -1732,6 +1736,7 @@ impl App {
         }
         self.overlay_reveal_step(ctx);
         self.overlay_cover(ctx);
+        self.prueba_button(ctx);
         // (al final: lo que haya pedido un botón no debe volver a enseñar el cursor de Windows)
         if self.overlay {
             ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -2923,6 +2928,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.prueba_step(&ctx);
         self.ui_main(ui, frame);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)

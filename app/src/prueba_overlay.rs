@@ -1,0 +1,360 @@
+//! Prueba automática del overlay (CI, en un Windows de GitHub; o a mano en un PC con gráfica):
+//! abre Puente con el juego de prueba (patrón de colores distinto en cada zona), le pide abrir y
+//! cerrar el overlay varias veces, hace clic en un botón de prueba del overlay y fotografía la
+//! pantalla cada ~30 ms. Cada foto se compara con la del juego solo:
+//!   J = el juego tal cual · O = overlay (juego oscurecido y en su sitio) · T = a medio fundido
+//!   N = negro · D = el fondo desplazado respecto al juego · ? = otra cosa
+//! y se exige: sin N ni D; al abrir, J… → O… sin volver a J (parpadeo); al cerrar, O… → J…;
+//! el clic cae en el botón; al cerrar, la ventana del overlay queda oculta.
+//!
+//!   puente --prueba-overlay SALIDA JUEGO.exe
+//!
+//! Puente (la interfaz, otro proceso) se maneja con archivos en SALIDA/ui: `orden.txt` («N orden»)
+//! y `estado.json`, que escribe ella (ver ui/prueba.rs).
+
+use anyhow::{Context, Result, bail};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+const GAME_NAME: &str = "Juego de prueba";
+
+#[derive(serde::Deserialize, Default, Clone, Debug)]
+pub struct Estado {
+    pub hecho: u32,
+    pub juego: String,
+    pub rect_juego: Option<(i32, i32, i32, i32)>,
+    pub overlay: bool,
+    pub capa_ok: bool,
+    pub rect_overlay: Option<(i32, i32, i32, i32)>,
+    pub rect_ventana: Option<(i32, i32, i32, i32)>,
+    pub ventana_visible: bool,
+    pub delante: String,
+    pub boton: Option<(i32, i32, i32, i32)>,
+    pub clics: u32,
+}
+
+struct Ui {
+    dir: PathBuf,
+    seq: u32,
+}
+
+impl Ui {
+    fn estado(&self) -> Option<Estado> {
+        let t = std::fs::read_to_string(self.dir.join("estado.json")).ok()?;
+        serde_json::from_str(&t).ok()
+    }
+    fn orden(&mut self, o: &str) -> Result<Estado> {
+        self.seq += 1;
+        std::fs::write(self.dir.join("orden.txt"), format!("{} {o}", self.seq))?;
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            if let Some(e) = self.estado().filter(|e| e.hecho >= self.seq) {
+                return Ok(e);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        bail!("Puente no ha hecho «{o}» en 10 s")
+    }
+    fn esperar(&self, secs: u64, f: impl Fn(&Estado) -> bool) -> Option<Estado> {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if let Some(e) = self.estado().filter(|e| f(e)) {
+                return Some(e);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+}
+
+/// Foto de la pantalla (con las ventanas en capas, como el overlay) de `r`, a la mitad, en RGB.
+fn grab(r: (i32, i32, i32, i32)) -> Option<Img> {
+    use windows::Win32::Graphics::Gdi::*;
+    let (w, h) = (r.2 / 2, r.3 / 2);
+    if w < 8 || h < 8 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp.into());
+        SetStretchBltMode(mem, COLORONCOLOR);
+        let ok = StretchBlt(mem, 0, 0, w, h, Some(screen), r.0, r.1, r.2, r.3, SRCCOPY | CAPTUREBLT).as_bool();
+        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        SelectObject(mem, old);
+        let lines = if ok { GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS) } else { 0 };
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        if lines == 0 {
+            return None;
+        }
+        let rgb = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        Some(Img { w: w as usize, h: h as usize, rgb })
+    }
+}
+
+#[derive(Clone)]
+struct Img {
+    w: usize,
+    h: usize,
+    rgb: Vec<u8>,
+}
+
+impl Img {
+    fn px(&self, x: usize, y: usize) -> [f32; 3] {
+        let i = (y * self.w + x) * 3;
+        [self.rgb[i] as f32, self.rgb[i + 1] as f32, self.rgb[i + 2] as f32]
+    }
+}
+
+fn luma(p: [f32; 3]) -> f32 {
+    p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11
+}
+
+/// Qué se ve en `f` comparado con el juego solo (`base`). Devuelve (letra, detalle).
+fn classify(base: &Img, f: &Img) -> (char, String) {
+    if base.w != f.w || base.h != f.h {
+        return ('?', "tamaño distinto".into());
+    }
+    const M: i32 = 8; // desplazamiento máximo buscado (en píxeles de la foto, la mitad de los reales)
+    let top = 34usize; // (la barra que se mueve, arriba, no cuenta)
+    let mut samples = Vec::new();
+    let mut lsum = 0.0;
+    let mut n = 0.0;
+    let mut y = top + M as usize;
+    while y + (M as usize) < f.h {
+        let mut x = M as usize;
+        while x + (M as usize) < f.w {
+            let p = f.px(x, y);
+            lsum += luma(p);
+            n += 1.0;
+            // (los paneles del overlay son oscuros: solo cuenta el fondo)
+            if luma(p) >= 45.0 {
+                samples.push((x, y, p));
+            }
+            x += 4;
+        }
+        y += 4;
+    }
+    if n == 0.0 {
+        return ('?', "sin muestras".into());
+    }
+    if lsum / n < 15.0 {
+        return ('N', format!("brillo medio {:.0}", lsum / n));
+    }
+    if samples.len() < 50 {
+        return ('?', format!("casi todo oscuro ({} muestras claras)", samples.len()));
+    }
+    let mut best = (f32::MAX, 0, 0, 1.0f32);
+    for dy in -M..=M {
+        for dx in -M..=M {
+            // k: cuánto se ha oscurecido (mediana de cocientes)
+            let mut ks: Vec<f32> = samples
+                .iter()
+                .step_by(7)
+                .map(|(x, y, p)| {
+                    let b = base.px((*x as i32 + dx) as usize, (*y as i32 + dy) as usize);
+                    luma(*p) / luma(b).max(1.0)
+                })
+                .collect();
+            ks.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let k = ks[ks.len() / 2];
+            let mut err = 0.0;
+            for (x, y, p) in samples.iter().step_by(3) {
+                let b = base.px((*x as i32 + dx) as usize, (*y as i32 + dy) as usize);
+                err += (0..3).map(|c| (p[c] - b[c] * k).abs()).sum::<f32>() / 3.0;
+            }
+            err /= (samples.len() / 3).max(1) as f32;
+            if err < best.0 {
+                best = (err, dx, dy, k);
+            }
+        }
+    }
+    let (err, dx, dy, k) = best;
+    let det = format!("k {k:.2} err {err:.0} desplazado ({},{}) px", dx * 2, dy * 2);
+    if err > 22.0 {
+        return ('?', det);
+    }
+    if (dx, dy) != (0, 0) {
+        return ('D', det);
+    }
+    let c = if k > 0.88 {
+        'J'
+    } else if (0.38..=0.72).contains(&k) {
+        'O'
+    } else {
+        'T'
+    };
+    (c, det)
+}
+
+/// Fotos durante `ms` (cada ~30 ms).
+fn record(r: (i32, i32, i32, i32), ms: u64) -> Vec<(u128, Img)> {
+    let t = Instant::now();
+    let mut out = Vec::new();
+    while t.elapsed() < Duration::from_millis(ms) {
+        if let Some(i) = grab(r) {
+            out.push((t.elapsed().as_millis(), i));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    out
+}
+
+/// Hoja con las fotos (8 por fila, a 1/4) para mirarlas a ojo si algo falla.
+fn save_sheet(path: &Path, frames: &[(u128, Img)]) {
+    if frames.is_empty() {
+        return;
+    }
+    let (w, h) = (frames[0].1.w / 2, frames[0].1.h / 2);
+    let cols = 8usize;
+    let rows = frames.len().div_ceil(cols);
+    let mut sheet = image::RgbImage::new((w * cols) as u32, (h * rows) as u32);
+    for (i, (_, f)) in frames.iter().enumerate() {
+        let (ox, oy) = ((i % cols) * w, (i / cols) * h);
+        for y in 0..h {
+            for x in 0..w {
+                let p = f.px((x * 2).min(f.w - 1), (y * 2).min(f.h - 1));
+                sheet.put_pixel((ox + x) as u32, (oy + y) as u32, image::Rgb([p[0] as u8, p[1] as u8, p[2] as u8]));
+            }
+        }
+    }
+    let _ = sheet.save(path);
+}
+
+fn click_at(x: i32, y: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    unsafe {
+        let _ = SetCursorPos(x, y);
+        std::thread::sleep(Duration::from_millis(80));
+        let mk = |f| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: f, time: 0, dwExtraInfo: 0 } } };
+        SendInput(&[mk(MOUSEEVENTF_LEFTDOWN)], std::mem::size_of::<INPUT>() as i32);
+        std::thread::sleep(Duration::from_millis(60));
+        SendInput(&[mk(MOUSEEVENTF_LEFTUP)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+struct Report {
+    text: String,
+    ok: bool,
+}
+
+impl Report {
+    fn check(&mut self, name: &str, ok: bool, detail: &str) {
+        let _ = writeln!(self.text, "- {} {name}: {detail}", if ok { "✔" } else { "✘" });
+        if !ok {
+            self.ok = false;
+        }
+        tracing::info!("prueba overlay: {} {name}: {detail}", if ok { "bien" } else { "FALLO" });
+    }
+}
+
+/// Una tanda: abrir, clic, cerrar, con fotos y comprobaciones.
+fn cycle(ui: &mut Ui, rep: &mut Report, out: &Path, tag: &str, base: &Img, r: (i32, i32, i32, i32)) -> Result<()> {
+    // abrir
+    let rec = std::thread::spawn(move || record(r, 1300));
+    std::thread::sleep(Duration::from_millis(60));
+    ui.orden("abrir")?;
+    let frames = rec.join().unwrap();
+    let cls: Vec<(char, String)> = frames.iter().map(|(_, f)| classify(base, f)).collect();
+    let seq: String = cls.iter().map(|c| c.0).collect();
+    save_sheet(&out.join(format!("{tag}-abrir.jpg")), &frames);
+    let first_o = seq.find('O');
+    let flicker = first_o.is_some_and(|i| seq[i..].contains('J'));
+    let bad: Vec<String> = cls.iter().zip(&frames).filter(|(c, _)| matches!(c.0, 'N' | 'D' | '?')).map(|(c, (t, _))| format!("{t} ms {} ({})", c.0, c.1)).take(4).collect();
+    rep.check(&format!("{tag} · abrir"), first_o.is_some() && !flicker && bad.is_empty(), &format!("`{seq}`{}{}{}", if first_o.is_none() { " · no llega a verse" } else { "" }, if flicker { " · PARPADEO (vuelve al juego)" } else { "" }, if bad.is_empty() { String::new() } else { format!(" · {}", bad.join("; ")) }));
+    // detalle de un fotograma ya abierto (para ver k y el desplazamiento)
+    if let Some(i) = first_o {
+        rep.text.push_str(&format!("  - abierto: {}\n", cls[(i + 3).min(cls.len() - 1)].1));
+    }
+    // clic en el botón de prueba
+    let e = ui.esperar(3, |e| e.boton.is_some() && e.capa_ok).context("el overlay no enseña el botón de prueba")?;
+    let b = e.boton.unwrap();
+    let c0 = e.clics;
+    click_at(b.0 + b.2 / 2, b.1 + b.3 / 2);
+    let hit = ui.esperar(3, |e| e.clics > c0).is_some();
+    rep.check(&format!("{tag} · clic en su sitio"), hit, &format!("botón en {b:?} · ventana del overlay {:?} · zona del overlay {:?}", e.rect_ventana, e.rect_overlay));
+    std::thread::sleep(Duration::from_millis(300));
+    // cerrar
+    let rec = std::thread::spawn(move || record(r, 1300));
+    std::thread::sleep(Duration::from_millis(60));
+    ui.orden("cerrar")?;
+    let frames = rec.join().unwrap();
+    let cls: Vec<(char, String)> = frames.iter().map(|(_, f)| classify(base, f)).collect();
+    let seq: String = cls.iter().map(|c| c.0).collect();
+    save_sheet(&out.join(format!("{tag}-cerrar.jpg")), &frames);
+    let first_j = seq.find('J');
+    let back = first_j.is_some_and(|i| seq[i..].contains('O'));
+    let ends_j = seq.ends_with("JJJJ");
+    let bad: Vec<String> = cls.iter().zip(&frames).filter(|(c, _)| matches!(c.0, 'N' | 'D' | '?')).map(|(c, (t, _))| format!("{t} ms {} ({})", c.0, c.1)).take(4).collect();
+    let e = ui.esperar(2, |e| !e.overlay).unwrap_or_default();
+    rep.check(
+        &format!("{tag} · cerrar"),
+        ends_j && !back && bad.is_empty() && !e.ventana_visible,
+        &format!("`{seq}`{}{}{}{}", if ends_j { "" } else { " · NO vuelve al juego" }, if back { " · vuelve a salir el overlay" } else { "" }, if e.ventana_visible { " · la ventana del overlay SIGUE VISIBLE" } else { "" }, if bad.is_empty() { String::new() } else { format!(" · {}", bad.join("; ")) }),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    Ok(())
+}
+
+pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
+    let _ = std::fs::remove_dir_all(out);
+    let ui_dir = out.join("ui");
+    std::fs::create_dir_all(&ui_dir)?;
+    // perfil aparte (no toca el de este PC)
+    let app = out.join("appdata");
+    let local = out.join("localappdata");
+    std::fs::create_dir_all(&app)?;
+    std::fs::create_dir_all(&local)?;
+    // (en este proceso también: así el juego se apunta en ese perfil)
+    unsafe {
+        std::env::set_var("APPDATA", &app);
+        std::env::set_var("LOCALAPPDATA", &local);
+    }
+    let game_log = out.join("juego.log");
+    crate::win::library::save_customs(&[crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) }])?;
+    let exe = std::env::current_exe()?;
+    let mut child = Command::new(exe).env("PUENTE_PRUEBA_OVERLAY", &ui_dir).env("PUENTE_LOG_NAME", "puente-prueba-overlay.log").env("PUENTE_PRUEBA", "1").spawn().context("abrir Puente")?;
+    let mut ui = Ui { dir: ui_dir, seq: 0 };
+    let mut rep = Report { text: String::from("# Prueba del overlay\n\n"), ok: true };
+    let res = (|| -> Result<()> {
+        ui.esperar(60, |_| true).context("Puente no arranca (sin estado.json en 60 s)")?;
+        for (modo, tag) in [("ventana", "ventana"), ("borde", "sin-bordes")] {
+            ui.orden(&format!("lanzar {modo}"))?;
+            let e = ui.esperar(30, |e| e.juego == "jugando" && e.rect_juego.is_some()).with_context(|| format!("el juego ({modo}) no se abre"))?;
+            std::thread::sleep(Duration::from_millis(1500));
+            let e = ui.estado().unwrap_or(e);
+            let r = e.rect_juego.unwrap();
+            let _ = writeln!(rep.text, "\n## Juego en {modo}: zona {r:?}\n");
+            let base = grab(r).context("no se puede fotografiar la pantalla")?;
+            for k in 1..=3 {
+                if let Err(err) = cycle(&mut ui, &mut rep, out, &format!("{tag}-{k}"), &base, r) {
+                    rep.check(&format!("{tag}-{k}"), false, &format!("{err:#}"));
+                    break;
+                }
+            }
+            ui.orden("cerrar_juego")?;
+            ui.esperar(15, |e| e.juego != "jugando" && e.juego != "abriendo" && e.juego != "cerrando");
+            std::thread::sleep(Duration::from_millis(800));
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        rep.check("prueba", false, &format!("{e:#}"));
+    }
+    let _ = ui.orden("salir");
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = child.kill();
+    let _ = writeln!(rep.text, "\n**Resultado: {}**", if rep.ok { "TODO BIEN" } else { "HAY FALLOS" });
+    std::fs::write(out.join("informe.md"), &rep.text)?;
+    println!("{}", rep.text);
+    Ok(rep.ok)
+}

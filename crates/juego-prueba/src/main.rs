@@ -1,5 +1,7 @@
-//! Juego de prueba de la autoprueba: ventana 800x600 magenta con una barra blanca que se mueve
-//! (para ver que el vídeo está vivo). Anota en el archivo del primer argumento:
+//! Juego de prueba de la autoprueba: ventana 800x600 con un patrón de colores distinto en cada zona
+//! (para medir desplazamientos en las capturas) y una barra blanca que se mueve arriba (para ver
+//! que el vídeo está vivo). Con JUEGO_MODO=borde: sin bordes y tapando el monitor entero.
+//! Anota en el archivo del primer argumento:
 //!   K <vk>  tecla pulsada · C <botón>  clic · M <dx> <dy>  movimiento (raw input) · F  primer frame
 
 #[cfg(not(windows))]
@@ -16,7 +18,7 @@ mod win {
     use windows::{
         Win32::{
             Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
-            Graphics::Gdi::{BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT},
+            Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, SRCCOPY, StretchDIBits},
             System::LibraryLoader::GetModuleHandleW,
             UI::{
                 Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices},
@@ -44,9 +46,19 @@ mod win {
                     let hdc = BeginPaint(hwnd, &mut ps);
                     let mut r = RECT::default();
                     let _ = GetClientRect(hwnd, &mut r);
-                    let bg = CreateSolidBrush(COLORREF(0x00FF00FF)); // magenta
-                    FillRect(hdc, &r, bg);
-                    let _ = DeleteObject(bg.into());
+                    // patrón: cuadros de 32 px, cada uno de un color (claros: con el overlay encima,
+                    // oscurecidos, se distinguen de sus paneles)
+                    let (w, h) = (r.right.max(1), r.bottom.max(1));
+                    let px: Vec<u32> = (0..h * w)
+                        .map(|i| {
+                            let (bx, by) = ((i % w) / 32, (i / w) / 32);
+                            let c = |v: i32| (120 + v.rem_euclid(136)) as u32;
+                            (c(bx * 29) << 16) | (c(by * 47) << 8) | c((bx + by) * 13)
+                        })
+                        .collect();
+                    let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+                    StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+                    let _ = CreateSolidBrush;
                     let t = *TICK.lock().unwrap();
                     let x = (t * 8) % (r.right.max(1));
                     let bar = RECT { left: x, top: 0, right: x + 40, bottom: 60 };
@@ -109,7 +121,13 @@ mod win {
             let class = w!("PuenteJuegoPrueba");
             let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
             RegisterClassW(&wc);
-            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, 800, 600, None, None, Some(inst.into()), None).unwrap();
+            let borde = std::env::var("JUEGO_MODO").is_ok_and(|m| m == "borde");
+            let hwnd = if borde {
+                let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+                CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_POPUP | WS_VISIBLE, 0, 0, sw, sh, None, None, Some(inst.into()), None).unwrap()
+            } else {
+                CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, 800, 600, None, None, Some(inst.into()), None).unwrap()
+            };
             let rid = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
             let _ = RegisterRawInputDevices(&[rid], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
             SetTimer(Some(hwnd), 1, 33, None);
