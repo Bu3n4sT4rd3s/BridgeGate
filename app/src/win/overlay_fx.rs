@@ -52,6 +52,91 @@ pub fn snapshot(x: i32, y: i32, w: i32, h: i32) -> Option<(usize, usize, Vec<u8>
     }
 }
 
+/// Foto de la zona de dentro de una ventana (a la mitad de tamaño), pedida a la propia ventana
+/// (PrintWindow): sale lo que dibuja el juego aunque tenga encima el overlay, sin fotografiar la
+/// pantalla (antes, para no salir en su propia foto, el overlay se excluía de las capturas, y cuando
+/// eso fallaba se fotografiaba a sí mismo y la imagen de fondo iba «subiendo»).
+pub fn window_snapshot(hwnd: HWND) -> Option<(usize, usize, Vec<u8>)> {
+    use windows::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
+        UI::WindowsAndMessaging::{GetClientRect, GetWindowRect},
+    };
+    unsafe {
+        let (mut wr, mut cr) = (RECT::default(), RECT::default());
+        let mut tl = POINT { x: 0, y: 0 };
+        GetWindowRect(hwnd, &mut wr).ok()?;
+        GetClientRect(hwnd, &mut cr).ok()?;
+        if !ClientToScreen(hwnd, &mut tl).as_bool() {
+            return None;
+        }
+        let (ww, wh) = (wr.right - wr.left, wr.bottom - wr.top);
+        let (cw, ch) = (cr.right, cr.bottom);
+        if cw < 16 || ch < 16 || ww < cw || wh < ch {
+            return None;
+        }
+        let (ox, oy) = (tl.x - wr.left, tl.y - wr.top);
+        let (ow, oh) = (cw / 2, ch / 2);
+        let screen = GetDC(None);
+        let full_dc = CreateCompatibleDC(Some(screen));
+        let full = CreateCompatibleBitmap(screen, ww, wh);
+        let old_full = SelectObject(full_dc, full.into());
+        // (2 = PW_RENDERFULLCONTENT: también lo que dibuja DirectX)
+        let printed = PrintWindow(hwnd, full_dc, PRINT_WINDOW_FLAGS(2)).as_bool();
+        let mem = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, ow, oh);
+        let old = SelectObject(mem, bmp.into());
+        SetStretchBltMode(mem, HALFTONE);
+        let ok = printed && StretchBlt(mem, 0, 0, ow, oh, Some(full_dc), ox, oy, cw, ch, SRCCOPY).as_bool();
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: ow, biHeight: -oh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (ow * oh * 4) as usize];
+        SelectObject(mem, old);
+        SelectObject(full_dc, old_full);
+        let lines = if ok { GetDIBits(mem, bmp, 0, oh as u32, Some(px.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS) } else { 0 };
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteObject(full.into());
+        let _ = DeleteDC(mem);
+        let _ = DeleteDC(full_dc);
+        ReleaseDC(None, screen);
+        if lines == 0 {
+            return None;
+        }
+        for p in px.chunks_exact_mut(4) {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        if px.chunks_exact(4).all(|p| p[0] < 4 && p[1] < 4 && p[2] < 4) {
+            return None;
+        }
+        Some((ow as usize, oh as usize, px))
+    }
+}
+
+/// Si la zona es justo un monitor entero, 1 px más alta: una ventana OpenGL que tapa el monitor
+/// entero pasa a «pantalla completa exclusiva» (gráficas Intel) y, al ocultarla, la pantalla se
+/// quedaba en negro.
+pub fn not_whole_monitor(r: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+    };
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: r.0 + r.2 / 2, y: r.1 + r.3 / 2 }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(m, &mut mi).as_bool() {
+            let mr = mi.rcMonitor;
+            if (r.0, r.1, r.0 + r.2, r.1 + r.3) == (mr.left, mr.top, mr.right, mr.bottom) {
+                return (r.0, r.1, r.2, r.3 + 1);
+            }
+        }
+    }
+    r
+}
+
 /// La ventana de Puente (la da la interfaz en cuanto arranca).
 static OUR_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
@@ -147,6 +232,10 @@ pub fn show(on: bool) {
     if let Some(h) = our_window(0) {
         unsafe {
             let _ = ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE });
+            if !on && IsWindowVisible(h).as_bool() {
+                tracing::warn!("overlay: la ventana sigue visible tras ocultarla: se aparta fuera de la pantalla");
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(h, None, -32000, -32000, 0, 0, windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE | windows::Win32::UI::WindowsAndMessaging::SWP_HIDEWINDOW);
+            }
         }
     }
 }
@@ -219,38 +308,35 @@ pub fn foreground_is_game() -> bool {
 static LIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LIVE_FRAME: std::sync::Mutex<Option<(usize, usize, Vec<u8>)>> = std::sync::Mutex::new(None);
 
-/// Fondo en vivo del overlay: la ventana de Puente se excluye de las capturas (Windows 10 2004+)
-/// y así se puede fotografiar lo que hay debajo ~15 veces por segundo. Si no se puede excluir, no
-/// se hace (se vería a sí misma) y queda la foto fija del principio.
-pub fn live_start(thread: u32, rect: (i32, i32, i32, i32)) {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY};
-    let Some(h) = our_window(thread) else { return };
-    if unsafe { SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(0x11)) }.is_err() {
-        tracing::info!("overlay: esta versión de Windows no deja excluir la ventana de las capturas (fondo fijo)");
-        return;
-    }
+/// Fondo en vivo del overlay de la sesión local: la imagen de la ventana del juego ~15 veces por
+/// segundo (pedida a la ventana, ver `window_snapshot`). Si el juego no la da (sale negra), se queda
+/// la foto fija del principio.
+pub fn live_start(_thread: u32, _rect: (i32, i32, i32, i32)) {
     if LIVE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
+        let mut fails = 0u32;
         while LIVE.load(std::sync::atomic::Ordering::SeqCst) {
-            if let Some(f) = snapshot(rect.0, rect.1, rect.2, rect.3) {
-                *LIVE_FRAME.lock().unwrap() = Some(f);
+            match crate::win::library::game_window().and_then(window_snapshot) {
+                Some(f) => {
+                    fails = 0;
+                    *LIVE_FRAME.lock().unwrap() = Some(f);
+                }
+                None => {
+                    fails += 1;
+                    if fails == 15 {
+                        tracing::info!("overlay: el juego no da su imagen a PrintWindow: fondo fijo");
+                    }
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(66));
         }
     });
 }
 
-pub fn live_stop(thread: u32) {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY};
-    if LIVE.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        if let Some(h) = our_window(thread) {
-            unsafe {
-                let _ = SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(0));
-            }
-        }
-    }
+pub fn live_stop(_thread: u32) {
+    LIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     *LIVE_FRAME.lock().unwrap() = None;
 }
 
