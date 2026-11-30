@@ -453,6 +453,12 @@ pub fn local_start() {
             for l in informe.lines().filter(|l| !l.trim().is_empty()) {
                 tracing::info!("prueba del overlay · {l}");
             }
+            // (y lo que dijo el overlay en la prueba: tiempos, recolocaciones…)
+            if let Ok(t) = std::fs::read_to_string(dir.join("puente-prueba-overlay.log")) {
+                for l in t.lines().filter(|l| l.contains("overlay") && !l.contains("cursor:")).take(80) {
+                    tracing::info!("prueba del overlay (Puente) · {}", l.get(11..).unwrap_or(l));
+                }
+            }
             // fotos: la primera tanda con algún fallo (si no, la primera)
             let mut tag = None;
             for l in informe.lines() {
