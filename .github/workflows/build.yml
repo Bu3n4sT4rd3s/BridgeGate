@@ -135,6 +135,27 @@ jobs:
           Get-Content dist\upd\ultima.txt
       # La actualización va a una Release (no cuenta para el espacio de paquetes de GitHub, que se
       # llenaba y bloqueaba las publicaciones). El servidor la recoge con publicar-actualizacion.sh.
+      # Prueba automática del overlay (prueba_overlay.rs) en este portátil (gráfica de verdad), solo si
+      # se pide a mano: usa su pantalla y su ratón ~1-2 min. No impide publicar. El informe y las
+      # fotos van a una Release «prueba-overlay-N» (los artefactos de GitHub no funcionan en esta cuenta).
+      - name: Prueba del overlay
+        if: github.event_name == 'workflow_dispatch' && inputs.overlay_portatil
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Remove-Item prueba-ov, salida-ov, salida-ov.zip -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force prueba-ov | Out-Null
+          Copy-Item dist\puente\* prueba-ov\ -Recurse
+          Set-Content prueba-ov\no-actualizar.txt "prueba"
+          $p = Start-Process -FilePath prueba-ov\puente.exe -ArgumentList "--prueba-overlay", "$PWD\salida-ov", "$PWD\target\release\juego-prueba.exe" -PassThru -Wait -NoNewWindow
+          Get-Content salida-ov\informe.md -ErrorAction SilentlyContinue
+          Copy-Item prueba-ov\*.log salida-ov\ -ErrorAction SilentlyContinue
+          Compress-Archive -Path salida-ov\* -DestinationPath salida-ov.zip -Force
+          gh release create "prueba-overlay-${{ github.run_number }}" salida-ov.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba del overlay ${{ github.run_number }}" --notes "Informe y fotos de la prueba automática del overlay" --prerelease
+          if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba del overlay ha fallado (código $($p.ExitCode))" }
       - name: Publicar actualización (Release)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
@@ -196,36 +217,4 @@ jobs:
         with:
           name: prueba-overlay
           path: salida
-          retention-days: 5
-
-  # La misma prueba en el portátil (gráfica Intel de verdad), solo si se pide a mano.
-  overlay-portatil:
-    name: prueba del overlay (portátil)
-    needs: windows
-    if: github.event_name == 'workflow_dispatch' && inputs.overlay_portatil
-    runs-on: [self-hosted, windows, puente]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: puente-windows-${{ github.sha }}
-          path: prueba-ov
-      - uses: actions/download-artifact@v4
-        with:
-          name: juego-prueba-${{ github.sha }}
-          path: juego-ov
-      - name: Prueba del overlay
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
-        run: |
-          Set-Content prueba-ov\no-actualizar.txt "prueba"
-          Remove-Item salida-ov -Recurse -Force -ErrorAction SilentlyContinue
-          $p = Start-Process -FilePath prueba-ov\puente.exe -ArgumentList "--prueba-overlay", "$PWD\salida-ov", "$PWD\juego-ov\juego-prueba.exe" -PassThru -Wait -NoNewWindow
-          Get-Content salida-ov\informe.md -ErrorAction SilentlyContinue
-          Copy-Item prueba-ov\*.log salida-ov\ -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { Write-Host "::error::la prueba del overlay ha fallado (código $($p.ExitCode))"; exit 1 }
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: prueba-overlay-portatil
-          path: salida-ov
           retention-days: 5
