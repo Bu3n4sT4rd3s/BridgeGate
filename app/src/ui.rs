@@ -3136,7 +3136,8 @@ impl App {
                 backend::host_hotkeys(host_play);
             }
         }
-        let local_on = really_local || host_play;
+        // (en la prueba automática del overlay cuenta como sesión en este PC)
+        let local_on = really_local || host_play || self.prueba.is_some();
         // (un segundo atajo justo después no cuenta: al mantener las teclas se abría y se cerraba)
         if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(150)) {
             self.ov_toggle_at = Some(std::time::Instant::now());
