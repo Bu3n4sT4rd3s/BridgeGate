@@ -2356,7 +2356,10 @@ impl App {
         self.user_quit = false;
         backend::set_sensitivity(pc_sensitivity(&id) as f64);
         backend::set_view_monitor(pc_monitor(&id).unwrap_or(crate::net::VIEW_DEFAULT));
-        let args = profile::pc_quality(&self.prof, &id).args();
+        let pcq = profile::pc_quality(&self.prof, &id);
+        // (un PC con su propia calidad manda sobre la general «a mano»)
+        backend::set_pc_quality_own(pcq.preset != 0);
+        let args = pcq.args();
         let (sh, wait) = (shared.clone(), !self.reconnecting);
         std::thread::Builder::new()
             .name("sesion".into())
@@ -3400,6 +3403,12 @@ mod backend {
     pub fn focus_video_now() {
         crate::client::focus_video_now()
     }
+    pub fn set_pc_quality_own(on: bool) {
+        crate::client::PC_QUALITY_OWN.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn pc_quality_own() -> bool {
+        crate::client::PC_QUALITY_OWN.load(std::sync::atomic::Ordering::SeqCst)
+    }
     pub fn overlay_test_state() -> String {
         crate::prueba_overlay::local_state()
     }
@@ -3997,6 +4006,10 @@ mod backend {
     pub fn set_video_fullscreen(_on: bool) {}
     pub fn focus_video() {}
     pub fn focus_video_now() {}
+    pub fn set_pc_quality_own(_on: bool) {}
+    pub fn pc_quality_own() -> bool {
+        false
+    }
     pub fn overlay_test_state() -> String {
         String::new()
     }

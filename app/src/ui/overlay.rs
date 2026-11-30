@@ -77,6 +77,9 @@ impl App {
             }
             help(ui, tx!("El otro PC crea una pantalla invisible con la resolución de la tuya: se ve perfecto aunque sus monitores sean distintos o estén apagados.", "The other PC creates an invisible screen with your resolution: it looks right even if its monitors differ or are off."));
             title(ui, tx!("Calidad", "Quality"));
+            if backend::pc_quality_own() {
+                help(ui, tx!("Este PC tiene su propia calidad (Jugar en otro PC › ⋯): manda sobre esta.", "This PC has its own quality (Play on another PC › ⋯): it overrides this."));
+            }
             pantallas::manual_quality_ui(ui, &mut self.prof);
             if self.prof.manual_quality.is_none() && matches!(status.state.as_str(), "abriendo" | "jugando") {
                 help(ui, tx!("Automática para «{}»:", "Automatic for «{}»:", status.name));

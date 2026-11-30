@@ -538,7 +538,7 @@ impl App {
     }
 
     fn settings_play(&mut self, ui: &mut egui::Ui) {
-        help(ui, tx!("Cómo se ve y se juega cuando usas los juegos de otro PC. La calidad de cada PC está en su ficha (Jugar en otro PC › ⋯).", "How it looks and plays when you use another PC's games. Each PC's quality is in its page (Play on another PC › ⋯)."));
+        help(ui, tx!("Cómo se ve y se juega cuando usas los juegos de otro PC.", "How it looks and plays when you use another PC's games."));
         // Cuenta atrás antes de conectar
         ui.horizontal(|ui| {
             ui.label(tx!("⏳ Cuenta atrás antes de conectar:", "⏳ Countdown before connecting:"));
@@ -561,12 +561,27 @@ impl App {
             });
         }
         help(ui, tx!("Antes de conectarte a otro PC sale un aviso con «Aceptar» y «Cancelar». 0 = conectar enseguida.", "Before connecting to another PC a notice shows «Accept» and «Cancel». 0 = connect right away."));
-        ui.add_space(6.0);
+        // Calidad del vídeo: todo en un sitio (el overlay, la ficha de cada PC y el menú de cada juego
+        // son atajos a esto mismo)
+        ui.add_space(10.0);
+        ui.label(RichText::new(tx!("📺 Calidad del vídeo", "📺 Video quality")).size(16.0).strong());
+        help(ui, tx!("Vale para todos tus PCs y juegos. Un PC con su propia calidad (abajo) manda sobre esto.", "Applies to all your PCs and games. A PC with its own quality (below) takes priority over this."));
         manual_quality_ui(ui, &mut self.prof);
-        ui.add_space(6.0);
         let mut changed = false;
-        changed |= ui.checkbox(&mut self.prof.auto_quality, tx!("Calidad según el juego", "Quality by game")).changed();
-        help(ui, tx!("Competitivos (Valorant, CS2, FC…): más fps y menos retraso. Tranquilos (Stardew…): menos fps y mejor imagen. Puedes elegirlo por juego con clic derecho.", "Competitive (Valorant, CS2, FC…): more fps, less delay. Calm (Stardew…): fewer fps, better picture. You can pick it per game with right click."));
+        if self.prof.manual_quality.is_none() {
+            changed |= ui.checkbox(&mut self.prof.auto_quality, tx!("Ajustarla según el juego", "Adjust it to the game")).changed();
+            help(ui, tx!("Competitivos (Valorant, CS2, FC…): más fps y menos retraso. Tranquilos (Stardew…): menos fps y mejor imagen. Cada juego se puede cambiar con clic derecho.", "Competitive (Valorant, CS2, FC…): more fps, less delay. Calm (Stardew…): fewer fps, better picture. Each game can be changed with right click."));
+            if self.prof.auto_quality && !self.prof.game_quality.is_empty() {
+                let mut names: Vec<String> = self.prof.game_quality.keys().cloned().collect();
+                names.sort();
+                egui::CollapsingHeader::new(tx!("Juegos con su propia calidad ({})", "Games with their own quality ({})", names.len())).id_salt("calidad_juegos").show(ui, |ui| {
+                    for n in names {
+                        ui.label(RichText::new(&n).strong());
+                        quality_kind_picker(ui, &mut self.prof, &n);
+                    }
+                });
+            }
+        }
         changed |= ui.checkbox(&mut self.prof.battery_saver, tx!("Ahorro con batería", "Battery saver")).changed();
         help(ui, tx!("Si este portátil está desenchufado, baja la calidad para que la batería dure más. Al enchufarlo vuelve sola.", "When this laptop is unplugged, quality drops so the battery lasts longer. It goes back when plugged in."));
         if self.prof.battery_saver {
@@ -589,6 +604,30 @@ impl App {
                 changed |= ui.add(egui::Slider::new(&mut sv.mbps, 2..=20).suffix(" Mbps")).changed();
             });
         }
+        // PCs con su propia calidad
+        let pcs: Vec<_> = crate::account::my_pcs().into_iter().filter(|p| profile::pc_quality(&self.prof, &p.id).preset != 0).collect();
+        if !pcs.is_empty() {
+            ui.label(tx!("PCs con su propia calidad:", "PCs with their own quality:"));
+            let mut go: Option<String> = None;
+            for pc in &pcs {
+                let q = profile::pc_quality(&self.prof, &pc.id);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(format!("{}: {}", pc.label, pc_preset_name(q.preset)));
+                    if ui.small_button(tx!("Cambiar…", "Change…")).clicked() {
+                        go = Some(pc.id.clone());
+                    }
+                    if ui.small_button(tx!("Como en Ajustes", "Like Settings")).clicked() {
+                        self.prof.pc_quality.remove(&pc.id);
+                        changed = true;
+                    }
+                });
+            }
+            if let Some(id) = go {
+                self.screen = Screen::PcCfg(id);
+            }
+        }
+        ui.add_space(10.0);
         let mut st = backend::stats_overlay_saved(&self.prof);
         if ui.checkbox(&mut st, tx!("Estadísticas encima del vídeo", "Stats over the video")).changed() {
             self.prof.stats_overlay = st;
@@ -913,11 +952,11 @@ impl App {
         }
         ui.add_space(10.0);
         // Calidad
-        ui.label(RichText::new(tx!("Calidad", "Quality")).strong());
+        ui.label(RichText::new(tx!("Calidad para este PC", "Quality for this PC")).strong());
         let mut q = profile::pc_quality(&self.prof, id);
         let before = q.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut q.preset, 0, tx!("Automática (recomendada)", "Automatic (recommended)"));
+            ui.selectable_value(&mut q.preset, 0, tx!("Como en Ajustes (recomendada)", "Like Settings (recommended)"));
             ui.selectable_value(&mut q.preset, 1, "Wi-Fi");
             ui.selectable_value(&mut q.preset, 2, tx!("Cable", "Cable"));
             ui.selectable_value(&mut q.preset, 3, tx!("Datos móviles", "Mobile data"));
@@ -930,7 +969,7 @@ impl App {
                 2 => tx!("Con cable de red: la mejor imagen, hasta 30 Mbps.", "With a network cable: the best picture, up to 30 Mbps."),
                 3 => tx!("Para conexiones lentas o con datos: 720p, 30 fps y 6 Mbps.", "For slow connections or mobile data: 720p, 30 fps and 6 Mbps."),
                 4 => tx!("Eliges tú cada valor.", "You choose each value."),
-                _ => tx!("Se adapta sola a tu red. Recomendada.", "Adapts to your network by itself. Recommended."),
+                _ => tx!("La de Ajustes › Jugar en otro PC › Calidad del vídeo. Cualquier otra opción manda sobre aquella solo para este PC.", "The one in Settings › Play on another PC › Video quality. Any other option overrides it for this PC only."),
             },
         );
         if q.preset == 4 {
@@ -1178,11 +1217,26 @@ impl App {
     }
 }
 
+/// Nombre corto del ajuste de calidad de un PC.
+fn pc_preset_name(p: u8) -> String {
+    match p {
+        1 => "Wi-Fi".into(),
+        2 => tx!("Cable", "Cable"),
+        3 => tx!("Datos móviles", "Mobile data"),
+        4 => tx!("A mano", "Manual"),
+        _ => tx!("Como en Ajustes", "Like Settings"),
+    }
+}
+
 /// Calidad a mano al jugar en otro PC (Ajustes › Jugar en otro PC y overlay). Se aplica al momento.
 pub(super) fn manual_quality_ui(ui: &mut egui::Ui, prof: &mut profile::Profile) {
     let before = prof.manual_quality;
     let mut on = prof.manual_quality.is_some();
-    if ui.checkbox(&mut on, tx!("🎛 Elegir yo la calidad", "🎛 Choose the quality myself")).changed() {
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut on, false, tx!("Automática (recomendada)", "Automatic (recommended)")).on_hover_text(tx!("Se adapta sola a tu red, al juego y a la batería", "Adapts by itself to your network, the game and the battery"));
+        ui.radio_value(&mut on, true, tx!("🎛 A mano", "🎛 Manual"));
+    });
+    if on != prof.manual_quality.is_some() {
         prof.manual_quality = on.then(profile::ManualQuality::default);
     }
     if let Some(m) = prof.manual_quality.as_mut() {

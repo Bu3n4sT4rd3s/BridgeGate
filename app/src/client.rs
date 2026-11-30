@@ -1052,7 +1052,8 @@ fn net_loop(
                     want.kbps = (want.kbps / 2).max(1500);
                     want.height = if want.height == 0 { 720 } else { want.height.min(720) };
                 }
-                let manual = prof.manual_quality;
+                // (si el PC tiene su propia calidad, la general «a mano» no la pisa)
+                let manual = prof.manual_quality.filter(|_| !PC_QUALITY_OWN.load(Ordering::SeqCst));
                 if let Some(m) = manual {
                     want = crate::calidad::Want { fps: m.fps.clamp(10, 240), kbps: m.mbps.clamp(1, 150) * 1000, height: m.height };
                 }
@@ -1879,6 +1880,9 @@ pub fn set_video_fullscreen(on: bool) {
         }
     }
 }
+
+/// El PC al que se está conectado tiene su propia calidad (su ficha): manda sobre la general «a mano».
+pub static PC_QUALITY_OWN: AtomicBool = AtomicBool::new(false);
 
 /// Ctrl+Mayús+O: abrir/cerrar el menú de Puente (overlay) durante la partida.
 static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
