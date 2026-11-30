@@ -3498,7 +3498,7 @@ mod backend {
     }
 
     pub fn video_client_rect() -> Option<(i32, i32, i32, i32)> {
-        crate::client::video_client_rect()
+        crate::client::video_client_rect().map(crate::win::overlay_fx::not_whole_monitor)
     }
 
     pub fn request_backdrop() {
@@ -3681,13 +3681,15 @@ mod backend {
         crate::win::hotkeys::take_lock_request()
     }
     pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
-        crate::win::library::overlay_rect()
+        crate::win::library::overlay_rect().map(crate::win::overlay_fx::not_whole_monitor)
     }
     pub fn local_game_minimized() -> bool {
         crate::win::library::game_minimized()
     }
+    /// Foto del juego al abrir el overlay local: pedida a su ventana (justo su zona de dentro) y, si no
+    /// la da, de la pantalla.
     pub fn screen_snapshot(r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
-        crate::win::overlay_fx::snapshot(r.0, r.1, r.2, r.3)
+        crate::win::library::game_window().and_then(crate::win::overlay_fx::window_snapshot).or_else(|| crate::win::overlay_fx::snapshot(r.0, r.1, r.2, r.3))
     }
     /// El overlay de la sesión en este PC coge el foco y el ratón (un poco después de enseñarse).
     /// Mientras está abierto el overlay de la sesión en este PC: soltar el ratón, recuperar el foco
