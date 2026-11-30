@@ -41,14 +41,22 @@ pub fn take_lock_request() -> bool {
     LOCK_REQ.swap(false, Ordering::SeqCst)
 }
 
+/// Los atajos están puestos (o poniéndose).
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+pub fn running() -> bool {
+    RUNNING.load(Ordering::SeqCst)
+}
+
 pub fn start() {
-    if THREAD.load(Ordering::SeqCst) != 0 {
+    if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
     let _ = std::thread::Builder::new().name("sesion-local".into()).spawn(run);
 }
 
 pub fn stop() {
+    RUNNING.store(false, Ordering::SeqCst);
     let t = THREAD.swap(0, Ordering::SeqCst);
     if t != 0 {
         unsafe {
@@ -85,6 +93,11 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 fn run() {
     unsafe {
         THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
+        // (si se pidió parar antes de llegar aquí)
+        if !RUNNING.load(Ordering::SeqCst) {
+            THREAD.store(0, Ordering::SeqCst);
+            return;
+        }
         let o = RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O' as u32).is_ok();
         let b = RegisterHotKey(None, 2, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'B' as u32).is_ok();
         if !(o && b) {
