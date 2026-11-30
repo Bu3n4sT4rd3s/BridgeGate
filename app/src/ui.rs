@@ -162,6 +162,8 @@ struct App {
     ov_fix_log: u8,
     /// Fotogramas seguidos que egui lleva dibujando ya con el tamaño bueno del overlay.
     ov_size_ok: u8,
+    /// Fotogramas esperados al abrir: (foto del juego, sitio de la ventana, tamaño de egui, asentar).
+    ov_waits: (u16, u16, u16, u16),
     /// Atajos globales puestos porque este PC hace de anfitrión con un juego abierto.
     host_hotkeys: bool,
     /// Modo de prueba del overlay (puente --prueba-overlay).
@@ -578,6 +580,7 @@ impl App {
             ov_layer_ok: false,
             ov_fix_log: 0,
             ov_size_ok: 0,
+            ov_waits: (0, 0, 0, 0),
             host_hotkeys: false,
             prueba: prueba::from_env(),
             ov_alive: false,
@@ -761,6 +764,7 @@ impl App {
             self.ov_fade = None;
             self.ov_reveal = 3;
             self.ov_size_ok = 0;
+            self.ov_waits = (0, 0, 0, 0);
             self.ov_layer_ok = false;
             self.backdrop = None;
             if self.overlay_local {
@@ -1005,6 +1009,7 @@ impl App {
         let waited = self.overlay_since.elapsed();
         // (la foto del juego tapa el primer fotograma: se espera un poco a tenerla)
         if self.backdrop.is_none() && waited < Duration::from_millis(400) {
+            self.ov_waits.0 += 1;
             ctx.request_repaint();
             return;
         }
@@ -1015,11 +1020,17 @@ impl App {
             let (gw, gh) = ((r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
             let placed = backend::our_rect() == Some(want);
             if (!placed || (gw - want.2).abs() > 2 || (gh - want.3).abs() > 2) && waited < Duration::from_millis(800) {
+                if placed {
+                    self.ov_waits.2 += 1;
+                } else {
+                    self.ov_waits.1 += 1;
+                }
                 self.ov_size_ok = 0;
                 ctx.request_repaint();
                 return;
             }
             if self.ov_size_ok < 2 {
+                self.ov_waits.3 += 1;
                 self.ov_size_ok += 1;
                 ctx.request_repaint();
                 return;
@@ -1030,7 +1041,7 @@ impl App {
             self.ov_alpha = 0.0;
             if backend::layer_set(255, false) {
                 let r = ctx.content_rect();
-                tracing::info!("overlay: visible a los {} ms del atajo (ventana {:?}, egui {:.0}x{:.0} a escala {})", waited.as_millis(), backend::our_rect(), r.width(), r.height(), ctx.pixels_per_point());
+                tracing::info!("overlay: visible a los {} ms del atajo (ventana {:?}, egui {:.0}x{:.0} a escala {}; fotogramas esperando foto/sitio/tamaño/asentar: {:?})", waited.as_millis(), backend::our_rect(), r.width(), r.height(), ctx.pixels_per_point(), self.ov_waits);
             } else {
                 tracing::warn!("overlay: no se pudo poner la opacidad de la ventana");
             }
