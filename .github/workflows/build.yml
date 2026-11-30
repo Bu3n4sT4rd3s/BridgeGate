@@ -70,6 +70,8 @@ jobs:
           Remove-Item dist, sdl3, sdl3.zip -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force dist\puente | Out-Null
           Copy-Item target\release\puente.exe dist\puente\
+          # (juego de prueba para «Probar el overlay en este PC», Ajustes › Avanzado)
+          Copy-Item target\release\juego-prueba.exe dist\puente\
           # Solo las DLLs que usa Puente (avformat/avfilter/avdevice no hacen falta: -63 MB)
           foreach ($d in "avcodec-*.dll", "avformat-*.dll", "avutil-*.dll", "swresample-*.dll", "swscale-*.dll") {
             Copy-Item "$env:FFMPEG_DIR\bin\$d" dist\puente\
