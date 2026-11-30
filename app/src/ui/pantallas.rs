@@ -1141,6 +1141,21 @@ impl App {
                 let _ = profile::save_profile(&self.prof);
             }
             help(ui, tx!("Solo en tus PCs: unas capturas pequeñas (medio segundo) que van con los registros, para revisar fallos visuales.", "Only on your PCs: a few small screenshots (half a second) sent with the logs, to review visual glitches."));
+            // Prueba automática del overlay en este PC (prueba_overlay.rs): el informe y las fotos
+            // van con los registros.
+            let st = backend::overlay_test_state();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!st.starts_with("probando"), egui::Button::new(tx!("🧪 Probar el overlay en este PC", "🧪 Test the overlay on this PC"))).clicked() {
+                    backend::overlay_test_start();
+                }
+                if !st.is_empty() {
+                    ui.label(RichText::new(&st).weak());
+                }
+            });
+            help(ui, tx!("1-2 minutos: abre un juego de prueba y el overlay varias veces, mueve el ratón y hace clics. No toques nada mientras. El resultado va con los registros.", "1-2 minutes: opens a test game and the overlay several times, moves the mouse and clicks. Don't touch anything meanwhile. The result goes with the logs."));
+            if st.starts_with("probando") {
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
         }
         // 5. Solo para el admin de Puente: los tickets de todos
         if crate::account::is_admin() {

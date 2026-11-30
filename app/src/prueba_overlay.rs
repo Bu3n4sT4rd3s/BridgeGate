@@ -425,3 +425,63 @@ pub fn in_user_session(args: &[String]) -> Result<i32> {
         Ok(code as i32)
     }
 }
+
+static LOCAL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Estado de la prueba lanzada desde Ajustes › Avanzado («» = no se ha hecho).
+pub fn local_state() -> String {
+    LOCAL.lock().unwrap().clone()
+}
+
+/// Ajustes › Avanzado › «Probar el overlay en este PC»: la prueba en otro proceso; luego el informe
+/// va al registro de Puente y las fotos de la primera tanda con fallos a las hojas de capturas
+/// (puente-capturas-*.jpg), que se suben con los registros.
+pub fn local_start() {
+    *LOCAL.lock().unwrap() = "probando… (no toques nada)".into();
+    std::thread::spawn(|| {
+        let r = (|| -> Result<bool> {
+            let dir = crate::update::exe_dir().context("carpeta de Puente")?;
+            let tmp = std::env::temp_dir();
+            // (el juego en otra carpeta: si estuviera junto a puente.exe, Puente se tomaría por el juego)
+            let gdir = tmp.join("puente-prueba-juego");
+            std::fs::create_dir_all(&gdir)?;
+            let game = gdir.join("juego-prueba.exe");
+            std::fs::copy(dir.join("juego-prueba.exe"), &game).context("falta juego-prueba.exe (viene con las actualizaciones)")?;
+            let out = tmp.join("puente-prueba-overlay");
+            let st = Command::new(std::env::current_exe()?).arg("--prueba-overlay").arg(&out).arg(&game).creation_flags_quiet().status()?;
+            let informe = std::fs::read_to_string(out.join("informe.md")).unwrap_or_default();
+            for l in informe.lines().filter(|l| !l.trim().is_empty()) {
+                tracing::info!("prueba del overlay · {l}");
+            }
+            // fotos: la primera tanda con algún fallo (si no, la primera)
+            let mut tag = None;
+            for l in informe.lines() {
+                if let Some(rest) = l.strip_prefix("- ✘ ") {
+                    if let Some(t) = rest.split(" · ").next().filter(|t| t.contains('-')) {
+                        tag = Some(t.trim().to_string());
+                        break;
+                    }
+                }
+            }
+            let tag = tag.unwrap_or_else(|| "ventana-1".into());
+            for (src, dst) in [("abrir", "puente-capturas-abrir.jpg"), ("cerrar", "puente-capturas-cerrar.jpg")] {
+                if let Ok(img) = image::open(out.join(format!("{tag}-{src}.jpg"))) {
+                    let img = if img.width() > 2400 { img.resize(2400, 2400 * img.height() / img.width(), image::imageops::FilterType::Triangle) } else { img };
+                    let mut buf = Vec::new();
+                    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+                    if enc.encode_image(&img.to_rgb8()).is_ok() {
+                        let _ = std::fs::write(dir.join(dst), &buf);
+                    }
+                }
+            }
+            tracing::info!("prueba del overlay: fotos de «{tag}» en las hojas de capturas");
+            Ok(st.success())
+        })();
+        *LOCAL.lock().unwrap() = match r {
+            Ok(true) => "hecho: todo bien (el informe va con los registros)".into(),
+            Ok(false) => "hecho: hay fallos (el informe va con los registros)".into(),
+            Err(e) => format!("no se pudo hacer: {e:#}"),
+        };
+        crate::ui::wake_ui();
+    });
+}

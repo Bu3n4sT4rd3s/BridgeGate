@@ -3552,6 +3552,12 @@ mod backend {
     pub fn focus_video_now() {
         crate::client::focus_video_now()
     }
+    pub fn overlay_test_state() -> String {
+        crate::prueba_overlay::local_state()
+    }
+    pub fn overlay_test_start() {
+        crate::prueba_overlay::local_start()
+    }
 
     pub struct Pad {
         pub player: usize,
@@ -4143,6 +4149,10 @@ mod backend {
     pub fn set_video_fullscreen(_on: bool) {}
     pub fn focus_video() {}
     pub fn focus_video_now() {}
+    pub fn overlay_test_state() -> String {
+        String::new()
+    }
+    pub fn overlay_test_start() {}
     pub struct Pad {
         pub player: usize,
         pub name: String,
