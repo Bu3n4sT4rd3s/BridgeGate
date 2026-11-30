@@ -165,7 +165,8 @@ jobs:
     name: prueba del overlay (Windows de GitHub)
     needs: windows
     # (gasta minutos de GitHub: solo si el cambio va del overlay —lo dice el mensaje— o a mano)
-    if: contains(github.event.head_commit.message, 'verlay') || github.event_name == 'workflow_dispatch'
+    # (desactivada: la cuenta de GitHub no tiene minutos de pago para sus Windows; se usa el portátil)
+    if: false
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
