@@ -48,7 +48,14 @@ fn single_instance() -> Result<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::{Foundation::{ERROR_ALREADY_EXISTS, GetLastError, CloseHandle}, System::Threading::CreateMutexW};
     // (el agente del servicio vive en la misma sesión que el Puente del usuario: otro nombre;
     // entre los dos se turnan con should_serve)
-    let name = if win::desktop::is_agent() { windows::core::w!("Local\\PuenteHostAgente") } else { windows::core::w!("Local\\PuenteHost") };
+    // (y la autoprueba, aparte: se abre en la sesión del usuario, donde puede estar su Puente)
+    let name = if win::desktop::is_agent() {
+        windows::core::w!("Local\\PuenteHostAgente")
+    } else if std::env::var_os("PUENTE_PRUEBA").is_some() {
+        windows::core::w!("Local\\PuenteHostPrueba")
+    } else {
+        windows::core::w!("Local\\PuenteHost")
+    };
     for _ in 0..30 {
         let h = unsafe { CreateMutexW(None, true, name)? };
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
