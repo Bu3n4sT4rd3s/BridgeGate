@@ -161,6 +161,10 @@ struct App {
     ov_layer_ok: bool,
     /// Veces que se ha registrado una recolocación del overlay.
     ov_fix_log: u8,
+    /// Fotogramas seguidos que egui lleva dibujando ya con el tamaño bueno del overlay.
+    ov_size_ok: u8,
+    /// Atajos globales puestos porque este PC hace de anfitrión con un juego abierto.
+    host_hotkeys: bool,
     /// Ya se ha apuntado la ventana nativa de Puente.
     hwnd_known: bool,
     /// Cuándo se cerró el overlay (quedando como capa invisible).
@@ -569,6 +573,8 @@ impl App {
             ov_alpha: 1.0,
             ov_layer_ok: false,
             ov_fix_log: 0,
+            ov_size_ok: 0,
+            host_hotkeys: false,
             hwnd_known: false,
             ov_closed_at: None,
             ov_layer_hidden: false,
@@ -795,6 +801,7 @@ impl App {
                     // (el fundido empieza cuando el overlay ya está dibujado: si no, los primeros
                     // fotogramas enseñaban lo que tuviera la ventana, claro, y se veía un destello)
                     self.ov_reveal = 3;
+                    self.ov_size_ok = 0;
                 } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
                 }
@@ -1005,6 +1012,26 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            // (y hasta que egui dibuje ya con ese tamaño: el primer fotograma tras agrandar la ventana
+            // salía con el tamaño anterior, estirado, y la imagen «se iba» arriba a la derecha)
+            let r = ctx.content_rect();
+            let ppp = ctx.pixels_per_point();
+            let (gw, gh) = ((r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
+            if ((gw - want.2).abs() > 2 || (gh - want.3).abs() > 2) && self.overlay_since.elapsed() < Duration::from_millis(600) {
+                if self.ov_fix_log < 5 {
+                    self.ov_fix_log += 1;
+                    tracing::info!("overlay: egui aún dibuja a {gw}x{gh} (la ventana es {}x{}): espero", want.2, want.3);
+                }
+                self.ov_size_ok = 0;
+                ctx.request_repaint();
+                return;
+            }
+            // (un fotograma más ya con el tamaño bueno antes de enseñarla)
+            if self.ov_size_ok < 2 {
+                self.ov_size_ok += 1;
+                ctx.request_repaint();
+                return;
+            }
         }
         self.ov_reveal -= 1;
         if self.ov_reveal == 0 {
@@ -1091,6 +1118,7 @@ impl App {
             tracing::info!("overlay: se enseña (aún invisible) a los {} ms del atajo (tamaño correcto: {sized})", self.overlay_since.elapsed().as_millis());
             self.overlay_show_pending = 0;
             self.ov_reveal = 3;
+            self.ov_size_ok = 0;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             if self.overlay_local {
@@ -3143,13 +3171,27 @@ impl eframe::App for App {
             }
         }
         // Sesión local: los mismos atajos, globales, en este PC (Ctrl+Mayús+O / Ctrl+Mayús+B).
-        let local_on = self.host.as_ref().and_then(|h| h.local_id()).is_some();
+        let really_local = self.host.as_ref().and_then(|h| h.local_id()).is_some();
+        // Este PC solo hace de anfitrión (otro PC conectado a él) con un juego abierto: el que está
+        // delante también tiene el overlay (Ctrl+Mayús+O), como en la sesión propia.
+        let game_open = matches!(backend::local_status().state.as_str(), "abriendo" | "jugando");
+        let hosting = !really_local && !matches!(self.conn, Conn::Playing) && self.host.as_ref().and_then(|h| h.playing()).is_some();
+        let host_play = hosting && (game_open || (self.overlay && self.overlay_local));
+        if host_play != self.host_hotkeys {
+            self.host_hotkeys = host_play;
+            tracing::info!("anfitrión con juego abierto: atajo del overlay {}", if host_play { "activo" } else { "quitado" });
+            if !really_local {
+                backend::host_hotkeys(host_play);
+            }
+        }
+        let local_on = really_local || host_play;
         // (un segundo atajo justo después no cuenta: al mantener las teclas se abría y se cerraba)
         if backend::local_overlay_request() && self.ov_toggle_at.is_none_or(|t| t.elapsed() > Duration::from_millis(150)) {
             self.ov_toggle_at = Some(std::time::Instant::now());
             // (el overlay de la sesión en este PC solo tiene sentido con un juego abierto)
-            let game_open = matches!(backend::local_status().state.as_str(), "abriendo" | "jugando");
-            if local_on && !matches!(self.conn, Conn::Playing) && !self.overlay && !game_open {
+            if !local_on {
+                tracing::info!("Ctrl+Mayús+O sin sesión en este PC: no se abre el overlay");
+            } else if !matches!(self.conn, Conn::Playing) && !self.overlay && !game_open {
                 tracing::info!("sesión local: Ctrl+Mayús+O sin ningún juego abierto: no se abre el overlay");
             } else if local_on && !matches!(self.conn, Conn::Playing) {
                 if self.overlay && !self.overlay_closing() {
@@ -3162,7 +3204,7 @@ impl eframe::App for App {
                 }
             }
         }
-        if backend::local_lock_request() && local_on {
+        if backend::local_lock_request() && really_local {
             if let Some(h) = &self.host {
                 h.room_cmd(crate::room::RoomCmd::LockPads { on: !h.pads_locked() });
             }
@@ -3171,10 +3213,10 @@ impl eframe::App for App {
             self.overlay_to_window(&ctx);
         }
         // Al terminar la sesión en este PC, Puente vuelve a enseñarse (estaba oculto detrás del juego).
-        if self.was_local && !local_on && !self.overlay && self.capture.is_none() && !self.tray.exit.load(Ordering::SeqCst) {
+        if self.was_local && !really_local && !self.overlay && self.capture.is_none() && !self.tray.exit.load(Ordering::SeqCst) {
             self.show_soon = 3;
         }
-        self.was_local = local_on;
+        self.was_local = really_local;
         // Si se cierra el juego con el menú abierto, el menú se queda como ventana normal.
         // (solo si este overlay llegó a ver un juego abierto: en la sala de otro, el juego lo abre el
         // J1 y aquí no consta como «jugando»; antes el overlay se convertía al momento en la ventana
@@ -3662,6 +3704,14 @@ mod backend {
     pub fn local_overlay_request() -> bool {
         crate::win::hotkeys::take_overlay_request()
     }
+    /// Atajos globales (Ctrl+Mayús+O) también cuando este PC solo hace de anfitrión.
+    pub fn host_hotkeys(on: bool) {
+        if on && !crate::win::hotkeys::running() {
+            crate::win::hotkeys::start();
+        } else if !on && crate::win::hotkeys::running() {
+            crate::win::hotkeys::stop();
+        }
+    }
     pub fn wake_state() -> crate::host::WakeState {
         crate::host::wake_state()
     }
@@ -4144,6 +4194,7 @@ mod backend {
     pub fn local_overlay_request() -> bool {
         false
     }
+    pub fn host_hotkeys(_on: bool) {}
     #[derive(Default, Clone)]
     pub struct WakeState {
         pub report: Option<()>,

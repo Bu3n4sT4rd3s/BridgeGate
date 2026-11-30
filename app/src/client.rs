@@ -2106,7 +2106,9 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
             return;
         }
         let mut st = input.lock().unwrap();
-        if !st.captured {
+        // (sin capturar, el teclado solo cuenta para los atajos: al abrirse un juego la ventana sale
+        // delante sin capturar y el primer Ctrl+Mayús+O se perdía: había que pulsarlo dos veces)
+        if !st.captured && raw.header.dwType != RIM_TYPEKEYBOARD.0 {
             return;
         }
         if raw.header.dwType == RIM_TYPEMOUSE.0 {
@@ -2191,6 +2193,9 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                     }
                     return;
                 }
+            }
+            if !st.captured {
+                return;
             }
             // Pausa de entrada: el juego no recibe nada (salvo los atajos, para quitarla)
             if INPUT_PAUSED.load(Ordering::SeqCst) {

@@ -1181,6 +1181,10 @@ pub fn launch_from(id: &str, remote: bool) {
         set_status(&mut st, "bloqueado", &e.game.name, "este juego no se puede abrir desde Puente");
         return;
     }
+    // Había otro juego abierto: se cierra (solo uno a la vez).
+    if let Some(old) = st.running.take() {
+        close_previous(old);
+    }
     // (lo lento —pantalla virtual, ShellExecute— sin el estado bloqueado: si no, la sesión y la
     // captura, que lo consultan a menudo, se quedarían esperando)
     set_status(&mut st, "abriendo", &e.game.name, "");
@@ -1231,6 +1235,39 @@ pub fn launch_from(id: &str, remote: bool) {
     crate::profile::mark_played(&e.game.id);
     st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote });
     set_status(&mut st, "abriendo", &name, "");
+}
+
+/// Cierra el juego anterior al abrir otro: le pide cerrar y a los 10 s lo fuerza (los emuladores,
+/// que preguntan «¿seguro?», al momento: la partida guardada no se toca).
+fn close_previous(old: Running) {
+    info!("se abre otro juego: se cierra «{}»", old.game.name);
+    let Some(d) = old.dir.clone() else { return };
+    let pids = pids_in(&d);
+    let kill = move |pids: &[u32]| {
+        // (solo los que siguen siendo de esa carpeta: el número de proceso se puede reutilizar)
+        let still = pids_in(&d);
+        for pid in pids.iter().filter(|p| still.contains(p)) {
+            unsafe {
+                if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, *pid) {
+                    let _ = TerminateProcess(h, 0);
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+    };
+    if old.game.id.starts_with("emu:") {
+        kill(&pids);
+        return;
+    }
+    for h in windows_of(&pids) {
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        kill(&pids);
+    });
 }
 
 /// El juego en marcha al frente (si no lo está): las teclas inyectadas van a la ventana activa.
