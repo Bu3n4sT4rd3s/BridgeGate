@@ -41,6 +41,8 @@ mod host;
 mod win;
 #[cfg(windows)]
 mod autoprueba;
+#[cfg(windows)]
+mod prueba_overlay;
 
 use anyhow::{Context, Result, bail};
 
@@ -167,6 +169,21 @@ fn main() {
                 std::process::exit(2);
             }
             std::process::exit(0);
+        }
+        // Prueba automática del overlay: ver prueba_overlay.rs.
+        Some("--prueba-overlay") => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            unsafe { std::env::set_var("PUENTE_LOG_NAME", "prueba-overlay.log") };
+            init_logging();
+            let out = std::path::PathBuf::from(a.first().cloned().unwrap_or_else(|| "prueba-overlay".into()));
+            match prueba_overlay::run(&out, std::path::Path::new(a.get(1).map(String::as_str).unwrap_or("juego-prueba.exe"))) {
+                Ok(ok) => std::process::exit(if ok { 0 } else { 1 }),
+                Err(e) => {
+                    tracing::error!("prueba del overlay: {e:#}");
+                    eprintln!("prueba del overlay: {e:#}");
+                    std::process::exit(2);
+                }
+            }
         }
         Some(cmd @ ("--autoprueba" | "--prueba-host" | "--prueba-cliente")) => {
             let a: Vec<String> = std::env::args().skip(2).collect();

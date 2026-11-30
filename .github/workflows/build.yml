@@ -8,6 +8,10 @@ on:
         description: "Hacer la autoprueba (usa la pantalla, el teclado y el ratón del PC2 unos minutos)"
         type: boolean
         default: false
+      overlay_portatil:
+        description: "Probar el overlay también en el portátil (gráfica de verdad; usa su pantalla y ratón ~1 min)"
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -146,3 +150,81 @@ jobs:
           name: puente-windows-${{ github.sha }}
           path: dist/puente
           retention-days: 2
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: juego-prueba-${{ github.sha }}
+          path: target/release/juego-prueba.exe
+          retention-days: 2
+
+  # Prueba automática del overlay (prueba_overlay.rs) en un Windows de GitHub sin gráfica (OpenGL
+  # por software): abre y cierra el overlay sobre el juego de prueba, fotografía la pantalla y
+  # comprueba que no haya negro, parpadeo ni fondo desplazado, y que los clics caigan en su sitio.
+  # No impide publicar: deja el informe y las fotos para revisarlos.
+  overlay:
+    name: prueba del overlay (Windows de GitHub)
+    needs: windows
+    # (gasta minutos de GitHub: solo si el cambio va del overlay —lo dice el mensaje— o a mano)
+    if: contains(github.event.head_commit.message, 'verlay') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: puente-windows-${{ github.sha }}
+          path: prueba
+      - uses: actions/download-artifact@v4
+        with:
+          name: juego-prueba-${{ github.sha }}
+          path: juego
+      - name: Prueba del overlay
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          Set-Content prueba\no-actualizar.txt "prueba"
+          Invoke-WebRequest -UseBasicParsing https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z -OutFile mesa.7z
+          7z x mesa.7z -omesa -y | Out-Null
+          Get-ChildItem mesa\x64 -Filter *.dll | ForEach-Object { Copy-Item $_.FullName prueba\ }
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "pantalla: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+          $p = Start-Process -FilePath prueba\puente.exe -ArgumentList "--prueba-overlay", "$PWD\salida", "$PWD\juego\juego-prueba.exe" -PassThru -Wait -NoNewWindow
+          Get-Content salida\informe.md -ErrorAction SilentlyContinue
+          Copy-Item prueba\*.log salida\ -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Write-Host "::error::la prueba del overlay ha fallado (código $($p.ExitCode))"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prueba-overlay
+          path: salida
+          retention-days: 5
+
+  # La misma prueba en el portátil (gráfica Intel de verdad), solo si se pide a mano.
+  overlay-portatil:
+    name: prueba del overlay (portátil)
+    needs: windows
+    if: github.event_name == 'workflow_dispatch' && inputs.overlay_portatil
+    runs-on: [self-hosted, windows, puente]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: puente-windows-${{ github.sha }}
+          path: prueba-ov
+      - uses: actions/download-artifact@v4
+        with:
+          name: juego-prueba-${{ github.sha }}
+          path: juego-ov
+      - name: Prueba del overlay
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          Set-Content prueba-ov\no-actualizar.txt "prueba"
+          Remove-Item salida-ov -Recurse -Force -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath prueba-ov\puente.exe -ArgumentList "--prueba-overlay", "$PWD\salida-ov", "$PWD\juego-ov\juego-prueba.exe" -PassThru -Wait -NoNewWindow
+          Get-Content salida-ov\informe.md -ErrorAction SilentlyContinue
+          Copy-Item prueba-ov\*.log salida-ov\ -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Write-Host "::error::la prueba del overlay ha fallado (código $($p.ExitCode))"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prueba-overlay-portatil
+          path: salida-ov
+          retention-days: 5
