@@ -198,7 +198,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Copia del back buffer a la mitad de tamaño en RGBA (fondo del overlay). Sin parar la GPU:
+    /// Copia del back buffer (a tamaño completo) en RGBA (fondo del overlay). Sin parar la GPU:
     /// se copia ahora y se lee la copia de la vez anterior (ya terminada).
     fn read_backdrop(&mut self, back: &ID3D11Texture2D) -> Result<()> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
@@ -212,7 +212,8 @@ impl Renderer {
         // leer la copia anterior (si es del mismo tamaño)
         if let Some((st, size)) = self.bd_stage.as_ref().filter(|_| self.bd_pending) {
             if *size == (d.Width, d.Height) {
-                let (w, h) = (d.Width as usize / 2, d.Height as usize / 2);
+                // (a tamaño completo: a la mitad, el juego se veía peor dentro del overlay)
+                let (w, h) = (d.Width as usize, d.Height as usize);
                 let mut out = vec![0u8; w * h * 4];
                 unsafe {
                     let mut m = D3D11_MAPPED_SUBRESOURCE::default();
@@ -220,9 +221,9 @@ impl Renderer {
                     let pitch = m.RowPitch as usize;
                     let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * d.Height as usize);
                     for y in 0..h {
-                        let row = &src[y * 2 * pitch..];
+                        let row = &src[y * pitch..];
                         for x in 0..w {
-                            let (i, o) = (x * 8, (y * w + x) * 4);
+                            let (i, o) = (x * 4, (y * w + x) * 4);
                             out[o] = row[i + 2];
                             out[o + 1] = row[i + 1];
                             out[o + 2] = row[i];
