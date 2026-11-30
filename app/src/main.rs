@@ -170,6 +170,16 @@ fn main() {
             }
             std::process::exit(0);
         }
+        Some("--en-sesion") => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            match prueba_overlay::in_user_session(&a) {
+                Ok(code) => std::process::exit(code),
+                Err(e) => {
+                    eprintln!("--en-sesion: {e:#}");
+                    std::process::exit(2);
+                }
+            }
+        }
         // Prueba automática del overlay: ver prueba_overlay.rs.
         Some("--prueba-overlay") => {
             let a: Vec<String> = std::env::args().skip(2).collect();

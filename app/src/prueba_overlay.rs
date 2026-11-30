@@ -13,6 +13,16 @@
 //! y `estado.json`, que escribe ella (ver ui/prueba.rs).
 
 use anyhow::{Context, Result, bail};
+use std::os::windows::process::CommandExt as _;
+
+trait Quiet {
+    fn creation_flags_quiet(&mut self) -> &mut Self;
+}
+impl Quiet for Command {
+    fn creation_flags_quiet(&mut self) -> &mut Self {
+        self.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+    }
+}
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
@@ -353,8 +363,55 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     let _ = ui.orden("salir");
     std::thread::sleep(Duration::from_millis(800));
     let _ = child.kill();
+    // (y el juego de prueba, si sigue abierto: si no, quien espera a este proceso no acaba)
+    let _ = Command::new("taskkill").args(["/F", "/IM", "juego-prueba.exe"]).creation_flags_quiet().status();
     let _ = writeln!(rep.text, "\n**Resultado: {}**", if rep.ok { "TODO BIEN" } else { "HAY FALLOS" });
     std::fs::write(out.join("informe.md"), &rep.text)?;
     println!("{}", rep.text);
     Ok(rep.ok)
+}
+
+/// `puente --en-sesion ARGS…`: abre `puente ARGS…` en la sesión del usuario que está delante del PC
+/// (con su escritorio) y espera a que acabe; devuelve su código. La CI del portátil es un servicio
+/// (SYSTEM, sin escritorio): desde ahí no se ven ventanas y la prueba del overlay no puede hacerse.
+pub fn in_user_session(args: &[String]) -> Result<i32> {
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+            System::{
+                Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
+                RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
+                Threading::{CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetExitCodeProcess, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject},
+            },
+        },
+        core::{HSTRING, PWSTR},
+    };
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        let mut tok = HANDLE::default();
+        WTSQueryUserToken(session, &mut tok).context("no hay nadie con la sesión iniciada en este PC")?;
+        let mut env: *mut std::ffi::c_void = std::ptr::null_mut();
+        let _ = CreateEnvironmentBlock(&mut env, Some(tok), false);
+        let exe = std::env::current_exe()?;
+        let line = std::iter::once(format!("\"{}\"", exe.display())).chain(args.iter().map(|a| format!("\"{a}\""))).collect::<Vec<_>>().join(" ");
+        let mut cmd: Vec<u16> = line.encode_utf16().chain([0]).collect();
+        let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        let dir = exe.parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+        let r = CreateProcessAsUserW(Some(tok), &HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_UNICODE_ENVIRONMENT, if env.is_null() { None } else { Some(env) }, &dir, &si, &mut pi);
+        if !env.is_null() {
+            let _ = DestroyEnvironmentBlock(env);
+        }
+        let _ = CloseHandle(tok);
+        r.context("abrir Puente en la sesión del usuario")?;
+        println!("prueba abierta en la sesión {session} del usuario: {line}");
+        let _ = CloseHandle(pi.hThread);
+        let mut code = 1u32;
+        if WaitForSingleObject(pi.hProcess, INFINITE) == WAIT_OBJECT_0 {
+            let _ = GetExitCodeProcess(pi.hProcess, &mut code);
+        }
+        let _ = CloseHandle(pi.hProcess);
+        Ok(code as i32)
+    }
 }

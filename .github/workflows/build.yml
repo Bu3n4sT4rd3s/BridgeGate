@@ -146,14 +146,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Remove-Item prueba-ov, salida-ov, salida-ov.zip -Recurse -Force -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force prueba-ov | Out-Null
-          Copy-Item dist\puente\* prueba-ov\ -Recurse
-          Set-Content prueba-ov\no-actualizar.txt "prueba"
-          $p = Start-Process -FilePath prueba-ov\puente.exe -ArgumentList "--prueba-overlay", "$PWD\salida-ov", "$PWD\target\release\juego-prueba.exe" -PassThru -Wait -NoNewWindow
-          Get-Content salida-ov\informe.md -ErrorAction SilentlyContinue
-          Copy-Item prueba-ov\*.log salida-ov\ -ErrorAction SilentlyContinue
-          Compress-Archive -Path salida-ov\* -DestinationPath salida-ov.zip -Force
+          # (la CI es un servicio sin escritorio: la prueba se abre en la sesión del usuario, con
+          # todo en una carpeta donde él pueda escribir)
+          $base = "C:\Users\Public\puente-prueba-ov"
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item $base, salida-ov.zip -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$base\bin" | Out-Null
+          Copy-Item dist\puente\* "$base\bin\" -Recurse
+          Copy-Item target\release\juego-prueba.exe "$base\bin\"
+          Set-Content "$base\bin\no-actualizar.txt" "prueba"
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--prueba-overlay", "$base\salida", "$base\bin\juego-prueba.exe" -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host "::warning::la prueba del overlay no acaba en 5 min" }
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
+          Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$base\salida\*" -DestinationPath salida-ov.zip -Force
           gh release create "prueba-overlay-${{ github.run_number }}" salida-ov.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba del overlay ${{ github.run_number }}" --notes "Informe y fotos de la prueba automática del overlay" --prerelease
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba del overlay ha fallado (código $($p.ExitCode))" }
       - name: Publicar actualización (Release)
