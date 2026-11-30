@@ -147,10 +147,8 @@ struct App {
     open_opts: Option<String>,
     /// Menú de Puente abierto encima del juego (Ctrl+Mayús+O).
     overlay: bool,
-    saved_rect: Option<Rect>,
     overlay_since: std::time::Instant,
     overlay_rect: Option<(i32, i32, i32, i32)>,
-    overlay_show_pending: u8,
     /// Frames que faltan para enseñar la ventana (se dibuja antes oculta).
     show_soon: u8,
     /// Fundido del overlay: (inicio, opacidad de partida, de llegada, duración en ms).
@@ -165,22 +163,18 @@ struct App {
     ov_size_ok: u8,
     /// Atajos globales puestos porque este PC hace de anfitrión con un juego abierto.
     host_hotkeys: bool,
-    /// Ya se ha apuntado la ventana nativa de Puente.
-    hwnd_known: bool,
-    /// Cuándo se cerró el overlay (quedando como capa invisible).
-    ov_closed_at: Option<std::time::Instant>,
-    /// La ventana es la capa invisible del overlay (cerrado sin ocultarla).
-    ov_layer_hidden: bool,
+    /// La ventana del overlay existe (se crea al abrirlo la primera vez y ya no se quita).
+    ov_alive: bool,
+    /// Ya se sabe cuál es la ventana nativa del overlay.
+    ov_hwnd: bool,
+    /// Dónde se creó la ventana del overlay (su descripción no cambia nunca).
+    ov_init_rect: Option<(i32, i32, i32, i32)>,
     /// Frames que faltan para hacer visible la capa la primera vez.
     ov_reveal: u8,
-    /// Forma normal de la ventana pendiente de recuperar (se quedó con la del overlay al cerrarlo).
-    restore_pending: Option<Rect>,
     /// Desde que se abrió el overlay se ha soltado la O (para que Ctrl+Mayús+O lo cierre).
     ov_o_released: bool,
     /// Último Ctrl+Mayús+O de la sesión local atendido.
     ov_toggle_at: Option<std::time::Instant>,
-    /// Frames transparentes que faltan antes de ocultar la ventana al cerrar el overlay.
-    ov_hide_frames: u8,
     /// El aviso de la cuenta atrás ya se ha enseñado (para traer Puente delante solo una vez).
     toast_shown: bool,
     /// Este overlay ha visto un juego abierto (para pasar a ventana normal solo si luego se cierra).
@@ -196,8 +190,6 @@ struct App {
     connect_started: Option<std::time::Instant>,
     /// Mi foto si es un GIF (para animarla).
     avatar_gif: Option<Arc<Vec<u8>>>,
-    /// Frames seguidos que el overlay lleva dibujado ya a su tamaño.
-    overlay_sized: u8,
     /// Fondo del overlay: lo último que se ha visto del juego (por si la transparencia falla).
     backdrop: Option<(egui::TextureHandle, std::time::Instant)>,
     backdrop_at: Option<std::time::Instant>,
@@ -455,6 +447,12 @@ fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle
 static UI_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
 /// Despierta la ventana (p. ej. al acabar una sesión: tiene que volver a enseñarse).
+/// La ventana del overlay (egui la reconoce por este id; Win32, por el título).
+const OVERLAY_TITLE: &str = "Puente · overlay";
+fn overlay_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("puente_overlay")
+}
+
 pub fn wake_ui() {
     if let Some(c) = UI_CTX.get() {
         c.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
@@ -564,10 +562,8 @@ impl App {
             sort_by: 0,
             open_opts: None,
             overlay: false,
-            saved_rect: None,
             overlay_since: std::time::Instant::now(),
             overlay_rect: None,
-            overlay_show_pending: 0,
             show_soon: 0,
             ov_fade: None,
             ov_alpha: 1.0,
@@ -575,14 +571,12 @@ impl App {
             ov_fix_log: 0,
             ov_size_ok: 0,
             host_hotkeys: false,
-            hwnd_known: false,
-            ov_closed_at: None,
-            ov_layer_hidden: false,
+            ov_alive: false,
+            ov_hwnd: false,
+            ov_init_rect: None,
             ov_reveal: 0,
-            restore_pending: None,
             ov_o_released: false,
             ov_toggle_at: None,
-            ov_hide_frames: 0,
             toast_shown: false,
             ov_saw_game: false,
             crop: None,
@@ -591,7 +585,6 @@ impl App {
             ov_focus: (0, None),
             connect_started: None,
             avatar_gif: None,
-            overlay_sized: 0,
             backdrop: None,
             backdrop_at: None,
             overlay_local: false,
@@ -722,58 +715,40 @@ impl App {
         self.host_rx = Some(rx);
     }
 
-    /// Abre o cierra el overlay: la ventana de Puente pasa a ser una capa transparente encima del
-    /// juego (estilo Steam/Discord) y luego vuelve a ser la de siempre.
+    /// Abre o cierra el overlay. Es una ventana propia (un «viewport» de egui aparte), creada una sola
+    /// vez, sin bordes y siempre encima; la ventana de Puente no se toca nunca (antes era ella la que
+    /// se transformaba en overlay —sin bordes, a otro tamaño, encima— y de ahí venían la pantalla
+    /// duplicada, las ventanas que salían al abrirlo y el negro al cerrarlo).
+    /// Abrir: invisible (opacidad 0) → colocada → enseñada → unos fotogramas ya dibujados con su
+    /// tamaño → opacidad 100 % con la foto del juego encima, que se funde. Cerrar: opacidad 0 y oculta.
     fn set_overlay(&mut self, ctx: &egui::Context, on: bool) {
         if on == self.overlay {
             return;
         }
         if on {
-            // Solo encima del vídeo si se está viendo; si no, la ventana normal de Puente hace de menú.
-            // (encima del vídeo: justo su zona de imagen, sin el marco ni la barra de título; así el
-            // fondo del overlay coincide con el juego sin hacer cuentas)
+            // (encima del vídeo: justo su zona de imagen; en la sesión local: la zona de dentro del juego)
             let rect = if self.overlay_local { backend::local_overlay_rect() } else { backend::video_window_rect().and(backend::video_client_rect()) };
             let Some((x, y, w, h)) = rect else {
                 tracing::info!("overlay: no se ve la ventana del {} (minimizada u oculta): se abre Puente normal", if self.overlay_local { "juego" } else { "vídeo" });
                 self.overlay_local = false;
-                self.restore_normal_window(ctx);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
                 self.screen = Screen::Remote;
                 return;
             };
             self.overlay = true;
             self.overlay_since = std::time::Instant::now();
             self.overlay_rect = Some((x, y, w, h));
-            let ppp = ctx.pixels_per_point();
-            // (si la ventana se quedó con la forma del overlay, la forma normal es la guardada; y si ya
-            // tiene la forma de ahora, se puede enseñar al momento: lo último que dibujó es transparente)
-            // (si quedó como capa invisible del overlay anterior, solo hay que hacerla visible)
-            let reuse = self.ov_layer_hidden;
-            self.saved_rect = self.restore_pending.take().or_else(|| ctx.input(|i| i.viewport().outer_rect));
-            let _ = ppp;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            backend::place_window((x, y, w, h));
-            if profile::diag_captures(&self.prof) {
-                backend::diag_record((x, y, w, h), "abrir");
-            }
-            if !reuse {
-                // la primera vez: la ventana se enseña siendo una capa todavía invisible (ventana «en capas»
-                // sin opacidad puesta) y se hace visible cuando ya ha dibujado el overlay
-                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(true));
-            }
-            // se enseña cuando ya esté dibujado el overlay (sin parpadeo de la ventana normal)
-            self.overlay_show_pending = if reuse { 0 } else { 30 };
-            self.overlay_sized = 0;
             self.ov_focus = (0, None);
             self.ov_saw_game = false;
             self.ov_o_released = false;
             // (hasta que empiece el fundido, la foto del juego tapa todo)
             self.ov_alpha = 0.0;
             self.ov_fade = None;
-            tracing::info!("overlay abierto ({})", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" });
+            self.ov_reveal = 3;
+            self.ov_size_ok = 0;
+            self.ov_layer_ok = false;
             self.backdrop = None;
             if self.overlay_local {
                 // (el juego está en este PC: una foto de la pantalla antes de taparla)
@@ -793,25 +768,20 @@ impl App {
             } else {
                 backend::request_backdrop();
             }
-            if reuse {
-                // sin volver a enseñar la ventana (eso daba el destello): solo opacidad al 100 %
-                self.ov_layer_hidden = false;
-                if backend::layer_set(0, false) {
-                    self.ov_layer_ok = true;
-                    // (el fundido empieza cuando el overlay ya está dibujado: si no, los primeros
-                    // fotogramas enseñaban lo que tuviera la ventana, claro, y se veía un destello)
-                    self.ov_reveal = 3;
-                    self.ov_size_ok = 0;
-                } else {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
-                }
-                tracing::info!("overlay: visible al momento (capa)");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                if self.overlay_local {
-                    backend::overlay_take_focus(self.overlay_rect);
-                }
+            if self.ov_hwnd {
+                // ya existe: invisible, en su sitio y enseñada (sin activarla todavía)
+                backend::layer_set(0, false);
+                backend::place_window((x, y, w, h));
+                backend::overlay_window_show(true);
+            } else {
+                // la primera vez se crea (oculta) en el siguiente fotograma: ver overlay_viewport
+                self.ov_alive = true;
+                self.ov_init_rect = Some((x, y, w, h));
             }
-            ctx.request_repaint();
+            if profile::diag_captures(&self.prof) {
+                backend::diag_record((x, y, w, h), "abrir");
+            }
+            tracing::info!("overlay abierto ({}{})", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" }, if self.ov_hwnd { "" } else { ", ventana nueva" });
         } else {
             tracing::info!("overlay cerrado");
             self.ov_fade = None;
@@ -819,45 +789,10 @@ impl App {
             self.overlay_rect = None;
             self.ov_reveal = 0;
             backend::overlay_live_stop();
-            // La ventana no se oculta: se queda como capa invisible que deja pasar el ratón (al volver
-            // a enseñar una ventana OpenGL salía un fotograma vacío: el destello). Si no se puede, se
-            // oculta como antes (con un par de frames transparentes primero).
-            if backend::layer_set(0, true) {
-                self.ov_layer_hidden = true;
-                self.ov_closed_at = Some(std::time::Instant::now());
-                if let Some(r) = self.saved_rect.take() {
-                    self.restore_pending = Some(r);
-                }
-                let local = std::mem::take(&mut self.overlay_local);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(30));
-                    if local {
-                        backend::focus_local_game();
-                    } else {
-                        backend::focus_video();
-                    }
-                });
-            } else {
-                self.ov_hide_frames = 2;
-            }
-            ctx.request_repaint();
-        }
-    }
-
-    /// Termina de cerrar el overlay (tras los frames transparentes).
-    fn finish_overlay_hide(&mut self, ctx: &egui::Context) {
-        {
-            // Puente se aparta (oculta; vuelve al cerrar el juego o con el icono del reloj) y el juego
-            // toma el control. Se queda con la forma del overlay (y transparente): si recuperara ya su
-            // forma normal, al volver a abrir el overlay salía un instante el fondo blanco de la ventana.
-            // La forma normal vuelve cuando se enseñe como ventana normal (restore_normal_window).
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            if let Some(r) = self.saved_rect.take() {
-                self.restore_pending = Some(r);
-            }
+            self.ov_hide_window();
             let local = std::mem::take(&mut self.overlay_local);
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(30));
                 if local {
                     backend::focus_local_game();
                 } else {
@@ -865,22 +800,66 @@ impl App {
                 }
             });
         }
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// La ventana vuelve a su forma normal (si se quedó con la del overlay al cerrarlo).
-    fn restore_normal_window(&mut self, ctx: &egui::Context) {
-        if self.ov_layer_hidden || self.restore_pending.is_some() {
-            // (deja de ser capa del overlay)
-            self.ov_layer_hidden = false;
-            backend::layer_clear();
-            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
+    /// La ventana del overlay: invisible, el ratón la atraviesa y oculta.
+    fn ov_hide_window(&mut self) {
+        if self.ov_hwnd {
+            backend::layer_set(0, true);
+            backend::overlay_window_show(false);
         }
-        if let Some(r) = self.restore_pending.take() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
-        }
+    }
+
+    /// Cada fotograma de Puente (mientras exista la ventana del overlay): la ventana del overlay y,
+    /// si está abierto, su contenido.
+    fn overlay_viewport(&mut self, ctx: &egui::Context) {
+        let (x, y, w, h) = self.ov_init_rect.unwrap_or((0, 0, 1280, 720));
+        let ppp = ctx.pixels_per_point();
+        // (siempre la misma descripción: si cambiara, egui le mandaría órdenes o la recrearía; dónde va y
+        // si se ve se hace aparte, con Win32)
+        let builder = egui::ViewportBuilder::default()
+            .with_title(OVERLAY_TITLE)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_transparent(false)
+            .with_window_level(egui::WindowLevel::AlwaysOnTop)
+            .with_visible(false)
+            .with_active(false)
+            .with_position(Pos2::new(x as f32 / ppp, y as f32 / ppp))
+            .with_inner_size(Vec2::new(w as f32 / ppp, h as f32 / ppp));
+        ctx.show_viewport_immediate(overlay_id(), builder, |ui, _class| {
+            let ctx = ui.ctx().clone();
+            if !self.ov_hwnd {
+                match backend::find_overlay_window(OVERLAY_TITLE) {
+                    Some(h) => {
+                        backend::set_our_hwnd(h);
+                        self.ov_hwnd = true;
+                        tracing::info!("overlay: ventana propia creada");
+                        backend::layer_set(0, !self.overlay);
+                        if let Some(r) = self.overlay_rect.filter(|_| self.overlay) {
+                            backend::place_window(r);
+                            backend::overlay_window_show(true);
+                        }
+                    }
+                    None => {
+                        ctx.request_repaint();
+                        return;
+                    }
+                }
+            }
+            if !self.overlay {
+                return;
+            }
+            self.approval_dialog(&ctx);
+            if self.overlay_local {
+                self.local_overlay_ui(&ctx);
+            } else {
+                self.overlay_ui(&ctx);
+            }
+            self.controls_window(&ctx);
+        });
     }
 
     /// Mientras se conecta a otro PC: un contador abajo a la derecha con «Cancelar».
@@ -964,10 +943,10 @@ impl App {
         self.screen_content(&mut child);
     }
 
-    /// Primera vez: la ventana ya está enseñada pero invisible; tras unos frames ya dibujados, se
-    /// le pone la opacidad (así nunca se ve un fotograma vacío).
+    /// Mientras se abre: la ventana ya está enseñada pero invisible; cuando tiene su sitio, la foto del
+    /// juego y unos fotogramas dibujados con el tamaño bueno, se pone al 100 % y empieza el fundido.
     fn overlay_reveal_step(&mut self, ctx: &egui::Context) {
-        // (si Windows le ha cambiado el tamaño, p. ej. al pasar a un monitor con otra escala, se recoloca)
+        // (si Windows le ha cambiado el sitio o el tamaño, p. ej. otra escala de pantalla, se recoloca)
         if let (Some(want), Some(have)) = (self.overlay_rect, backend::our_rect()) {
             if want != have && self.overlay {
                 if self.ov_fix_log < 5 {
@@ -975,16 +954,16 @@ impl App {
                     tracing::info!("overlay: la ventana estaba en {have:?} en vez de {want:?}: se recoloca");
                 }
                 backend::place_window(want);
+                self.ov_size_ok = 0;
             }
         }
         // fundido (entrar / salir)
         if let Some((t0, from, to, ms)) = self.ov_fade {
             let k = (t0.elapsed().as_secs_f32() * 1000.0 / ms).clamp(0.0, 1.0);
             let e = k * k * (3.0 - 2.0 * k); // (suave al empezar y al acabar)
-            let a = from + (to - from) * e;
-            // (la ventana ya está al 100 %: lo que se funde es el contenido, con la foto del juego por
-            // encima — una opacidad intermedia de la ventana salía blanca con NVIDIA)
-            self.ov_alpha = a;
+            // (la ventana está al 100 %: lo que se funde es el contenido, con la foto del juego por encima
+            // —una opacidad intermedia de la ventana salía blanca con NVIDIA—)
+            self.ov_alpha = from + (to - from) * e;
             if k >= 1.0 {
                 self.ov_fade = None;
                 if to <= 0.0 {
@@ -998,35 +977,23 @@ impl App {
         if self.ov_reveal == 0 || !self.overlay {
             return;
         }
-        // (sin la foto del juego todavía —la copia del vídeo tarda un poco— se espera un momento: es la
-        // que tapa el primer fotograma)
-        if self.backdrop.is_none() && self.overlay_since.elapsed() < Duration::from_millis(400) {
+        let waited = self.overlay_since.elapsed();
+        // (la foto del juego tapa el primer fotograma: se espera un poco a tenerla)
+        if self.backdrop.is_none() && waited < Duration::from_millis(400) {
             ctx.request_repaint();
             return;
         }
-        // (ni visible hasta tener justo el tamaño del juego: al pasar a un monitor con otra escala,
-        // Windows la cambiaba y salía un fotograma «duplicado», más pequeño)
-        if let (Some(want), Some(have)) = (self.overlay_rect, backend::our_rect()) {
-            if want != have && self.overlay_since.elapsed() < Duration::from_millis(600) {
-                backend::place_window(want);
-                ctx.request_repaint();
-                return;
-            }
-            // (y hasta que egui dibuje ya con ese tamaño: el primer fotograma tras agrandar la ventana
-            // salía con el tamaño anterior, estirado, y la imagen «se iba» arriba a la derecha)
+        // (y que egui ya dibuje con el tamaño de la ventana: si no, sale estirado o desplazado)
+        if let Some(want) = self.overlay_rect {
             let r = ctx.content_rect();
             let ppp = ctx.pixels_per_point();
             let (gw, gh) = ((r.width() * ppp).round() as i32, (r.height() * ppp).round() as i32);
-            if ((gw - want.2).abs() > 2 || (gh - want.3).abs() > 2) && self.overlay_since.elapsed() < Duration::from_millis(600) {
-                if self.ov_fix_log < 5 {
-                    self.ov_fix_log += 1;
-                    tracing::info!("overlay: egui aún dibuja a {gw}x{gh} (la ventana es {}x{}): espero", want.2, want.3);
-                }
+            let placed = backend::our_rect() == Some(want);
+            if (!placed || (gw - want.2).abs() > 2 || (gh - want.3).abs() > 2) && waited < Duration::from_millis(800) {
                 self.ov_size_ok = 0;
                 ctx.request_repaint();
                 return;
             }
-            // (un fotograma más ya con el tamaño bueno antes de enseñarla)
             if self.ov_size_ok < 2 {
                 self.ov_size_ok += 1;
                 ctx.request_repaint();
@@ -1035,17 +1002,19 @@ impl App {
         }
         self.ov_reveal -= 1;
         if self.ov_reveal == 0 {
-            // (primero el fotograma con la foto del juego encima de todo: idéntico a lo que ya se ve)
             self.ov_alpha = 0.0;
-            if self.overlay_local {
-                backend::overlay_focus_now();
-            }
             if backend::layer_set(255, false) {
-                tracing::info!("overlay: visible (capa) a los {} ms del atajo", self.overlay_since.elapsed().as_millis());
-                self.ov_layer_ok = true;
-                self.start_fade(0.0, 1.0, 140.0);
+                tracing::info!("overlay: visible a los {} ms del atajo", waited.as_millis());
             } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(false));
+                tracing::warn!("overlay: no se pudo poner la opacidad de la ventana");
+            }
+            self.ov_layer_ok = true;
+            self.start_fade(0.0, 1.0, 140.0);
+            // delante de verdad (el juego suelta el foco y el ratón); en la sesión local, con el fondo en vivo
+            if self.overlay_local {
+                backend::overlay_take_focus(self.overlay_rect);
+            } else {
+                backend::overlay_focus_now();
             }
         }
         ctx.request_repaint();
@@ -1093,41 +1062,13 @@ impl App {
             if let (true, Some(r)) = (profile::diag_captures(&self.prof), self.overlay_rect) {
                 backend::diag_record(r, "cerrar");
             }
-            if self.ov_layer_ok && self.ov_reveal == 0 && self.overlay_show_pending == 0 {
+            if self.ov_layer_ok && self.ov_reveal == 0 {
                 self.start_fade(self.ov_alpha, 0.0, 110.0);
                 ctx.request_repaint();
             } else {
                 self.set_overlay(ctx, false);
             }
         }
-    }
-
-    /// Enseña el overlay cuando ya tiene el tamaño del vídeo y se ha dibujado dos veces así (si no,
-    /// salen paneles a medias o cortados); como mucho espera ~30 frames.
-    fn overlay_show_step(&mut self, ctx: &egui::Context) {
-        self.overlay_show_pending -= 1;
-        let ppp = ctx.pixels_per_point();
-        let want = self.overlay_rect.map(|r| Vec2::new(r.2 as f32, r.3 as f32) / ppp);
-        let have = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
-        let sized = match (backend::our_rect(), self.overlay_rect) {
-            (Some(a), Some(b)) => a == b,
-            _ => matches!((want, have), (Some(w), Some(h)) if (w - h).length() < 4.0),
-        };
-        self.overlay_sized = if sized { self.overlay_sized.saturating_add(1) } else { 0 };
-        if self.overlay_show_pending == 0 || self.overlay_sized >= 2 {
-            tracing::info!("overlay: se enseña (aún invisible) a los {} ms del atajo (tamaño correcto: {sized})", self.overlay_since.elapsed().as_millis());
-            self.overlay_show_pending = 0;
-            self.ov_reveal = 3;
-            self.ov_size_ok = 0;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if self.overlay_local {
-                backend::overlay_take_focus(self.overlay_rect);
-            }
-        } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
-        }
-        ctx.request_repaint();
     }
 
     /// El overlay: el juego se sigue viendo detrás (oscurecido) y encima van los paneles.
@@ -1370,8 +1311,6 @@ impl App {
             self.overlay_to_window(ctx);
         } else if close {
             self.toggle_overlay_user(ctx, false);
-        } else if self.overlay_show_pending > 0 {
-            self.overlay_show_step(ctx);
         }
         self.overlay_reveal_step(ctx);
         self.overlay_cover(ctx);
@@ -1576,7 +1515,7 @@ impl App {
         bg.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         // El ratón: si el juego se ha quedado con el foco, se recupera (unas pocas veces); si lo
         // tiene escondido, se dibuja aquí uno propio.
-        if self.overlay_show_pending == 0 {
+        if self.ov_layer_ok {
             let retake = self.ov_focus.1.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
             if retake {
                 self.ov_focus = (self.ov_focus.0.saturating_add(1), Some(std::time::Instant::now()));
@@ -1753,8 +1692,6 @@ impl App {
             self.overlay_to_window(ctx);
         } else if close && self.ctl.is_none() {
             self.toggle_overlay_user(ctx, false);
-        } else if self.overlay_show_pending > 0 {
-            self.overlay_show_step(ctx);
         }
         self.overlay_reveal_step(ctx);
         self.overlay_cover(ctx);
@@ -1864,36 +1801,19 @@ impl App {
     /// Del overlay a la ventana normal de Puente (p. ej. al cerrar el juego), sin volver al vídeo.
     fn overlay_to_window(&mut self, ctx: &egui::Context) {
         backend::overlay_live_stop();
-        self.restore_normal_window(ctx);
-        if std::mem::take(&mut self.overlay_local) {
-            if self.overlay {
-                self.overlay = false;
-                self.overlay_rect = None;
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-                if let Some(r) = self.saved_rect.take() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
-                }
-            }
-            self.screen = Screen::Clients;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            return;
-        }
         if self.overlay {
+            tracing::info!("overlay: pasa a la ventana normal de Puente");
             self.overlay = false;
             self.overlay_rect = None;
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
-            if let Some(r) = self.saved_rect.take() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(r.min));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(r.size() - Vec2::new(16.0, 39.0)));
-            }
+            self.ov_fade = None;
+            self.ov_reveal = 0;
+            self.ov_hide_window();
         }
-        self.screen = Screen::Remote;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.screen = if std::mem::take(&mut self.overlay_local) { Screen::Clients } else { Screen::Remote };
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
     fn reload_peers(&mut self) {
@@ -2961,39 +2881,28 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        // (con la forma del overlay, aunque esté oculta, siempre transparente: lo último dibujado es lo que
-        // Windows enseña al volver a abrirla, y si era la pantalla normal salía un destello claro)
-        if self.overlay || self.ov_hide_frames > 0 || self.restore_pending.is_some() { [0.0, 0.0, 0.0, 0.0] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if !self.hwnd_known {
-            self.hwnd_known = true;
-            use raw_window_handle::HasWindowHandle;
-            if let Ok(h) = _frame.window_handle() {
-                if let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() {
-                    backend::set_our_hwnd(w.hwnd.get());
-                }
+        self.ui_main(ui, frame);
+        // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
+        // pidiera, egui la cerraría y al volver a crearla saldría un destello)
+        if self.ov_alive {
+            self.overlay_viewport(&ctx);
+            if self.overlay {
+                // (Puente puede estar oculta o tapada por el juego: que siga dibujando el overlay)
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
+                ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
-        let focused = ctx.input(|i| i.viewport().focused) == Some(true);
-        if self.restore_pending.is_some() && !self.overlay && self.ov_hide_frames == 0 && !self.ov_layer_hidden && focused {
-            self.restore_normal_window(&ctx);
-        }
-        // (la capa invisible del overlay ha cogido el foco un rato, p. ej. clic en la barra de tareas o
-        // Alt+Tab: se enseña Puente normal)
-        if self.ov_layer_hidden && !self.overlay && focused && self.ov_closed_at.is_some_and(|t| t.elapsed() > Duration::from_millis(800)) {
-            self.show_soon = 1;
-        }
-        if self.ov_hide_frames > 0 {
-            self.ov_hide_frames -= 1;
-            if self.ov_hide_frames == 0 {
-                self.finish_overlay_hide(&ctx);
-            }
-            ctx.request_repaint();
-            return;
-        }
+    }
+}
+
+impl App {
+    fn ui_main(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         if self.capture.is_some() {
             self.tray_started = true; // (sin icono junto al reloj)
             self.capture_step(&ctx);
@@ -3153,17 +3062,17 @@ impl eframe::App for App {
         }
         // Overlay: Ctrl+Mayús+O en la ventana del juego abre/cierra este menú encima.
         if backend::take_overlay_request() {
-            let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-            tracing::info!("overlay pedido (abierto: {}, con foco: {focused}, conectado: {}, local: {})", self.overlay, matches!(self.conn, Conn::Playing), self.overlay_local);
+            let focused = backend::overlay_is_foreground();
+            tracing::info!("overlay pedido (abierto: {}, delante: {focused}, conectado: {}, local: {})", self.overlay, matches!(self.conn, Conn::Playing), self.overlay_local);
             if matches!(self.conn, Conn::Playing) {
                 // (si había quedado un overlay local colgado, no debe impedir este)
                 if self.overlay_local && !self.overlay {
                     self.overlay_local = false;
                 }
-                if self.overlay && !focused && self.overlay_show_pending == 0 {
-                    // estaba «abierto» pero escondido detrás del juego: se enseña en vez de cerrarlo
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                if self.overlay && !self.overlay_closing() && !backend::overlay_is_foreground() && self.ov_layer_ok && self.overlay_since.elapsed() > Duration::from_millis(1000) {
+                    // estaba abierto pero el juego se ha puesto delante: se trae delante en vez de cerrarlo
+                    tracing::info!("overlay: estaba detrás del juego: se trae delante");
+                    backend::overlay_focus_now();
                 } else if !self.overlay_local {
                     let open = !self.overlay || self.overlay_closing();
                     self.toggle_overlay_user(&ctx, open);
@@ -3272,7 +3181,6 @@ impl eframe::App for App {
             self.show_soon = 3;
         }
         if self.show_soon > 0 {
-            self.restore_normal_window(&ctx);
             self.show_soon -= 1;
             if self.show_soon == 0 {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -3297,18 +3205,15 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
-        if !self.overlay && self.restore_pending.is_some() {
-            // oculta con la forma del overlay: no se dibuja nada (ver clear_color)
-            return;
-        }
         if self.overlay {
-            self.approval_dialog(&ctx);
-            if self.overlay_local {
-                self.local_overlay_ui(&ctx);
-            } else {
-                self.overlay_ui(&ctx);
-            }
-            self.controls_window(&ctx);
+            // (el menú va en su propia ventana, encima del juego: aquí solo un aviso por si se ve esta)
+            egui::CentralPanel::default_margins().show(ui, |ui| {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(tx!("El menú de Puente está abierto encima del juego", "The Puente menu is open over the game")).size(18.0));
+                    ui.label(RichText::new(tx!("Ctrl+Mayús+O o Esc para volver al juego", "Ctrl+Shift+O or Esc to go back to the game")).weak());
+                });
+            });
             return;
         }
         self.controls_window(&ctx);
@@ -3764,8 +3669,9 @@ mod backend {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
             crate::win::overlay_fx::take_focus(t);
-            // (en modo diagnóstico no: la ventana se excluiría de las capturas)
-            if let Some(r) = rect.filter(|_| !crate::profile::diag_captures(&crate::profile::profile_cached())) {
+            // (también en modo diagnóstico: si no, el fondo se quedaba congelado; las capturas de
+            // diagnóstico de la sesión local ya no ven el overlay, solo el juego)
+            if let Some(r) = rect {
                 crate::win::overlay_fx::live_start(t, r);
             }
         });
@@ -3782,14 +3688,20 @@ mod backend {
     pub fn layer_set(alpha: u8, through: bool) -> bool {
         crate::win::overlay_fx::layer_set(crate::win::overlay_fx::ui_thread(), alpha, through)
     }
-    pub fn layer_clear() {
-        crate::win::overlay_fx::layer_clear(crate::win::overlay_fx::ui_thread())
-    }
     pub fn diag_record(r: (i32, i32, i32, i32), what: &'static str) {
         crate::win::overlay_fx::diag_record(r, what)
     }
     pub fn set_our_hwnd(h: isize) {
         crate::win::overlay_fx::set_our_hwnd(h)
+    }
+    pub fn find_overlay_window(title: &str) -> Option<isize> {
+        crate::win::overlay_fx::find_window(crate::win::overlay_fx::ui_thread(), title)
+    }
+    pub fn overlay_window_show(on: bool) {
+        crate::win::overlay_fx::show(on)
+    }
+    pub fn overlay_is_foreground() -> bool {
+        crate::win::overlay_fx::is_foreground()
     }
     pub fn place_window(r: (i32, i32, i32, i32)) {
         crate::win::overlay_fx::place(r.0, r.1, r.2, r.3)
@@ -4230,9 +4142,15 @@ mod backend {
     pub fn layer_set(_alpha: u8, _through: bool) -> bool {
         false
     }
-    pub fn layer_clear() {}
     pub fn diag_record(_r: (i32, i32, i32, i32), _what: &'static str) {}
     pub fn set_our_hwnd(_h: isize) {}
+    pub fn find_overlay_window(_title: &str) -> Option<isize> {
+        None
+    }
+    pub fn overlay_window_show(_on: bool) {}
+    pub fn overlay_is_foreground() -> bool {
+        false
+    }
     pub fn place_window(_r: (i32, i32, i32, i32)) {}
     pub fn our_rect() -> Option<(i32, i32, i32, i32)> {
         None
