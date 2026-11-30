@@ -345,6 +345,10 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
             let r = e.rect_juego.unwrap();
             let _ = writeln!(rep.text, "\n## Juego en {modo}: zona {r:?}\n");
             let base = grab(r).context("no se puede fotografiar la pantalla")?;
+            let (_, b0) = classify(&base, &base);
+            if classify(&base, &base).0 == 'N' {
+                bail!("la foto del juego sale negra ({b0}): ¿pantalla apagada o PC bloqueado? Tiene que estar encendida y desbloqueada");
+            }
             for k in 1..=3 {
                 if let Err(err) = cycle(&mut ui, &mut rep, out, &format!("{tag}-{k}"), &base, r) {
                     rep.check(&format!("{tag}-{k}"), false, &format!("{err:#}"));
