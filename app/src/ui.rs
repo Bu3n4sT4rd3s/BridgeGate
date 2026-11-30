@@ -55,7 +55,6 @@ enum Screen {
     /// P-30 · Compartir este PC.
     Clients,
     /// Accesos de una persona (provisional hasta R2).
-    ClientCfg(String),
     /// P-40 · Amigos.
     Friends,
     /// P-11 · Ficha de un juego de este PC (por su ID).
@@ -2747,167 +2746,6 @@ impl App {
         });
     }
 
-
-    fn client_cfg_screen(&mut self, ui: &mut egui::Ui, key: &str) {
-        let Some(idx) = self.clients.iter().position(|c| c.noise_public == key) else {
-            self.screen = Screen::Clients;
-            return;
-        };
-        if ui.button(tx!("← Volver", "← Back")).clicked() {
-            self.screen = Screen::Clients;
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let tex = self.peer_tex(&ctx, key);
-        let mut c = self.clients[idx].clone();
-        let mut dirty = false;
-        ui.horizontal(|ui| {
-            avatar_circle(ui, c.shown_name(), tex.as_ref(), 64.0);
-            ui.vertical(|ui| {
-                ui.heading(c.shown_name().to_string());
-                ui.label(RichText::new(tx!("Ordenador: {} · huella {}", "Computer: {} · fingerprint {}", c.name, crate::store::huella(&c.noise_public))).weak());
-            });
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(tx!("Nombre:", "Name:"));
-            let mut alias = c.alias.clone().unwrap_or_else(|| c.shown_name().to_string());
-            if ui.add(egui::TextEdit::singleline(&mut alias).desired_width(220.0)).changed() {
-                c.alias = if alias.trim().is_empty() { None } else { Some(alias) };
-                dirty = true;
-            }
-        });
-        if ui.checkbox(&mut c.desktop, tx!("Puede ver y controlar el escritorio completo (si no, solo el juego)", "Can see and control the full desktop (otherwise only the game)")).changed() {
-            dirty = true;
-        }
-        if ui
-            .checkbox(&mut c.multi, tx!("Puede unirse a una partida en curso (jugar juntos)", "Can join a game in progress (play together)"))
-            .on_hover_text(tx!("Si ya hay alguien jugando en este PC, podrá entrar a la misma partida con su mando", "If someone is already playing on this PC, they can join the same game with their controller"))
-            .changed()
-        {
-            dirty = true;
-        }
-        if ui
-            .checkbox(&mut c.locked, tx!("Puede entrar con este PC bloqueado o apagado (encenderlo a distancia y desbloquearlo)", "Can connect while this PC is locked or off (wake it remotely and unlock it)"))
-            .on_hover_text(tx!("Sin este permiso, si el PC está bloqueado o apagado no podrá conectarse ni encenderlo", "Without it, if the PC is locked or off it can't connect or wake it"))
-            .changed()
-        {
-            dirty = true;
-        }
-        if ui.checkbox(&mut c.ask_each_time, tx!("Pedirme permiso cada vez que quiera entrar", "Ask me every time it wants to come in")).changed() {
-            dirty = true;
-        }
-        if ui.checkbox(&mut c.power, tx!("Puede apagar, reiniciar o suspender este PC", "Can shut down, restart or suspend this PC")).changed() {
-            dirty = true;
-        }
-        if ui.checkbox(&mut c.clipboard, tx!("Portapapeles compartido (lo que se copie en un PC se puede pegar en el otro)", "Shared clipboard (what's copied on one PC can be pasted on the other)")).changed() {
-            dirty = true;
-        }
-        if ui.checkbox(&mut c.files, tx!("Puede enviarme archivos (se guardan en Descargas\\Puente)", "Can send me files (saved in Downloads\\Puente)")).changed() {
-            dirty = true;
-        }
-        ui.horizontal(|ui| {
-            let mut on = c.schedule.is_some();
-            if ui.checkbox(&mut on, tx!("Horario:", "Schedule:")).changed() {
-                c.schedule = on.then_some((17, 21));
-                dirty = true;
-            }
-            if let Some((a, b)) = &mut c.schedule {
-                ui.label(tx!("de", "from"));
-                dirty |= ui.add(egui::DragValue::new(a).range(0..=23).suffix(" h")).changed();
-                ui.label(tx!("a", "to"));
-                dirty |= ui.add(egui::DragValue::new(b).range(0..=23).suffix(" h")).changed();
-            } else {
-                ui.label(RichText::new(tx!("a cualquier hora", "any time")).weak());
-            }
-        });
-        ui.horizontal(|ui| {
-            let mut on = c.daily_limit_min.is_some();
-            if ui.checkbox(&mut on, tx!("Límite diario:", "Daily limit:")).changed() {
-                c.daily_limit_min = on.then_some(120);
-                dirty = true;
-            }
-            if let Some(m) = &mut c.daily_limit_min {
-                dirty |= ui.add(egui::DragValue::new(m).range(15..=1440).speed(5).suffix(" min")).changed();
-            } else {
-                ui.label(RichText::new(tx!("sin límite", "no limit")).weak());
-            }
-        });
-        if let Some(t) = c.expires_at {
-            ui.horizontal(|ui| {
-                let now = crate::store::now_secs();
-                if t > now {
-                    ui.label(RichText::new(tx!("Invitado: le quedan {}", "Guest: {} left", profile::duration_text(t - now))).color(Color32::from_rgb(230, 180, 80)));
-                } else {
-                    ui.label(RichText::new(tx!("Invitado: su acceso ha caducado", "Guest: access has expired")).color(Color32::LIGHT_RED));
-                }
-                if ui.small_button(tx!("Hacerlo permanente", "Make it permanent")).clicked() {
-                    c.expires_at = None;
-                    dirty = true;
-                }
-            });
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tx!("Juegos a los que puede acceder", "Games it can access")).strong());
-            if ui.small_button(tx!("Todos", "All")).clicked() {
-                c.denied_games.clear();
-                dirty = true;
-            }
-            if ui.small_button(tx!("Ninguno", "None")).clicked() {
-                c.denied_games = self.local.iter().map(|g| g.id.clone()).collect();
-                dirty = true;
-            }
-        });
-        egui::ScrollArea::vertical().max_height((ui.available_height() - 50.0).max(100.0)).show(ui, |ui| {
-            for g in &self.local {
-                let mut allowed = !c.denied_games.contains(&g.id);
-                if ui.checkbox(&mut allowed, &g.name).changed() {
-                    if allowed {
-                        c.denied_games.retain(|d| d != &g.id);
-                    } else {
-                        c.denied_games.push(g.id.clone());
-                    }
-                    dirty = true;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        egui::CollapsingHeader::new(tx!("Historial de sesiones", "Session history")).show(ui, |ui| {
-            let h: Vec<profile::SessionRec> = profile::history().into_iter().filter(|r| r.key == key).rev().take(15).collect();
-            if h.is_empty() {
-                ui.label(RichText::new(tx!("Todavía no ha jugado.", "Hasn't played yet.")).weak());
-            }
-            for r in h {
-                let games = if r.games.is_empty() { tx!("sin abrir juegos", "no games opened").to_string() } else { r.games.join(", ") };
-                ui.label(format!("{} · {} · {}", profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start)), games));
-            }
-        });
-        let revoke = ui.button(RichText::new(tx!("Quitar el acceso a este PC", "Remove this PC's access")).color(Color32::LIGHT_RED)).clicked();
-        if dirty || revoke {
-            if let Some(st) = &self.store {
-                let mut all = st.clients().unwrap_or_default();
-                if revoke {
-                    all.retain(|x| x.noise_public != key);
-                    if let Some(h) = &self.host {
-                        if h.playing().is_some_and(|(k, _)| k == key) {
-                            h.disconnect();
-                        }
-                    }
-                } else if let Some(x) = all.iter_mut().find(|x| x.noise_public == key) {
-                    *x = c;
-                }
-                let _ = st.save_clients(&all);
-            }
-            self.reload_peers();
-            if revoke {
-                self.screen = Screen::Clients;
-            }
-        }
-    }
-
-    // ------------------------------------------------------------ emparejamiento pendiente
-
     fn approval_dialog(&mut self, ctx: &egui::Context) {
         let pending = self.approval.lock().unwrap().as_ref().map(|(n, h, _)| (n.clone(), h.clone()));
         let Some((name, huella)) = pending else { return };
@@ -4680,7 +4518,6 @@ enum Shot {
     Settings,
     Help,
     Clients,
-    ClientCfg,
     Remote,
     Overlay,
     Friends,
@@ -4850,7 +4687,6 @@ impl App {
                 Shot::Settings => Screen::Settings(3),
                 Shot::Help => Screen::Settings(6),
                 Shot::Clients => Screen::Clients,
-                Shot::ClientCfg => Screen::ClientCfg("clave-cliente".into()),
                 Shot::Friends => Screen::Friends,
                 Shot::Remote | Shot::Overlay => {
                     self.conn = Conn::Playing;

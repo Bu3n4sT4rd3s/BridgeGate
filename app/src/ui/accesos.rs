@@ -233,25 +233,6 @@ impl App {
             }
         });
         help(ui, tx!("Para alguien que no es tu amigo (entra con código): p. ej. dejarle solo un juego o quitarle el acceso.", "For someone who isn't your friend (comes in with a code): e.g. allow only one game or remove their access."));
-        // emparejamientos antiguos
-        if !self.clients.is_empty() {
-            ui.add_space(6.0);
-            egui::CollapsingHeader::new(tx!("Conexiones antiguas", "Old connections")).id_salt("antiguas").show(ui, |ui| {
-                help(ui, tx!("PCs emparejados con el sistema anterior. Siguen con sus permisos de entonces.", "PCs paired with the previous system. They keep their old permissions."));
-                let mut cfg: Option<String> = None;
-                for c in &self.clients {
-                    ui.horizontal(|ui| {
-                        ui.label(c.shown_name());
-                        if ui.small_button(tx!("Permisos…", "Permissions…")).clicked() {
-                            cfg = Some(c.noise_public.clone());
-                        }
-                    });
-                }
-                if let Some(k) = cfg {
-                    self.screen = Screen::ClientCfg(k);
-                }
-            });
-        }
         if let Some(u) = open {
             self.person_from_profile = false;
             self.screen = Screen::Person(u);

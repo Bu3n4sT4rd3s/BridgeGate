@@ -96,7 +96,7 @@ impl App {
             Screen::Profile => tx!("Mi perfil", "My profile"),
             Screen::Hosts | Screen::PcCfg(_) | Screen::AddPc => tx!("Jugar en otro PC", "Play on another PC"),
             Screen::Remote => self.connected_to.clone().unwrap_or_else(|| tx!("Jugar en otro PC", "Play on another PC")),
-            Screen::Clients | Screen::ClientCfg(_) | Screen::Access | Screen::Person(_) => tx!("Compartir este PC", "Share this PC"),
+            Screen::Clients | Screen::Access | Screen::Person(_) => tx!("Compartir este PC", "Share this PC"),
             Screen::Friends => tx!("Amigos", "Friends"),
             Screen::UserProfile(_) => tx!("Perfil", "Profile"),
             Screen::GameCfg(_) => tx!("Mis juegos", "My games"),
@@ -112,7 +112,7 @@ impl App {
             Screen::Access => Screen::Clients,
             // (abierta desde el perfil de alguien, vuelve a su perfil)
             Screen::Person(u) if self.person_from_profile => Screen::UserProfile(u.clone()),
-            Screen::ClientCfg(_) | Screen::Person(_) => Screen::Access,
+            Screen::Person(_) => Screen::Access,
             _ => Screen::Menu,
         }
     }
@@ -186,7 +186,6 @@ impl App {
             Screen::Menu => self.menu_screen(ui),
             Screen::Home => self.home(ui),
             Screen::Remote => self.remote_screen(ui),
-            Screen::ClientCfg(k) => self.client_cfg_screen(ui, &k),
             Screen::Friends => self.friends_screen(ui),
             Screen::Settings(t) => self.settings_screen(ui, t),
             // (estas no tienen su propia barra: si no caben, se cortaba el texto)

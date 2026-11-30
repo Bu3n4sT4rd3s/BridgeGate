@@ -280,6 +280,7 @@ impl HostHandle {
 /// Arranca el host (compartir este PC): registro en el servidor, emparejamientos y sesiones.
 /// `approver(nombre, huella)` decide los emparejamientos.
 pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> Result<HostHandle> {
+    migrate_legacy_clients();
     let instance = single_instance()?;
     // El apartamento MTA de COM vive mientras viva Puente: si no, al acabar todas las sesiones
     // Windows descarga la captura de ventanas y la siguiente sesión usaría una fábrica ya
@@ -1065,6 +1066,47 @@ fn apply_remote_config(json: &str) {
     let _ = crate::profile::save_profile(&p);
 }
 
+/// Los emparejamientos del sistema antiguo (permisos por conexión) pasan a excepciones de esa
+/// persona en el sistema de niveles (Compartir › Quién puede entrar) y se borran. Una sola vez.
+pub fn migrate_legacy_clients() {
+    let Ok(st) = Store::open() else { return };
+    let Ok(old) = st.clients() else { return };
+    if old.is_empty() {
+        return;
+    }
+    let me = crate::account::my_name().unwrap_or_default();
+    let mut p = crate::profile::profile();
+    let mut moved = 0;
+    for c in &old {
+        let Some(user) = c.profile_name.clone().filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case(&me)) else { continue };
+        if p.access_ex.contains_key(&user) {
+            continue;
+        }
+        p.access_ex.insert(
+            user,
+            crate::profile::PermsOver {
+                blocked: false,
+                desktop: Some(c.desktop),
+                locked: Some(c.locked),
+                multi: Some(c.multi),
+                power: Some(c.power),
+                clipboard: Some(c.clipboard),
+                files: Some(c.files),
+                ask: Some(c.ask_each_time),
+                schedule: Some(c.schedule),
+                daily_min: Some(c.daily_limit_min),
+                denied: (!c.denied_games.is_empty()).then(|| c.denied_games.clone()),
+            },
+        );
+        moved += 1;
+    }
+    let _ = crate::profile::save_profile(&p);
+    if st.save_clients(&[]).is_ok() {
+        st.export_for_service();
+        info!("permisos antiguos: {} conexiones pasadas a excepciones por persona ({} de ellas)", old.len(), moved);
+    }
+}
+
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     use crate::profile::Level;
@@ -1093,10 +1135,6 @@ fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     // uno de mis PCs (misma cuenta), antes que un emparejamiento antiguo del mismo PC
     if let Some((user, device, _)) = crate::account::owner(key) {
         return crate::profile::effective(&prof, Level::Mine, &user).map(|p| from(device, user, p));
-    }
-    // emparejamiento antiguo (ya no se crean): sus permisos de entonces
-    if let Some(c) = Store::open().ok().and_then(|s| s.clients().ok()).and_then(|cs| cs.into_iter().find(|c| c.noise_public == key)) {
-        return Some(c);
     }
     // invitado (jugar juntos): amigo o con código
     let g = crate::account::guest(key)?;
