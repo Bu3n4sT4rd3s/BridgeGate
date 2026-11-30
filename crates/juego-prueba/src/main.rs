@@ -46,8 +46,14 @@ mod win {
                     let hdc = BeginPaint(hwnd, &mut ps);
                     let mut r = RECT::default();
                     let _ = GetClientRect(hwnd, &mut r);
-                    // patrón: cuadros de 32 px, cada uno de un color (claros: con el overlay encima,
-                    // oscurecidos, se distinguen de sus paneles)
+                    // magenta (la autoprueba mide cuánto del vídeo es magenta) o, en la prueba del overlay
+                    // (JUEGO_MODO puesto), un patrón: un color distinto en cada píxel (claros: con el
+                    // overlay encima, oscurecidos, se distinguen de sus paneles)
+                    if std::env::var_os("JUEGO_MODO").is_none() {
+                        let bg = CreateSolidBrush(COLORREF(0x00FF00FF));
+                        FillRect(hdc, &r, bg);
+                        let _ = DeleteObject(bg.into());
+                    }
                     let (w, h) = (r.right.max(1), r.bottom.max(1));
                     let px: Vec<u32> = (0..h * w)
                         .map(|i| {
@@ -58,8 +64,9 @@ mod win {
                         })
                         .collect();
                     let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-                    StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
-                    let _ = CreateSolidBrush;
+                    if std::env::var_os("JUEGO_MODO").is_some() {
+                        StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+                    }
                     let t = *TICK.lock().unwrap();
                     let x = (t * 8) % (r.right.max(1));
                     let bar = RECT { left: x, top: 0, right: x + 40, bottom: 60 };
