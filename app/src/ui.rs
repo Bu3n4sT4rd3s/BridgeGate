@@ -169,6 +169,11 @@ struct App {
     ov_hwnd: bool,
     /// Dónde se creó la ventana del overlay (su descripción no cambia nunca).
     ov_init_rect: Option<(i32, i32, i32, i32)>,
+    /// Foto del juego al abrir el overlay local (fondo si el juego se minimiza).
+    ov_snap: Option<egui::ColorImage>,
+    /// El juego (local) se ha minimizado con el overlay abierto, y cuándo se miró.
+    ov_game_min: bool,
+    ov_min_at: Option<std::time::Instant>,
     /// Frames que faltan para hacer visible la capa la primera vez.
     ov_reveal: u8,
     /// Desde que se abrió el overlay se ha soltado la O (para que Ctrl+Mayús+O lo cierre).
@@ -574,6 +579,9 @@ impl App {
             ov_alive: false,
             ov_hwnd: false,
             ov_init_rect: None,
+            ov_snap: None,
+            ov_game_min: false,
+            ov_min_at: None,
             ov_reveal: 0,
             ov_o_released: false,
             ov_toggle_at: None,
@@ -761,8 +769,12 @@ impl App {
                     }
                     None => tracing::info!("overlay: sin foto de fondo (no se pudo o salió negra)"),
                 }
+                self.ov_snap = None;
+                self.ov_game_min = false;
+                self.ov_min_at = None;
                 if let Some((w, h, rgba)) = snap {
                     let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    self.ov_snap = Some(img.clone());
                     self.backdrop = Some((ctx.load_texture("ov_backdrop", img, egui::TextureOptions::LINEAR), std::time::Instant::now()));
                 }
             } else {
@@ -781,7 +793,7 @@ impl App {
             if profile::diag_captures(&self.prof) {
                 backend::diag_record((x, y, w, h), "abrir");
             }
-            tracing::info!("overlay abierto ({}{})", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" }, if self.ov_hwnd { "" } else { ", ventana nueva" });
+            tracing::info!("overlay abierto ({}{}) en {:?}", if self.overlay_local { "sesión en este PC" } else { "encima del vídeo" }, if self.ov_hwnd { "" } else { ", ventana nueva" }, (x, y, w, h));
         } else {
             tracing::info!("overlay cerrado");
             self.ov_fade = None;
@@ -1004,7 +1016,8 @@ impl App {
         if self.ov_reveal == 0 {
             self.ov_alpha = 0.0;
             if backend::layer_set(255, false) {
-                tracing::info!("overlay: visible a los {} ms del atajo", waited.as_millis());
+                let r = ctx.content_rect();
+                tracing::info!("overlay: visible a los {} ms del atajo (ventana {:?}, egui {:.0}x{:.0} a escala {})", waited.as_millis(), backend::our_rect(), r.width(), r.height(), ctx.pixels_per_point());
             } else {
                 tracing::warn!("overlay: no se pudo poner la opacidad de la ventana");
             }
@@ -1496,8 +1509,23 @@ impl App {
     /// (jugadores, teclado, mandos, invitar, chat), los juegos de este PC y los controles.
     fn local_overlay_ui(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
+        // Juegos en pantalla completa exclusiva: al perder el foco se minimizan. Entonces el fondo es la
+        // foto del principio (en vivo se veía el escritorio) y el overlay no se mueve.
+        if self.ov_min_at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+            self.ov_min_at = Some(std::time::Instant::now());
+            let m = backend::local_game_minimized();
+            if m && !self.ov_game_min {
+                tracing::info!("overlay local: el juego se ha minimizado (pantalla completa exclusiva): fondo fijo");
+                backend::overlay_live_stop();
+                let _ = backend::overlay_live_take();
+                if let (Some(img), Some((t, _))) = (&self.ov_snap, &mut self.backdrop) {
+                    t.set(img.clone(), egui::TextureOptions::LINEAR);
+                }
+            }
+            self.ov_game_min = m;
+        }
         // (fondo: la foto del principio y, si Windows deja, en vivo)
-        if let Some((w, h, rgba)) = backend::overlay_live_take() {
+        if let Some((w, h, rgba)) = backend::overlay_live_take().filter(|_| !self.ov_game_min) {
             let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
             match &mut self.backdrop {
                 Some((t, at)) => {
@@ -1513,6 +1541,15 @@ impl App {
             bg.image(t.id(), screen, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
         bg.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        if self.ov_game_min {
+            bg.text(
+                Pos2::new(screen.center().x, screen.max.y - 18.0),
+                egui::Align2::CENTER_BOTTOM,
+                tx!("El juego se minimiza al abrir el menú porque está en pantalla completa exclusiva. Ponlo en «ventana sin bordes» para verlo detrás en vivo.", "The game minimizes when the menu opens because it's in exclusive fullscreen. Set it to borderless window to see it live behind."),
+                FontId::proportional(14.0),
+                Color32::from_white_alpha(200),
+            );
+        }
         // El ratón: si el juego se ha quedado con el foco, se recupera (unas pocas veces); si lo
         // tiene escondido, se dibuja aquí uno propio.
         if self.ov_layer_ok {
@@ -1544,7 +1581,7 @@ impl App {
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.ctl.as_ref().is_none_or(|c| c.wait.is_none());
         let click_out = !fresh && ctx.input(|i| i.pointer.any_click()) && !ctx.is_pointer_over_egui();
         // (sigue a la ventana del juego si se mueve)
-        if let Some(r) = backend::local_overlay_rect().filter(|_| self.capture.is_none()) {
+        if let Some(r) = backend::local_overlay_rect().filter(|_| self.capture.is_none() && !self.ov_game_min) {
             if Some(r) != self.overlay_rect {
                 self.overlay_rect = Some(r);
                 backend::place_window(r);
@@ -3646,6 +3683,9 @@ mod backend {
     pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
         crate::win::library::overlay_rect()
     }
+    pub fn local_game_minimized() -> bool {
+        crate::win::library::game_minimized()
+    }
     pub fn screen_snapshot(r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
         crate::win::overlay_fx::snapshot(r.0, r.1, r.2, r.3)
     }
@@ -4129,6 +4169,9 @@ mod backend {
     }
     pub fn local_overlay_rect() -> Option<(i32, i32, i32, i32)> {
         None
+    }
+    pub fn local_game_minimized() -> bool {
+        false
     }
     pub fn screen_snapshot(_r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
         None
