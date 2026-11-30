@@ -153,9 +153,11 @@ jobs:
           Remove-Item $base, salida-ov.zip -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           Copy-Item dist\puente\* "$base\bin\" -Recurse
-          Copy-Item target\release\juego-prueba.exe "$base\bin\"
+          # (el juego en su carpeta: si estuviera con puente.exe, Puente se tomaría por el juego)
+          New-Item -ItemType Directory -Force "$base\juego" | Out-Null
+          Copy-Item target\release\juego-prueba.exe "$base\juego\"
           Set-Content "$base\bin\no-actualizar.txt" "prueba"
-          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--prueba-overlay", "$base\salida", "$base\bin\juego-prueba.exe" -PassThru -NoNewWindow
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--prueba-overlay", "$base\salida", "$base\juego\juego-prueba.exe" -PassThru -NoNewWindow
           if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host "::warning::la prueba del overlay no acaba en 5 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue

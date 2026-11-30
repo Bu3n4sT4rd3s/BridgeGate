@@ -129,80 +129,77 @@ fn luma(p: [f32; 3]) -> f32 {
 }
 
 /// Qué se ve en `f` comparado con el juego solo (`base`). Devuelve (letra, detalle).
+/// Para cada desplazamiento se cuenta qué parte de la foto coincide con el juego tal cual (k = 1) o
+/// oscurecido como lo pone el overlay (k = 135/255): los paneles no coinciden con nada y no estorban.
 fn classify(base: &Img, f: &Img) -> (char, String) {
     if base.w != f.w || base.h != f.h {
         return ('?', "tamaño distinto".into());
     }
-    const M: i32 = 8; // desplazamiento máximo buscado (en píxeles de la foto, la mitad de los reales)
+    const M: i32 = 6;
     let top = 34usize; // (la barra que se mueve, arriba, no cuenta)
-    let mut samples = Vec::new();
+    let mut pts = Vec::new();
     let mut lsum = 0.0;
-    let mut n = 0.0;
     let mut y = top + M as usize;
     while y + (M as usize) < f.h {
         let mut x = M as usize;
         while x + (M as usize) < f.w {
             let p = f.px(x, y);
             lsum += luma(p);
-            n += 1.0;
-            // (los paneles del overlay son oscuros: solo cuenta el fondo)
-            if luma(p) >= 45.0 {
-                samples.push((x, y, p));
-            }
-            x += 4;
+            pts.push((x, y, p));
+            x += 3;
         }
-        y += 4;
+        y += 3;
     }
-    if n == 0.0 {
+    if pts.is_empty() {
         return ('?', "sin muestras".into());
     }
-    if lsum / n < 15.0 {
-        return ('N', format!("brillo medio {:.0}", lsum / n));
+    let mean = lsum / pts.len() as f32;
+    if mean < 15.0 {
+        return ('N', format!("brillo medio {mean:.0}"));
     }
-    if samples.len() < 50 {
-        return ('?', format!("casi todo oscuro ({} muestras claras)", samples.len()));
-    }
-    let mut best = (f32::MAX, 0, 0, 1.0f32);
+    let sub: Vec<_> = pts.iter().step_by(5).cloned().collect();
+    let frac_in = |pts: &[(usize, usize, [f32; 3])], k: f32, dx: i32, dy: i32| -> f32 {
+        let hit = pts
+            .iter()
+            .filter(|(x, y, p)| {
+                let b = base.px((*x as i32 + dx) as usize, (*y as i32 + dy) as usize);
+                (0..3).map(|c| (p[c] - b[c] * k).abs()).sum::<f32>() / 3.0 < 16.0
+            })
+            .count();
+        hit as f32 / pts.len().max(1) as f32
+    };
+    let frac = |k: f32, dx: i32, dy: i32| frac_in(&pts, k, dx, dy);
+    let ko = 135.0 / 255.0;
+    let (j0, o0) = (frac(1.0, 0, 0), frac(ko, 0, 0));
+    let (j0s, o0s) = (frac_in(&sub, 1.0, 0, 0), frac_in(&sub, ko, 0, 0));
+    // el mejor desplazamiento que no sea (0,0)
+    let mut best = (0.0f32, 0, 0, 1.0f32);
     for dy in -M..=M {
         for dx in -M..=M {
-            // k: cuánto se ha oscurecido (mediana de cocientes)
-            let mut ks: Vec<f32> = samples
-                .iter()
-                .step_by(7)
-                .map(|(x, y, p)| {
-                    let b = base.px((*x as i32 + dx) as usize, (*y as i32 + dy) as usize);
-                    luma(*p) / luma(b).max(1.0)
-                })
-                .collect();
-            ks.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let k = ks[ks.len() / 2];
-            let mut err = 0.0;
-            for (x, y, p) in samples.iter().step_by(3) {
-                let b = base.px((*x as i32 + dx) as usize, (*y as i32 + dy) as usize);
-                err += (0..3).map(|c| (p[c] - b[c] * k).abs()).sum::<f32>() / 3.0;
+            if (dx, dy) == (0, 0) {
+                continue;
             }
-            err /= (samples.len() / 3).max(1) as f32;
-            if err < best.0 {
-                best = (err, dx, dy, k);
+            for k in [1.0, ko] {
+                let v = frac_in(&sub, k, dx, dy);
+                if v > best.0 {
+                    best = (v, dx, dy, k);
+                }
             }
         }
     }
-    let (err, dx, dy, k) = best;
-    let det = format!("k {k:.2} err {err:.0} desplazado ({},{}) px", dx * 2, dy * 2);
-    if err > 22.0 {
-        return ('?', det);
-    }
-    if (dx, dy) != (0, 0) {
+    let det = format!("juego {:.0} % · overlay {:.0} % · desplazado ({},{}) px {:.0} %", j0 * 100.0, o0 * 100.0, best.1 * 2, best.2 * 2, best.0 * 100.0);
+    if best.0 > j0s.max(o0s) + 0.15 && best.0 > 0.2 {
         return ('D', det);
     }
-    let c = if k > 0.88 {
-        'J'
-    } else if (0.38..=0.72).contains(&k) {
-        'O'
+    if j0 > 0.8 {
+        ('J', det)
+    } else if o0 > 0.2 && o0 > j0 {
+        ('O', det)
+    } else if j0 > 0.05 || o0 > 0.05 {
+        ('T', det)
     } else {
-        'T'
-    };
-    (c, det)
+        ('?', det)
+    }
 }
 
 /// Fotos durante `ms` (cada ~30 ms).
@@ -243,7 +240,14 @@ fn click_at(x: i32, y: i32) {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
     unsafe {
-        let _ = SetCursorPos(x, y);
+        // (primero fuera y luego hacia el botón, moviéndose: si el ratón no se mueve, egui no sabe
+        // dónde está y no cuenta el clic)
+        let _ = SetCursorPos(x - 40, y - 30);
+        std::thread::sleep(Duration::from_millis(60));
+        for i in 1..=8 {
+            let _ = SetCursorPos(x - 40 + 5 * i, y - 30 + (30 * i) / 8);
+            std::thread::sleep(Duration::from_millis(15));
+        }
         std::thread::sleep(Duration::from_millis(80));
         let mk = |f| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: f, time: 0, dwExtraInfo: 0 } } };
         SendInput(&[mk(MOUSEEVENTF_LEFTDOWN)], std::mem::size_of::<INPUT>() as i32);
