@@ -76,8 +76,26 @@ pub fn window_snapshot(hwnd: HWND) -> Option<(usize, usize, Vec<u8>)> {
         if cw < 16 || ch < 16 || ww < cw || wh < ch {
             return None;
         }
-        let (ox, oy) = (tl.x - wr.left, tl.y - wr.top);
+        let (mut ox, mut oy) = (tl.x - wr.left, tl.y - wr.top);
         let (ow, oh) = (cw / 2, ch / 2);
+        // Juegos no preparados para la escala de la pantalla (p. ej. al 150 %): Windows los amplía,
+        // pero PrintWindow da su imagen sin ampliar (salía en 2/3 de la zona y el resto negro).
+        let (mut sw, mut sh) = (cw, ch);
+        {
+            use windows::Win32::{
+                Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+                UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+            };
+            let wdpi = GetDpiForWindow(hwnd);
+            let (mut mx, mut my) = (0u32, 0u32);
+            if wdpi > 0 && GetDpiForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, &mut mx, &mut my).is_ok() && mx > 0 && mx != wdpi {
+                let k = wdpi as f32 / mx as f32;
+                ox = (ox as f32 * k).round() as i32;
+                oy = (oy as f32 * k).round() as i32;
+                sw = (cw as f32 * k).round() as i32;
+                sh = (ch as f32 * k).round() as i32;
+            }
+        }
         let screen = GetDC(None);
         let full_dc = CreateCompatibleDC(Some(screen));
         let full = CreateCompatibleBitmap(screen, ww, wh);
@@ -88,7 +106,7 @@ pub fn window_snapshot(hwnd: HWND) -> Option<(usize, usize, Vec<u8>)> {
         let bmp = CreateCompatibleBitmap(screen, ow, oh);
         let old = SelectObject(mem, bmp.into());
         SetStretchBltMode(mem, HALFTONE);
-        let ok = printed && StretchBlt(mem, 0, 0, ow, oh, Some(full_dc), ox, oy, cw, ch, SRCCOPY).as_bool();
+        let ok = printed && StretchBlt(mem, 0, 0, ow, oh, Some(full_dc), ox, oy, sw, sh, SRCCOPY).as_bool();
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: ow, biHeight: -oh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
             ..Default::default()
