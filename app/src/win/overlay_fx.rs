@@ -110,29 +110,51 @@ pub fn our_rect() -> Option<(i32, i32, i32, i32)> {
     Some((tl.x, tl.y, r.right - r.left, r.bottom - r.top))
 }
 
-/// La ventana de Puente (la del hilo de la interfaz).
-fn our_window(thread: u32) -> Option<HWND> {
+/// La ventana del overlay (ya localizada; si no, ninguna: nunca la ventana normal de Puente).
+fn our_window(_thread: u32) -> Option<HWND> {
     let raw = OUR_HWND.load(std::sync::atomic::Ordering::SeqCst);
-    if raw != 0 {
-        return Some(HWND(raw as *mut _));
+    (raw != 0).then(|| HWND(raw as *mut _))
+}
+
+/// Busca una ventana de este hilo por su título (también si está oculta).
+pub fn find_window(thread: u32, title: &str) -> Option<isize> {
+    struct Ctx<'a> {
+        title: &'a str,
+        out: Option<isize>,
     }
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> windows::core::BOOL {
         unsafe {
-            let out = &mut *(l.0 as *mut Option<HWND>);
-            let mut t = [0u16; 16];
+            let c = &mut *(l.0 as *mut Ctx);
+            let mut t = [0u16; 64];
             let n = GetWindowTextW(h, &mut t);
-            if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && String::from_utf16_lossy(&t[..n.max(0) as usize]) == "Puente" {
-                *out = Some(h);
+            if String::from_utf16_lossy(&t[..n.max(0) as usize]) == c.title {
+                c.out = Some(h.0 as isize);
                 return false.into();
             }
             true.into()
         }
     }
-    let mut out: Option<HWND> = None;
+    let mut c = Ctx { title, out: None };
     unsafe {
-        let _ = EnumThreadWindows(thread, Some(cb), LPARAM(&mut out as *mut _ as isize));
+        let _ = EnumThreadWindows(thread, Some(cb), LPARAM(&mut c as *mut _ as isize));
     }
-    out
+    c.out
+}
+
+/// Enseña (sin activarla) u oculta la ventana del overlay.
+pub fn show(on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNA, ShowWindow};
+    if let Some(h) = our_window(0) {
+        unsafe {
+            let _ = ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+}
+
+/// ¿Está el overlay delante (con el foco)?
+pub fn is_foreground() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    our_window(0).is_some_and(|h| unsafe { GetForegroundWindow() } == h)
 }
 
 /// El overlay se pone delante de verdad (el juego suelta el foco y el ratón) y con el ratón visible.
@@ -335,16 +357,6 @@ pub fn layer_set(thread: u32, alpha: u8, through: bool) -> bool {
         }
         SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
         SetLayeredWindowAttributes(h, COLORREF(0), alpha, LWA_ALPHA).is_ok()
-    }
-}
-
-/// Quita la capa (vuelve a ser una ventana normal).
-pub fn layer_clear(thread: u32) {
-    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT};
-    let Some(h) = our_window(thread) else { return };
-    unsafe {
-        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & !(WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0);
-        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
     }
 }
 
