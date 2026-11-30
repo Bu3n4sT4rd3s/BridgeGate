@@ -62,26 +62,52 @@ pub fn set_our_hwnd(h: isize) {
 /// Coloca la ventana de Puente en píxeles reales, encima de todo (sin pasar por los «puntos» de la
 /// interfaz: con monitores de distinta escala, Windows la redimensionaba y salía más pequeña).
 pub fn place(x: i32, y: i32, w: i32, h: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos};
+    use windows::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{GetWindowRect, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos},
+    };
     let raw = OUR_HWND.load(std::sync::atomic::Ordering::SeqCst);
     if raw == 0 {
         return;
     }
+    let hwnd = HWND(raw as *mut _);
+    // (lo que tiene que quedar en (x, y, w, h) es el área de dentro, la que dibuja egui: si la ventana
+    // aún tiene bordes o barra de título —se quitan un poco después—, se agranda lo que ocupen; si no,
+    // lo dibujado quedaba desplazado respecto al ratón: había que hacer clic más abajo)
+    let (mut l, mut t, mut r, mut b) = (x, y, x + w, y + h);
     unsafe {
-        let _ = SetWindowPos(HWND(raw as *mut _), Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        let mut wr = RECT::default();
+        if let (Ok(()), Some((cx, cy, cw, ch))) = (GetWindowRect(hwnd, &mut wr), our_rect()) {
+            l -= cx - wr.left;
+            t -= cy - wr.top;
+            r += wr.right - (cx + cw);
+            b += wr.bottom - (cy + ch);
+        }
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), l, t, r - l, b - t, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
 
-/// Zona que ocupa ahora la ventana de Puente (píxeles reales).
+/// Zona de dentro (sin bordes ni barra) de la ventana de Puente, en píxeles reales de la pantalla.
 pub fn our_rect() -> Option<(i32, i32, i32, i32)> {
-    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetWindowRect};
+    use windows::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::GetClientRect,
+    };
     let raw = OUR_HWND.load(std::sync::atomic::Ordering::SeqCst);
     if raw == 0 {
         return None;
     }
+    let hwnd = HWND(raw as *mut _);
     let mut r = RECT::default();
-    unsafe { GetWindowRect(HWND(raw as *mut _), &mut r).ok()? };
-    Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    let mut tl = POINT { x: 0, y: 0 };
+    unsafe {
+        GetClientRect(hwnd, &mut r).ok()?;
+        if !ClientToScreen(hwnd, &mut tl).as_bool() {
+            return None;
+        }
+    }
+    Some((tl.x, tl.y, r.right - r.left, r.bottom - r.top))
 }
 
 /// La ventana de Puente (la del hilo de la interfaz).
