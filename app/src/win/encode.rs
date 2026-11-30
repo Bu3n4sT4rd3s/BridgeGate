@@ -245,9 +245,10 @@ impl Encoder {
     }
 
     /// Cambia el bitrate en caliente. Devuelve `false` si este codificador no lo admite (hay que
-    /// reabrirlo). NVENC, libx264 y QSV lo aplican en el siguiente frame sin keyframe.
+    /// reabrirlo). NVENC y libx264 lo aplican en el siguiente frame sin keyframe. QSV no: al subirlo
+    /// fallaba «Error during resetting: incompatible video parameters» y se cortaba la sesión.
     pub fn set_bitrate(&mut self, kbps: u32, fps: u32) -> bool {
-        let dynamic = self.name.ends_with("_nvenc") || self.name.ends_with("_qsv") || self.name.starts_with("libx26");
+        let dynamic = self.name.ends_with("_nvenc") || self.name.starts_with("libx26");
         if !dynamic {
             return false;
         }

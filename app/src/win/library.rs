@@ -1483,9 +1483,12 @@ pub fn overlay_rect() -> Option<(i32, i32, i32, i32)> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe {
         if let Some(h) = game_window() {
+            // (la zona de dentro del juego: con GetWindowRect entraban la barra de título y los bordes
+            // invisibles de Windows, y el overlay y su foto quedaban desplazados)
             let mut r = RECT::default();
-            if GetWindowRect(h, &mut r).is_ok() && r.right - r.left > 300 && r.bottom - r.top > 200 {
-                return Some((r.left, r.top, r.right - r.left, r.bottom - r.top));
+            let mut tl = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+            if windows::Win32::UI::WindowsAndMessaging::GetClientRect(h, &mut r).is_ok() && windows::Win32::Graphics::Gdi::ClientToScreen(h, &mut tl).as_bool() && r.right - r.left > 300 && r.bottom - r.top > 200 {
+                return Some((tl.x, tl.y, r.right - r.left, r.bottom - r.top));
             }
         }
         let m = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
