@@ -77,10 +77,26 @@ jobs:
             Copy-Item "$env:FFMPEG_DIR\bin\$d" dist\puente\
           }
           # Mandos: SDL3 (PC1, lee los mandos) e instalador de ViGEmBus (PC2, mandos Xbox virtuales)
-          Invoke-WebRequest -UseBasicParsing https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip -OutFile sdl3.zip
-          Expand-Archive sdl3.zip -DestinationPath sdl3
-          Copy-Item (Get-ChildItem sdl3 -Recurse -Filter SDL3.dll | Select-Object -First 1).FullName dist\puente\
-          Invoke-WebRequest -UseBasicParsing https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe -OutFile dist\puente\ViGEmBus_1.22.0_x64_x86_arm64.exe
+          # (guardada en este PC: la descarga de GitHub falla a veces y tumbaba la compilación)
+          $sdl = "C:\sdl3-3.4.20\SDL3.dll"
+          if (-not (Test-Path $sdl)) {
+            for ($i = 0; $i -lt 4 -and -not (Test-Path sdl3.zip); $i++) {
+              try { Invoke-WebRequest -UseBasicParsing https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20-win32-x64.zip -OutFile sdl3.zip } catch { Write-Host "SDL3: reintento ($_)"; Remove-Item sdl3.zip -ErrorAction SilentlyContinue; Start-Sleep 10 }
+            }
+            Expand-Archive sdl3.zip -DestinationPath sdl3
+            New-Item -ItemType Directory -Force C:\sdl3-3.4.20 | Out-Null
+            Copy-Item (Get-ChildItem sdl3 -Recurse -Filter SDL3.dll | Select-Object -First 1).FullName $sdl
+          }
+          Copy-Item $sdl dist\puente\
+          # (también guardado en este PC)
+          $vig = "C:\vigem-1.22.0\ViGEmBus_1.22.0_x64_x86_arm64.exe"
+          if (-not (Test-Path $vig)) {
+            New-Item -ItemType Directory -Force C:\vigem-1.22.0 | Out-Null
+            for ($i = 0; $i -lt 4 -and -not (Test-Path $vig); $i++) {
+              try { Invoke-WebRequest -UseBasicParsing https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe -OutFile $vig } catch { Write-Host "ViGEmBus: reintento ($_)"; Remove-Item $vig -ErrorAction SilentlyContinue; Start-Sleep 10 }
+            }
+          }
+          Copy-Item $vig dist\puente\
           Get-ChildItem dist\puente | Format-Table Name, Length
           Copy-Item LEEME-PRUEBA.txt dist\puente\
       # Autoprueba de punta a punta: un PC2 y PC1 simulados en este Windows, con el servidor real

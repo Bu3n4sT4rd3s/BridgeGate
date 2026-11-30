@@ -100,7 +100,10 @@ Dirección: la BASE es la lógica y el estilo de los menús de P3R. Steins;Gate 
 Plan A+C decidido (2026-11-26), con dos atuendos: chaqueta + camisa y bata de laboratorio; pelo más rojo, como en el anime. Todo en `diseno/kurisu/plan.md`.
 
 ## 9. Logo (decidido 2026-11-30)
-- Variante C: fondo blanco #F2F2F0 (cuadrado redondeado), engranaje negro #0B0B0D de 12 dientes, sigilo tipo Geass rojo #C4372D con el ojo en blanco.
-- Archivos: `logo/final/` (svg, png 16-1024, `puente.ico`). Generador: `logo/logo.py` (variantes A-F en `logo/variantes/`).
+- Dos versiones, con el sigilo Geass en «V» (ave con muesca central, según la referencia del usuario) delante de un engranaje de 12 dientes:
+  - **oscuro (G1):** fondo #0B0B0D, engranaje #24242A y sigilo rojo #C4372D con brillo;
+  - **claro (G2):** fondo #F2F2F0, engranaje negro y el mismo sigilo del G1 (con brillo).
+  - Uso previsto: tema oscuro y tema claro (o el oscuro como principal); se decide en el rediseño.
+- Archivos: `logo/final/{oscuro,claro}/` (svg, png 16-1024, .ico). Generador: `logo/geass2.py` (g1/g2). Descartadas: `logo/variantes/` (A-F, la C llegó a elegirse), `variantes2/` (G3-G6) y `variantes3/` (ojos).
 - Aplicar al .exe, la ventana y la barra de tareas junto con el rediseño visual completo, no antes.
 - Si Puente se publica algún día: sustituir el sigilo por un símbolo propio, porque es de Code Geass.
