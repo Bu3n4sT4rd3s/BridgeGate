@@ -101,7 +101,6 @@ impl App {
             Screen::UserProfile(_) => tx!("Perfil", "Profile"),
             Screen::GameCfg(_) => tx!("Mis juegos", "My games"),
             Screen::Settings(_) => tx!("Ajustes", "Settings"),
-            Screen::Help => tx!("Ajustes", "Settings"),
         }
     }
 
@@ -111,6 +110,8 @@ impl App {
             Screen::GameCfg(_) => Screen::Home,
             Screen::PcCfg(_) | Screen::AddPc => Screen::Hosts,
             Screen::Access => Screen::Clients,
+            // (abierta desde el perfil de alguien, vuelve a su perfil)
+            Screen::Person(u) if self.person_from_profile => Screen::UserProfile(u.clone()),
             Screen::ClientCfg(_) | Screen::Person(_) => Screen::Access,
             _ => Screen::Menu,
         }
@@ -119,7 +120,8 @@ impl App {
     pub(super) fn header(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // Esc = volver (si no se está escribiendo ni hay otra ventana encima)
-        if self.screen != Screen::Menu && self.ctl.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+        // (en el overlay, Esc ya lo cierra: no además volver atrás)
+        if self.screen != Screen::Menu && !self.overlay && self.ctl.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
             self.screen = self.parent_screen();
         }
         ui.horizontal(|ui| {
@@ -196,7 +198,6 @@ impl App {
                     Screen::GameCfg(id) => self.game_cfg_screen(ui, &id),
                     Screen::PcCfg(id) => self.pc_cfg_screen(ui, &id),
                     Screen::AddPc => self.add_pc_screen(ui),
-                    Screen::Help => self.settings_screen(ui, 6),
                     Screen::Access => self.access_screen(ui),
                     Screen::Person(u) => self.person_screen(ui, &u),
                     Screen::UserProfile(u) => self.user_profile_screen(ui, &u),

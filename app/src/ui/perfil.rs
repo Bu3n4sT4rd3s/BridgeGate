@@ -502,7 +502,8 @@ impl App {
             return;
         }
         if self.overlay {
-            self.ov_tab = 4;
+            // (la pestaña «Puente» del overlay: la 4 en el remoto y la 2 en el de la sesión local)
+            self.ov_tab = if self.overlay_local { 2 } else { 4 };
         }
         let me = crate::account::my_name().unwrap_or_default();
         self.screen = if user.eq_ignore_ascii_case(&me) { Screen::Profile } else { Screen::UserProfile(user) };
@@ -702,6 +703,7 @@ impl App {
                 self.unlink_confirm = Some(format!("bloquear:{user}"));
             }
             if ui.button(tx!("Accesos a mi PC…", "Access to my PC…")).on_hover_text(tx!("Darle más o menos permisos que a su nivel", "Give them more or fewer permissions than their level")).clicked() {
+                self.person_from_profile = true;
                 self.screen = Screen::Person(user.to_string());
             }
         });

@@ -66,8 +66,6 @@ enum Screen {
     AddPc,
     /// P-70 · Ajustes (sección).
     Settings(u8),
-    /// P-80 · Ayuda.
-    Help,
     /// P-32 · Accesos (niveles).
     Access,
     /// P-33 · Excepciones de una persona (usuario).
@@ -270,6 +268,10 @@ struct App {
     exit_confirm: bool,
     /// «Quitar de mi cuenta» pulsado (ID del PC, pide confirmación).
     unlink_confirm: Option<String>,
+    /// Acción pequeña pendiente de confirmar (ver `confirm_button`).
+    confirm_key: Option<String>,
+    /// Las excepciones de una persona se abrieron desde su perfil (volver ahí).
+    person_from_profile: bool,
     /// Resultado de «Comprobar que todo va bien».
     diag_out: Arc<Mutex<Option<String>>>,
     /// Lobby: expulsar / bloquear pendiente de confirmar.
@@ -453,6 +455,27 @@ fn avatar_circle(ui: &mut egui::Ui, name: &str, tex: Option<&egui::TextureHandle
     resp
 }
 
+/// Botón de una acción que hay que confirmar: el primer clic pregunta en línea («¿…? Sí / No»).
+/// Devuelve true cuando se confirma.
+fn confirm_button(ui: &mut egui::Ui, pending: &mut Option<String>, key: &str, label: &str, question: &str) -> bool {
+    if pending.as_deref() == Some(key) {
+        ui.label(RichText::new(question).color(Color32::from_rgb(230, 170, 60)));
+        if ui.small_button(tx!("Sí", "Yes")).clicked() {
+            *pending = None;
+            return true;
+        }
+        if ui.small_button(tx!("No", "No")).clicked() {
+            *pending = None;
+        }
+        false
+    } else {
+        if ui.small_button(label).clicked() {
+            *pending = Some(key.to_string());
+        }
+        false
+    }
+}
+
 /// La interfaz (para despertarla desde otros hilos aunque la ventana esté oculta).
 static UI_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
@@ -618,10 +641,12 @@ impl App {
             game_filter: 0,
             exit_confirm: false,
             unlink_confirm: None,
+            confirm_key: None,
+            person_from_profile: false,
             diag_out: Default::default(),
             kick_confirm: None,
             ov_tab: 0,
-            rs_tab: 0,
+            rs_tab: 1,
             toasted: Default::default(),
             update_notice: None,
             sc_wait: None,
@@ -1184,7 +1209,6 @@ impl App {
         }
         let mut close = close_keys || click_out;
         let mut close_game = false;
-        let mut open_full = false;
         ctx.request_repaint_after(std::time::Duration::from_secs(1)); // (el tiempo de la partida)
         let to = self.connected_to.clone().unwrap_or_default();
         // Barra superior
@@ -1242,8 +1266,6 @@ impl App {
                         }
                     });
                 }
-                ui.horizontal(|ui| {
-                });
             });
         });
         // Pestañas: Partida · Juegos · Imagen y sonido · PC · Puente
@@ -1275,7 +1297,7 @@ impl App {
                     0 => {
                         egui::ScrollArea::vertical().id_salt("ov_partida").max_height(h).show(ui, |ui| {
                             ui.columns(2, |c| {
-                                self.room_panel(&mut c[0], false);
+                                self.room_panel(&mut c[0]);
                                 self.chat_panel(&mut c[1], 14);
                             });
                         });
@@ -1342,9 +1364,8 @@ impl App {
                 }
             });
         });
-        let _ = &mut open_full;
         ctx.set_visuals(saved_visuals);
-        if close_game || open_full {
+        if close_game {
             self.overlay_to_window(ctx);
         } else if close {
             self.toggle_overlay_user(ctx, false);
@@ -1620,7 +1641,6 @@ impl App {
             tracing::info!("overlay local: se cierra por {} ({} ms abierto)", if click_out { "un clic fuera de los paneles" } else { "Esc" }, self.overlay_since.elapsed().as_millis());
         }
         let mut close = esc || click_out;
-        let mut open_full = false;
         let mut end = false;
         let mut ctl: Option<String> = None;
         egui::Area::new(egui::Id::new("lov_top")).anchor(egui::Align2::CENTER_TOP, [0.0, 24.0]).show(ctx, |ui| {
@@ -1739,7 +1759,6 @@ impl App {
                 }
             });
         });
-        let _ = &mut open_full;
         ctx.set_visuals(saved_visuals);
         if let Some(g) = ctl {
             self.open_controls(&g);
@@ -1749,8 +1768,6 @@ impl App {
                 h.local_stop();
             }
             self.set_overlay(ctx, false);
-        } else if open_full {
-            self.overlay_to_window(ctx);
         } else if close && self.ctl.is_none() {
             self.toggle_overlay_user(ctx, false);
         }
@@ -1850,7 +1867,7 @@ impl App {
                                 });
                             }
                         }
-                        if ui.button(tx!("Cerrar juego", "Close game")).clicked() {
+                        if confirm_button(ui, &mut self.confirm_key, "cerrar_juego", &tx!("Cerrar juego", "Close game"), &tx!("¿Cerrar el juego? (lo no guardado se pierde)", "Close the game? (unsaved progress is lost)")) {
                             self.send(Cmd::Close);
                         }
                     });
@@ -2263,7 +2280,7 @@ impl App {
         }
         if let Some(acc) = pending {
             ui.add_space(8.0);
-            ui.label(RichText::new(tx!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (perfil → peticiones).", "You asked for this PC to join the account «{acc}». Accept it from one of its PCs (profile → requests).")).strong());
+            ui.label(RichText::new(tx!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (Jugar en otro PC › Añadir un PC).", "You asked for this PC to join the account «{acc}». Accept it from one of its PCs (Play on another PC › Add a PC).")).strong());
             ui.add_space(8.0);
         }
         ui.add_space(6.0);
@@ -2292,7 +2309,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.f_code).hint_text(tx!("código de vinculación", "link code")).desired_width(170.0));
-            if ui.add_enabled(!self.f_code.trim().is_empty(), egui::Button::new(tx!("Vincular con código", "Link with code"))).on_hover_text(tx!("El código sale en el perfil de otro de tus PCs", "The code is shown in the profile of another of your PCs")).clicked() {
+            if ui.add_enabled(!self.f_code.trim().is_empty(), egui::Button::new(tx!("Vincular con código", "Link with code"))).on_hover_text(tx!("El código se crea en otro de tus PCs: Jugar en otro PC › Añadir un PC", "The code is created on another of your PCs: Play on another PC › Add a PC")).clicked() {
                 crate::account::send(AccReq::Link { code: self.f_code.trim().to_string(), label: self.prof.name.clone() });
                 self.f_code.clear();
             }
@@ -2427,10 +2444,11 @@ impl App {
         // Pestañas (las mismas que en el menú de la partida, Ctrl+Mayús+O)
         let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
         ui.horizontal(|ui| {
-            let tabs = [tx!("🎮 Juegos", "🎮 Games"), if unread > 0 { tx!("👥 Partida · 💬 {unread}", "👥 Game · 💬 {unread}") } else { tx!("👥 Partida", "👥 Game") }, tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC")];
-            for (i, t) in tabs.into_iter().enumerate() {
-                if ui.add(egui::Button::selectable(self.rs_tab == i as u8, RichText::new(t).size(15.0))).clicked() {
-                    self.rs_tab = i as u8;
+            // (mismo orden que el overlay: Partida primero; el número es el de cada pestaña)
+            let tabs = [(1u8, if unread > 0 { tx!("👥 Partida · 💬 {unread}", "👥 Game · 💬 {unread}") } else { tx!("👥 Partida", "👥 Game") }), (0, tx!("🎮 Juegos", "🎮 Games")), (2, tx!("🖥 Imagen y sonido", "🖥 Picture and sound")), (3, tx!("💻 PC", "💻 PC"))];
+            for (i, t) in tabs {
+                if ui.add(egui::Button::selectable(self.rs_tab == i, RichText::new(t).size(15.0))).clicked() {
+                    self.rs_tab = i;
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2453,7 +2471,7 @@ impl App {
             1 => {
                 egui::ScrollArea::vertical().id_salt("rs_partida").show(ui, |ui| {
                     ui.columns(2, |c| {
-                        self.room_panel(&mut c[0], false);
+                        self.room_panel(&mut c[0]);
                         self.chat_panel(&mut c[1], 14);
                     });
                 });
@@ -2515,26 +2533,7 @@ impl App {
                                 ui.close();
                             }
                             ui.menu_button(tx!("Calidad del vídeo", "Video quality"), |ui| {
-                                use crate::calidad::Kind;
-                                let cur = self.prof.game_quality.get(&g.name).copied().unwrap_or_default();
-                                let auto = match crate::calidad::classify(&g.name) {
-                                    Kind::Competitive => tx!("competitivo", "competitive"),
-                                    Kind::Calm => tx!("tranquilo", "calm"),
-                                    _ => tx!("normal", "normal"),
-                                };
-                                let mut sel = cur;
-                                ui.radio_value(&mut sel, Kind::Auto, tx!("Automática ({auto})", "Automatic ({auto})"));
-                                ui.radio_value(&mut sel, Kind::Competitive, tx!("Competitivo: más fps y menos retraso", "Competitive: more fps, less delay"));
-                                ui.radio_value(&mut sel, Kind::Normal, tx!("Normal", "Normal"));
-                                ui.radio_value(&mut sel, Kind::Calm, tx!("Tranquilo: menos fps y mejor imagen", "Calm: fewer fps, better picture"));
-                                if sel != cur {
-                                    if sel == Kind::Auto {
-                                        self.prof.game_quality.remove(&g.name);
-                                    } else {
-                                        self.prof.game_quality.insert(g.name.clone(), sel);
-                                    }
-                                    let _ = profile::save_profile(&self.prof);
-                                }
+                                pantallas::quality_kind_picker(ui, &mut self.prof, &g.name);
                             });
                         });
                         if open {
@@ -2694,8 +2693,8 @@ impl App {
             }
             if !starts_alone {
                 ui.label(RichText::new(tx!(
-                    "⚠ Activa arriba «Poder entrar con este PC bloqueado o recién encendido» (o abrir Puente al encender): si no, al encenderse no habrá Puente para conectarse.",
-                    "⚠ Turn on «Allow connecting while locked or just started» above (or open Puente at startup): otherwise there's no Puente to connect to after it boots."
+                    "⚠ Activa arriba «Estar siempre disponible»: si no, al encenderse no habrá Puente para conectarse.",
+                    "⚠ Turn on «Always available» above: otherwise there's no Puente to connect to after it boots."
                 )).color(Color32::from_rgb(230, 180, 80)));
             }
             if w.analyzing {
@@ -4363,7 +4362,7 @@ impl App {
     }
 
     /// PC1: quién está en la partida y, si soy el admin, sus botones y ajustes.
-    fn room_panel(&mut self, ui: &mut egui::Ui, compact: bool) {
+    fn room_panel(&mut self, ui: &mut egui::Ui) {
         use crate::room::RoomCmd;
         let Some(sh) = self.shared.clone() else { return };
         let (room, asks, notice) = {
@@ -4398,9 +4397,7 @@ impl App {
         if let Some(RoomCmd::Approve { id, .. }) = &cmd {
             sh.lock().unwrap().join_asks.retain(|(i, _, _)| i != id);
         }
-        if compact && room.members.len() <= 1 && asks.is_empty() {
-            ui.label(RichText::new(tx!("👥 Solo tú en la partida · otros PCs con permiso pueden unirse", "👥 Only you in the game · other PCs with permission can join")).small().weak());
-        } else {
+        {
             let mut view = None;
             let avatars = self.room_avatars(ui.ctx(), &room);
             if let Some(c) = lobby::lobby(ui, &room, admin, false, &mut self.kick_confirm, &mut view, &avatars) {
@@ -4435,7 +4432,7 @@ impl App {
             if VOICE_UI {
                 ui.horizontal_wrapped(|ui| {
                     let mut v = backend::voice_on();
-                    if ui.checkbox(&mut v, tx!("🎤 Hablar con los demás (Ctrl+Mayús+M)", "🎤 Talk to the others (Ctrl+Shift+M)")).changed() {
+                    if ui.checkbox(&mut v, tx!("🎤 Hablar con los demás", "🎤 Talk to the others")).changed() {
                         backend::set_voice(v);
                     }
                 });
@@ -4613,7 +4610,11 @@ impl App {
                 }
                 self.local_session_extras(&mut c[1]);
             });
-            // (los juegos de este PC, para abrir uno para todos sin salir de la sala)
+            // (los juegos de este PC, para abrir uno para todos sin salir de la sala; en el overlay no:
+            // allí tienen su pestaña)
+            if self.overlay {
+                return;
+            }
             egui::CollapsingHeader::new(tx!("🎮 Juegos de este PC", "🎮 Games on this PC")).id_salt("sala_juegos").default_open(true).show(ui, |ui| {
                 let ctx = ui.ctx().clone();
                 let mut games = self.local.clone();
@@ -4910,7 +4911,7 @@ impl App {
         let friends: Vec<String> = crate::account::info().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).map(|f| f.name.clone()).collect()).unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
             if friends.is_empty() {
-                ui.label(RichText::new(tx!("Invitar: ningún amigo conectado (pestaña Amigos)", "Invite: no friends online (Friends tab)")).small().weak());
+                ui.label(RichText::new(tx!("Invitar: ningún amigo conectado (menú › Amigos)", "Invite: no friends online (menu › Friends)")).small().weak());
             } else {
                 ui.menu_button(tx!("✉ Invitar a un amigo", "✉ Invite a friend"), |ui| {
                     // grupos: a todos los suyos que estén conectados
@@ -5038,7 +5039,7 @@ impl App {
         let busy = matches!(self.conn, Conn::Connecting(_));
         egui::ScrollArea::vertical().show(ui, |ui| {
             if info.name.is_none() {
-                ui.label(tx!("Crea tu cuenta o vincula este PC a la tuya (pestaña «Mis PCs»).", "Create your account or link this PC to yours («My PCs» tab)."));
+                ui.label(tx!("Crea tu cuenta o vincula este PC a la tuya.", "Create your account or link this PC to yours."));
                 return;
             }
             // ---- invitaciones
@@ -5157,10 +5158,10 @@ impl App {
                             crate::account::send(AccReq::Wake { device: d.id.clone(), delay_secs: 0 });
                         }
                     }
-                    if ui.small_button(tx!("Quitar", "Remove")).clicked() {
+                    if confirm_button(ui, &mut self.confirm_key, &format!("quitar:{}", f.name), &tx!("Quitar", "Remove"), &tx!("¿Quitar a «{}» de amigos?", "Remove «{}» from friends?", f.name)) {
                         crate::account::send(AccReq::FriendRemove { name: f.name.clone() });
                     }
-                    if ui.small_button(tx!("Bloquear", "Block")).clicked() {
+                    if confirm_button(ui, &mut self.confirm_key, &format!("bloquear:{}", f.name), &tx!("Bloquear", "Block"), &tx!("¿Bloquear a «{}»?", "Block «{}»?", f.name)) {
                         crate::account::send(AccReq::Block { name: f.name.clone() });
                     }
                 });
@@ -5214,6 +5215,7 @@ impl App {
         };
         b(ui, "room_guests_launch", tx!("Los demás pueden abrir y cambiar de juego", "Others can open and change games").to_string());
         b(ui, "room_others_invite", tx!("Los demás pueden invitar", "Others can invite").to_string());
+        b(ui, "own_pcs_direct", tx!("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking").to_string());
         b(ui, "privacy_screen", tx!("Pantalla de privacidad mientras juegan", "Privacy screen while playing").to_string());
         b(ui, "mute_remote", tx!("Silenciar sus altavoces mientras juegan", "Mute its speakers while playing").to_string());
         ui.horizontal(|ui| {
@@ -5221,6 +5223,13 @@ impl App {
             let mut m = v["room_max"].as_u64().unwrap_or(4) as u32;
             if ui.add(egui::DragValue::new(&mut m).range(1..=8)).changed() {
                 v["room_max"] = serde_json::json!(m);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(tx!("Espectadores como máximo:", "Max spectators:"));
+            let mut m = v["room_spectators"].as_u64().unwrap_or(4) as u32;
+            if ui.add(egui::DragValue::new(&mut m).range(0..=16)).changed() {
+                v["room_spectators"] = serde_json::json!(m);
             }
         });
         ui.horizontal(|ui| {

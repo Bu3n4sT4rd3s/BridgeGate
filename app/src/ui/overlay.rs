@@ -86,8 +86,10 @@ impl App {
             let mut st = backend::stats_overlay();
             if ui.checkbox(&mut st, tx!("📊 Estadísticas encima del vídeo (Ctrl+Mayús+I)", "📊 Stats over the video (Ctrl+Shift+I)")).changed() {
                 backend::set_stats_overlay(st);
+                // (se guarda: si no, al volver a abrir Puente volvía a lo de antes)
+                self.prof.stats_overlay = st;
+                let _ = profile::save_profile(&self.prof);
             }
-            self.prof.stats_overlay = st;
 
             let ui = &mut c[1];
             title(ui, tx!("Capturas", "Captures"));
