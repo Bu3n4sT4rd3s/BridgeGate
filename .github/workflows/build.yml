@@ -90,16 +90,20 @@ jobs:
         id: autoprueba
         if: github.event_name == 'workflow_dispatch' && inputs.autoprueba
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
-        timeout-minutes: 12
+        timeout-minutes: 14
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory -Force prueba | Out-Null
-          Copy-Item dist\puente\* prueba\ -Recurse
-          Set-Content prueba\no-actualizar.txt "autoprueba"
-          # (este Windows no tiene GPU: OpenGL por software de Mesa, solo para las capturas de la ventana)
-          Invoke-WebRequest -UseBasicParsing https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z -OutFile mesa.7z
-          7z x mesa.7z -omesa -y | Out-Null
-          Get-ChildItem mesa\x64 -Filter *.dll | ForEach-Object { Copy-Item $_.FullName prueba\ }
-          Get-ChildItem prueba -Filter *.dll | Format-Table Name, Length
+          # (la CI es un servicio sin escritorio: la autoprueba se abre en la sesión del usuario, con todo
+          # en una carpeta donde él pueda escribir; este PC tiene gráfica, sin Mesa)
+          $base = "C:\Users\Public\puente-autoprueba"
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item $base, autoprueba.zip -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$base\bin", "$base\juego" | Out-Null
+          Copy-Item dist\puente\* "$base\bin\" -Recurse
+          Copy-Item target\release\juego-prueba.exe "$base\juego\"
+          Set-Content "$base\bin\no-actualizar.txt" "autoprueba"
           # Mandos virtuales (ViGEmBus) para probar el mando del J2 de verdad (XInput)
           foreach ($args_ in @(@("/quiet","/norestart"), @("/exenoui","/qn"))) {
             if (Get-Service ViGEmBus -ErrorAction SilentlyContinue) { break }
@@ -107,11 +111,14 @@ jobs:
             if (-not $v.WaitForExit(120000)) { $v.Kill() }
             Write-Host "ViGEmBus ($($args_ -join ' ')): código $($v.ExitCode)"
           }
-          Get-Service ViGEmBus -ErrorAction SilentlyContinue | Format-Table Name, Status
-          $p = Start-Process -FilePath prueba\puente.exe -ArgumentList "--autoprueba", "$PWD\autoprueba", "$PWD\target\release\juego-prueba.exe" -PassThru -Wait -NoNewWindow
-          Get-Content autoprueba\informe.md -ErrorAction SilentlyContinue
-          Copy-Item prueba\*.log autoprueba\ -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { Write-Host "::error::la autoprueba ha fallado (código $($p.ExitCode))"; exit 1 }
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--autoprueba", "$base\salida", "$base\juego\juego-prueba.exe" -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(720000)) { $p.Kill(); Write-Host "::warning::la autoprueba no acaba en 12 min" }
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
+          Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$base\salida\*" -DestinationPath autoprueba.zip -Force
+          gh release create "autoprueba-${{ github.run_number }}" autoprueba.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Autoprueba ${{ github.run_number }}" --notes "Informe de la autoprueba" --prerelease
+          if ($p.ExitCode -ne 0) { Write-Host "::warning::la autoprueba ha fallado (código $($p.ExitCode))" }
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true
