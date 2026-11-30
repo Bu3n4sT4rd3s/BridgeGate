@@ -60,6 +60,10 @@ pub fn fix() -> bool {
 
 /// Comprueba en segundo plano y, si hace falta, pide permiso de administrador para arreglarlo.
 pub fn ensure_in_background() {
+    // (en las pruebas automáticas no: el aviso de administrador tapa la pantalla y bloquea sus fotos)
+    if std::env::var_os("PUENTE_PRUEBA").is_some() {
+        return;
+    }
     std::thread::spawn(|| {
         let Some(exe) = exe() else { return };
         match allowed(&exe) {

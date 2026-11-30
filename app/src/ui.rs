@@ -667,7 +667,8 @@ impl App {
         };
         a.start_cover_worker(ctx.clone());
         a.reload_local();
-        if !capture_mode() {
+        // (la prueba automática del overlay no se registra en el servidor ni comparte este PC)
+        if !capture_mode() && a.prueba.is_none() {
             a.start_sharing(ctx.clone());
         }
         a
@@ -3310,7 +3311,8 @@ fn setup_fonts(ctx: &egui::Context) {
 
 pub fn run(hidden: bool) -> anyhow::Result<()> {
     // Una sola ventana de Puente: si ya hay una (quizá junto al reloj), se muestra esa.
-    if !backend::first_instance() {
+    // (la prueba automática del overlay va aparte, aunque Puente esté abierto)
+    if std::env::var_os("PUENTE_PRUEBA_OVERLAY").is_none() && !backend::first_instance() {
         return Ok(());
     }
     // autodiagnóstico tras cada actualización (me llega con los logs)
