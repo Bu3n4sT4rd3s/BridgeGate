@@ -1,6 +1,6 @@
 //! Avisos (R5): notificaciones de Windows con botones (F-91) y lo que hace cada botón. Cada tipo
 //! se puede apagar en Ajustes › Notificaciones. Lo pendiente también está en el centro de avisos
-//! (campana de la barra y menú de inicio).
+//! (Mi perfil y menú de inicio).
 
 use super::*;
 

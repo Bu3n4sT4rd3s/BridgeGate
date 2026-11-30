@@ -1056,6 +1056,12 @@ fn apply_remote_config(json: &str) {
     if let Some(x) = v["mute_remote"].as_bool() {
         p.mute_remote = x;
     }
+    if let Some(x) = v["room_spectators"].as_u64() {
+        p.room_spectators = (x as u8).min(16);
+    }
+    if let Some(x) = v["own_pcs_direct"].as_bool() {
+        p.own_pcs_direct = x;
+    }
     let _ = crate::profile::save_profile(&p);
 }
 

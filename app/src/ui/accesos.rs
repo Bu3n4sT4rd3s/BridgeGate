@@ -253,6 +253,7 @@ impl App {
             });
         }
         if let Some(u) = open {
+            self.person_from_profile = false;
             self.screen = Screen::Person(u);
         }
     }
@@ -260,7 +261,6 @@ impl App {
     /// P-33 · Excepciones de una persona.
     pub(super) fn person_screen(&mut self, ui: &mut egui::Ui, user: &str) {
         let friend = crate::account::info().is_some_and(|i| i.friends.iter().any(|f| f.name == user));
-        let level = if friend { Level::Friend } else { Level::Guest };
         let base = if friend { self.prof.access.friends.clone() } else { self.prof.access.guests.clone() };
         ui.heading(user);
         ui.label(RichText::new(if friend { tx!("Nivel: 👥 Amigos", "Level: 👥 Friends") } else { tx!("Nivel: 🎟 Con código", "Level: 🎟 With a code") }).weak());
@@ -359,6 +359,5 @@ impl App {
             }
             let _ = profile::save_profile(&self.prof);
         }
-        let _ = level;
     }
 }
