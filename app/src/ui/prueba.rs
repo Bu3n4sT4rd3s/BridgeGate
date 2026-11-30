@@ -23,6 +23,16 @@ impl App {
     pub(super) fn prueba_step(&mut self, ctx: &egui::Context) {
         let Some(p) = self.prueba.as_mut() else { return };
         ctx.request_repaint_after(Duration::from_millis(30));
+        // (aunque la ventana de Puente quede tapada u oculta, que siga atendiendo las órdenes)
+        if p.tick_at.is_none() {
+            let c = ctx.clone();
+            std::thread::spawn(move || loop {
+                c.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
+                c.request_repaint_of(egui::ViewportId::ROOT);
+                std::thread::sleep(Duration::from_millis(40));
+            });
+            p.tick_at = Some(std::time::Instant::now());
+        }
         if p.at.is_some_and(|t| t.elapsed() < Duration::from_millis(25)) {
             return;
         }

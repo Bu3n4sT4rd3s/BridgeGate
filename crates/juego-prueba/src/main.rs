@@ -51,9 +51,10 @@ mod win {
                     let (w, h) = (r.right.max(1), r.bottom.max(1));
                     let px: Vec<u32> = (0..h * w)
                         .map(|i| {
-                            let (bx, by) = ((i % w) / 32, (i / w) / 32);
+                            let (x, y) = (i % w, i / w);
                             let c = |v: i32| (120 + v.rem_euclid(136)) as u32;
-                            (c(bx * 29) << 16) | (c(by * 47) << 8) | c((bx + by) * 13)
+                            // (varía en cada píxel: un desplazamiento de 1-2 px ya se nota)
+                            (c(x * 5 + y * 2) << 16) | (c(y * 5 + x) << 8) | c((x / 32 + y / 32) * 13)
                         })
                         .collect();
                     let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
