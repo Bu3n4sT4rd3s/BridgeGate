@@ -1956,6 +1956,17 @@ pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
 }
 
 /// Volver al juego: la ventana de vídeo al frente y con el control.
+/// El vídeo delante ya (desde el hilo de la interfaz, antes de ocultar el overlay).
+pub fn focus_video_now() {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            crate::win::inject::nudge_foreground();
+            let _ = SetForegroundWindow(HWND(h as *mut _));
+        }
+    }
+}
+
 pub fn focus_video() {
     let h = STREAM_HWND.load(Ordering::SeqCst);
     if h != 0 {

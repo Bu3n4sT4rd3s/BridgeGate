@@ -806,8 +806,16 @@ impl App {
             self.overlay_rect = None;
             self.ov_reveal = 0;
             backend::overlay_live_stop();
-            self.ov_hide_window();
+            // (primero el foco al juego o al vídeo y luego se oculta: si se oculta teniendo el foco,
+            // Windows se lo da a la ventana de Puente, que salía delante del juego un instante —un
+            // fotograma gris o negro—)
             let local = std::mem::take(&mut self.overlay_local);
+            if local {
+                backend::focus_local_game();
+            } else {
+                backend::focus_video_now();
+            }
+            self.ov_hide_window();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(30));
                 if local {
@@ -3541,6 +3549,9 @@ mod backend {
     pub fn focus_video() {
         crate::client::focus_video()
     }
+    pub fn focus_video_now() {
+        crate::client::focus_video_now()
+    }
 
     pub struct Pad {
         pub player: usize,
@@ -4131,6 +4142,7 @@ mod backend {
     }
     pub fn set_video_fullscreen(_on: bool) {}
     pub fn focus_video() {}
+    pub fn focus_video_now() {}
     pub struct Pad {
         pub player: usize,
         pub name: String,

@@ -188,14 +188,16 @@ fn classify(base: &Img, f: &Img) -> (char, String) {
         }
     }
     let det = format!("juego {:.0} % · overlay {:.0} % · desplazado ({},{}) px {:.0} %", j0 * 100.0, o0 * 100.0, best.1 * 2, best.2 * 2, best.0 * 100.0);
-    if best.0 > j0s.max(o0s) + 0.15 && best.0 > 0.2 {
+    // (a medio fundido: el juego en su sitio con un oscurecido intermedio)
+    let t0 = [0.6f32, 0.7, 0.8, 0.9].iter().map(|k| frac_in(&sub, *k, 0, 0)).fold(0.0, f32::max);
+    if best.0 > j0s.max(o0s).max(t0) + 0.15 && best.0 > 0.2 {
         return ('D', det);
     }
     if j0 > 0.8 {
         ('J', det)
     } else if o0 > 0.2 && o0 > j0 {
         ('O', det)
-    } else if j0 > 0.05 || o0 > 0.05 {
+    } else if j0 > 0.05 || o0 > 0.05 || t0 > 0.2 {
         ('T', det)
     } else {
         ('?', det)
