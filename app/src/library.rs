@@ -467,6 +467,10 @@ pub struct LibShared {
     pub lost: bool,
     /// El otro PC está bloqueado (atiende el servicio): al abrir un juego se desbloquea.
     pub locked: bool,
+    /// En el otro PC Puente estaba cerrado: atiende su vigía mientras se abre (unos segundos).
+    pub vigia: bool,
+    /// El otro PC cerró para dar paso a su Puente recién abierto: reconectar con paciencia.
+    pub handover: bool,
     /// Partida compartida: quién está jugando (si el PC2 lo manda).
     pub room: Option<crate::room::RoomView>,
     /// Peticiones para unirse que debo aprobar (soy el admin): (id, «usuario · PC»).

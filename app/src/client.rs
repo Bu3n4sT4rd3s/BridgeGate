@@ -1333,6 +1333,7 @@ fn net_loop(
                     if let Some(sh) = &shared {
                         let mut g = sh.lock().unwrap();
                         g.locked = v["login"].as_bool() == Some(true);
+                        g.vigia = v["vigia"].as_bool() == Some(true);
                         g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     }
                     let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -1403,10 +1404,15 @@ fn net_loop(
                 // Con la ventana de Puente: terminar y contar por qué (horario, límite…).
                 if let Some(sh) = &shared {
                     let mut g = sh.lock().unwrap();
-                    if payload.first() == Some(&1) && !g.lost {
+                    if matches!(payload.first(), Some(&1 | &2)) && !g.lost {
                         info!("el otro PC pide volver a conectar (relevo)");
                     }
-                    if payload.first() == Some(&1) {
+                    if payload.first() == Some(&2) {
+                        // su vigía da paso al Puente del usuario, que se está abriendo
+                        g.lost = true;
+                        g.handover = true;
+                        g.error = Some("abriendo Puente en el otro PC".into());
+                    } else if payload.first() == Some(&1) {
                         // el otro PC pide volver a conectar (p. ej. se ha bloqueado: atiende su servicio)
                         g.lost = true;
                         g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());

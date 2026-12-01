@@ -941,6 +941,9 @@ fn power_action(a: u8) {
 
 /// Al cerrar las sesiones, pedir al PC1 que vuelva a conectar.
 static BYE_RECONNECT: AtomicBool = AtomicBool::new(false);
+/// Agente de vigía (PC desbloqueado con Puente cerrado): al cerrarse, el PC1 sabe que se está
+/// abriendo el Puente del usuario y espera más (BYE [2]).
+static VIGIA: AtomicBool = AtomicBool::new(false);
 
 /// ¿Atiende este proceso? El agente, siempre (el servicio decide cuándo existe); el Puente del
 /// usuario cede mientras el PC está bloqueado si el servicio está instalado.
@@ -983,7 +986,15 @@ pub fn run_agent() -> Result<()> {
             loop {
                 std::thread::sleep(Duration::from_millis(500));
                 let someone = !active.lock().unwrap().members.is_empty();
-                if someone && win::service::watch_mode() && last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                let watch = win::service::watch_mode();
+                // (si deja de serlo es porque ya está el Puente del usuario, y el valor de antes vale para
+                // el BYE; o porque se ha bloqueado el PC y el agente atiende la pantalla de bloqueo)
+                if watch {
+                    VIGIA.store(true, Ordering::SeqCst);
+                } else if win::desktop::session_locked() {
+                    VIGIA.store(false, Ordering::SeqCst);
+                }
+                if someone && watch && last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
                     last = Some(Instant::now());
                     win::service::open_user_puente();
                 }
@@ -1191,7 +1202,12 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                 }
                 // [1] = «vuelve a conectar» (p. ej. el PC se ha bloqueado y atiende el agente)
-                let bye: &[u8] = if BYE_RECONNECT.load(Ordering::SeqCst) && kicked.is_none() { &[1] } else { &[] };
+                // [2] = lo mismo, pero se está abriendo el Puente del usuario (vigía): tarda más
+                let bye: &[u8] = match (BYE_RECONNECT.load(Ordering::SeqCst) && kicked.is_none(), VIGIA.load(Ordering::SeqCst)) {
+                    (true, true) => &[2],
+                    (true, false) => &[1],
+                    _ => &[],
+                };
                 for _ in 0..3 {
                     send(&transport, &s.tx, kind::BYE, bye);
                 }
@@ -1372,7 +1388,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 let macs = if peer_cfg(&c_key).is_some_and(|p| p.locked) { my_macs() } else { Vec::new() };
                 // (y sus monitores: el PC1 deja elegir cuál ver con el escritorio)
                 let monitors: Vec<String> = capture::monitors().map(|ms| ms.iter().map(|m| format!("{}x{}", m.width, m.height)).collect()).unwrap_or_default();
-                let info = serde_json::json!({ "macs": macs, "login": win::desktop::is_agent(), "monitors": monitors }).to_string();
+                // vigía = Puente cerrado en el PC2 y abriéndose: no está bloqueado, solo de paso
+                let vigia = win::desktop::is_agent() && win::service::watch_mode();
+                let info = serde_json::json!({ "macs": macs, "login": win::desktop::is_agent() && !vigia, "vigia": vigia, "monitors": monitors }).to_string();
                 send(&transport, &s.tx, kind::HOSTINFO, info.as_bytes());
                 s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
             }
