@@ -18,6 +18,7 @@ pub mod hotkeys;
 pub mod hud;
 pub mod toast;
 pub mod inject;
+pub mod kbd;
 pub mod install;
 pub mod library;
 pub mod mouse;

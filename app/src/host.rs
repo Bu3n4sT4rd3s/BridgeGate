@@ -430,6 +430,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     // espera un minuto por si vuelve (el PC1 reconecta solo).
                     let bye = SESSION_BYE.with(|b| b.replace(false));
                     if empty {
+                        win::kbd::restore();
                         if bye {
                             win::library::close_remote();
                         }
@@ -1454,6 +1455,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     crate::update::CHECK_NOW.store(true, Ordering::Relaxed);
                 }
                 win::library::set_display_hint(hello.width, hello.height, hello.fps);
+                if !win::desktop::is_agent() {
+                    win::kbd::set_wanted(&hello.kbd);
+                }
                 let tx = Arc::new(Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient)));
                 let shared = Arc::new(Shared {
                     stop: AtomicBool::new(false),
