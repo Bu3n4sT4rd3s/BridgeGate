@@ -47,11 +47,6 @@ mod prueba_overlay;
 
 use anyhow::{Context, Result, bail};
 
-/// ¿Es este proceso el agente del servicio? (no maneja el usuario ni los amigos)
-pub fn win_agent() -> bool {
-    std::env::var_os("PUENTE_AGENTE").is_some()
-}
-
 const USO: &str = "\
 uso:
   puente --host [--monitor N]
