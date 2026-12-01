@@ -99,6 +99,9 @@ pub fn physical_key(scancode: u16, down: bool) {
 pub fn apply(ev: InputEvent) {
     let input = match ev {
         InputEvent::Key { scancode, down } => {
+            if down {
+                crate::win::kbd::ensure();
+            }
             let mut flags = KEYEVENTF_SCANCODE;
             if scancode & 0x100 != 0 {
                 flags |= KEYEVENTF_EXTENDEDKEY;

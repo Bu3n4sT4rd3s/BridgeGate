@@ -706,6 +706,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         bitrate_kbps: args.mbps * 1000,
         codecs: codecs.clone(),
         build: crate::update::BUILD,
+        kbd: crate::win::kbd::current_klid(),
     };
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
 

@@ -256,6 +256,9 @@ pub struct Hello {
     /// Compilación de Puente del PC1 (si es más nueva, el PC2 se actualiza en cuanto pueda).
     #[serde(default)]
     pub build: u32,
+    /// Distribución de teclado del PC1 (KLID de Windows, «0000040A»): el PC2 la usa mientras tanto.
+    #[serde(default)]
+    pub kbd: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -106,7 +106,7 @@ pub fn run(res: Option<(u32, u32)>, fps: u32, mbps: u32, codec: &str, conn: crat
         "auto" => vec!["h264".into()],
         c => vec![c.to_string()],
     };
-    let hello = net::Hello { version: net::PROTO_VERSION, width: res.0, height: res.1, fps, bitrate_kbps: mbps * 1000, codecs: codecs.clone(), build: crate::update::BUILD };
+    let hello = net::Hello { version: net::PROTO_VERSION, width: res.0, height: res.1, fps, bitrate_kbps: mbps * 1000, codecs: codecs.clone(), build: crate::update::BUILD, kbd: String::new() };
     info!("cliente portátil: conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, fps, mbps, codecs.join("/"));
     let random: [u8; 32] = rand::random();
     let keys = net::session_keys(&conn.stream_secret, &random);
