@@ -98,6 +98,14 @@ pub fn stats_text() -> String {
     )
 }
 
+/// Distribución de teclado para el PC2 (en Windows, la de este PC; en Mac aún no: M2).
+fn kbd_layout() -> String {
+    #[cfg(windows)]
+    return crate::win::kbd::current_klid();
+    #[cfg(not(windows))]
+    String::new()
+}
+
 /// Abre la sesión de juego y no vuelve hasta que termina.
 pub fn run(res: Option<(u32, u32)>, fps: u32, mbps: u32, codec: &str, conn: crate::connect::Connected, link: Option<crate::library::UiLink>) -> Result<()> {
     let res = res.unwrap_or_else(|| *SCREEN.lock().unwrap());
@@ -106,7 +114,7 @@ pub fn run(res: Option<(u32, u32)>, fps: u32, mbps: u32, codec: &str, conn: crat
         "auto" => vec!["h264".into()],
         c => vec![c.to_string()],
     };
-    let hello = net::Hello { version: net::PROTO_VERSION, width: res.0, height: res.1, fps, bitrate_kbps: mbps * 1000, codecs: codecs.clone(), build: crate::update::BUILD, kbd: String::new() };
+    let hello = net::Hello { version: net::PROTO_VERSION, width: res.0, height: res.1, fps, bitrate_kbps: mbps * 1000, codecs: codecs.clone(), build: crate::update::BUILD, kbd: kbd_layout() };
     info!("cliente portátil: conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, fps, mbps, codecs.join("/"));
     let random: [u8; 32] = rand::random();
     let keys = net::session_keys(&conn.stream_secret, &random);
