@@ -758,8 +758,16 @@ fn quality_steps(c: &mut Client) {
     let cfg = || if portable() { crate::portatil::test_config() } else { crate::client::test_config() };
     let base = cfg().map(|c| c.2).unwrap_or(0);
     set(crate::calidad::Kind::Competitive);
-    let up = wait_for(Duration::from_secs(15), || cfg().filter(|c| c.2 > base).map(|c| c.2));
-    c.check("calidad: juego competitivo → el PC2 sube los fps", up.is_some(), format!("{base} → {} fps{}", up.unwrap_or(base), if crate::portatil::on_battery() { " (con batería)" } else { "" }));
+    // (con batería y el ahorro activado, el ahorro manda: los fps no suben, y eso es lo correcto)
+    let saver = crate::profile::profile().battery_saver && crate::portatil::on_battery();
+    if saver {
+        std::thread::sleep(Duration::from_secs(5));
+        let now = cfg().map(|c| c.2).unwrap_or(0);
+        c.check("calidad: con batería manda el ahorro (no sube aunque sea competitivo)", now <= base, format!("{base} → {now} fps"));
+    } else {
+        let up = wait_for(Duration::from_secs(15), || cfg().filter(|c| c.2 > base).map(|c| c.2));
+        c.check("calidad: juego competitivo → el PC2 sube los fps", up.is_some(), format!("{base} → {} fps", up.unwrap_or(base)));
+    }
     set(crate::calidad::Kind::Auto);
     let back = wait_for(Duration::from_secs(15), || cfg().filter(|c| c.2 == base).map(|c| c.2));
     c.check("calidad: vuelve a la de la conexión", back.is_some(), cfg().map(|c| format!("{} fps", c.2)).unwrap_or_default());
