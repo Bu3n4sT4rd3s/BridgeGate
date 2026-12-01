@@ -1,0 +1,497 @@
+//! Bucle de red del cliente portátil. Es una versión reducida del de `client.rs` (Windows), con el
+//! mismo protocolo: vídeo, sonido, teclado/ratón, ping y feedback, biblioteca y estado del juego,
+//! partida compartida, chat y perfil. Falta (M2): mandos, voz, portapapeles, archivos y clips.
+
+use super::{INPUT_Q, STATE, video};
+use crate::library::{Cmd, LibClient, Shared};
+use crate::net::{self, Config, Crypto, Hello, InputSender, Reassembled, Reassembler, kind};
+use anyhow::Result;
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+use tracing::{error, info, warn};
+
+pub struct Ctx {
+    pub sock: Arc<crate::ice::Transport>,
+    pub tx: Crypto,
+    pub rx: Crypto,
+    pub random: [u8; 32],
+    pub hello: Hello,
+    pub peer_key: String,
+    pub cmds: Option<mpsc::Receiver<Cmd>>,
+    pub shared: Option<Shared>,
+    pub running: Arc<AtomicBool>,
+}
+
+/// Envía cifrado.
+struct Out<'a> {
+    sock: &'a crate::ice::Transport,
+    tx: Crypto,
+    buf: Vec<u8>,
+}
+
+impl Out<'_> {
+    fn send(&mut self, k: u8, payload: &[u8]) {
+        self.tx.seal(k, payload, &mut self.buf);
+        self.sock.send(&self.buf);
+    }
+}
+
+pub fn run(c: Ctx) -> Result<()> {
+    let Ctx { sock, tx, mut rx, random, hello, peer_key, cmds, shared, running } = c;
+    let mut out = Out { sock: &sock, tx, buf: Vec::with_capacity(net::MAX_DATAGRAM) };
+    let player = super::audio::Player::spawn();
+    // Decodificación en su propio hilo: la red nunca espera al vídeo.
+    let (vtx, vrx) = mpsc::sync_channel::<VideoMsg>(64);
+    let vrun = running.clone();
+    std::thread::Builder::new().name("video".into()).spawn(move || video_loop(vrx, vrun))?;
+
+    let mut lib = LibClient::default();
+    let mut covers = Covers::default();
+    let mut profile_asm = crate::library::BlobAssembler::default();
+    let mut profile_sent: (u8, Instant) = (0, Instant::now());
+    let mut controls_sent: (String, Instant) = (String::new(), Instant::now());
+    let mut sender = InputSender::default();
+    let mut last_input = Instant::now();
+    let hello_json = serde_json::to_vec(&hello)?;
+    let mut buf = vec![0u8; 2048];
+    let mut configured: Option<Config> = None;
+    let mut reasm = Reassembler::default();
+    let mut last_hello = Instant::now() - Duration::from_secs(1);
+    let mut last_ping = Instant::now() - Duration::from_secs(1);
+    let mut last_idr = Instant::now() - Duration::from_secs(1);
+    let mut last_mode = Instant::now() - Duration::from_secs(2);
+    let mut sent_mode: Option<(bool, bool)> = None;
+    let mut fb_t = Instant::now();
+    let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
+    let mut max_seq = 0u64;
+    let mut frames_lost_sent = 0u64;
+    let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
+    let mut last_rx = Instant::now();
+    let mut got_any = false;
+    let mut host_error: Option<String> = None;
+
+    while running.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if configured.is_none() && now - last_hello > Duration::from_millis(300) {
+            out.tx.seal_prefixed(kind::HELLO, &random, &hello_json, &mut out.buf);
+            sock.send(&out.buf);
+            last_hello = now;
+        }
+        if now - last_ping > Duration::from_millis(500) {
+            out.send(kind::PING, &net::mono_us().to_le_bytes());
+            last_ping = now;
+        }
+        if configured.is_some() && reasm.waiting_key() && now - last_idr > Duration::from_millis(250) {
+            out.send(kind::IDR_REQ, &[]);
+            last_idr = now;
+        }
+        // Teclado y ratón que ha recogido la ventana (hilo de la UI).
+        {
+            let evs = std::mem::take(&mut *INPUT_Q.lock().unwrap());
+            let any = !evs.is_empty();
+            for e in evs {
+                sender.push(e);
+            }
+            // (y se repiten de vez en cuando: si se pierde un paquete, el siguiente lo arregla)
+            if any || (now - last_input > Duration::from_millis(100) && sender.payload().is_some()) {
+                if let Some(p) = sender.payload() {
+                    out.send(kind::INPUT, &p);
+                }
+                last_input = now;
+            }
+        }
+        if configured.is_some() && now - fb_t >= Duration::from_millis(100) {
+            let fb = net::Feedback {
+                interval_ms: (now - fb_t).as_millis().min(u16::MAX as u128) as u16,
+                received: fb_recv,
+                lost: fb_lost,
+                bytes: fb_bytes,
+                queue_delay_us: 0,
+                frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
+            };
+            frames_lost_sent = reasm.frames_lost;
+            out.send(kind::FEEDBACK, &fb.encode());
+            (fb_recv, fb_lost, fb_bytes) = (0, 0, 0);
+            fb_t = now;
+        }
+        if now - sec_t >= Duration::from_secs(1) {
+            let total = sec_recv + sec_lost;
+            STATE.lock().unwrap().loss_permille = if total > 0 { sec_lost * 1000 / total } else { 0 };
+            (sec_recv, sec_lost, sec_t) = (0, 0, now);
+        }
+        // Modo del ratón (juego = cursor dibujado en el vídeo) y qué ver (solo el juego / escritorio).
+        let show_video = shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video);
+        let desktop = super::DESKTOP.load(Ordering::Relaxed);
+        if configured.is_some() && (sent_mode != Some((desktop, show_video)) || now - last_mode > Duration::from_secs(1)) {
+            out.send(kind::CURSOR, &[!desktop as u8]);
+            out.send(kind::VIEW, &[net::VIEW_DEFAULT, 0, 1, show_video as u8]);
+            sent_mode = Some((desktop, show_video));
+            last_mode = now;
+        }
+        if profile_sent.0 < 2 && now - profile_sent.1 > Duration::from_secs(if profile_sent.0 == 0 { 1 } else { 3 }) {
+            for p in crate::profile::my_profile_packets() {
+                out.send(kind::PROFILE, &p);
+            }
+            profile_sent = (profile_sent.0 + 1, now);
+        }
+        if lib.wants_library(now) {
+            out.send(kind::LIBRARY_REQ, &[]);
+        }
+        if super::FIX_IMAGE.swap(false, Ordering::SeqCst) {
+            out.send(kind::IDR_REQ, &[]);
+        }
+        if let Some(cmds) = &cmds {
+            while let Ok(c) = cmds.try_recv() {
+                match c {
+                    Cmd::Chat(t) => out.send(kind::CHAT, t.as_bytes()),
+                    Cmd::Room(rc) => out.send(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default()),
+                    Cmd::SendFile(_) => warn!("enviar archivos aún no está en este cliente"),
+                    c => lib.command(c, now),
+                }
+            }
+        }
+        {
+            let game = if matches!(lib.status.state.as_str(), "abriendo" | "jugando") { lib.status.name.clone() } else { String::new() };
+            if !game.is_empty() && (game != controls_sent.0 || now - controls_sent.1 > Duration::from_secs(4)) {
+                out.send(kind::CONTROLS, &crate::profile::controls_msg(&game).encode());
+                controls_sent = (game, now);
+            }
+        }
+        if let Some(p) = lib.pending_packet(now) {
+            out.send(kind::GAME, &p);
+        }
+        if let Some((a, n)) = lib.power {
+            out.send(kind::POWER, &[a]);
+            lib.power = if n >= 2 { None } else { Some((a, n + 1)) };
+        }
+        if let Some(sh) = &shared {
+            if got_any && now - last_rx > Duration::from_secs(10) {
+                let mut g = sh.lock().unwrap();
+                if !g.quit {
+                    warn!("sin noticias del otro PC en 10 s: conexión perdida");
+                    g.lost = true;
+                    g.error = Some("se perdió la conexión".into());
+                    g.quit = true;
+                }
+            }
+            if sh.lock().unwrap().quit {
+                break;
+            }
+            let want = {
+                let g = sh.lock().unwrap();
+                g.show_video || matches!(lib.status.state.as_str(), "abriendo" | "jugando")
+            };
+            super::VIDEO_WANTED.store(want, Ordering::SeqCst);
+            if let Some(id) = covers.next_request(&lib.games, sh, now) {
+                out.send(kind::COVER_REQ, id.as_bytes());
+            }
+        } else {
+            super::VIDEO_WANTED.store(true, Ordering::SeqCst);
+        }
+
+        let n = match sock.recv(&mut buf, Duration::from_millis(2))? {
+            Some((n, _)) => n,
+            None => continue,
+        };
+        let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
+        let seq = rx.last_seq;
+        if seq > max_seq {
+            if max_seq > 0 {
+                let gap = (seq - max_seq - 1).min(10_000) as u32;
+                fb_lost += gap;
+                sec_lost += gap as u64;
+            }
+            max_seq = seq;
+        }
+        fb_recv += 1;
+        sec_recv += 1;
+        fb_bytes = fb_bytes.saturating_add(n as u32);
+        last_rx = Instant::now();
+        got_any = true;
+        match k {
+            kind::CONFIG => {
+                let cfg: Config = serde_json::from_slice(payload)?;
+                if cfg.version != net::PROTO_VERSION {
+                    if host_error.is_none() {
+                        error!("{} (PC2 v{}, este PC v{})", net::VERSION_MISMATCH, cfg.version, net::PROTO_VERSION);
+                        host_error = Some(net::VERSION_MISMATCH.into());
+                        STATE.lock().unwrap().error = host_error.clone();
+                    }
+                    continue;
+                }
+                let same_stream = configured.as_ref().is_some_and(|c| c.codec == cfg.codec && c.encoder == cfg.encoder);
+                if configured.as_ref() != Some(&cfg) {
+                    info!("configuración: {} ({}) {}x{} {} fps {} kbps", cfg.codec, cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps);
+                    STATE.lock().unwrap().config = Some(cfg.clone());
+                    if !same_stream {
+                        reasm = Reassembler::default();
+                        let _ = vtx.send(VideoMsg::Codec(cfg.codec.clone()));
+                    }
+                    configured = Some(cfg);
+                }
+            }
+            kind::VIDEO if configured.is_some() => match reasm.push(payload) {
+                Reassembled::Frame => {
+                    while let Some(f) = reasm.ready.pop_front() {
+                        let _ = vtx.try_send(VideoMsg::Frame(f.data));
+                    }
+                }
+                Reassembled::Loss => {
+                    STATE.lock().unwrap().frames_lost = reasm.frames_lost;
+                    if last_idr.elapsed() > Duration::from_millis(100) {
+                        out.send(kind::IDR_REQ, &[]);
+                        last_idr = Instant::now();
+                    }
+                }
+                Reassembled::Nothing => {}
+            },
+            kind::PONG if payload.len() >= 16 => {
+                let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
+                STATE.lock().unwrap().rtt_us = net::mono_us().saturating_sub(t_cli);
+            }
+            kind::AUDIO => player.push(payload),
+            kind::LIBRARY => {
+                lib.on_library(payload);
+                if let Some(sh) = &shared {
+                    sh.lock().unwrap().games = lib.games.clone();
+                }
+            }
+            kind::ROOM => {
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
+                    super::ROOM.lock().unwrap().replace(v.clone());
+                    sh.lock().unwrap().room = Some(v);
+                }
+            }
+            kind::ROOM_ASK => {
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<serde_json::Value>(payload)) {
+                    let id = v["id"].as_u64().unwrap_or(0) as u32;
+                    let (user, device) = (v["user"].as_str().unwrap_or(""), v["device"].as_str().unwrap_or(""));
+                    let label = if user.is_empty() || user == device { device.to_string() } else { format!("{user} · {device}") };
+                    let mut g = sh.lock().unwrap();
+                    if !g.join_asks.iter().any(|(i, _, _)| *i == id) {
+                        g.join_asks.push((id, label, Instant::now()));
+                    }
+                }
+            }
+            kind::CHAT => {
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<serde_json::Value>(payload)) {
+                    let seq = v["seq"].as_u64().unwrap_or(0);
+                    let mut g = sh.lock().unwrap();
+                    if !g.chat.iter().any(|(n, _, _)| *n == seq) {
+                        g.chat.push((seq, v["from"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()));
+                        g.chat.sort_by_key(|c| c.0);
+                        if g.chat.len() > 100 {
+                            g.chat.remove(0);
+                        }
+                        g.chat_unread += 1;
+                    }
+                }
+            }
+            kind::INVITE => {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    match v["kind"].as_str() {
+                        Some("invite") => {
+                            let to = v["to"].as_str().unwrap_or("").to_string();
+                            crate::account::send(puente_proto::AccReq::Invite { to, token: v["token"].as_str().unwrap_or("").into(), json: v["join"].as_str().unwrap_or("").into() });
+                        }
+                        Some("code") => {
+                            if let Some(sh) = &shared {
+                                let pw = if v["password"].as_bool() == Some(true) { " · con contraseña" } else { "" };
+                                sh.lock().unwrap().room_code = Some(format!("{} ({} min · {} personas{pw})", v["code"].as_str().unwrap_or(""), v["minutes"], v["uses"]));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            kind::NOTICE => {
+                if let Some(sh) = &shared {
+                    sh.lock().unwrap().notice = Some((String::from_utf8_lossy(payload).into_owned(), Instant::now()));
+                }
+            }
+            kind::HOSTINFO => {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    if let Some(sh) = &shared {
+                        let mut g = sh.lock().unwrap();
+                        g.locked = v["login"].as_bool() == Some(true);
+                        g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                    }
+                    let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
+                    if let Ok(st) = crate::store::Store::open() {
+                        let mut hs = st.hosts().unwrap_or_default();
+                        if let Some(h) = hs.iter_mut().find(|h| h.noise_public == peer_key && h.macs != macs) {
+                            h.macs = macs;
+                            let _ = st.save_hosts(&hs);
+                        }
+                    }
+                }
+            }
+            kind::PROFILE => match profile_asm.push(payload) {
+                Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),
+                Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&peer_key, &name, None, true),
+                None => {}
+            },
+            kind::COVER => {
+                if let (Some(sh), Some(b)) = (&shared, covers.asm.push(payload)) {
+                    covers.done(b, sh);
+                }
+            }
+            kind::GAME_STATUS => {
+                lib.on_status(payload);
+                if let Some(sh) = &shared {
+                    sh.lock().unwrap().status = lib.status.clone();
+                }
+            }
+            kind::ERROR => {
+                let msg = String::from_utf8_lossy(payload).into_owned();
+                if host_error.as_deref() != Some(msg.as_str()) {
+                    error!("error en el host: {msg}");
+                    host_error = Some(msg);
+                    STATE.lock().unwrap().error = host_error.clone();
+                }
+            }
+            kind::BYE => {
+                warn!("el host cerró la sesión");
+                configured = None;
+                if let Some(sh) = &shared {
+                    let mut g = sh.lock().unwrap();
+                    if payload.first() == Some(&1) {
+                        g.lost = true;
+                        g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());
+                    } else {
+                        g.error = Some(host_error.clone().unwrap_or_else(|| "el otro PC cerró la conexión".into()));
+                    }
+                    g.quit = true;
+                } else {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    // Despedirse (el PC2 suelta lo que siguiera pulsado al cerrar la sesión).
+    out.send(kind::BYE, &[]);
+    Ok(())
+}
+
+enum VideoMsg {
+    Codec(String),
+    Frame(Vec<u8>),
+}
+
+fn video_loop(rx: mpsc::Receiver<VideoMsg>, running: Arc<AtomicBool>) {
+    let mut dec: Option<video::Decoder> = None;
+    let mut errors = 0u32;
+    while running.load(Ordering::Relaxed) {
+        let m = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(m) => m,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        match m {
+            VideoMsg::Codec(c) => {
+                dec = match video::Decoder::new(&c) {
+                    Ok(d) => {
+                        STATE.lock().unwrap().decoder = if d.hardware { "hardware" } else { "CPU" };
+                        Some(d)
+                    }
+                    Err(e) => {
+                        error!("decodificador: {e:#}");
+                        STATE.lock().unwrap().error = Some(format!("no se puede decodificar el vídeo: {e:#}"));
+                        None
+                    }
+                }
+            }
+            VideoMsg::Frame(data) => {
+                let Some(d) = dec.as_mut() else { continue };
+                match d.decode(&data) {
+                    Ok(Some(img)) => {
+                        let mut f = super::FRAME.lock().unwrap();
+                        *f = Some(img);
+                        STATE.lock().unwrap().frames += 1;
+                        super::repaint();
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        errors += 1;
+                        if errors < 5 {
+                            warn!("decodificar: {e:#}");
+                        }
+                        super::FIX_IMAGE.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Carátulas de los juegos del PC2: de una en una, con caché de un día.
+#[derive(Default)]
+struct Covers {
+    asm: crate::library::BlobAssembler,
+    current: Option<(String, Instant, u32)>,
+    failed: HashSet<String>,
+}
+
+fn cover_cache(id: &str) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let h = data_encoding::HEXLOWER.encode(&Sha256::digest(id.as_bytes())[..8]);
+    Some(crate::store::Store::open().ok()?.dir().join("caratulas3").join(format!("{h}.img")))
+}
+
+impl Covers {
+    fn next_request(&mut self, games: &[crate::library::Game], sh: &Shared, now: Instant) -> Option<String> {
+        if let Some((id, t, tries)) = &mut self.current {
+            if now - *t < Duration::from_secs(2) {
+                return None;
+            }
+            if *tries >= 3 {
+                self.failed.insert(id.clone());
+                sh.lock().unwrap().covers.insert(id.clone(), None);
+                self.current = None;
+            } else {
+                *t = now;
+                *tries += 1;
+                return Some(id.clone());
+            }
+        }
+        let mut g = sh.lock().unwrap();
+        for game in games {
+            if g.covers.contains_key(&game.id) || self.failed.contains(&game.id) {
+                continue;
+            }
+            let fresh = |p: &std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(86_400));
+            if let Some(data) = cover_cache(&game.id).filter(fresh).and_then(|p| std::fs::read(p).ok()) {
+                g.covers.insert(game.id.clone(), Some(data));
+                continue;
+            }
+            self.current = Some((game.id.clone(), now, 1));
+            return Some(game.id.clone());
+        }
+        None
+    }
+
+    fn done(&mut self, b: crate::library::Blob, sh: &Shared) {
+        let (id, data) = match b {
+            crate::library::Blob::Done(id, d) => (id, Some(d)),
+            crate::library::Blob::Missing(id) => (id, None),
+        };
+        if let (Some(d), Some(p)) = (&data, cover_cache(&id)) {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, d);
+        }
+        if self.current.as_ref().is_some_and(|c| c.0 == id) {
+            self.current = None;
+        }
+        sh.lock().unwrap().covers.insert(id, data);
+    }
+}

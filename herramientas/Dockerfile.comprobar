@@ -1,13 +1,16 @@
 # Comprobar en el servidor (Linux) que Puente compila para Windows, antes de mandarlo a GitHub.
 # Solo `cargo check` / tests de Linux: la autoprueba de verdad sigue en la CI (necesita Windows).
 FROM rust:1-bookworm
-RUN apt-get update && apt-get install -y --no-install-recommends mingw-w64 clang libclang-dev unzip curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends mingw-w64 clang libclang-dev unzip curl xz-utils pkg-config libasound2-dev && rm -rf /var/lib/apt/lists/*
 RUN rustup target add x86_64-pc-windows-gnu
-ARG FFMPEG_BUILD=ffmpeg-n9.0-latest-win64-gpl-shared-9.0
+ARG FFMPEG_BUILD=ffmpeg-n9.1-latest-win64-gpl-shared-9.1
 RUN curl -fsSL -o /tmp/ff.zip "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${FFMPEG_BUILD}.zip" \
  && unzip -q /tmp/ff.zip -d /opt && rm /tmp/ff.zip && mv /opt/${FFMPEG_BUILD} /opt/ffmpeg
+ARG FFMPEG_LINUX=ffmpeg-n9.1-latest-linux64-gpl-shared-9.1
+RUN curl -fsSL -o /tmp/fl.tar.xz "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/${FFMPEG_LINUX}.tar.xz" \
+ && tar -xJf /tmp/fl.tar.xz -C /opt && rm /tmp/fl.tar.xz && mv /opt/${FFMPEG_LINUX} /opt/ffmpeg-linux
 COPY stubs /opt/stubs
 ENV FFMPEG_DIR=/opt/ffmpeg \
-    BINDGEN_EXTRA_CLANG_ARGS="--target=x86_64-w64-mingw32 -I/usr/x86_64-w64-mingw32/include -I/opt/stubs" \
+    BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="--target=x86_64-w64-mingw32 -I/usr/x86_64-w64-mingw32/include -I/opt/stubs" \
     CARGO_TARGET_DIR=/cache/target CARGO_HOME=/cache/cargo
 WORKDIR /src

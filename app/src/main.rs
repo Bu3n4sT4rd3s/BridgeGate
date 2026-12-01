@@ -33,6 +33,7 @@ mod turn;
 mod ui;
 mod update;
 mod upnp;
+mod portatil;
 #[cfg(windows)]
 mod client;
 #[cfg(windows)]
@@ -464,7 +465,8 @@ fn real_main(args: Vec<String>) -> Result<()> {
     }
 }
 
+/// Mac y Linux: solo la ventana de Puente para jugar a otros PCs (cliente portátil).
 #[cfg(not(windows))]
-fn real_main(_args: Vec<String>) -> Result<()> {
-    bail!("Puente solo funciona en Windows")
+fn real_main(args: Vec<String>) -> Result<()> {
+    bail!("opción no disponible en este sistema: {} (abre Puente sin opciones)", args.join(" "))
 }

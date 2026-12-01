@@ -2789,6 +2789,10 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.prueba_step(&ctx);
+        // Cliente portátil (Mac/Linux): el juego se pinta en esta misma ventana.
+        if crate::portatil::ui_hook(ui) {
+            return;
+        }
         self.ui_main(ui, frame);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)
@@ -3785,8 +3789,12 @@ mod backend {
             return;
         }
         shared.lock().unwrap().running = true;
-        let args = crate::client::ClientArgs { res: q.0, fps: q.1, mbps: q.2, codec: q.3 };
-        if let Err(e) = crate::client::run(args, conn, Some(link)) {
+        let r = if crate::portatil::enabled() {
+            crate::portatil::run(q.0, q.1, q.2, &q.3, conn, Some(link))
+        } else {
+            crate::client::run(crate::client::ClientArgs { res: q.0, fps: q.1, mbps: q.2, codec: q.3 }, conn, Some(link))
+        };
+        if let Err(e) = r {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
         }
         shared.lock().unwrap().running = false;
@@ -3813,8 +3821,12 @@ mod backend {
             return;
         }
         shared.lock().unwrap().running = true;
-        let args = crate::client::ClientArgs { res: None, fps: 60, mbps: 15, codec: "auto".into() };
-        if let Err(e) = crate::client::run(args, conn, Some(link)) {
+        let r = if crate::portatil::enabled() {
+            crate::portatil::run(None, 60, 15, "auto", conn, Some(link))
+        } else {
+            crate::client::run(crate::client::ClientArgs { res: None, fps: 60, mbps: 15, codec: "auto".into() }, conn, Some(link))
+        };
+        if let Err(e) = r {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
         }
         shared.lock().unwrap().running = false;
@@ -3942,10 +3954,10 @@ mod backend {
     }
 
     pub fn stats_text() -> String {
-        String::new()
+        crate::portatil::stats_text()
     }
     pub fn sensitivity() -> f64 {
-        1.0
+        crate::portatil::sensitivity()
     }
     pub fn voice_on() -> bool {
         false
@@ -3976,7 +3988,9 @@ mod backend {
     }
     pub fn set_desktop_mouse(_on: bool) {}
     pub fn set_voice(_on: bool) {}
-    pub fn set_sensitivity(_k: f64) {}
+    pub fn set_sensitivity(k: f64) {
+        crate::portatil::set_sensitivity(k)
+    }
     pub fn take_overlay_request() -> bool {
         false
     }
@@ -4131,11 +4145,32 @@ mod backend {
         anyhow::bail!("solo funciona en Windows")
     }
     pub fn tray(_ctx: egui::Context, _flags: Arc<TrayFlags>) {}
-    pub fn play_owner(_j: crate::account::JoinInfo, _q: (Option<(u32, u32)>, u32, u32, String), _link: UiLink, res: mpsc::Sender<Result<(), String>>) {
-        let _ = res.send(Err("solo funciona en Windows".into()));
+    /// Jugar con el cliente portátil (conectar, y abrir la sesión si no se ha cancelado).
+    fn play(connect: impl FnOnce(&Store) -> anyhow::Result<crate::connect::Connected>, q: (Option<(u32, u32)>, u32, u32, String), link: UiLink, res: mpsc::Sender<Result<(), String>>) {
+        let shared = link.shared.clone();
+        let conn = match Store::open().and_then(|st| connect(&st)) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = res.send(Err(format!("No se pudo conectar: {e:#}")));
+                return;
+            }
+        };
+        if res.send(Ok(())).is_err() || shared.lock().unwrap().quit {
+            tracing::info!("conexión cancelada: no se abre la sesión");
+            return;
+        }
+        shared.lock().unwrap().running = true;
+        if let Err(e) = crate::portatil::run(q.0, q.1, q.2, &q.3, conn, Some(link)) {
+            shared.lock().unwrap().error = Some(format!("{e:#}"));
+        }
+        shared.lock().unwrap().running = false;
+        super::wake_ui();
     }
-    pub fn play_guest(_j: crate::account::JoinInfo, _v: crate::account::GuestVia, _link: UiLink, res: mpsc::Sender<Result<(), String>>) {
-        let _ = res.send(Err("solo funciona en Windows".into()));
+    pub fn play_owner(join: crate::account::JoinInfo, q: (Option<(u32, u32)>, u32, u32, String), link: UiLink, res: mpsc::Sender<Result<(), String>>) {
+        play(|st| crate::connect::connect_owner(st, &crate::connect::ServerInfo::default(), &join), q, link, res)
+    }
+    pub fn play_guest(join: crate::account::JoinInfo, via: crate::account::GuestVia, link: UiLink, res: mpsc::Sender<Result<(), String>>) {
+        play(|st| crate::connect::connect_guest(st, &crate::connect::ServerInfo::default(), &join, &via), (None, 60, 15, "auto".into()), link, res)
     }
     pub fn autostart_enabled() -> bool {
         false
