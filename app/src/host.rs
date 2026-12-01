@@ -540,6 +540,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     // pidiendo al PC1 que vuelva a conectar (lo atenderá el agente, y al revés).
     if !win::desktop::is_agent() {
         crate::account::set_config_hook(apply_remote_config);
+    }
+    // (también el agente: con Puente cerrado, el vigía publica los datos para conectar)
+    {
         // lo que ven mis amigos: a qué se juega aquí y cuántos hay
         let active = active.clone();
         let identity_for_status = identity.clone();
