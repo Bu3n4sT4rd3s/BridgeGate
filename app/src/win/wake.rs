@@ -276,3 +276,21 @@ pub fn verdict(r: &Report) -> Vec<(Option<bool>, String)> {
     v.push((None, format!("BIOS (Windows no la puede ver): {}", bios_hint(&r.board_vendor))));
     v
 }
+
+/// Segundos desde que el PC se encendió o despertó (de suspensión, hibernación o el «inicio
+/// rápido» de Windows, que también es despertar). Para no creerse «encendido a distancia» si ya
+/// llevaba rato encendido.
+pub fn secs_since_power_on() -> u64 {
+    use windows::Win32::System::Power::{CallNtPowerInformation, LastWakeTime};
+    use windows::Win32::System::SystemInformation::GetTickCount64;
+    use windows::Win32::System::WindowsProgramming::QueryInterruptTime;
+    let mut wake: u64 = 0;
+    let st = unsafe { CallNtPowerInformation(LastWakeTime, None, 0, Some(&mut wake as *mut u64 as *mut _), 8) };
+    let since_boot = unsafe { GetTickCount64() } / 1000;
+    if st.is_ok() && wake > 0 {
+        let now = unsafe { QueryInterruptTime() };
+        since_boot.min(now.saturating_sub(wake) / 10_000_000)
+    } else {
+        since_boot
+    }
+}

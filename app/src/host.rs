@@ -1006,7 +1006,10 @@ pub fn run_agent() -> Result<()> {
         info!("agente: el servicio pide cerrar (PC desbloqueado)");
         AGENT_QUITTING.store(true, Ordering::SeqCst); // deja el servidor libre para el Puente del usuario
         // el PC1 estaba aquí: al salir de sus juegos, el PC vuelve a bloquearse
-        if let Some(a) = active.lock().unwrap().first() {
+        // (de vigía no: el PC no estaba bloqueado, solo Puente cerrado)
+        if VIGIA.load(Ordering::SeqCst) {
+            info!("agente: relevo de vigía, el Puente del usuario toma el sitio");
+        } else if let Some(a) = active.lock().unwrap().first() {
             store::set_marker("rebloquear.json", &a.peer_key, "");
         }
         BYE_RECONNECT.store(true, Ordering::SeqCst);
