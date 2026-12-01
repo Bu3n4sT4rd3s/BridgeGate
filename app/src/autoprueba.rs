@@ -24,6 +24,7 @@ use tracing::{info, warn};
 
 const PASSWORD: &str = "contraseña-de-prueba-123";
 const GAME_NAME: &str = "Juego de prueba";
+const GAME_NAME_2: &str = "Juego de prueba 2";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Step {
@@ -389,7 +390,15 @@ fn local_owner_steps(out: &Path) {
 pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     let dir = out.join("pc2");
     let game_log = out.join("juego.log");
-    crate::win::library::save_customs(&[crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) }])?;
+    // (y un segundo juego de prueba para la votación de cambiar de juego: en un PC de verdad el
+    // primero de la biblioteca es un juego real, y la votación lo abría)
+    let game2 = out.join("juego2").join("juego-prueba.exe");
+    let _ = std::fs::create_dir_all(out.join("juego2"));
+    let _ = std::fs::copy(game_exe, &game2);
+    crate::win::library::save_customs(&[
+        crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) },
+        crate::win::library::Custom { name: GAME_NAME_2.into(), exe: game2.display().to_string(), args: format!("\"{}\"", game_log.display()) },
+    ])?;
     // un emulador de mentira (el juego de prueba con el nombre de Eden), su configuración y una ROM
     if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
         let emu_dir = appdata.join("Eden");
@@ -886,7 +895,8 @@ fn guest_inner(c: &mut Client, out: &Path) -> Result<()> {
     }
     touch(out, "b-voz2");
     // J4: proponer cambiar de juego (no es admin: va por votación)
-    if let Some(game) = s.shared.lock().unwrap().games.first().cloned() {
+    let game = s.shared.lock().unwrap().games.iter().find(|g| g.name == GAME_NAME_2).cloned();
+    if let Some(game) = game {
         let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::StartVote { vote: crate::room::VoteKind::Game { id: game.id, name: game.name } }));
     }
     touch(out, "b-voto");
@@ -1208,16 +1218,23 @@ impl CrossLink {
         }
         let remote = self.list("sync");
         let _ = std::fs::create_dir_all(out.join("sync"));
-        for n in &remote {
+        // (con su contenido: alguna lleva datos, como «codigo»)
+        for n in remote.iter().filter(|n| !n.ends_with(".tmp")) {
             if !out.join("sync").join(n).exists() {
-                let _ = std::fs::write(out.join("sync").join(n), b"1");
+                if let Some(d) = self.get(&format!("sync/{n}")) {
+                    let tmp = out.join("sync").join(format!("{n}.cruzada.tmp"));
+                    if std::fs::write(&tmp, &d).is_ok() {
+                        let _ = std::fs::rename(&tmp, out.join("sync").join(n));
+                    }
+                }
             }
         }
         if let Ok(rd) = std::fs::read_dir(out.join("sync")) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if !remote.contains(&n) {
-                    self.put(&format!("sync/{n}"), b"1");
+                // (vacía = a medio escribir: en la siguiente vuelta)
+                if !remote.contains(&n) && !n.ends_with(".tmp") && e.metadata().is_ok_and(|m| m.len() > 0) {
+                    self.put_file(&format!("sync/{n}"), &e.path());
                 }
             }
         }
