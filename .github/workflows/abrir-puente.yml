@@ -13,7 +13,7 @@ on:
       accion:
         description: "Qué hacer"
         type: choice
-        options: [abrir, cerrar, instalar-servicio]
+        options: [abrir, cerrar, instalar-servicio, registros]
         default: abrir
 
 defaults:
@@ -61,6 +61,16 @@ jobs:
           switch ("${{ inputs.accion }}") {
             "abrir" { Abrir }
             "cerrar" { Cerrar }
+            "registros" {
+              $dir = Split-Path $exe
+              foreach ($f in "puente-servicio.log", "puente-agente.log", "puente.log") {
+                foreach ($d in $dir, (Join-Path $env:ProgramData "Puente\servicio")) {
+                  $pth = Join-Path $d $f
+                  if (Test-Path $pth) { Write-Host "===== $pth"; Get-Content $pth -Tail 25 | ForEach-Object { Write-Host $_ } }
+                }
+              }
+              Get-CimInstance Win32_Process -Filter "Name='puente.exe'" | Format-Table -AutoSize ProcessId, SessionId, CommandLine | Out-String -Width 300 | Write-Host
+            }
             "instalar-servicio" {
               if (-not $exe) { Write-Host "::error::no encuentro puente.exe"; exit 1 }
               $p = Start-Process -FilePath $exe -ArgumentList "--servicio-instalar", "si" -PassThru -Wait
