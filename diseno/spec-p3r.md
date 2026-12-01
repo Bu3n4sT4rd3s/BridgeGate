@@ -107,3 +107,42 @@ Plan A+C decidido (2026-11-26), con dos atuendos: chaqueta + camisa y bata de la
 - Archivos: `logo/final/{oscuro,claro}/` (svg, png 16-1024, .ico). Generador: `logo/geass2.py` (g1/g2). Descartadas: `logo/variantes/` (A-F, la C llegó a elegirse), `variantes2/` (G3-G6) y `variantes3/` (ojos).
 - Aplicar al .exe, la ventana y la barra de tareas junto con el rediseño visual completo, no antes.
 - Si Puente se publica algún día: sustituir el sigilo por un símbolo propio, porque es de Code Geass.
+- Animación de entrada (intro): proyecto Remotion en `logo/geass-video/` (`src/GeassIntro.tsx` y `src/geom.ts`). Se renderiza en docker con la imagen `remotion-tools` (`logo/remotion-img/Dockerfile`): `docker run --rm -v $PWD:/w -w /w remotion-tools npx remotion render GeassIntro out/geass_intro.mp4`. Las skills de Remotion están en `~/.claude/skills/remotion-*`. Los prototipos con matplotlib están en `logo/intro.py` y `logo/anim/`.
+- Intro v4 (2026-12-01): réplica del clip (comas→aspas→remolino→alas arriba→arco ∩ con purpurina WebGL/regl). Render: añadir `--gl=swangle`. Skills instaladas: ffmpeg, lemo-opuscar, blender-shots, regl (propia), remotion-*.
+- Intro v7 (2026-12-01): Geass CALCADO fotograma a fotograma del clip HD con `calcar.py` (opencv en kurisu-tools) → `public/trace/`; composición solo mezcla fotogramas + engranaje.
+- Intro v8 (2026-12-01): estilo plano del logo. Geass vectorial con pose ajustada por fotograma (`ajustar.py` → poses.json, retocada a mano), efectos calcados planos en negro con flujo óptico (`calcar2.py <ref> <out> poses.json` → public/fx + src/sig.json).
+- Intro v11 (2026-12-01): geass vectorizado de la imagen de referencia (`vectorizar.py` → src/sigil.json), forma fija; vuelo = crecer + alargarse; efectos de fondo desde 0,45 s.
+- Intro v22 (2026-12-01): engranaje 3D renderizado en Blender (`blender-img/gear.py`, imagen docker blender-tools, 30 fotogramas = 1 diente) y chispas 3D con desenfoque de movimiento (`chispas.py` + `post_chispas.py`, `render_chispas.sh`) → public/gear, public/sp0-2.
+- Intro v23 (2026-12-01): geass y efectos del centro renderizados en 3D en Blender a partir de máscaras (`relieve.py`, `prep_mascaras.py`; máscara del geass con prop mascara=true), atascos variados definidos en src/jams.json (chispas `chispas2.py`).
+
+## 10. Análisis v2 (2026-12-01) — medido a 60 fps fotograma a fotograma
+Método: `medir.py` (opencv, en kurisu-tools) sobre los 10 034 fotogramas de p3r.mp4 y los 7181 de sg.mp4: luminancia, diferencia entre fotogramas, flujo óptico (movimiento, giro y zoom) y saturación. Precisión ±17 ms (antes ±50 ms).
+
+### 10.1 P3R: ritmo del movimiento
+- 203 eventos de movimiento. **Distribución bimodal:** micro (≤150 ms, el 39 %: cursor, cambio de fila o de pestaña) y transiciones de pantalla (400-700 ms, el 25 %). Mediana: 183 ms. Casi nada entre 700 ms y 2 s.
+- **Curva:** en el 64 % de los eventos la energía máxima cae en el primer 30 % del tiempo (pico mediano al 11 %). Perfil medio: 0.62 → 0.33, una meseta larga y una cola que baja hasta 0.2. Es una **ease-out exponencial** (golpe inicial + asentamiento largo), no cúbica. Token: `enter cubic-bezier(.12,.9,.1,1)` (más brusca que la del §6) y cola de asentamiento de 150-250 ms con movimiento residual pequeño (≤4 px).
+- **Transición raíz → submenú, desglosada (SKILL, 60 fps):**
+  - 0-33 ms: la **silueta del personaje se usa como máscara** y se rellena de color plano (azul oscuro);
+  - 66-100 ms: color plano a toda la pantalla (2-3 fotogramas de «telón»);
+  - 133-266 ms: **revelado circular** que crece desde un punto dentro del telón, con el contenido nuevo (lista en franjas blanco/negro) dentro del círculo;
+  - 300-400 ms: la figura nueva entra deslizándose y los elementos secundarios se asientan (guía, coste, nombre);
+  - 400-700 ms: asentamiento fino.
+  - **→ Puente:** la transición estrella entre pantallas = máscara con la silueta de Kurisu (o del geass) → telón negro de 2 fotogramas → revelado circular de ~130 ms → asentamiento. Total ≤ 400 ms, y con el input aceptado desde el fotograma 0.
+
+### 10.2 Steins;Gate: montaje y efectos
+- **172 cortes en 120 s.** Plano mediano **0.17 s** (≈10 fotogramas a 60), medio 0.69 s, mínimo 0.07 s (4 fotogramas). Ritmo por tramos: 0-20 s lento (0.4-0.5 cortes/s, un zoom continuo de 12 s); **20-80 s rápido (2.0-2.2 cortes/s)**; 80-100 s, 1.6/s; final casi estático.
+- **Destellos:** 16 subidas bruscas de luz. Las cortas duran **50-133 ms (3-8 fotogramas)**; las largas son fundidos a blanco de 0.3-1.6 s (sobreexposición).
+- **Engranajes y relojes:** giran **lentos**, a 13-23 °/s, mientras debajo hay cortes rápidos. El contraste entre lo lento y lo rápido es la firma visual. Zooms lentos en los planos largos (acercamiento de ~1.4 px/fotograma a 320 px).
+- **Texturas vistas a 60 fps:** **doble exposición** (engranaje + retrato) con fundidos de 3 fotogramas; siluetas desenfocadas y **sobreexpuestas a blanco**; **trama de semitono (puntos)** sobre los degradados; corte seco a negro con la silueta recortada.
+- Saturación muy baja (6-35 sobre 255) salvo un tramo (60-80 s) y el final.
+
+### 10.3 Qué se puede reproducir en Puente y con qué
+| Efecto | Herramienta | Uso en Puente |
+|---|---|---|
+| Revelado circular / máscara con silueta | CSS `clip-path` o shader (regl) | transición entre pantallas (§10.1) |
+| Engranaje 3D girando lento (13-23 °/s) | render de Blender (secuencia de 1 diente, como en el intro) | fondo del inicio y pantallas vacías, en bucle |
+| Doble exposición y fundidos de 3 fotogramas | Remotion o CSS `mix-blend-mode` | intro, cambio de perfil |
+| Destello corto de 50-133 ms | CSS o shader | solo para confirmar acciones importantes; límite de 3 destellos/s (fotosensibilidad) |
+| Trama de semitono sobre degradados | shader regl (patrón de puntos) | textura de los paneles grandes y de las marcas de agua |
+| Sobreexposición a blanco con desenfoque | shader (bloom + umbral) | pantalla de «conectando» |
+| Ritmo rápido (planos de 0.17 s) | — | solo en la intro de arranque; nunca en la UI funcional |
