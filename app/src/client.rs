@@ -743,7 +743,9 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         }
         // Mandos: estado al host; la vibración vuelve por `rumble_tx`.
         let (rumble_tx, rumble_rx) = mpsc::channel::<[u8; 3]>();
-        {
+        // (en las pruebas, los PC1 simulados están en el mismo Windows que el PC2 y verían sus mandos
+        // virtuales como propios: los reenviaban y quedaban botones pulsados)
+        if std::env::var_os("PUENTE_PRUEBA").is_none() {
             let (sock, tx) = (sock.clone(), tx.clone());
             crate::win::pads_client::spawn(
                 move |st| {
