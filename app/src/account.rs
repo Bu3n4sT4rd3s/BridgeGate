@@ -707,7 +707,7 @@ fn devices_file() -> Vec<std::path::PathBuf> {
     }
     // copia para el agente del servicio (PC bloqueado), si existe la carpeta
     let sd = crate::store::service_dir();
-    if sd.exists() {
+    if sd.exists() && std::env::var_os("PUENTE_PRUEBA").is_none() {
         v.push(sd.join("cuenta.json"));
     }
     v
