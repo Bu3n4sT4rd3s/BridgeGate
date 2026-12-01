@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")/.."
 IMG=puente-comprobar
-docker image inspect $IMG >/dev/null 2>&1 || docker build -q -t $IMG -f herramientas/Dockerfile.comprobar herramientas >/dev/null
+docker image inspect $IMG >/dev/null 2>&1 && docker run --rm $IMG test -d /opt/ffmpeg-linux || docker build -q -t $IMG -f herramientas/Dockerfile.comprobar herramientas >/dev/null
 mkdir -p /root/.cache/puente-comprobar
 RUN="docker run --rm -v $PWD:/src -v /root/.cache/puente-comprobar:/cache $IMG"
 what=${1:-all}
@@ -14,5 +14,6 @@ if [ "$what" = check ] || [ "$what" = all ]; then
 fi
 if [ "$what" = test ] || [ "$what" = all ]; then
   echo "== cargo test (Linux)"
-  $RUN cargo test -q -p puente-proto -p puente-signal -p puente 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head -40
+  RUNL="docker run --rm -v $PWD:/src -v /root/.cache/puente-comprobar:/cache -e FFMPEG_DIR=/opt/ffmpeg-linux -e LD_LIBRARY_PATH=/opt/ffmpeg-linux/lib $IMG"
+  $RUNL cargo test -q -p puente-proto -p puente-signal -p puente 2>&1 | grep -E "^test result|FAILED|panicked|^error" | head -40
 fi

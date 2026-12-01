@@ -1,0 +1,353 @@
+//! Cliente «portátil» (ver diseno/spec-mac.md): jugar a un PC2 desde Mac o Linux, y desde Windows
+//! con `PUENTE_PORTATIL=1` (para probarlo en el PC1 sin tener Mac).
+//! El vídeo se pinta dentro de la ventana de Puente (en macOS las ventanas solo viven en el hilo
+//! principal) y el teclado/ratón salen de los eventos de egui. Cmd/Ctrl+Mayús+O alterna entre el
+//! juego y el menú de Puente.
+
+pub mod audio;
+mod sesion;
+pub mod teclas;
+mod video;
+
+use crate::net::{self, InputEvent};
+use eframe::egui;
+use anyhow::Result;
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use tracing::info;
+
+/// ¿Se usa el cliente portátil? (siempre fuera de Windows; en Windows solo para probarlo)
+pub fn enabled() -> bool {
+    cfg!(not(windows)) || std::env::var_os("PUENTE_PORTATIL").is_some()
+}
+
+/// Estado de la sesión para la ventana (estadísticas y errores).
+#[derive(Default)]
+pub struct Estado {
+    pub config: Option<net::Config>,
+    pub rtt_us: u64,
+    pub loss_permille: u64,
+    pub frames: u64,
+    pub frames_lost: u64,
+    pub decoder: &'static str,
+    pub error: Option<String>,
+}
+
+pub(crate) static STATE: Mutex<Estado> = Mutex::new(Estado { config: None, rtt_us: 0, loss_permille: 0, frames: 0, frames_lost: 0, decoder: "", error: None });
+/// Teclado y ratón pendientes de enviar (los pone la UI, los manda el hilo de red).
+pub(crate) static INPUT_Q: Mutex<Vec<InputEvent>> = Mutex::new(Vec::new());
+/// Último frame decodificado (la UI se lo lleva).
+pub(crate) static FRAME: Mutex<Option<video::Rgba>> = Mutex::new(None);
+pub(crate) static ROOM: Mutex<Option<crate::room::RoomView>> = Mutex::new(None);
+/// Hay una sesión abierta.
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Hay que enseñar el vídeo (juego abierto o escritorio pedido).
+pub(crate) static VIDEO_WANTED: AtomicBool = AtomicBool::new(false);
+/// El usuario ha pedido ver el menú de Puente encima del juego.
+static MENU: AtomicBool = AtomicBool::new(false);
+/// Ratón en modo escritorio (posición absoluta) en vez de modo juego.
+pub(crate) static DESKTOP: AtomicBool = AtomicBool::new(false);
+/// Pedir una imagen completa nueva (keyframe).
+pub(crate) static FIX_IMAGE: AtomicBool = AtomicBool::new(false);
+/// Sensibilidad del ratón (×100), elegida por PC2 en la ventana de Puente.
+static SENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+pub fn sensitivity() -> f64 {
+    SENS.load(Ordering::Relaxed) as f64 / 100.0
+}
+
+pub fn set_sensitivity(k: f64) {
+    SENS.store((k.clamp(0.2, 5.0) * 100.0).round() as u32, Ordering::Relaxed);
+}
+
+static CTX: OnceLock<egui::Context> = OnceLock::new();
+/// Tamaño de la pantalla en píxeles (para pedir esa resolución al PC2).
+static SCREEN: Mutex<(u32, u32)> = Mutex::new((1920, 1080));
+
+pub(crate) fn repaint() {
+    if let Some(c) = CTX.get() {
+        c.request_repaint();
+    }
+}
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
+
+pub fn stats_text() -> String {
+    if !active() {
+        return String::new();
+    }
+    let s = STATE.lock().unwrap();
+    let Some(c) = &s.config else { return "conectando…".into() };
+    format!(
+        "{}x{} {} ({}) · {} ms · pérdida {:.1} % · {} fps · {} kbps",
+        c.width,
+        c.height,
+        c.codec,
+        s.decoder,
+        s.rtt_us / 1000,
+        s.loss_permille as f64 / 10.0,
+        c.fps,
+        c.bitrate_kbps
+    )
+}
+
+/// Abre la sesión de juego y no vuelve hasta que termina.
+pub fn run(res: Option<(u32, u32)>, fps: u32, mbps: u32, codec: &str, conn: crate::connect::Connected, link: Option<crate::library::UiLink>) -> Result<()> {
+    let res = res.unwrap_or_else(|| *SCREEN.lock().unwrap());
+    let codecs: Vec<String> = match codec {
+        "auto" if video::hevc_ok() => vec!["hevc".into(), "h264".into()],
+        "auto" => vec!["h264".into()],
+        c => vec![c.to_string()],
+    };
+    let hello = net::Hello { version: net::PROTO_VERSION, width: res.0, height: res.1, fps, bitrate_kbps: mbps * 1000, codecs: codecs.clone(), build: crate::update::BUILD };
+    info!("cliente portátil: conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, fps, mbps, codecs.join("/"));
+    let random: [u8; 32] = rand::random();
+    let keys = net::session_keys(&conn.stream_secret, &random);
+    *STATE.lock().unwrap() = Estado::default();
+    *FRAME.lock().unwrap() = None;
+    INPUT_Q.lock().unwrap().clear();
+    MENU.store(false, Ordering::SeqCst);
+    VIDEO_WANTED.store(link.is_none(), Ordering::SeqCst);
+    ACTIVE.store(true, Ordering::SeqCst);
+    let running = Arc::new(AtomicBool::new(true));
+    let (cmds, shared) = match link {
+        Some(l) => (Some(l.cmds), Some(l.shared)),
+        None => (None, None),
+    };
+    let r = sesion::run(sesion::Ctx {
+        sock: conn.transport.clone(),
+        tx: net::Crypto::new(&keys.c2h, net::Dir::ClientToHost),
+        rx: net::Crypto::new(&keys.h2c, net::Dir::ClientToHost),
+        random,
+        hello,
+        peer_key: conn.peer_key.clone(),
+        cmds,
+        shared,
+        running: running.clone(),
+    });
+    running.store(false, Ordering::SeqCst);
+    ACTIVE.store(false, Ordering::SeqCst);
+    VIDEO_WANTED.store(false, Ordering::SeqCst);
+    repaint();
+    r
+}
+
+/// Estado de la ventana de vídeo (solo lo toca el hilo de la UI).
+#[derive(Default)]
+struct Vista {
+    tex: Option<egui::TextureHandle>,
+    captured: bool,
+    pressed: HashSet<u16>,
+    mods: [(u16, bool); 3],
+    /// Movimiento del ratón con decimales (egui da puntos, no píxeles).
+    frac: (f32, f32),
+    was_showing: bool,
+}
+
+static VISTA: Mutex<Option<Vista>> = Mutex::new(None);
+
+fn push(ev: InputEvent) {
+    INPUT_Q.lock().unwrap().push(ev);
+}
+
+/// Llamar al principio de cada fotograma de la ventana de Puente. Si toca enseñar el juego, lo pinta
+/// (ocupa toda la ventana) y devuelve true: entonces no hay que dibujar el resto de la interfaz.
+pub fn ui_hook(ui: &mut egui::Ui) -> bool {
+    let ctx = ui.ctx().clone();
+    let _ = CTX.set(ctx.clone());
+    // tamaño de la pantalla, para pedir esa resolución al conectar
+    if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+        let ppp = ctx.pixels_per_point();
+        let (w, h) = ((m.x * ppp) as u32 & !1, (m.y * ppp) as u32 & !1);
+        if w >= 640 && h >= 360 {
+            *SCREEN.lock().unwrap() = (w, h);
+        }
+    }
+    let mut guard = VISTA.lock().unwrap();
+    let v = guard.get_or_insert_with(Vista::default);
+    // Atajo del menú (Cmd/Ctrl+Mayús+O), también desde el menú para volver al juego.
+    let toggle = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::O, pressed: true, repeat: false, modifiers, .. } if modifiers.command && modifiers.shift)));
+    if toggle && active() && VIDEO_WANTED.load(Ordering::SeqCst) {
+        MENU.store(!MENU.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+    let show = active() && VIDEO_WANTED.load(Ordering::SeqCst) && !MENU.load(Ordering::SeqCst);
+    if !show {
+        if v.was_showing {
+            release(v, &ctx);
+            v.was_showing = false;
+        }
+        if !active() {
+            v.tex = None;
+        }
+        return false;
+    }
+    v.was_showing = true;
+    // frame nuevo → textura
+    if let Some(img) = FRAME.lock().unwrap().take() {
+        let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.px);
+        match &mut v.tex {
+            Some(t) => t.set(ci, egui::TextureOptions::LINEAR),
+            None => v.tex = Some(ctx.load_texture("puente-video", ci, egui::TextureOptions::LINEAR)),
+        }
+    }
+    let mut video_rect = egui::Rect::NOTHING;
+    egui::CentralPanel::no_frame().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
+        let full = ui.max_rect();
+        let resp = ui.allocate_rect(full, egui::Sense::click());
+        if let Some(t) = &v.tex {
+            let [tw, th] = t.size();
+            let k = (full.width() / tw as f32).min(full.height() / th as f32);
+            video_rect = egui::Rect::from_center_size(full.center(), egui::vec2(tw as f32 * k, th as f32 * k));
+            ui.painter().image(t.id(), video_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        } else {
+            let msg = STATE.lock().unwrap().error.clone().unwrap_or_else(|| "Esperando la imagen del otro PC…".into());
+            ui.painter().text(full.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(18.0), egui::Color32::LIGHT_GRAY);
+        }
+        let menu_key = if cfg!(target_os = "macos") { "Cmd+Mayús+O" } else { "Ctrl+Mayús+O" };
+        if !v.captured {
+            let t = format!("Haz clic para jugar · {menu_key}: menú de Puente");
+            ui.painter().text(full.center_top() + egui::vec2(0.0, 12.0), egui::Align2::CENTER_TOP, t, egui::FontId::proportional(14.0), egui::Color32::from_white_alpha(200));
+        }
+        let stats_on = crate::profile::profile_cached().stats_overlay;
+        if stats_on {
+            ui.painter().text(full.left_top() + egui::vec2(8.0, 8.0), egui::Align2::LEFT_TOP, stats_text(), egui::FontId::monospace(12.0), egui::Color32::from_rgb(120, 255, 120));
+        }
+        if resp.clicked() && !v.captured {
+            v.captured = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::CursorGrab::Locked));
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
+            return; // (ese clic no va al juego)
+        }
+    });
+    forward_input(v, &ctx, video_rect);
+    ctx.request_repaint();
+    true
+}
+
+/// Suelta el ratón y todo lo pulsado.
+fn release(v: &mut Vista, ctx: &egui::Context) {
+    if v.captured {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::CursorGrab::None));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+        v.captured = false;
+    }
+    for sc in v.pressed.drain() {
+        push(InputEvent::Key { scancode: sc, down: false });
+    }
+    for (sc, on) in v.mods.iter_mut() {
+        if *on {
+            push(InputEvent::Key { scancode: *sc, down: false });
+            *on = false;
+        }
+    }
+    for b in 0..5 {
+        push(InputEvent::MouseButton { button: b, down: false });
+    }
+}
+
+fn forward_input(v: &mut Vista, ctx: &egui::Context, video: egui::Rect) {
+    let (events, focused) = ctx.input(|i| (i.events.clone(), i.viewport().focused.unwrap_or(true)));
+    if !focused {
+        release(v, ctx);
+        return;
+    }
+    if !v.captured {
+        return;
+    }
+    // Soltar el ratón: Ctrl+Alt (Ctrl+Opción en Mac), como en el cliente de Windows.
+    let m = ctx.input(|i| i.modifiers);
+    if m.ctrl && m.alt {
+        release(v, ctx);
+        return;
+    }
+    let new_mods = teclas::mods(&m);
+    for (i, (sc, on)) in new_mods.iter().enumerate() {
+        if v.mods[i].1 != *on {
+            push(InputEvent::Key { scancode: *sc, down: *on });
+        }
+    }
+    v.mods = new_mods;
+    let mut dx = 0f32;
+    let mut dy = 0f32;
+    for e in events {
+        match e {
+            egui::Event::Key { key, physical_key, pressed, repeat, modifiers } => {
+                if key == egui::Key::O && modifiers.command && modifiers.shift {
+                    continue; // atajo del menú
+                }
+                let Some(sc) = teclas::scancode(physical_key.unwrap_or(key)) else { continue };
+                if pressed {
+                    if repeat && v.pressed.contains(&sc) {
+                        continue; // (Windows ya repite solo)
+                    }
+                    v.pressed.insert(sc);
+                } else {
+                    v.pressed.remove(&sc);
+                }
+                push(InputEvent::Key { scancode: sc, down: pressed });
+            }
+            egui::Event::MouseMoved(d) => {
+                dx += d.x;
+                dy += d.y;
+            }
+            egui::Event::PointerButton { button, pressed, pos, .. } => {
+                if DESKTOP.load(Ordering::Relaxed) {
+                    abs(pos, video);
+                }
+                let b = match button {
+                    egui::PointerButton::Primary => 0,
+                    egui::PointerButton::Secondary => 1,
+                    egui::PointerButton::Middle => 2,
+                    egui::PointerButton::Extra1 => 3,
+                    egui::PointerButton::Extra2 => 4,
+                };
+                push(InputEvent::MouseButton { button: b, down: pressed });
+            }
+            egui::Event::PointerMoved(pos) if DESKTOP.load(Ordering::Relaxed) => abs(pos, video),
+            egui::Event::MouseWheel { unit, delta, .. } => {
+                let k = match unit {
+                    egui::MouseWheelUnit::Line => 120.0,
+                    egui::MouseWheelUnit::Page => 360.0,
+                    egui::MouseWheelUnit::Point => 120.0 / 40.0,
+                };
+                let (wx, wy) = ((delta.x * k) as i32, (delta.y * k) as i32);
+                if wy != 0 {
+                    push(InputEvent::Wheel { delta: wy.clamp(-32768, 32767) as i16 });
+                }
+                if wx != 0 {
+                    push(InputEvent::HWheel { delta: wx.clamp(-32768, 32767) as i16 });
+                }
+            }
+            _ => {}
+        }
+    }
+    // Movimiento relativo (modo juego): MouseMoved ya viene en píxeles del ratón; se acumulan los
+    // decimales para no perder movimientos lentos.
+    if !DESKTOP.load(Ordering::Relaxed) && (dx != 0.0 || dy != 0.0) {
+        let k = SENS.load(Ordering::Relaxed) as f32 / 100.0;
+        v.frac.0 += dx * k;
+        v.frac.1 += dy * k;
+        let (ix, iy) = (v.frac.0.trunc(), v.frac.1.trunc());
+        v.frac.0 -= ix;
+        v.frac.1 -= iy;
+        if ix != 0.0 || iy != 0.0 {
+            push(InputEvent::MouseMove { dx: (ix as i32).clamp(-32768, 32767) as i16, dy: (iy as i32).clamp(-32768, 32767) as i16 });
+        }
+    }
+}
+
+fn abs(pos: egui::Pos2, video: egui::Rect) {
+    if video.width() <= 0.0 || !video.contains(pos) {
+        return;
+    }
+    let x = ((pos.x - video.left()) / video.width() * 65535.0).clamp(0.0, 65535.0) as u16;
+    let y = ((pos.y - video.top()) / video.height() * 65535.0).clamp(0.0, 65535.0) as u16;
+    push(InputEvent::MouseAbs { x, y });
+}

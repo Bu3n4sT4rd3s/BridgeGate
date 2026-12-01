@@ -152,7 +152,8 @@ fn fetch_manifest() -> Result<Manifest> {
 
 /// ¿Hay una versión más nueva? (None si no, o si no se puede saber).
 pub fn available() -> Option<Manifest> {
-    if disabled() {
+    // (las actualizaciones publicadas son de Windows; Mac/Linux aún se instalan a mano: M3)
+    if disabled() || cfg!(not(windows)) {
         return None;
     }
     match fetch_manifest() {

@@ -1,0 +1,75 @@
+name: mac
+
+# Cliente de Puente para Mac (diseno/spec-mac.md). Solo a mano: en un repo privado cada minuto de
+# macOS cuenta x10 del plan gratuito.
+on:
+  workflow_dispatch:
+    inputs:
+      publicar:
+        description: "Publicar el .zip en una Release mac-N (si no, solo queda como artefacto 7 días)"
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mac:
+    name: Mac (Apple Silicon)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: FFmpeg y herramientas
+        run: |
+          brew install ffmpeg pkg-config dylibbundler
+          brew list --versions ffmpeg
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+      - name: Compilar
+        env:
+          PUENTE_BUILD: ${{ github.run_number }}
+        run: |
+          cargo build --release -p puente
+          cargo test -q -p puente portatil
+      - name: Empaquetar Puente.app
+        run: |
+          set -e
+          APP=dist/Puente.app
+          mkdir -p $APP/Contents/MacOS $APP/Contents/Frameworks $APP/Contents/Resources
+          cp target/release/puente $APP/Contents/MacOS/puente
+          cat > $APP/Contents/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Puente</string>
+            <key>CFBundleDisplayName</key><string>Puente</string>
+            <key>CFBundleIdentifier</key><string>app.puente.cliente</string>
+            <key>CFBundleExecutable</key><string>puente</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.${{ github.run_number }}</string>
+            <key>CFBundleVersion</key><string>${{ github.run_number }}</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSMicrophoneUsageDescription</key><string>Para hablar con los demás jugadores.</string>
+          </dict></plist>
+          EOF
+          # librerías de FFmpeg (y las suyas) dentro de la app
+          dylibbundler -od -b -x $APP/Contents/MacOS/puente -d $APP/Contents/Frameworks -p @executable_path/../Frameworks/
+          # firma «ad hoc» (sin cuenta de Apple): obligatoria en Apple Silicon tras tocar el binario
+          codesign --force --deep -s - $APP
+          du -sh $APP
+          cd dist && ditto -c -k --keepParent Puente.app Puente-mac-${{ github.run_number }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Puente-mac-${{ github.run_number }}
+          path: dist/Puente-mac-${{ github.run_number }}.zip
+          retention-days: 7
+      - name: Publicar
+        if: inputs.publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "mac-${{ github.run_number }}" dist/Puente-mac-${{ github.run_number }}.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Puente para Mac ${{ github.run_number }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --prerelease
