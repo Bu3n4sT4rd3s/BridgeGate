@@ -321,6 +321,7 @@ pub fn run(c: Ctx) -> Result<()> {
                     if let Some(sh) = &shared {
                         let mut g = sh.lock().unwrap();
                         g.locked = v["login"].as_bool() == Some(true);
+                        g.vigia = v["vigia"].as_bool() == Some(true);
                         g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     }
                     let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -362,7 +363,11 @@ pub fn run(c: Ctx) -> Result<()> {
                 configured = None;
                 if let Some(sh) = &shared {
                     let mut g = sh.lock().unwrap();
-                    if payload.first() == Some(&1) {
+                    if payload.first() == Some(&2) {
+                        g.lost = true;
+                        g.handover = true;
+                        g.error = Some("abriendo Puente en el otro PC".into());
+                    } else if payload.first() == Some(&1) {
                         g.lost = true;
                         g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());
                     } else {

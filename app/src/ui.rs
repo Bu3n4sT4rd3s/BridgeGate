@@ -213,6 +213,8 @@ struct App {
     reconnect_at: Option<std::time::Instant>,
     /// Reconectando sin salir de la pantalla de juegos (relevo al bloquear/desbloquear).
     reconnecting: bool,
+    /// Relevo del vigía (Puente se está abriendo en el otro PC): reintentar hasta esta hora.
+    handover_until: Option<std::time::Instant>,
     /// Juego en curso y desde cuándo (para el tiempo de la partida).
     play_started: Option<(String, std::time::Instant)>,
     /// Partida en otro PC en curso (para «Mis partidas»).
@@ -634,6 +636,7 @@ impl App {
             play_started: None,
             remote_rec: None,
             reconnects: 0,
+            handover_until: None,
             wake_res: Arc::new(Mutex::new(None)),
             waking: None,
             wake_test_armed: false,
@@ -2321,6 +2324,7 @@ impl App {
     /// Conectar porque lo pide el usuario (no es una reconexión: con cuenta atrás y todo).
     pub(super) fn connect_own_click(&mut self, id: String) {
         self.reconnecting = false;
+        self.handover_until = None;
         self.reconnect_at = None;
         self.reconnects = 0;
         self.connect_own(id);
@@ -2329,7 +2333,15 @@ impl App {
     fn connect_own(&mut self, id: String) {
         // (si una reconexión no puede ni empezar, se deja de reconectar: si no, la siguiente
         // conexión a mano se trataba como reconexión, sin cuenta atrás)
-        let Some(pc) = crate::account::my_pcs().into_iter().find(|p| p.id == id) else {
+        // (en el relevo del vigía el otro PC desaparece unos segundos: se espera, no se abandona)
+        let waiting = self.reconnecting && self.handover_until.is_some_and(|t| std::time::Instant::now() < t);
+        let pc = crate::account::my_pcs().into_iter().find(|p| p.id == id);
+        if waiting && pc.as_ref().is_none_or(|p| p.join.is_none()) {
+            self.own_target = Some(id);
+            self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+            return;
+        }
+        let Some(pc) = pc else {
             self.reconnecting = false;
             return;
         };
@@ -2441,7 +2453,11 @@ impl App {
         if self.reconnecting {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(tx!("Reconectando con el otro PC…", "Reconnecting to the other PC…"));
+                if self.handover_until.is_some() {
+                    ui.label(tx!("Abriendo Puente en el otro PC… (unos segundos)", "Opening Puente on the other PC… (a few seconds)"));
+                } else {
+                    ui.label(tx!("Reconectando con el otro PC…", "Reconnecting to the other PC…"));
+                }
             });
         }
         self.now_playing_card(ui, &games, &status);
@@ -2464,6 +2480,15 @@ impl App {
                 }
             });
         });
+        if self.shared.as_ref().is_some_and(|s| s.lock().unwrap().vigia) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tx!(
+                    "Abriendo Puente en ese PC (estaba cerrado): en unos segundos se reconecta solo. Ya puedes elegir juego.",
+                    "Opening Puente on that PC (it was closed): it reconnects by itself in a few seconds. You can already pick a game."
+                )).color(Color32::from_rgb(230, 180, 80)));
+            });
+        }
         if self.shared.as_ref().is_some_and(|s| s.lock().unwrap().locked) {
             ui.label(RichText::new(tx!(
                 "🔒 Ese PC está bloqueado: al abrir un juego se desbloquea solo (si tiene el PIN guardado). En «Imagen y sonido» → Ver: Escritorio ves su pantalla de bloqueo.",
@@ -2881,14 +2906,17 @@ impl App {
                         self.conn = Conn::Playing;
                         self.reconnecting = false;
                         self.reconnects = 0;
+                        self.handover_until = None;
                     }
                     Ok(Err(e)) => {
                         self.conn = Conn::Idle;
-                        if self.reconnects < 5 && !self.user_quit {
+                        let handover = self.handover_until.is_some_and(|t| std::time::Instant::now() < t);
+                        if (self.reconnects < 5 || handover) && !self.user_quit {
                             tracing::info!("reconexión fallida ({e}); reintento");
-                            self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+                            self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(if handover { 2 } else { 1 }));
                         } else {
                             self.reconnecting = false;
+                            self.handover_until = None;
                             self.msg = tx!("No se pudo reconectar: {e}", "Couldn't reconnect: {e}");
                             self.screen = Screen::Hosts;
                         }
@@ -2937,7 +2965,15 @@ impl App {
         // Estado de la conexión (aunque no se esté en la pantalla de juegos del otro PC).
         if matches!(self.conn, Conn::Playing) && self.capture.is_none() && !self.shared.as_ref().is_some_and(|s| s.lock().unwrap().running) {
             self.conn = Conn::Idle;
-            let lost = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().lost);
+            let (lost, handover) = self.shared.as_ref().map(|s| {
+                let g = s.lock().unwrap();
+                (g.lost, g.handover)
+            }).unwrap_or_default();
+            if handover && !self.user_quit {
+                tracing::info!("el otro PC está abriendo su Puente: espero hasta 45 s");
+                self.handover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
+                self.reconnects = 0;
+            }
             // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
             // (con la contraseña de esta conexión, aunque no esté recordada)
             if lost && !self.user_quit && self.reconnects < 5 && self.own_target.is_some() {
@@ -4888,6 +4924,7 @@ impl App {
         let link = UiLink { cmds: cmd_rx, shared: shared.clone() };
         self.connected_to = Some(if join.pc.is_empty() { join.host.clone() } else { join.pc.clone() });
         self.reconnecting = false;
+        self.handover_until = None;
         self.reconnect_at = None;
         self.last_host = None;
         self.own_target = None;
