@@ -254,7 +254,8 @@ impl Store {
 
     /// Copia la identidad y los PC1 autorizados para el servicio (cifrado del equipo).
     pub fn export_for_service(&self) {
-        if !service_enabled() || MACHINE_SCOPE.load(std::sync::atomic::Ordering::Relaxed) {
+        // (las pruebas usan su propia identidad: nunca deben pisar la del servicio del PC)
+        if !service_enabled() || MACHINE_SCOPE.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("PUENTE_PRUEBA").is_some() {
             return;
         }
         let (Ok(id), Ok(clients)) = (self.identity(), self.clients()) else { return };
@@ -384,6 +385,9 @@ pub fn unlock_pin() -> Option<String> {
 
 /// Copia de la biblioteca del usuario para el agente (SYSTEM no ve los juegos del usuario).
 pub fn export_library(version: u32, games: &[crate::library::Game]) {
+    if std::env::var_os("PUENTE_PRUEBA").is_some() {
+        return;
+    }
     let _ = std::fs::write(service_dir().join("biblioteca.json"), serde_json::to_vec(&(version, games)).unwrap_or_default());
 }
 
