@@ -138,9 +138,8 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
         }
     }
     let _offline = Offline;
-    if !crate::win_agent() {
-        crate::account::set_online(true);
-    }
+    // (el agente también: así publica los datos para conectar, p. ej. de vigía con Puente cerrado)
+    crate::account::set_online(true);
     let (out_tx, out_rx) = mpsc::channel::<PeerMsg>();
     let mut sessions: HashMap<u64, mpsc::Sender<Event>> = HashMap::new();
     let mut last_ping = Instant::now();
@@ -153,10 +152,8 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
         while let Ok(m) = out_rx.try_recv() {
             sig.send(&m)?;
         }
-        if !crate::win_agent() {
-            for req in crate::account::take_queue() {
-                sig.send(&PeerMsg::Acc { req })?;
-            }
+        for req in crate::account::take_queue() {
+            sig.send(&PeerMsg::Acc { req })?;
         }
         if last_ping.elapsed() > Duration::from_secs(25) {
             sig.send(&PeerMsg::Ping)?;
