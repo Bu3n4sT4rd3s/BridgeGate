@@ -305,6 +305,13 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
                 continue;
             }
             before_exit();
+            // El agente del servicio no se relanza solo: lo vuelve a abrir el servicio (que también
+            // se reinicia con la versión nueva) y solo si el PC está bloqueado. Si se relanzaba él,
+            // quedaba un agente huérfano con el PC desbloqueado peleando con el Puente normal
+            // («otro Puente se ha registrado con esta misma identidad»).
+            if std::env::var_os("PUENTE_AGENTE").is_some() {
+                std::process::exit(0);
+            }
             match relaunch() {
                 Ok(_) => {
                     println!("  Actualizado: se abre la versión nueva en esta misma ventana.\n");
