@@ -72,4 +72,5 @@ jobs:
         if: inputs.publicar
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "mac-${{ github.run_number }}" dist/Puente-mac-${{ github.run_number }}.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Puente para Mac ${{ github.run_number }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --prerelease
+        run: |
+          gh release create "mac-${{ github.run_number }}" dist/Puente-mac-${{ github.run_number }}.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Puente para Mac ${{ github.run_number }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --prerelease
