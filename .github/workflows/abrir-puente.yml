@@ -1,0 +1,44 @@
+name: abrir puente
+
+# Abre Puente en la sesión del usuario de un PC (si está cerrado), sin estar delante.
+on:
+  workflow_dispatch:
+    inputs:
+      pc:
+        description: "PC donde abrirlo"
+        type: choice
+        options: [pc2, pc1]
+        default: pc2
+
+defaults:
+  run:
+    shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+
+jobs:
+  abrir:
+    runs-on: ${{ inputs.pc == 'pc1' && fromJSON('["puente-pc1"]') || fromJSON('["self-hosted","windows","puente"]') }}
+    timeout-minutes: 5
+    steps:
+      - run: |
+          $p = Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 }
+          if ($p) { Write-Host "Puente ya está abierto: $($p[0].Path)"; exit 0 }
+          $user = (Get-CimInstance Win32_ComputerSystem).UserName
+          if (-not $user) { Write-Host "::error::no hay nadie con la sesión iniciada"; exit 1 }
+          # ¿dónde está? 1) la tarea del arranque con Windows; 2) la copia más reciente en la carpeta del usuario
+          $exe = $null
+          $t = Get-ScheduledTask -TaskName Puente -ErrorAction SilentlyContinue
+          if ($t) { $exe = $t.Actions[0].Execute.Trim('"') }
+          if (-not $exe -or -not (Test-Path $exe)) {
+            $home_ = "C:\Users\" + ($user -split '\\')[-1]
+            $exe = Get-ChildItem $home_ -Recurse -Filter puente.exe -ErrorAction SilentlyContinue -Depth 5 |
+              Where-Object { $_.FullName -notmatch 'puente-(cruzada|autoprueba)|actions-runner|_work|\\target\\' } |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $exe) { Write-Host "::error::no encuentro puente.exe"; exit 1 }
+          Write-Host "Abro $exe como $user"
+          schtasks /Create /TN PuenteAbrirAhora /TR "`"$exe`"" /SC ONCE /ST 23:59 /RU $user /IT /F | Out-Null
+          schtasks /Run /TN PuenteAbrirAhora | Out-Null
+          Start-Sleep 8
+          schtasks /Delete /TN PuenteAbrirAhora /F | Out-Null
+          $p = Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -ne 0 }
+          if ($p) { Write-Host "Puente abierto (sesión $($p[0].SessionId))" } else { Write-Host "::error::no se ha abierto"; exit 1 }
