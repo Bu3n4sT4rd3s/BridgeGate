@@ -25,6 +25,33 @@ pub struct AbsMap {
 
 pub static ABS_MAP: Mutex<Option<AbsMap>> = Mutex::new(None);
 
+/// Escala del movimiento relativo del ratón (bits de f32; 1.0 = tal cual). Con «solo el juego» y una
+/// ventana pequeña ampliada en el vídeo (p. ej. un launcher), el puntero iría más rápido en el PC1
+/// que su propio ratón: se reduce en la misma proporción. (Juego a pantalla completa: 1.0.)
+pub static MOVE_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+/// Decimales pendientes del movimiento escalado (para no perder movimientos lentos).
+static MOVE_REM: Mutex<(f32, f32)> = Mutex::new((0.0, 0.0));
+
+pub fn set_move_scale(k: f32) {
+    let k = if k.is_finite() { k.clamp(0.1, 1.0) } else { 1.0 };
+    let old = f32::from_bits(MOVE_SCALE.swap(k.to_bits(), std::sync::atomic::Ordering::Relaxed));
+    if (old - k).abs() > 0.01 {
+        tracing::info!("ratón: movimiento × {k:.2} (ventana del juego ampliada en el vídeo)");
+    }
+}
+
+fn scaled_move(dx: i16, dy: i16) -> (i32, i32) {
+    let k = f32::from_bits(MOVE_SCALE.load(std::sync::atomic::Ordering::Relaxed));
+    if (k - 1.0).abs() < 0.001 {
+        return (dx as i32, dy as i32);
+    }
+    let mut r = MOVE_REM.lock().unwrap();
+    let (fx, fy) = (dx as f32 * k + r.0, dy as f32 * k + r.1);
+    let (ix, iy) = (fx.trunc(), fy.trunc());
+    *r = (fx - ix, fy - iy);
+    (ix as i32, iy as i32)
+}
+
 fn absolute(x: u16, y: u16) -> Option<INPUT> {
     let m = (*ABS_MAP.lock().unwrap())?;
     // vídeo → captura
@@ -92,7 +119,13 @@ pub fn apply(ev: InputEvent) {
                 },
             }
         }
-        InputEvent::MouseMove { dx, dy } => mouse(dx as i32, dy as i32, 0, MOUSEEVENTF_MOVE),
+        InputEvent::MouseMove { dx, dy } => {
+            let (x, y) = scaled_move(dx, dy);
+            if x == 0 && y == 0 {
+                return;
+            }
+            mouse(x, y, 0, MOUSEEVENTF_MOVE)
+        }
         InputEvent::MouseButton { button, down } => {
             let (flags, data) = match (button, down) {
                 (0, true) => (MOUSEEVENTF_LEFTDOWN, 0),
