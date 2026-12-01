@@ -11,6 +11,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod account;
+mod archivos;
+mod clip;
+mod pads;
 mod atajos;
 mod auth;
 mod calidad;

@@ -84,8 +84,10 @@ pub fn push_audio(packet: &[u8]) {
 
 /// Carpeta de vídeos o imágenes del usuario (\Puente dentro).
 pub fn folder(videos: bool) -> PathBuf {
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    let d = home.join(if videos { "Videos" } else { "Pictures" }).join("Puente");
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| ".".into());
+    // (en Mac los vídeos van a «Películas»)
+    let vids = if cfg!(target_os = "macos") { "Movies" } else { "Videos" };
+    let d = home.join(if videos { vids } else { "Pictures" }).join("Puente");
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -97,10 +99,19 @@ pub fn file_name(game: &str, ext: &str) -> String {
     if clean.is_empty() { format!("Puente {t}.{ext}") } else { format!("{clean} {t}.{ext}") }
 }
 
+#[cfg(windows)]
 fn chrono_like() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let st = unsafe { GetLocalTime() };
     format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)
+}
+
+#[cfg(not(windows))]
+fn chrono_like() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as libc::time_t).unwrap_or(0);
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
 /// Guarda los últimos `CLIP_SECS` segundos en `path` (MP4). Devuelve los segundos guardados.
@@ -290,6 +301,7 @@ pub fn last_result() -> Option<(String, bool)> {
 }
 
 /// Guarda en PNG una imagen BGRA (filas de `pitch` bytes), en otro hilo.
+#[cfg(windows)]
 pub fn save_bgra_png(path: PathBuf, w: u32, h: u32, pitch: usize, data: Vec<u8>) {
     std::thread::spawn(move || {
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);

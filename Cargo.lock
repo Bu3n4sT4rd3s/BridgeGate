@@ -2939,6 +2939,7 @@ name = "puente"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "argon2",
  "base64 0.23.1",
  "chacha20poly1305 0.11.0",
@@ -2950,6 +2951,8 @@ dependencies = [
  "hmac 0.13.0",
  "if-addrs",
  "image",
+ "libc",
+ "libloading",
  "md-5",
  "puente-proto",
  "rand 0.10.4",

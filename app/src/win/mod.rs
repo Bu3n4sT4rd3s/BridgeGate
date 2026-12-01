@@ -4,7 +4,7 @@
 pub mod audio;
 pub mod autostart;
 pub mod capture;
-pub mod clip;
+pub(crate) use crate::clip;
 pub mod clipboard;
 pub mod cursor;
 pub mod decode;
@@ -23,7 +23,7 @@ pub mod install;
 pub mod library;
 pub mod mouse;
 pub mod overlay_fx;
-pub mod pads_client;
+pub(crate) use crate::pads as pads_client;
 pub mod pads_host;
 pub mod privacy;
 pub mod render;

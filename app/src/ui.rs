@@ -3344,6 +3344,9 @@ mod backend {
     }
 
     pub fn voice_on() -> bool {
+        if crate::portatil::enabled() {
+            return crate::portatil::voice_on();
+        }
         crate::client::VOICE_ON.load(Ordering::Relaxed)
     }
 
@@ -3352,10 +3355,18 @@ mod backend {
     }
 
     pub fn take_screenshot() {
+        if crate::portatil::enabled() {
+            crate::portatil::take_screenshot();
+            return;
+        }
         crate::client::take_screenshot();
     }
 
     pub fn save_clip() {
+        if crate::portatil::enabled() {
+            crate::portatil::save_clip();
+            return;
+        }
         crate::client::save_clip();
     }
 
@@ -3379,9 +3390,15 @@ mod backend {
         crate::client::set_virtual_display(on)
     }
     pub fn mic() -> bool {
+        if crate::portatil::enabled() {
+            return crate::portatil::mic();
+        }
         crate::client::mic()
     }
     pub fn set_mic(on: bool) {
+        if crate::portatil::enabled() {
+            return crate::portatil::set_mic(on);
+        }
         crate::client::set_mic(on)
     }
     pub fn desktop_mouse() -> bool {
@@ -3392,6 +3409,9 @@ mod backend {
     }
 
     pub fn set_voice(on: bool) {
+        if crate::portatil::enabled() {
+            return crate::portatil::set_voice(on);
+        }
         crate::client::VOICE_ON.store(on, Ordering::Relaxed)
     }
 
@@ -3998,15 +4018,19 @@ mod backend {
         crate::portatil::sensitivity()
     }
     pub fn voice_on() -> bool {
-        false
+        crate::portatil::voice_on()
     }
     pub fn view_monitor() -> u8 {
         crate::net::VIEW_DEFAULT
     }
-    pub fn take_screenshot() {}
-    pub fn save_clip() {}
+    pub fn take_screenshot() {
+        crate::portatil::take_screenshot();
+    }
+    pub fn save_clip() {
+        crate::portatil::save_clip();
+    }
     pub fn capture_result() -> Option<(String, bool)> {
-        None
+        crate::clip::last_result()
     }
     pub fn set_view_monitor(_v: u8) {}
     pub fn stretch() -> u8 {
@@ -4018,14 +4042,18 @@ mod backend {
     }
     pub fn set_virtual_display(_on: bool) {}
     pub fn mic() -> bool {
-        false
+        crate::portatil::mic()
     }
-    pub fn set_mic(_on: bool) {}
+    pub fn set_mic(on: bool) {
+        crate::portatil::set_mic(on)
+    }
     pub fn desktop_mouse() -> bool {
         false
     }
     pub fn set_desktop_mouse(_on: bool) {}
-    pub fn set_voice(_on: bool) {}
+    pub fn set_voice(on: bool) {
+        crate::portatil::set_voice(on)
+    }
     pub fn set_sensitivity(k: f64) {
         crate::portatil::set_sensitivity(k)
     }
@@ -4073,7 +4101,7 @@ mod backend {
         pub charging: bool,
     }
     pub fn pads() -> Vec<Pad> {
-        Vec::new()
+        crate::pads::pads().into_iter().map(|p| Pad { player: p.player, name: p.name, battery: p.battery, charging: p.charging }).collect()
     }
     pub fn first_instance() -> bool {
         true
