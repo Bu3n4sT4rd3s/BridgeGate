@@ -1585,6 +1585,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                             return;
                         }
                     }
+                    // (un clic justo al abrirse el juego: que caiga dentro, aunque el ratón aún no
+                    // se haya encerrado o la ventana se haya movido)
+                    if let (true, net::InputEvent::MouseButton { down: true, .. }) = (game_only, &e) {
+                        if let Some(r) = *GAME_CLIENT.lock().unwrap() {
+                            center_cursor_in(&r);
+                        }
+                    }
                     inject::apply(e)
                 })
             }
@@ -2146,6 +2153,9 @@ fn client_rect_screen(h: windows::Win32::Foundation::HWND) -> Option<windows::Wi
 }
 
 /// Si el ratón está fuera de `r`, lo pone en el centro (al empezar a encerrarlo).
+/// Zona de dentro del juego donde está encerrado el ratón (pantalla), si lo está.
+static GAME_CLIENT: Mutex<Option<windows::Win32::Foundation::RECT>> = Mutex::new(None);
+
 fn center_cursor_in(r: &windows::Win32::Foundation::RECT) {
     use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos}};
     unsafe {
@@ -2435,9 +2445,11 @@ fn stream(
                         center_cursor_in(&r);
                     }
                     clip_cursor(Some(r));
+                    *GAME_CLIENT.lock().unwrap() = Some(r);
                     clipped = true;
                 } else if clipped {
                     clip_cursor(None);
+                    *GAME_CLIENT.lock().unwrap() = None;
                     clipped = false;
                 }
                 // sin juego en pantalla, el PC1 no controla nada (ni el escritorio un instante)
