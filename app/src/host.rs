@@ -2111,6 +2111,27 @@ fn clip_cursor(r: Option<windows::Win32::Foundation::RECT>) {
     }
 }
 
+/// Zona de dentro de una ventana, en coordenadas de pantalla (sin barra de título ni bordes).
+fn client_rect_screen(h: windows::Win32::Foundation::HWND) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::{Foundation::{POINT, RECT}, Graphics::Gdi::ClientToScreen, UI::WindowsAndMessaging::GetClientRect};
+    unsafe {
+        let mut r = RECT::default();
+        let mut tl = POINT::default();
+        (GetClientRect(h, &mut r).is_ok() && ClientToScreen(h, &mut tl).as_bool() && r.right > 50 && r.bottom > 50).then(|| RECT { left: tl.x, top: tl.y, right: tl.x + r.right, bottom: tl.y + r.bottom })
+    }
+}
+
+/// Si el ratón está fuera de `r`, lo pone en el centro (al empezar a encerrarlo).
+fn center_cursor_in(r: &windows::Win32::Foundation::RECT) {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos}};
+    unsafe {
+        let mut p = POINT::default();
+        if GetCursorPos(&mut p).is_ok() && (p.x < r.left || p.x >= r.right || p.y < r.top || p.y >= r.bottom) {
+            let _ = SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        }
+    }
+}
+
 /// Al terminar el streaming, el ratón vuelve a quedar libre.
 struct Unclip;
 
@@ -2382,8 +2403,14 @@ fn stream(
                     }
                 }
                 // (solo quien tiene el teclado encierra el ratón; si deja de tenerlo, lo suelta)
-                if cap.is_window().is_some() && shared.has_keyboard.load(Ordering::Relaxed) {
-                    clip_cursor(Some(cap.desktop));
+                if let (Some(h), true) = (cap.is_window(), shared.has_keyboard.load(Ordering::Relaxed)) {
+                    // (la zona de dentro del juego: con la ventana entera, el ratón quedaba en la
+                    // barra de título y el primer clic movía la ventana en vez de llegar al juego)
+                    let r = client_rect_screen(h).unwrap_or(cap.desktop);
+                    if !clipped {
+                        center_cursor_in(&r);
+                    }
+                    clip_cursor(Some(r));
                     clipped = true;
                 } else if clipped {
                     clip_cursor(None);
