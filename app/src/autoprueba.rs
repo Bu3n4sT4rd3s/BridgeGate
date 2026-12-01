@@ -106,6 +106,11 @@ fn isolate(cmd: &mut Command, dir: &Path, log: &str) {
 // ---------------------------------------------------------------- orquestador
 
 pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
+    run_with(out, game_exe, None)
+}
+
+/// `cross`: prueba cruzada (la CLAVE): el pc1a lo hace el PC1 de verdad por la red.
+fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     let out = &std::path::absolute(out)?;
     let game_exe = &std::path::absolute(game_exe)?;
     let _ = std::fs::remove_dir_all(out);
@@ -122,7 +127,9 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     std::fs::copy(game_exe, &game_exe_copy).context("no encuentro juego-prueba.exe")?;
     // capturas de todas las pantallas de la ventana (datos de ejemplo)
     let mut steps = Vec::new();
-    {
+    if let Some(key) = cross {
+        cross_serve(out.clone(), key.into())?;
+    } else {
         let t = Instant::now();
         let mut ui = Command::new(&exe);
         ui.arg("--prueba-ui").arg(out.join("ventana"));
@@ -154,7 +161,8 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
 
     if ready.is_some() {
         let mut children = Vec::new();
-        for name in ["pc1a", "pc1b", "pc1c"] {
+        let names: &[&str] = if cross.is_some() { &["pc1b", "pc1c"] } else { &["pc1a", "pc1b", "pc1c"] };
+        for &name in names {
             let mut c = Command::new(&exe);
             c.arg("--prueba-cliente").arg(out).arg(name);
             isolate(&mut c, &out.join(name), &format!("prueba-{name}.log"));
@@ -174,6 +182,19 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
                 steps.push(Step { role: name.into(), step: "resultado".into(), ok: false, detail: "el PC1 no dejó resultado (¿se cerró de golpe?)".into(), secs: 0.0 });
             }
             steps.extend(res);
+        }
+        if cross.is_some() {
+            // el pc1a del PC1 de verdad: deja su resultado aquí al acabar
+            let t = Instant::now();
+            let fin = wait_flag(out, "pc1-fin", 480);
+            let res: Vec<Step> = std::fs::read(out.join("pc1a").join("resultado.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+            if !fin || res.is_empty() {
+                steps.push(Step { role: "pc1a".into(), step: "el PC1 de verdad deja su resultado".into(), ok: false, detail: if fin { "vacío".into() } else { "no ha llegado (¿el PC1 no llegó a conectarse?)".into() }, secs: t.elapsed().as_secs_f32() });
+            }
+            steps.extend(res.into_iter().map(|mut s| {
+                s.role = "PC1 real".into();
+                s
+            }));
         }
     }
     // J4: historial de partidas en el PC2
@@ -212,7 +233,8 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     }
     let _ = std::fs::copy(out.join("juego.log"), out.join("juego-recibido.log"));
     let ok = steps.iter().all(|s| s.ok);
-    let mut md = format!("# Autoprueba de Puente {}\n\n{} · {:.0} s\n\n| Papel | Paso | Resultado | Detalle | s |\n|---|---|---|---|---|\n", crate::update::version_text(), if ok { "TODO BIEN" } else { "HAY FALLOS" }, started.elapsed().as_secs_f32());
+    let title = if cross.is_some() { "Prueba cruzada PC1 ↔ PC2" } else { "Autoprueba" };
+    let mut md = format!("# {title} de Puente {}\n\n{} · {:.0} s\n\n| Papel | Paso | Resultado | Detalle | s |\n|---|---|---|---|---|\n", crate::update::version_text(), if ok { "TODO BIEN" } else { "HAY FALLOS" }, started.elapsed().as_secs_f32());
     for s in &steps {
         md += &format!("| {} | {} | {} | {} | {:.1} |\n", s.role, s.step, if s.ok { "✅" } else { "❌" }, s.detail.replace('|', "/").replace('\n', " "), s.secs);
     }
@@ -1059,4 +1081,222 @@ fn capture_steps(c: &mut Client, out: &Path) {
     }
     let _ = std::fs::copy(&clip, out.join("clip.mp4"));
     c.check("capturas: guardar los últimos segundos en MP4 (y que se pueda abrir)", good, detail);
+}
+
+// ---------------------------------------------------------------- prueba cruzada (PC1 real ↔ PC2 real)
+//
+//   puente --cruzada-pc2 SALIDA JUEGO.exe CLAVE      en el PC2: anfitrión + pc1b/pc1c simulados
+//   puente --cruzada-pc1 SALIDA IP_DEL_PC2 CLAVE     en el PC1: el pc1a de verdad, por la red
+//
+// El resto de la autoprueba se coordina con archivos en SALIDA (sync/, juego.log, pc2/info.json…).
+// Aquí el PC2 sirve su carpeta por la red local (TCP, con la CLAVE de la ejecución) y el PC1 la
+// refleja: trae lo que escribe el PC2 y le manda sus marcas y su resultado. Así el código de la
+// autoprueba no cambia. (La regla del firewall para el puerto la pone el flujo de GitHub.)
+
+pub const CROSS_PORT: u16 = 47990;
+/// Lo que el PC1 trae del PC2 una y otra vez (crece o cambia durante la prueba).
+const CROSS_PULL: &[&str] = &["id.txt", "pc2/info.json", "juego.log", "pc2/appdata/Puente/perfil.json"];
+
+fn cross_path(out: &Path, rel: &str) -> Option<PathBuf> {
+    let p = Path::new(rel);
+    p.components().all(|c| matches!(c, std::path::Component::Normal(_))).then(|| out.join(p))
+}
+
+/// PC2: atiende «CLAVE GET ruta», «CLAVE PUT ruta tamaño» + datos y «CLAVE LIST carpeta».
+fn cross_serve(out: PathBuf, key: String) -> Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind(("0.0.0.0", CROSS_PORT)).context("abrir el puerto de la prueba cruzada")?;
+    info!("prueba cruzada: el PC2 escucha en el puerto {CROSS_PORT}");
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let (out, key) = (out.clone(), key.clone());
+            std::thread::spawn(move || -> Option<()> {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut r = BufReader::new(s.try_clone().ok()?);
+                let mut line = String::new();
+                r.read_line(&mut line).ok()?;
+                let w: Vec<&str> = line.trim_end().splitn(4, ' ').collect();
+                if w.first() != Some(&key.as_str()) || w.len() < 3 {
+                    return None;
+                }
+                let p = cross_path(&out, w[2])?;
+                let mut s = s;
+                match w[1] {
+                    "GET" => match std::fs::read(&p) {
+                        Ok(d) => {
+                            s.write_all(format!("{}\n", d.len()).as_bytes()).ok()?;
+                            s.write_all(&d).ok()?;
+                        }
+                        Err(_) => s.write_all(b"-1\n").ok()?,
+                    },
+                    "PUT" => {
+                        let n: usize = w.get(3)?.parse().ok()?;
+                        let mut d = vec![0u8; n];
+                        r.read_exact(&mut d).ok()?;
+                        let _ = std::fs::create_dir_all(p.parent()?);
+                        let tmp = p.with_extension("cruzada.tmp");
+                        std::fs::write(&tmp, &d).ok()?;
+                        std::fs::rename(&tmp, &p).ok()?;
+                        s.write_all(b"0\n").ok()?;
+                    }
+                    "LIST" => {
+                        let names: Vec<String> = std::fs::read_dir(&p).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                        let d = names.join("\n");
+                        s.write_all(format!("{}\n", d.len()).as_bytes()).ok()?;
+                        s.write_all(d.as_bytes()).ok()?;
+                    }
+                    _ => {}
+                }
+                Some(())
+            });
+        }
+    });
+    Ok(())
+}
+
+struct CrossLink {
+    addr: String,
+    key: String,
+}
+
+impl CrossLink {
+    fn ask(&self, head: &str, body: &[u8]) -> Option<Vec<u8>> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let addr: std::net::SocketAddr = self.addr.parse().ok()?;
+        let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3)).ok()?;
+        let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+        s.write_all(format!("{} {head}\n", self.key).as_bytes()).ok()?;
+        s.write_all(body).ok()?;
+        let mut r = BufReader::new(s);
+        let mut line = String::new();
+        r.read_line(&mut line).ok()?;
+        let n: i64 = line.trim().parse().ok()?;
+        if n < 0 {
+            return None;
+        }
+        let mut d = vec![0u8; n as usize];
+        r.read_exact(&mut d).ok()?;
+        Some(d)
+    }
+    fn get(&self, rel: &str) -> Option<Vec<u8>> {
+        self.ask(&format!("GET {rel}"), &[])
+    }
+    fn put(&self, rel: &str, data: &[u8]) -> bool {
+        self.ask(&format!("PUT {rel} {}", data.len()), data).is_some()
+    }
+    fn list(&self, rel: &str) -> Vec<String> {
+        self.ask(&format!("LIST {rel}"), &[]).map(|d| String::from_utf8_lossy(&d).lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+    }
+    fn put_file(&self, rel: &str, path: &Path) -> bool {
+        std::fs::read(path).is_ok_and(|d| self.put(rel, &d))
+    }
+    /// Una vuelta: trae lo del PC2 y manda las marcas nuevas de aquí.
+    fn sync(&self, out: &Path) -> bool {
+        let mut any = false;
+        for rel in CROSS_PULL {
+            if let Some(d) = self.get(rel) {
+                any = true;
+                let p = out.join(rel);
+                if std::fs::read(&p).ok().as_deref() != Some(&d[..]) {
+                    let _ = std::fs::create_dir_all(p.parent().unwrap_or(out));
+                    let tmp = p.with_extension("cruzada.tmp");
+                    if std::fs::write(&tmp, &d).is_ok() {
+                        let _ = std::fs::rename(&tmp, &p);
+                    }
+                }
+            }
+        }
+        let remote = self.list("sync");
+        let _ = std::fs::create_dir_all(out.join("sync"));
+        for n in &remote {
+            if !out.join("sync").join(n).exists() {
+                let _ = std::fs::write(out.join("sync").join(n), b"1");
+            }
+        }
+        if let Ok(rd) = std::fs::read_dir(out.join("sync")) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !remote.contains(&n) {
+                    self.put(&format!("sync/{n}"), b"1");
+                }
+            }
+        }
+        any
+    }
+}
+
+/// PC2 de la prueba cruzada: la autoprueba de siempre, pero el pc1a viene del PC1 de verdad.
+pub fn cross_pc2(out: &Path, game_exe: &Path, key: &str) -> Result<bool> {
+    run_with(out, game_exe, Some(key))
+}
+
+/// PC1 de la prueba cruzada.
+pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
+    let out = &std::path::absolute(out)?;
+    let _ = std::fs::remove_dir_all(out);
+    std::fs::create_dir_all(out)?;
+    let link = Arc::new(CrossLink { addr: format!("{ip}:{CROSS_PORT}"), key: key.into() });
+    info!("prueba cruzada PC1: esperando al PC2 en {}", link.addr);
+    // hasta que el PC2 tenga su cuenta lista (como en la autoprueba normal)
+    let ready = wait_for(Duration::from_secs(240), || (link.sync(out) && out.join("id.txt").exists() && out.join("pc2").join("info.json").exists()).then_some(()));
+    if ready.is_none() {
+        let step = Step { role: "pc1a".into(), step: "PC1: llegar al PC2 por la red local".into(), ok: false, detail: format!("sin respuesta de {}", link.addr), secs: 0.0 };
+        warn!("prueba cruzada PC1: el PC2 no responde");
+        let _ = link.put("pc1a/resultado.json", &serde_json::to_vec_pretty(&[step])?);
+        let _ = link.put("sync/pc1a-terminado", b"1");
+        let _ = link.put("sync/pc1-fin", b"1");
+        return Ok(false);
+    }
+    // espejo continuo mientras dure el pc1a
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mirror = {
+        let (link, out, stop) = (link.clone(), out.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                link.sync(&out);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        })
+    };
+    let exe = std::env::current_exe()?;
+    let mut c = Command::new(&exe);
+    c.arg("--prueba-cliente").arg(out).arg("pc1a");
+    isolate(&mut c, &out.join("pc1a"), "prueba-pc1a.log");
+    let mut child = c.spawn().context("no se pudo abrir el pc1a")?;
+    let done = wait_for(Duration::from_secs(420), || child.try_wait().ok().flatten());
+    if done.is_none() {
+        let _ = child.kill();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = mirror.join();
+    link.sync(out);
+    // resultado, registros, capturas y diagnóstico del PC1 → carpeta del PC2 (van al informe)
+    let mut res: Vec<Step> = std::fs::read(out.join("pc1a").join("resultado.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    if done.is_none() {
+        res.push(Step { role: "pc1a".into(), step: "terminar a tiempo".into(), ok: false, detail: "más de 7 min: se corta".into(), secs: 420.0 });
+    }
+    let _ = std::fs::write(out.join("pc1a").join("resultado.json"), serde_json::to_vec_pretty(&res)?);
+    link.put_file("pc1a/resultado.json", &out.join("pc1a").join("resultado.json"));
+    if let Some(dir) = exe.parent() {
+        link.put_file("prueba-pc1a.log", &dir.join("prueba-pc1a.log"));
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("fallo-") {
+                    link.put_file(&format!("pc1-{n}"), &e.path());
+                }
+            }
+        }
+    }
+    for f in ["captura.png", "clip.mp4"] {
+        link.put_file(&format!("pc1-{f}"), &out.join(f));
+    }
+    let _ = link.put("diagnostico-pc1.txt", crate::win::diag::run().as_bytes());
+    link.put("sync/pc1-fin", b"1");
+    for exe in ["juego-prueba.exe"] {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill").args(["/F", "/T", "/IM", exe]).creation_flags(0x0800_0000).output();
+    }
+    Ok(res.iter().all(|s| s.ok) && !res.is_empty())
 }
