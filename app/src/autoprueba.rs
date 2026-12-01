@@ -169,12 +169,13 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     if ready.is_some() {
         let mut children = Vec::new();
         let mac = MAC.load(std::sync::atomic::Ordering::SeqCst);
-        let names: &[&str] = if cross.is_some() { &["pc1b", "pc1c"] } else if mac { &["pc1a"] } else { &["pc1a", "pc1b", "pc1c"] };
+        let names: &[&str] = if cross.is_some() { &["pc1b", "pc1c"] } else { &["pc1a", "pc1b", "pc1c"] };
         for &name in names {
             let mut c = Command::new(&exe);
             c.arg("--prueba-cliente").arg(out).arg(name);
             isolate(&mut c, &out.join(name), &format!("prueba-{name}.log"));
-            if mac {
+            // (el Mac simulado es el pc1a; pc1b y pc1c siguen en Windows: juegan juntos)
+            if mac && name == "pc1a" {
                 c.env("PUENTE_PORTATIL", "1");
             }
             match c.spawn() {
@@ -202,8 +203,9 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
             if !fin || res.is_empty() {
                 steps.push(Step { role: "pc1a".into(), step: "el PC1 de verdad deja su resultado".into(), ok: false, detail: if fin { "vacío".into() } else { "no ha llegado (¿el PC1 no llegó a conectarse?)".into() }, secs: t.elapsed().as_secs_f32() });
             }
+            let role = if out.join("sync").join("pc1-mac").exists() { "PC1 real (Mac simulado)" } else { "PC1 real" };
             steps.extend(res.into_iter().map(|mut s| {
-                s.role = "PC1 real".into();
+                s.role = role.into();
                 s
             }));
         }
@@ -244,17 +246,17 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     }
     let _ = std::fs::copy(out.join("juego.log"), out.join("juego-recibido.log"));
     if MAC.load(std::sync::atomic::Ordering::SeqCst) {
-        // solo cuenta lo del cliente Mac simulado (y que el PC2 arranque y aguante)
-        steps.retain(|s| s.role == "pc1a" || (s.role == "pc2" && matches!(s.step.as_str(), "arrancar y registrarse en el servidor" | "seguir funcionando hasta el final")));
         for s in steps.iter_mut().filter(|s| s.role == "pc1a") {
             s.role = "Mac simulado".into();
         }
     }
     let ok = steps.iter().all(|s| s.ok);
-    let title = if cross.is_some() {
+    let title = if cross.is_some() && out.join("sync").join("pc1-mac").exists() {
+        "Prueba cruzada Mac (simulado en el PC1) ↔ PC2 Windows"
+    } else if cross.is_some() {
         "Prueba cruzada PC1 ↔ PC2"
     } else if MAC.load(std::sync::atomic::Ordering::SeqCst) {
-        "Autoprueba del cliente Mac (simulado en Windows)"
+        "Autoprueba Mac (simulado) con jugadores en Windows"
     } else {
         "Autoprueba"
     };
@@ -687,11 +689,14 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let new = l[before.min(l.len())..].join(", ");
         c.check(&format!("teclado y ratón llegan al juego{tag}"), got.is_some(), format!("recibido: {}", if new.is_empty() { "nada".into() } else { new.chars().take(200).collect::<String>() }));
         if round == 1 {
-            // (cliente portátil: aún sin calidad automática, partida compartida ni capturas: M2)
+            // (cliente portátil: aún sin calidad automática ni capturas: M2; la partida compartida
+            // sí, con los demás jugadores en Windows: Mac y Windows juntos)
             if !portable() {
                 quality_steps(c);
-                admin_room_steps(c, out, &s);
-                admin_j2_steps(c, out, &s);
+            }
+            admin_room_steps(c, out, &s);
+            admin_j2_steps(c, out, &s);
+            if !portable() {
                 capture_steps(c, out);
             }
             s.shared.lock().unwrap().quit = true;
@@ -1328,6 +1333,10 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
     let mut c = Command::new(&exe);
     c.arg("--prueba-cliente").arg(out).arg("pc1a");
     isolate(&mut c, &out.join("pc1a"), "prueba-pc1a.log");
+    if portable() {
+        info!("prueba cruzada PC1: con el cliente portátil (el de Mac)");
+        let _ = std::fs::write(out.join("sync").join("pc1-mac"), "1");
+    }
     let mut child = c.spawn().context("no se pudo abrir el pc1a")?;
     let done = wait_for(Duration::from_secs(420), || child.try_wait().ok().flatten());
     if done.is_none() {

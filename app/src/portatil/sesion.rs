@@ -47,6 +47,8 @@ pub fn run(c: Ctx) -> Result<()> {
     let Ctx { sock, tx, mut rx, random, hello, peer_key, cmds, shared, running } = c;
     let mut out = Out { sock: &sock, tx, buf: Vec::with_capacity(net::MAX_DATAGRAM) };
     let player = super::audio::Player::spawn();
+    // voz de los demás jugadores: un reproductor por jugador
+    let mut voices: std::collections::HashMap<u32, super::audio::Player> = std::collections::HashMap::new();
     // Decodificación en su propio hilo: la red nunca espera al vídeo.
     let (vtx, vrx) = mpsc::sync_channel::<VideoMsg>(64);
     let vrun = running.clone();
@@ -257,6 +259,18 @@ pub fn run(c: Ctx) -> Result<()> {
                 STATE.lock().unwrap().rtt_us = net::mono_us().saturating_sub(t_cli);
             }
             kind::AUDIO => player.push(payload),
+            kind::VOICE if payload.len() > 4 => {
+                let from = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let muted = shared.as_ref().is_some_and(|sh| {
+                    let mut g = sh.lock().unwrap();
+                    g.speaking.insert(from, Instant::now());
+                    *g.voice_rx.entry(from).or_default() += 1;
+                    g.muted_local.contains(&from)
+                });
+                if !muted {
+                    voices.entry(from).or_insert_with(super::audio::Player::spawn).push(&payload[4..]);
+                }
+            }
             kind::LIBRARY => {
                 lib.on_library(payload);
                 if let Some(sh) = &shared {
