@@ -107,8 +107,9 @@ jobs:
           Set-Content "$base\bin\no-actualizar.txt" "prueba cruzada"
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
-          if ("${{ inputs.mac }}" -eq "true") { $env:PUENTE_PORTATIL = "1"; Write-Host "PC1 con el cliente de Mac (simulado)" }
-          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc1", "$base\salida", "${{ needs.preparar.outputs.ip }}", $key -PassThru -NoNewWindow
+          $extra = @()
+          if ("${{ inputs.mac }}" -eq "true") { $extra = @("mac"); Write-Host "PC1 con el cliente de Mac (simulado)" }
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", "${{ needs.preparar.outputs.ip }}", $key) + $extra) -PassThru -NoNewWindow
           if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null

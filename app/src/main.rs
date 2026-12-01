@@ -199,6 +199,11 @@ fn main() {
             win::init_ffmpeg_log();
             win::crash::install();
             let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
+            // «mac» al final: el PC1 usa el cliente portátil (por argumento: --en-sesion no pasa
+            // las variables de entorno a la sesión del usuario)
+            if cmd == "--cruzada-pc1" && arg(3) == "mac" {
+                unsafe { std::env::set_var("PUENTE_PORTATIL", "1") };
+            }
             let out = std::path::PathBuf::from(arg(0));
             let r = if cmd == "--cruzada-pc2" { autoprueba::cross_pc2(&out, std::path::Path::new(&arg(1)), &arg(2)) } else { autoprueba::cross_pc1(&out, &arg(1), &arg(2)) };
             match r {
