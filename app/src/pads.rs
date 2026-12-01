@@ -15,10 +15,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tracing::{info, warn};
-use windows::{
-    Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW},
-    core::{PCSTR, w},
-};
 
 type Gamepad = *mut c_void;
 
@@ -61,12 +57,26 @@ pub fn pads() -> Vec<PadInfo> {
 const SDL_INIT_GAMEPAD: u32 = 0x0000_2000;
 
 impl Sdl {
+    /// Dónde buscar SDL3: junto a puente.exe (Windows), dentro de Puente.app (Mac) o el del sistema.
+    fn candidates() -> Vec<std::path::PathBuf> {
+        let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default();
+        if cfg!(windows) {
+            vec![dir.join("SDL3.dll"), "SDL3.dll".into()]
+        } else if cfg!(target_os = "macos") {
+            vec![dir.join("../Frameworks/libSDL3.0.dylib"), dir.join("libSDL3.0.dylib"), "/opt/homebrew/lib/libSDL3.0.dylib".into(), "/usr/local/lib/libSDL3.0.dylib".into(), "libSDL3.0.dylib".into()]
+        } else {
+            vec![dir.join("libSDL3.so.0"), "libSDL3.so.0".into()]
+        }
+    }
+
     fn load() -> Option<Self> {
         unsafe {
-            let lib = LoadLibraryW(w!("SDL3.dll")).ok()?;
+            let lib = Self::candidates().into_iter().find_map(|p| libloading::Library::new(&p).ok())?;
+            // (la biblioteca queda cargada mientras viva Puente)
+            let lib: &'static libloading::Library = Box::leak(Box::new(lib));
             macro_rules! f {
                 ($name:literal) => {
-                    std::mem::transmute(GetProcAddress(lib, PCSTR(concat!($name, "\0").as_ptr()))?)
+                    sym(lib, concat!($name, "\0").as_bytes())?
                 };
             }
             Some(Self {
@@ -88,6 +98,11 @@ impl Sdl {
             })
         }
     }
+}
+
+/// Función de la biblioteca cargada (el tipo, el del campo donde se guarda).
+unsafe fn sym<T: Copy>(lib: &libloading::Library, name: &[u8]) -> Option<T> {
+    unsafe { lib.get::<T>(name).ok().map(|s| *s) }
 }
 
 /// Botones de SDL (posición) → bit de XInput.
@@ -135,7 +150,7 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
         .name("mandos".into())
         .spawn(move || {
             let Some(sdl) = Sdl::load() else {
-                info!("mandos: falta SDL3.dll junto a puente.exe → sin mandos");
+                info!("mandos: falta SDL3 ({}) → sin mandos", if cfg!(windows) { "SDL3.dll junto a puente.exe" } else { "libSDL3 dentro de Puente.app" });
                 return;
             };
             unsafe {

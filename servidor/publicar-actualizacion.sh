@@ -21,6 +21,31 @@ if [ "${CUR:-0}" -lt "$NUM" ]; then
   ls -1t "$DIR"/puente-*.zip | tail -n +4 | xargs -r rm -f
   echo "$(date -Is) publicada la compilación $NUM"
 fi
+# Mac: Release «mac-N» (la crea mac.yml a mano) → actualizaciones/mac/ (+ Puente-mac.zip, la
+# última, para descargarla la primera vez)
+MDIR="$DIR/mac"
+mkdir -p "$MDIR"
+MTAGS=$(gh release list -R "$REPO" -L 30 --json tagName -q '.[].tagName' | grep '^mac-[0-9]*$' | sort -t- -k2 -n -r || true)
+MNUM=$(echo "$MTAGS" | head -1 | sed 's/^mac-//')
+if [ -n "${MNUM:-}" ]; then
+  MCUR=$( { head -1 "$MDIR/ultima.txt" 2>/dev/null || true; } | sed -n 's/.*"build":\([0-9]*\).*/\1/p')
+  if [ "${MCUR:-0}" -lt "$MNUM" ]; then
+    MTMP=$(mktemp -d)
+    TMP=$MTMP
+    if gh release download "mac-$MNUM" -R "$REPO" -D "$TMP" 2>/dev/null && [ -f "$TMP/ultima.txt" ] && [ -f "$TMP/puente-mac-$MNUM.zip" ]; then
+      cp "$TMP/puente-mac-$MNUM.zip" "$MDIR/Puente-mac.zip.tmp" && mv "$MDIR/Puente-mac.zip.tmp" "$MDIR/Puente-mac.zip"
+      mv "$TMP/puente-mac-$MNUM.zip" "$MDIR/"
+      mv "$TMP/ultima.txt" "$MDIR/ultima.txt.tmp" && mv "$MDIR/ultima.txt.tmp" "$MDIR/ultima.txt"
+      find "$MDIR" -maxdepth 1 -type f -exec chmod 644 {} +
+      ls -1t "$MDIR"/puente-mac-*.zip | tail -n +3 | xargs -r rm -f
+      echo "$(date -Is) publicada la compilación de Mac $MNUM"
+    fi
+    rm -rf "$MTMP"
+  fi
+  echo "$MTAGS" | tail -n +4 | while read -r t; do
+    [ -n "$t" ] && gh release delete "$t" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true
+  done
+fi
 # En GitHub, solo las 5 últimas Releases de actualización
 echo "$TAGS" | tail -n +6 | while read -r t; do
   [ -n "$t" ] && gh release delete "$t" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true

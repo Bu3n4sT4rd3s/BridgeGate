@@ -166,6 +166,8 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     let ready = wait_for(Duration::from_secs(60), || std::fs::read(&info_path).ok().and_then(|d| serde_json::from_slice::<HostInfo>(&d).ok()));
     steps.push(Step { role: "pc2".into(), step: "arrancar y registrarse en el servidor".into(), ok: ready.is_some(), detail: String::new(), secs: started.elapsed().as_secs_f32() });
 
+    let clip_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    clipboard_watch(out.clone(), clip_stop.clone());
     if ready.is_some() {
         let mut children = Vec::new();
         let mac = MAC.load(std::sync::atomic::Ordering::SeqCst);
@@ -222,6 +224,7 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
             steps.push(Step { role: "pc2".into(), step: "seguir funcionando hasta el final".into(), ok: beat < 10, detail: if beat < 10 { String::new() } else { format!("colgado: sin latido desde hace {beat} s") }, secs: started.elapsed().as_secs_f32() });
         }
     }
+    clip_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = host.kill();
     // (lo que quede abierto —p. ej. un juego— haría esperar a GitHub hasta cortar la prueba)
     for exe in ["juego-prueba.exe", "eden.exe"] {
@@ -691,14 +694,11 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         if round == 1 {
             // (cliente portátil: aún sin calidad automática ni capturas: M2; la partida compartida
             // sí, con los demás jugadores en Windows: Mac y Windows juntos)
-            if !portable() {
-                quality_steps(c);
-            }
+            quality_steps(c);
             admin_room_steps(c, out, &s);
             admin_j2_steps(c, out, &s);
-            if !portable() {
-                capture_steps(c, out);
-            }
+            capture_steps(c, out);
+            files_clipboard_steps(c, out, &s);
             s.shared.lock().unwrap().quit = true;
             let closed = wait_for(Duration::from_secs(15), || game_log_lines(out).iter().any(|x| x == "Q").then_some(()));
             c.check("desconectar cierra el juego", closed.is_some(), "");
@@ -755,13 +755,14 @@ fn quality_steps(c: &mut Client) {
         }
         let _ = crate::profile::save_profile(&p);
     };
-    let base = crate::client::test_config().map(|c| c.2).unwrap_or(0);
+    let cfg = || if portable() { crate::portatil::test_config() } else { crate::client::test_config() };
+    let base = cfg().map(|c| c.2).unwrap_or(0);
     set(crate::calidad::Kind::Competitive);
-    let up = wait_for(Duration::from_secs(15), || crate::client::test_config().filter(|c| c.2 > base).map(|c| c.2));
-    c.check("calidad: juego competitivo → el PC2 sube los fps", up.is_some(), format!("{base} → {} fps", up.unwrap_or(base)));
+    let up = wait_for(Duration::from_secs(15), || cfg().filter(|c| c.2 > base).map(|c| c.2));
+    c.check("calidad: juego competitivo → el PC2 sube los fps", up.is_some(), format!("{base} → {} fps{}", up.unwrap_or(base), if crate::portatil::on_battery() { " (con batería)" } else { "" }));
     set(crate::calidad::Kind::Auto);
-    let back = wait_for(Duration::from_secs(15), || crate::client::test_config().filter(|c| c.2 == base).map(|c| c.2));
-    c.check("calidad: vuelve a la de la conexión", back.is_some(), crate::client::test_config().map(|c| format!("{} fps", c.2)).unwrap_or_default());
+    let back = wait_for(Duration::from_secs(15), || cfg().filter(|c| c.2 == base).map(|c| c.2));
+    c.check("calidad: vuelve a la de la conexión", back.is_some(), cfg().map(|c| format!("{} fps", c.2)).unwrap_or_default());
 }
 
 fn admin_room_steps(c: &mut Client, out: &Path, s: &Session) {
@@ -1127,11 +1128,11 @@ fn local_session_steps(c: &mut Client, out: &Path, st: &Store, skip: &str) {
 
 /// Captura del fotograma y clip de los últimos segundos (comprobado con ffprobe si está).
 fn capture_steps(c: &mut Client, out: &Path) {
-    let shot = crate::client::take_screenshot();
+    let shot = if portable() { crate::portatil::take_screenshot() } else { crate::client::take_screenshot() };
     let ok = wait_for(Duration::from_secs(10), || std::fs::metadata(&shot).ok().filter(|m| m.len() > 1000).map(|m| m.len()));
     c.check("capturas: guardar una captura de lo que se ve", ok.is_some(), format!("{} bytes", ok.unwrap_or(0)));
     let _ = std::fs::copy(&shot, out.join("captura.png"));
-    let clip = crate::client::save_clip();
+    let clip = if portable() { crate::portatil::save_clip() } else { crate::client::save_clip() };
     let size = wait_for(Duration::from_secs(20), || std::fs::metadata(&clip).ok().filter(|m| m.len() > 10_000).map(|m| m.len()));
     let mut detail = format!("{} KB", size.unwrap_or(0) / 1024);
     let mut good = size.is_some();
@@ -1145,6 +1146,51 @@ fn capture_steps(c: &mut Client, out: &Path) {
     }
     let _ = std::fs::copy(&clip, out.join("clip.mp4"));
     c.check("capturas: guardar los últimos segundos en MP4 (y que se pueda abrir)", good, detail);
+}
+
+/// Enviar un archivo al PC2 y el portapapeles en los dos sentidos. (El lado del PC2 del
+/// portapapeles lo comprueba `clipboard_watch`, en el PC2: en la prueba cruzada son dos PCs.)
+fn files_clipboard_steps(c: &mut Client, out: &Path, s: &Session) {
+    let f = out.join(format!("archivo-prueba-{:08x}.bin", rand::random::<u32>()));
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let _ = std::fs::write(&f, &data);
+    let _ = s.cmds.send(Cmd::SendFile(f.clone()));
+    let st = wait_for(Duration::from_secs(40), || {
+        let t = s.shared.lock().unwrap().file_status.clone();
+        (t.contains("enviado") || t.contains("no ha aceptado") || t.contains("perdió")).then_some(t)
+    });
+    c.check("archivos: enviar un archivo al PC2 (300 KB)", st.as_ref().is_some_and(|t| t.contains("enviado")), st.unwrap_or_else(|| s.shared.lock().unwrap().file_status.clone()));
+    // portapapeles: PC1 → PC2 → PC1
+    s.shared.lock().unwrap().clipboard = true;
+    std::thread::sleep(Duration::from_millis(800));
+    let text = format!("puente-pc1-{:08x}", rand::random::<u32>());
+    crate::win::clipboard::set_text(&text);
+    let _ = std::fs::write(out.join("sync").join("a-portapapeles"), &text);
+    let (ok, d) = get_result(out, "h-portapapeles", 40);
+    c.check("portapapeles: lo copiado en el PC1 llega al PC2", ok, d);
+    let back = wait_for(Duration::from_secs(30), || std::fs::read_to_string(out.join("sync").join("h-portapapeles-texto")).ok().filter(|t| !t.is_empty()));
+    let got = back.as_ref().and_then(|t| wait_for(Duration::from_secs(10), || crate::win::clipboard::get_text().filter(|g| g == t)));
+    c.check("portapapeles: lo copiado en el PC2 llega al PC1", got.is_some(), back.map(|t| format!("esperado {t} · aquí: {}", crate::win::clipboard::get_text().unwrap_or_default())).unwrap_or_else(|| "el PC2 no lo ha copiado".into()));
+    s.shared.lock().unwrap().clipboard = false;
+}
+
+/// PC2: cuando el pc1a copia algo, ¿llega al portapapeles de este PC? Y copia otra cosa aquí
+/// para que el pc1a compruebe que le llega.
+fn clipboard_watch(out: PathBuf, stop: Arc<std::sync::atomic::AtomicBool>) {
+    std::thread::spawn(move || {
+        let flag = out.join("sync").join("a-portapapeles");
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(300));
+            let Some(text) = std::fs::read_to_string(&flag).ok().filter(|t| !t.is_empty()) else { continue };
+            let got = wait_for(Duration::from_secs(15), || crate::win::clipboard::get_text().filter(|g| *g == text));
+            put_result(&out, "h-portapapeles", got.is_some(), &format!("en el PC2: {}", crate::win::clipboard::get_text().unwrap_or_default().chars().take(40).collect::<String>()));
+            std::thread::sleep(Duration::from_secs(1));
+            let mine = format!("puente-pc2-{:08x}", rand::random::<u32>());
+            crate::win::clipboard::set_text(&mine);
+            let _ = std::fs::write(out.join("sync").join("h-portapapeles-texto"), &mine);
+            return;
+        }
+    });
 }
 
 // ---------------------------------------------------------------- prueba cruzada (PC1 real ↔ PC2 real)

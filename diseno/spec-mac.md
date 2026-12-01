@@ -21,9 +21,15 @@ El usuario no tiene Mac: se compila en GitHub (macos-latest) y se prueba la mism
 - **M1** (en curso): sesión (red, vídeo, sonido, teclado/ratón, ping/feedback, IDR, perfil, biblioteca
   y estado del juego), pantalla de vídeo en la ventana de Puente con overlay (Cmd/Ctrl+Mayús+O),
   modo `PUENTE_PORTATIL` en Windows, compila en Linux (comprobar.sh) y en macOS (CI manual).
-- **M2**: mandos (SDL3 .dylib), voz/micrófono, portapapeles, archivos, chat de la partida.
-- **M3**: paquete `.app` (FFmpeg/SDL dentro, sin firma de Apple → «clic derecho › Abrir» la primera
-  vez), actualizaciones automáticas para Mac, descarga desde la web.
+- **M2** (hecha 2026-12-01): mandos (SDL3 cargada al vuelo, `pads.rs`), micrófono y voz (cpal +
+  Opus), portapapeles (arboard), archivos (`archivos.rs`), capturas y clips (`clip.rs`), calidad
+  automática, distribución de teclado del Mac (TIS → KLID de Windows). Probado en la prueba cruzada
+  (cruzada.yml opción mac).
+- **M3** (hecha 2026-12-01, sin probar en un Mac): `.app` con FFmpeg y SDL3 dentro (firma ad hoc →
+  «clic derecho › Abrir» la primera vez); actualizaciones: mac.yml publica la Release `mac-N`
+  (firmada), el servidor la copia a `/v1/actualizacion/mac/` y Puente sustituye Puente.app y se
+  reabre. Primera descarga: `/v1/actualizacion/mac/Puente-mac.zip`. Falta: icono propio (el logo
+  está en diseño).
 
 ## Coste de CI
 

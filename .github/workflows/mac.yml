@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       publicar:
-        description: "Publicar el .zip en una Release mac-N (si no, solo queda como artefacto 7 días)"
+        description: "Publicar en una Release mac-N: el servidor la reparte como actualización a los Mac (si no, solo queda como artefacto 7 días)"
         type: boolean
         default: false
 
@@ -22,19 +22,29 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      # Mismo número que la compilación de Windows de este código (las actualizaciones de Mac
+      # comparan números entre ellas; y así «v0.1.N» es la misma versión en los dos)
+      - id: n
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          N=$(gh release list -R "${{ github.repository }}" -L 40 --json tagName --jq '.[].tagName' | grep '^upd-[0-9]*$' | sed 's/^upd-//' | sort -n | tail -1)
+          echo "compilación $N"
+          echo "n=$N" >> $GITHUB_OUTPUT
       - name: FFmpeg y herramientas
         run: |
-          brew install ffmpeg pkg-config dylibbundler
-          brew list --versions ffmpeg
+          brew install ffmpeg pkg-config dylibbundler sdl3
+          brew list --versions ffmpeg sdl3
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
       - name: Compilar
         env:
-          PUENTE_BUILD: ${{ github.run_number }}
+          PUENTE_BUILD: ${{ steps.n.outputs.n }}
         run: |
           cargo build --release -p puente
           cargo test -q -p puente portatil
+          cargo test -q -p puente teclas
       - name: Empaquetar Puente.app
         run: |
           set -e
@@ -50,8 +60,8 @@ jobs:
             <key>CFBundleIdentifier</key><string>app.puente.cliente</string>
             <key>CFBundleExecutable</key><string>puente</string>
             <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>0.1.${{ github.run_number }}</string>
-            <key>CFBundleVersion</key><string>${{ github.run_number }}</string>
+            <key>CFBundleShortVersionString</key><string>0.1.${{ steps.n.outputs.n }}</string>
+            <key>CFBundleVersion</key><string>${{ steps.n.outputs.n }}</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>NSHighResolutionCapable</key><true/>
             <key>NSMicrophoneUsageDescription</key><string>Para hablar con los demás jugadores.</string>
@@ -59,18 +69,33 @@ jobs:
           EOF
           # librerías de FFmpeg (y las suyas) dentro de la app
           dylibbundler -od -b -x $APP/Contents/MacOS/puente -d $APP/Contents/Frameworks -p @executable_path/../Frameworks/
+          # SDL3 (mandos): Puente la carga al vuelo desde Frameworks
+          SDL=$(brew --prefix sdl3)/lib/libSDL3.0.dylib
+          cp "$SDL" $APP/Contents/Frameworks/libSDL3.0.dylib
+          chmod u+w $APP/Contents/Frameworks/libSDL3.0.dylib
+          install_name_tool -id @executable_path/../Frameworks/libSDL3.0.dylib $APP/Contents/Frameworks/libSDL3.0.dylib
           # firma «ad hoc» (sin cuenta de Apple): obligatoria en Apple Silicon tras tocar el binario
           codesign --force --deep -s - $APP
           du -sh $APP
-          cd dist && ditto -c -k --keepParent Puente.app Puente-mac-${{ github.run_number }}.zip
+          cd dist && ditto -c -k --keepParent Puente.app puente-mac-${{ steps.n.outputs.n }}.zip
+          # comprobar que arranca (sin ventana: solo la versión)
+          ./Puente.app/Contents/MacOS/puente --firmar-actualizacion /nonexistent 0 2>&1 | head -2 || true
+      - name: Firmar la actualización
+        env:
+          PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
+        run: |
+          if [ -z "$PUENTE_CLAVE_FIRMA" ]; then echo "::warning::sin PUENTE_CLAVE_FIRMA: sin actualización firmada"; exit 0; fi
+          dist/Puente.app/Contents/MacOS/puente --firmar-actualizacion dist/puente-mac-${{ steps.n.outputs.n }}.zip ${{ steps.n.outputs.n }}
+          cat dist/ultima.txt | head -1
       - uses: actions/upload-artifact@v4
         with:
-          name: Puente-mac-${{ github.run_number }}
-          path: dist/Puente-mac-${{ github.run_number }}.zip
+          name: Puente-mac-${{ steps.n.outputs.n }}
+          path: dist/puente-mac-${{ steps.n.outputs.n }}.zip
           retention-days: 7
       - name: Publicar
         if: inputs.publicar
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "mac-${{ github.run_number }}" dist/Puente-mac-${{ github.run_number }}.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Puente para Mac ${{ github.run_number }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --prerelease
+          gh release delete "mac-${{ steps.n.outputs.n }}" --repo "${{ github.repository }}" -y --cleanup-tag 2>/dev/null || true
+          gh release create "mac-${{ steps.n.outputs.n }}" dist/puente-mac-${{ steps.n.outputs.n }}.zip dist/ultima.txt --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Puente para Mac ${{ steps.n.outputs.n }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --prerelease

@@ -11,6 +11,9 @@
 //! Aunque alguien tomara el servidor, no podría colar un programa: sin la firma no se instala.
 //!
 //! `ultima.txt` = línea 1: `{"build":N,"sha256":"…","size":N}` · línea 2: firma (hex) de la línea 1.
+//!
+//! Mac: lo mismo en `/v1/actualizacion/mac/` (`ultima.txt` + `puente-mac-N.zip` con Puente.app);
+//! se sustituye la app entera y se vuelve a abrir.
 
 use anyhow::{Context, Result, bail};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -137,10 +140,15 @@ pub fn get_file(rel: &str, out: &mut Vec<u8>, max: u64) -> Result<u64> {
     http_get(&format!("{BASE}/{rel}"), out, max, |_, _| {})
 }
 
+/// Carpeta de las actualizaciones de este sistema en el servidor.
+fn base() -> String {
+    if cfg!(target_os = "macos") { format!("{BASE}/mac") } else { BASE.to_string() }
+}
+
 /// Lee y verifica `ultima.txt`.
 fn fetch_manifest() -> Result<Manifest> {
     let mut body = Vec::new();
-    http_get(&format!("{BASE}/ultima.txt"), &mut body, 4096, |_, _| {})?;
+    http_get(&format!("{}/ultima.txt", base()), &mut body, 4096, |_, _| {})?;
     let text = String::from_utf8(body).context("ultima.txt no es texto")?;
     let mut lines = text.lines();
     let (Some(json), Some(sig)) = (lines.next(), lines.next()) else { bail!("ultima.txt mal formado") };
@@ -152,8 +160,8 @@ fn fetch_manifest() -> Result<Manifest> {
 
 /// ¿Hay una versión más nueva? (None si no, o si no se puede saber).
 pub fn available() -> Option<Manifest> {
-    // (las actualizaciones publicadas son de Windows; Mac/Linux aún se instalan a mano: M3)
-    if disabled() || cfg!(not(windows)) {
+    // (se publican para Windows y Mac; Linux se instala a mano)
+    if disabled() || !(cfg!(windows) || cfg!(target_os = "macos")) {
         return None;
     }
     match fetch_manifest() {
@@ -166,12 +174,11 @@ pub fn available() -> Option<Manifest> {
     }
 }
 
-/// Descarga, verifica e instala `m` junto al exe. Los archivos en uso se renombran a `.old`.
-pub fn install(m: &Manifest) -> Result<()> {
-    let dir = exe_dir().context("carpeta del programa")?;
+/// Descarga y comprueba el paquete de `m` (tamaño y SHA-256 firmados).
+fn download(m: &Manifest, name: &str) -> Result<Vec<u8>> {
     let mut zip_bytes = Vec::with_capacity(m.size as usize);
     let mut last_pct = u64::MAX;
-    http_get(&format!("{BASE}/puente-{}.zip", m.build), &mut zip_bytes, m.size, |got, total| {
+    http_get(&format!("{}/{name}", base()), &mut zip_bytes, m.size, |got, total| {
         let total = if total == 0 { m.size } else { total };
         let pct = got * 100 / total.max(1);
         if pct / 10 != last_pct / 10 {
@@ -184,7 +191,22 @@ pub fn install(m: &Manifest) -> Result<()> {
     anyhow::ensure!(zip_bytes.len() as u64 == m.size, "tamaño inesperado");
     let got = data_encoding::HEXLOWER.encode(&Sha256::digest(&zip_bytes));
     anyhow::ensure!(got.eq_ignore_ascii_case(&m.sha256), "el paquete descargado no coincide con la firma");
+    Ok(zip_bytes)
+}
 
+/// Descarga, verifica e instala `m`.
+pub fn install(m: &Manifest) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return install_mac(m);
+    #[cfg(not(target_os = "macos"))]
+    install_windows(m)
+}
+
+/// Windows: junto al exe; los archivos en uso se renombran a `.old`.
+#[cfg(not(target_os = "macos"))]
+fn install_windows(m: &Manifest) -> Result<()> {
+    let dir = exe_dir().context("carpeta del programa")?;
+    let zip_bytes = download(m, &format!("puente-{}.zip", m.build))?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).context("paquete dañado")?;
     // Primero se extrae todo a una carpeta temporal (si algo falla, no se toca nada).
     let staging = dir.join(".actualizacion");
@@ -226,8 +248,71 @@ pub fn install(m: &Manifest) -> Result<()> {
     Ok(())
 }
 
+/// Puente.app que contiene este programa (…/Puente.app/Contents/MacOS/puente).
+#[cfg(target_os = "macos")]
+fn app_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let app = exe.parent()?.parent()?.parent()?.to_path_buf();
+    app.extension().is_some_and(|e| e == "app").then_some(app)
+}
+
+/// Mac: el zip trae Puente.app entera; se extrae al lado y se cambia por la actual (la que está
+/// abierta sigue funcionando hasta que se cierra).
+#[cfg(target_os = "macos")]
+fn install_mac(m: &Manifest) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let app = app_bundle().context("Puente no está dentro de Puente.app: actualízalo a mano")?;
+    let parent = app.parent().context("carpeta de Puente.app")?;
+    let zip_bytes = download(m, &format!("puente-mac-{}.zip", m.build))?;
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).context("paquete dañado")?;
+    let staging = parent.join(".puente-actualizacion");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).with_context(|| format!("no se puede escribir en {}", parent.display()))?;
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        let Some(rel) = f.enclosed_name() else { continue };
+        if !rel.starts_with("Puente.app") {
+            continue;
+        }
+        let dst = staging.join(&rel);
+        if f.is_dir() {
+            std::fs::create_dir_all(&dst)?;
+            continue;
+        }
+        if let Some(p) = dst.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        let mode = f.unix_mode().unwrap_or(0o644);
+        let mut data = Vec::new();
+        f.read_to_end(&mut data)?;
+        if mode & 0o170000 == 0o120000 {
+            // enlace simbólico (dentro de la app)
+            std::os::unix::fs::symlink(String::from_utf8_lossy(&data).as_ref(), &dst)?;
+        } else {
+            std::fs::write(&dst, &data)?;
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode & 0o7777))?;
+        }
+    }
+    let new_app = staging.join("Puente.app");
+    anyhow::ensure!(new_app.join("Contents/MacOS/puente").exists(), "el paquete no trae Puente.app");
+    let old = parent.join("Puente.app.old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(&app, &old).with_context(|| format!("no se puede sustituir {}", app.display()))?;
+    if let Err(e) = std::fs::rename(&new_app, &app) {
+        let _ = std::fs::rename(&old, &app); // (dejarlo como estaba)
+        bail!("no se pudo poner la versión nueva: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    info!("actualizado a la compilación {} ({})", m.build, app.display());
+    Ok(())
+}
+
 /// Borra los `.old` de una actualización anterior (los que ya no estén en uso).
 pub fn cleanup() {
+    #[cfg(target_os = "macos")]
+    if let Some(old) = app_bundle().and_then(|a| a.parent().map(|p| p.join("Puente.app.old"))) {
+        let _ = std::fs::remove_dir_all(old);
+    }
     let Some(dir) = exe_dir() else { return };
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -239,6 +324,10 @@ pub fn cleanup() {
 }
 
 fn relaunch() -> std::io::Result<std::process::Child> {
+    // (en Mac, el exe de la app nueva está en el mismo sitio que el de la vieja)
+    #[cfg(target_os = "macos")]
+    let exe = app_bundle().map(|a| a.join("Contents/MacOS/puente")).map_or_else(std::env::current_exe, Ok)?;
+    #[cfg(not(target_os = "macos"))]
     let exe = std::env::current_exe()?;
     std::process::Command::new(exe).args(std::env::args_os().skip(1)).env(ENV_UPDATED, "1").spawn()
 }

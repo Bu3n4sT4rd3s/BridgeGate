@@ -5,6 +5,7 @@
 //! juego y el menú de Puente.
 
 pub mod audio;
+mod portapapeles;
 mod sesion;
 pub mod teclas;
 mod video;
@@ -57,6 +58,82 @@ pub(crate) static FIX_IMAGE: AtomicBool = AtomicBool::new(false);
 /// Sensibilidad del ratón (×100), elegida por PC2 en la ventana de Puente.
 static SENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
+/// Micrófono para el juego (MIC) y para hablar con los demás (VOICE).
+pub(crate) static MIC_ON: AtomicBool = AtomicBool::new(false);
+pub(crate) static VOICE_ON: AtomicBool = AtomicBool::new(false);
+/// Juego que se está jugando (para el nombre de las capturas y clips).
+pub(crate) static CURRENT_GAME: Mutex<String> = Mutex::new(String::new());
+
+pub fn mic() -> bool {
+    MIC_ON.load(Ordering::Relaxed)
+}
+
+pub fn set_mic(on: bool) {
+    MIC_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn voice_on() -> bool {
+    VOICE_ON.load(Ordering::Relaxed)
+}
+
+pub fn set_voice(on: bool) {
+    VOICE_ON.store(on, Ordering::Relaxed);
+}
+
+/// Captura del fotograma que se ve (PNG, en Imágenes/Puente).
+pub fn take_screenshot() -> std::path::PathBuf {
+    let path = crate::clip::folder(false).join(crate::clip::file_name(&CURRENT_GAME.lock().unwrap(), "png"));
+    crate::clip::request_shot(path.clone());
+    path
+}
+
+/// Últimos segundos en MP4 (Vídeos/Películas › Puente), sin volver a comprimir.
+pub fn save_clip() -> std::path::PathBuf {
+    let path = crate::clip::folder(true).join(crate::clip::file_name(&CURRENT_GAME.lock().unwrap(), "mp4"));
+    let p = path.clone();
+    std::thread::spawn(move || match crate::clip::save(&p) {
+        Ok(secs) => {
+            info!("clip guardado: {} ({secs:.0} s)", p.display());
+            crate::clip::set_result(format!("{} ({secs:.0} s)", p.display()), true);
+        }
+        Err(e) => crate::clip::set_result(format!("no se pudo guardar el clip: {e:#}"), false),
+    });
+    path
+}
+
+/// ¿Va con batería? (para la calidad automática). Se mira como mucho cada 30 s.
+pub fn on_battery() -> bool {
+    static CACHE: Mutex<Option<(bool, std::time::Instant)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((v, t)) = *c {
+        if t.elapsed().as_secs() < 30 {
+            return v;
+        }
+    }
+    let v = battery_now();
+    *c = Some((v, std::time::Instant::now()));
+    v
+}
+
+#[cfg(windows)]
+fn battery_now() -> bool {
+    crate::client::on_battery()
+}
+
+#[cfg(target_os = "macos")]
+fn battery_now() -> bool {
+    // «Now drawing from 'Battery Power'» / «'AC Power'»
+    std::process::Command::new("pmset").args(["-g", "batt"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Battery Power"))
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn battery_now() -> bool {
+    std::fs::read_dir("/sys/class/power_supply").is_ok_and(|d| {
+        let mains: Vec<_> = d.flatten().filter(|e| std::fs::read_to_string(e.path().join("type")).is_ok_and(|t| t.trim() == "Mains")).collect();
+        !mains.is_empty() && mains.iter().all(|e| std::fs::read_to_string(e.path().join("online")).is_ok_and(|t| t.trim() == "0"))
+    })
+}
+
 pub fn sensitivity() -> f64 {
     SENS.load(Ordering::Relaxed) as f64 / 100.0
 }
@@ -98,12 +175,17 @@ pub fn stats_text() -> String {
     )
 }
 
-/// Distribución de teclado para el PC2 (en Windows, la de este PC; en Mac aún no: M2).
+/// Distribución de teclado de este Mac, traducida a la de Windows (la mira el hilo de la ventana:
+/// macOS solo deja preguntarlo desde el hilo principal).
+#[cfg(not(windows))]
+static KBD: Mutex<String> = Mutex::new(String::new());
+
+/// Distribución de teclado para el PC2 (identificador de Windows, «0000040A»).
 fn kbd_layout() -> String {
     #[cfg(windows)]
     return crate::win::kbd::current_klid();
     #[cfg(not(windows))]
-    String::new()
+    KBD.lock().unwrap().clone()
 }
 
 /// Abre la sesión de juego y no vuelve hasta que termina.
@@ -170,6 +252,16 @@ fn push(ev: InputEvent) {
 pub fn ui_hook(ui: &mut egui::Ui) -> bool {
     let ctx = ui.ctx().clone();
     let _ = CTX.set(ctx.clone());
+    // distribución de teclado (al empezar y cada ~5 s; en el hilo principal)
+    #[cfg(target_os = "macos")]
+    if ctx.cumulative_frame_nr() % 300 == 0 {
+        let k = teclas::mac_klid();
+        let mut cur = KBD.lock().unwrap();
+        if *cur != k {
+            info!("teclado del Mac: distribución {k} para el PC2");
+            *cur = k;
+        }
+    }
     // tamaño de la pantalla, para pedir esa resolución al conectar
     if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
         let ppp = ctx.pixels_per_point();

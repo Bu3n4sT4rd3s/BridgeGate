@@ -15,8 +15,14 @@ impl Player {
     }
 }
 
+/// Micrófono → paquetes Opus (los mismos que el cliente de Windows) hasta que `stop()`.
+#[cfg(windows)]
+pub fn mic_loop(stop: impl Fn() -> bool, send: impl FnMut(&[u8])) {
+    crate::win::audio::capture_loop(crate::win::audio::Source::Microphone, stop, send)
+}
+
 #[cfg(not(windows))]
-pub use imp::Player;
+pub use imp::{Player, mic_loop};
 
 #[cfg(not(windows))]
 mod imp {
@@ -55,6 +61,178 @@ mod imp {
 
         pub fn push(&self, packet: &[u8]) {
             let _ = self.tx.try_send(packet.to_vec());
+        }
+    }
+
+    /// Micrófono con cpal (en Mac, macOS pide permiso la primera vez) → Opus 64 kbps, 10 ms.
+    pub fn mic_loop(stop: impl Fn() -> bool, mut send: impl FnMut(&[u8])) {
+        if let Err(e) = mic(&stop, &mut send) {
+            warn!("micrófono: {e:#}");
+        }
+    }
+
+    fn mic(stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Result<()> {
+        let host = cpal::default_host();
+        let dev = host.default_input_device().context("no hay micrófono")?;
+        let cfg = dev.default_input_config().context("formato del micrófono")?;
+        let (rate, chans) = (cfg.sample_rate() as f64, cfg.channels() as usize);
+        info!("micrófono activado: {} Hz, {} canal/es", rate, chans);
+        // muestras estéreo a 48 kHz (remuestreo lineal)
+        let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
+        let step = rate / RATE as f64;
+        let mut pos = 0.0f64;
+        let mut prev = [0f32; CH];
+        let err = |e| warn!("micrófono: {e}");
+        let stream = match cfg.sample_format() {
+            cpal::SampleFormat::F32 => dev.build_input_stream(
+                cfg.config(),
+                move |data: &[f32], _| {
+                    let mut out = Vec::with_capacity(data.len() * 2);
+                    for fr in data.chunks(chans) {
+                        let cur = [fr[0], *fr.get(1).unwrap_or(&fr[0])];
+                        while pos < 1.0 {
+                            let t = pos as f32;
+                            out.push(prev[0] + (cur[0] - prev[0]) * t);
+                            out.push(prev[1] + (cur[1] - prev[1]) * t);
+                            pos += step;
+                        }
+                        pos -= 1.0;
+                        prev = cur;
+                    }
+                    let _ = tx.try_send(out);
+                },
+                err,
+                None,
+            ),
+            cpal::SampleFormat::I16 => dev.build_input_stream(
+                cfg.config(),
+                move |data: &[i16], _| {
+                    let mut out = Vec::with_capacity(data.len() * 2);
+                    for fr in data.chunks(chans) {
+                        let a = fr[0] as f32 / 32768.0;
+                        let cur = [a, fr.get(1).map(|v| *v as f32 / 32768.0).unwrap_or(a)];
+                        while pos < 1.0 {
+                            let t = pos as f32;
+                            out.push(prev[0] + (cur[0] - prev[0]) * t);
+                            out.push(prev[1] + (cur[1] - prev[1]) * t);
+                            pos += step;
+                        }
+                        pos -= 1.0;
+                        prev = cur;
+                    }
+                    let _ = tx.try_send(out);
+                },
+                err,
+                None,
+            ),
+            f => bail!("formato del micrófono no soportado: {f:?}"),
+        }
+        .context("abrir el micrófono")?;
+        stream.play().context("iniciar el micrófono")?;
+        let mut enc = OpusEnc::new(64)?;
+        let frame = 10 * MS * CH;
+        let mut acc: Vec<f32> = Vec::with_capacity(frame * 8);
+        let (mut pkts, mut prev_pkt, mut seq, mut payload) = (Vec::new(), Vec::new(), 0u32, Vec::with_capacity(1500));
+        while !stop() {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(s) => acc.extend_from_slice(&s),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            while acc.len() >= frame {
+                enc.encode(&acc[..frame], &mut pkts);
+                acc.drain(..frame);
+                for p in pkts.drain(..) {
+                    // [secuencia u32][largo u16][paquete][paquete anterior] (como en win/audio.rs)
+                    payload.clear();
+                    payload.extend_from_slice(&seq.to_le_bytes());
+                    payload.extend_from_slice(&(p.len() as u16).to_le_bytes());
+                    payload.extend_from_slice(&p);
+                    payload.extend_from_slice(&prev_pkt);
+                    send(&payload);
+                    prev_pkt = p;
+                    seq = seq.wrapping_add(1);
+                }
+            }
+        }
+        info!("micrófono desactivado");
+        Ok(())
+    }
+
+    struct OpusEnc {
+        ctx: *mut ff::AVCodecContext,
+        frame: *mut ff::AVFrame,
+        pkt: *mut ff::AVPacket,
+        pts: i64,
+    }
+
+    impl OpusEnc {
+        fn new(kbps: u32) -> Result<Self> {
+            unsafe {
+                let name = std::ffi::CString::new("libopus").unwrap();
+                let codec = ff::avcodec_find_encoder_by_name(name.as_ptr());
+                if codec.is_null() {
+                    bail!("FFmpeg sin libopus");
+                }
+                let ctx = ff::avcodec_alloc_context3(codec);
+                (*ctx).sample_rate = RATE as i32;
+                (*ctx).sample_fmt = ff::AVSampleFormat::AV_SAMPLE_FMT_FLT;
+                let mut l: ff::AVChannelLayout = std::mem::zeroed();
+                ff::av_channel_layout_default(&mut l, CH as i32);
+                (*ctx).ch_layout = l;
+                (*ctx).bit_rate = kbps as i64 * 1000;
+                (*ctx).time_base = ff::AVRational { num: 1, den: RATE as i32 };
+                let mut opts: *mut ff::AVDictionary = std::ptr::null_mut();
+                for (k, v) in [("application", "lowdelay"), ("frame_duration", "10")] {
+                    let (k, v) = (std::ffi::CString::new(k).unwrap(), std::ffi::CString::new(v).unwrap());
+                    ff::av_dict_set(&mut opts, k.as_ptr(), v.as_ptr(), 0);
+                }
+                let r = ff::avcodec_open2(ctx, codec, &mut opts);
+                ff::av_dict_free(&mut opts);
+                if r < 0 {
+                    let mut c = ctx;
+                    ff::avcodec_free_context(&mut c);
+                    bail!("abrir Opus ({r})");
+                }
+                let frame = ff::av_frame_alloc();
+                (*frame).nb_samples = (10 * MS) as i32;
+                (*frame).format = ff::AVSampleFormat::AV_SAMPLE_FMT_FLT as i32;
+                (*frame).sample_rate = RATE as i32;
+                ff::av_channel_layout_copy(&mut (*frame).ch_layout, &(*ctx).ch_layout);
+                if ff::av_frame_get_buffer(frame, 0) < 0 {
+                    bail!("av_frame_get_buffer (micrófono)");
+                }
+                Ok(Self { ctx, frame, pkt: ff::av_packet_alloc(), pts: 0 })
+            }
+        }
+
+        /// `pcm`: 10 ms estéreo intercalado.
+        fn encode(&mut self, pcm: &[f32], out: &mut Vec<Vec<u8>>) {
+            unsafe {
+                if ff::av_frame_make_writable(self.frame) < 0 {
+                    return;
+                }
+                std::ptr::copy_nonoverlapping(pcm.as_ptr(), (*self.frame).data[0] as *mut f32, pcm.len());
+                (*self.frame).pts = self.pts;
+                self.pts += (10 * MS) as i64;
+                if ff::avcodec_send_frame(self.ctx, self.frame) < 0 {
+                    return;
+                }
+                while ff::avcodec_receive_packet(self.ctx, self.pkt) >= 0 {
+                    out.push(std::slice::from_raw_parts((*self.pkt).data, (*self.pkt).size as usize).to_vec());
+                    ff::av_packet_unref(self.pkt);
+                }
+            }
+        }
+    }
+
+    impl Drop for OpusEnc {
+        fn drop(&mut self) {
+            unsafe {
+                ff::av_frame_free(&mut self.frame);
+                ff::av_packet_free(&mut self.pkt);
+                ff::avcodec_free_context(&mut self.ctx);
+            }
         }
     }
 

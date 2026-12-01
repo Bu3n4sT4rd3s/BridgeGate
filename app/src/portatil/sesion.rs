@@ -1,6 +1,7 @@
 //! Bucle de red del cliente portátil. Es una versión reducida del de `client.rs` (Windows), con el
 //! mismo protocolo: vídeo, sonido, teclado/ratón, ping y feedback, biblioteca y estado del juego,
-//! partida compartida, chat y perfil. Falta (M2): mandos, voz, portapapeles, archivos y clips.
+//! partida compartida, chat y perfil; y (M2) mandos, micrófono y voz, portapapeles, archivos,
+//! capturas y clips, y calidad automática.
 
 use super::{INPUT_Q, STATE, video};
 use crate::library::{Cmd, LibClient, Shared};
@@ -9,7 +10,7 @@ use anyhow::Result;
 use std::{
     collections::HashSet,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -32,20 +33,72 @@ pub struct Ctx {
 /// Envía cifrado.
 struct Out<'a> {
     sock: &'a crate::ice::Transport,
-    tx: Crypto,
+    tx: Arc<Mutex<Crypto>>,
     buf: Vec<u8>,
 }
 
 impl Out<'_> {
     fn send(&mut self, k: u8, payload: &[u8]) {
-        self.tx.seal(k, payload, &mut self.buf);
+        self.tx.lock().unwrap().seal(k, payload, &mut self.buf);
         self.sock.send(&self.buf);
     }
 }
 
 pub fn run(c: Ctx) -> Result<()> {
     let Ctx { sock, tx, mut rx, random, hello, peer_key, cmds, shared, running } = c;
-    let mut out = Out { sock: &sock, tx, buf: Vec::with_capacity(net::MAX_DATAGRAM) };
+    let tx = Arc::new(Mutex::new(tx));
+    let mut out = Out { sock: &sock, tx: tx.clone(), buf: Vec::with_capacity(net::MAX_DATAGRAM) };
+    // Micrófono → PC2: para el juego (MIC) y para hablar con los demás (VOICE).
+    {
+        let (sock, tx, running) = (sock.clone(), tx.clone(), running.clone());
+        std::thread::Builder::new().name("micro".into()).spawn(move || {
+            let any = || super::MIC_ON.load(Ordering::Relaxed) || super::VOICE_ON.load(Ordering::Relaxed);
+            while running.load(Ordering::Relaxed) {
+                if !any() {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                super::audio::mic_loop(
+                    || !any() || !running.load(Ordering::Relaxed),
+                    |p| {
+                        let mut b = Vec::with_capacity(net::MAX_DATAGRAM);
+                        for (on, k) in [(&super::MIC_ON, kind::MIC), (&super::VOICE_ON, kind::VOICE)] {
+                            if on.load(Ordering::Relaxed) {
+                                tx.lock().unwrap().seal(k, p, &mut b);
+                                sock.send(&b);
+                            }
+                        }
+                    },
+                );
+                // (si el micrófono falla, no reintentar en bucle)
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        })?;
+    }
+    // Mandos (SDL3): estado al PC2; la vibración vuelve por `rumble_tx`.
+    let (rumble_tx, rumble_rx) = mpsc::channel::<[u8; 3]>();
+    if std::env::var_os("PUENTE_PRUEBA").is_none() {
+        let (sock, tx) = (sock.clone(), tx.clone());
+        crate::pads::spawn(
+            move |st| {
+                let mut b = Vec::with_capacity(64);
+                tx.lock().unwrap().seal(kind::PAD, &st.encode(), &mut b);
+                sock.send(&b);
+            },
+            rumble_rx,
+            running.clone(),
+        );
+    }
+    // Portapapeles compartido (si está activado para este PC).
+    let mut clip_board = super::portapapeles::Clip::new();
+    let mut clip_asm = crate::library::BlobAssembler::default();
+    let mut clip_at = Instant::now();
+    // Archivo enviándose: (id, acuses).
+    let mut file_acks: Option<(u32, mpsc::Sender<Vec<u8>>)> = None;
+    // Calidad automática (según el juego; con batería, la del ahorro).
+    let mut quality_sent = crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 };
+    let mut quality_at = Instant::now();
+    let mut quality_check = Instant::now();
     let player = super::audio::Player::spawn();
     // voz de los demás jugadores: un reproductor por jugador
     let mut voices: std::collections::HashMap<u32, super::audio::Player> = std::collections::HashMap::new();
@@ -82,7 +135,7 @@ pub fn run(c: Ctx) -> Result<()> {
     while running.load(Ordering::Relaxed) {
         let now = Instant::now();
         if configured.is_none() && now - last_hello > Duration::from_millis(300) {
-            out.tx.seal_prefixed(kind::HELLO, &random, &hello_json, &mut out.buf);
+            out.tx.lock().unwrap().seal_prefixed(kind::HELLO, &random, &hello_json, &mut out.buf);
             sock.send(&out.buf);
             last_hello = now;
         }
@@ -154,7 +207,14 @@ pub fn run(c: Ctx) -> Result<()> {
                 match c {
                     Cmd::Chat(t) => out.send(kind::CHAT, t.as_bytes()),
                     Cmd::Room(rc) => out.send(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default()),
-                    Cmd::SendFile(_) => warn!("enviar archivos aún no está en este cliente"),
+                    Cmd::SendFile(path) => {
+                        if let Some(sh) = &shared {
+                            let (atx, arx) = mpsc::channel();
+                            let id: u32 = rand::random::<u32>() & 0x7fff_ffff;
+                            file_acks = Some((id, atx));
+                            crate::archivos::spawn_file_sender(path, id, sock.clone(), tx.clone(), arx, sh.clone());
+                        }
+                    }
                     c => lib.command(c, now),
                 }
             }
@@ -164,6 +224,36 @@ pub fn run(c: Ctx) -> Result<()> {
             if !game.is_empty() && (game != controls_sent.0 || now - controls_sent.1 > Duration::from_secs(4)) {
                 out.send(kind::CONTROLS, &crate::profile::controls_msg(&game).encode());
                 controls_sent = (game, now);
+            }
+        }
+        // Portapapeles: lo copiado aquí va al PC2.
+        if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) && now - clip_at > Duration::from_millis(500) {
+            clip_at = now;
+            if let Some(t) = clip_board.changed() {
+                for p in crate::library::split_blob("c", t.as_bytes()) {
+                    out.send(kind::CLIPBOARD, &p);
+                }
+            }
+        }
+        // Calidad automática: según el juego (competitivo / tranquilo) y la batería.
+        if now - quality_check > Duration::from_secs(2) {
+            quality_check = now;
+            let prof = crate::profile::profile_cached();
+            let game = if matches!(lib.status.state.as_str(), "abriendo" | "jugando") { lib.status.name.clone() } else { String::new() };
+            let qkind = if prof.auto_quality && !game.is_empty() { crate::profile::quality_kind(&prof, &game) } else { crate::calidad::Kind::Normal };
+            let saver = prof.battery_saver && super::on_battery();
+            let mut want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), 60, qkind, saver.then_some(prof.saver));
+            if let Some(m) = prof.manual_quality {
+                want = crate::calidad::Want { fps: m.fps.clamp(10, 240), kbps: m.mbps.clamp(1, 150) * 1000, height: m.height };
+            }
+            let base = crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 };
+            if want != quality_sent || (want != base && now - quality_at > Duration::from_secs(5)) {
+                if want != quality_sent {
+                    info!("calidad automática: {} fps · {} kbps ({}{})", want.fps, want.kbps, if game.is_empty() { "sin juego".into() } else { format!("«{game}» {qkind:?}") }, if saver { ", con batería" } else { "" });
+                }
+                out.send(kind::QUALITY, &want.encode());
+                quality_sent = want;
+                quality_at = now;
             }
         }
         if let Some(p) = lib.pending_packet(now) {
@@ -236,12 +326,14 @@ pub fn run(c: Ctx) -> Result<()> {
                         reasm = Reassembler::default();
                         let _ = vtx.send(VideoMsg::Codec(cfg.codec.clone()));
                     }
+                    crate::clip::configure(&cfg.codec, (cfg.width, cfg.height));
                     configured = Some(cfg);
                 }
             }
             kind::VIDEO if configured.is_some() => match reasm.push(payload) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
+                        crate::clip::push_video(f.key, &f.data);
                         let _ = vtx.try_send(VideoMsg::Frame(f.data));
                     }
                 }
@@ -258,7 +350,25 @@ pub fn run(c: Ctx) -> Result<()> {
                 let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 STATE.lock().unwrap().rtt_us = net::mono_us().saturating_sub(t_cli);
             }
-            kind::AUDIO => player.push(payload),
+            kind::AUDIO => {
+                player.push(payload);
+                crate::clip::push_audio(payload);
+            }
+            kind::RUMBLE if payload.len() >= 3 => {
+                let _ = rumble_tx.send([payload[0], payload[1], payload[2]]);
+            }
+            kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
+                if let Some(crate::library::Blob::Done(_, d)) = clip_asm.push(payload) {
+                    clip_board.set(&String::from_utf8_lossy(&d));
+                }
+            }
+            kind::FILE_ACK if payload.len() >= 8 => {
+                if let Some((id, atx)) = &file_acks {
+                    if u32::from_le_bytes(payload[0..4].try_into().unwrap()) == *id {
+                        let _ = atx.send(payload.to_vec());
+                    }
+                }
+            }
             kind::VOICE if payload.len() > 4 => {
                 let from = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 let muted = shared.as_ref().is_some_and(|sh| {
@@ -360,6 +470,7 @@ pub fn run(c: Ctx) -> Result<()> {
             }
             kind::GAME_STATUS => {
                 lib.on_status(payload);
+                *super::CURRENT_GAME.lock().unwrap() = if lib.status.state == "jugando" { lib.status.name.clone() } else { String::new() };
                 if let Some(sh) = &shared {
                     sh.lock().unwrap().status = lib.status.clone();
                 }
@@ -432,6 +543,17 @@ fn video_loop(rx: mpsc::Receiver<VideoMsg>, running: Arc<AtomicBool>) {
                 let Some(d) = dec.as_mut() else { continue };
                 match d.decode(&data) {
                     Ok(Some(img)) => {
+                        // captura pedida: este fotograma, en PNG
+                        if let Some(path) = crate::clip::take_shot() {
+                            let (w, h, px) = (img.w as u32, img.h as u32, img.px.clone());
+                            std::thread::spawn(move || match image::RgbaImage::from_raw(w, h, px).map(|i| i.save(&path)) {
+                                Some(Ok(())) => {
+                                    info!("captura guardada: {}", path.display());
+                                    crate::clip::set_result(path.display().to_string(), true);
+                                }
+                                other => crate::clip::set_result(format!("no se pudo guardar la captura: {other:?}"), false),
+                            });
+                        }
                         let mut f = super::FRAME.lock().unwrap();
                         *f = Some(img);
                         STATE.lock().unwrap().frames += 1;
