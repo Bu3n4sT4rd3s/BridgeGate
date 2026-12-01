@@ -8,6 +8,10 @@ on:
         description: "Hacer la autoprueba (usa la pantalla, el teclado y el ratón del PC2 unos minutos)"
         type: boolean
         default: false
+      cliente_mac:
+        description: "Autoprueba con el cliente de Mac (simulado en Windows) en vez de la completa"
+        type: boolean
+        default: false
       overlay_portatil:
         description: "Probar el overlay también en el portátil (gráfica de verdad; usa su pantalla y ratón ~1 min)"
         type: boolean
@@ -127,7 +131,7 @@ jobs:
             if (-not $v.WaitForExit(120000)) { $v.Kill() }
             Write-Host "ViGEmBus ($($args_ -join ' ')): código $($v.ExitCode)"
           }
-          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--autoprueba", "$base\salida", "$base\juego\juego-prueba.exe" -PassThru -NoNewWindow
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--autoprueba", "$base\salida", "$base\juego\juego-prueba.exe", "${{ inputs.cliente_mac && 'mac' || 'completa' }}" -PassThru -NoNewWindow
           if (-not $p.WaitForExit(720000)) { $p.Kill(); Write-Host "::warning::la autoprueba no acaba en 12 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue

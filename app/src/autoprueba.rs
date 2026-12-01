@@ -110,6 +110,12 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     run_with(out, game_exe, None)
 }
 
+/// Solo el pc1a, con el cliente portátil (el de Mac), contra el PC2 de verdad.
+pub fn run_mac(out: &Path, game_exe: &Path) -> Result<bool> {
+    MAC.store(true, std::sync::atomic::Ordering::SeqCst);
+    run_with(out, game_exe, None)
+}
+
 /// `cross`: prueba cruzada (la CLAVE): el pc1a lo hace el PC1 de verdad por la red.
 fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     let out = &std::path::absolute(out)?;
@@ -162,11 +168,15 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
 
     if ready.is_some() {
         let mut children = Vec::new();
-        let names: &[&str] = if cross.is_some() { &["pc1b", "pc1c"] } else { &["pc1a", "pc1b", "pc1c"] };
+        let mac = MAC.load(std::sync::atomic::Ordering::SeqCst);
+        let names: &[&str] = if cross.is_some() { &["pc1b", "pc1c"] } else if mac { &["pc1a"] } else { &["pc1a", "pc1b", "pc1c"] };
         for &name in names {
             let mut c = Command::new(&exe);
             c.arg("--prueba-cliente").arg(out).arg(name);
             isolate(&mut c, &out.join(name), &format!("prueba-{name}.log"));
+            if mac {
+                c.env("PUENTE_PORTATIL", "1");
+            }
             match c.spawn() {
                 Ok(child) => children.push((name, child, Instant::now())),
                 Err(e) => steps.push(Step { role: name.into(), step: "abrir".into(), ok: false, detail: e.to_string(), secs: 0.0 }),
@@ -233,8 +243,21 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
         }
     }
     let _ = std::fs::copy(out.join("juego.log"), out.join("juego-recibido.log"));
+    if MAC.load(std::sync::atomic::Ordering::SeqCst) {
+        // solo cuenta lo del cliente Mac simulado (y que el PC2 arranque y aguante)
+        steps.retain(|s| s.role == "pc1a" || (s.role == "pc2" && matches!(s.step.as_str(), "arrancar y registrarse en el servidor" | "seguir funcionando hasta el final")));
+        for s in steps.iter_mut().filter(|s| s.role == "pc1a") {
+            s.role = "Mac simulado".into();
+        }
+    }
     let ok = steps.iter().all(|s| s.ok);
-    let title = if cross.is_some() { "Prueba cruzada PC1 ↔ PC2" } else { "Autoprueba" };
+    let title = if cross.is_some() {
+        "Prueba cruzada PC1 ↔ PC2"
+    } else if MAC.load(std::sync::atomic::Ordering::SeqCst) {
+        "Autoprueba del cliente Mac (simulado en Windows)"
+    } else {
+        "Autoprueba"
+    };
     let mut md = format!("# {title} de Puente {}\n\n{} · {:.0} s\n\n| Papel | Paso | Resultado | Detalle | s |\n|---|---|---|---|---|\n", crate::update::version_text(), if ok { "TODO BIEN" } else { "HAY FALLOS" }, started.elapsed().as_secs_f32());
     for s in &steps {
         md += &format!("| {} | {} | {} | {} | {:.1} |\n", s.role, s.step, if s.ok { "✅" } else { "❌" }, s.detail.replace('|', "/").replace('\n', " "), s.secs);
@@ -503,6 +526,25 @@ impl Client {
     }
 }
 
+/// Autoprueba con el cliente portátil (el de Mac) en el pc1a: ver diseno/spec-mac.md.
+static MAC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn portable() -> bool {
+    crate::portatil::enabled()
+}
+
+fn t_shot(p: &Path) -> Option<f32> {
+    if portable() { crate::portatil::test_screenshot(p) } else { crate::client::test_screenshot(p) }
+}
+
+fn t_input(ev: InputEvent) {
+    if portable() { crate::portatil::test_input(ev) } else { crate::client::test_input(ev) }
+}
+
+fn t_stats() -> String {
+    if portable() { crate::portatil::stats_text() } else { crate::client::stats_text() }
+}
+
 struct Session {
     shared: Shared,
     cmds: mpsc::Sender<Cmd>,
@@ -515,8 +557,12 @@ fn run_session(conn: crate::connect::Connected) -> Session {
     let link = UiLink { cmds: rx, shared: shared.clone() };
     let sh = shared.clone();
     std::thread::spawn(move || {
-        let args = crate::client::ClientArgs { res: Some((1280, 720)), fps: 30, mbps: 6, codec: "auto".into() };
-        if let Err(e) = crate::client::run(args, conn, Some(link)) {
+        let r = if portable() {
+            crate::portatil::run(Some((1280, 720)), 30, 6, "auto", conn, Some(link))
+        } else {
+            crate::client::run(crate::client::ClientArgs { res: Some((1280, 720)), fps: 30, mbps: 6, codec: "auto".into() }, conn, Some(link))
+        };
+        if let Err(e) = r {
             sh.lock().unwrap().error = Some(format!("{e:#}"));
         }
         sh.lock().unwrap().running = false;
@@ -619,19 +665,19 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             return Ok(());
         }
         let shot = out.join(format!("pc1a-video-{round}.png"));
-        let ratio = wait_for(Duration::from_secs(20), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
-        let last = crate::client::test_screenshot(&shot).unwrap_or(0.0);
-        c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, crate::client::stats_text()));
+        let ratio = wait_for(Duration::from_secs(20), || t_shot(&shot).filter(|&r| r > 0.25));
+        let last = t_shot(&shot).unwrap_or(0.0);
+        c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
         let before = game_log_lines(out).len();
         std::thread::sleep(Duration::from_millis(500));
-        crate::client::test_input(InputEvent::Key { scancode: 0x1E, down: true });
-        crate::client::test_input(InputEvent::Key { scancode: 0x1E, down: false });
+        t_input(InputEvent::Key { scancode: 0x1E, down: true });
+        t_input(InputEvent::Key { scancode: 0x1E, down: false });
         for _ in 0..5 {
-            crate::client::test_input(InputEvent::MouseMove { dx: 20, dy: 5 });
+            t_input(InputEvent::MouseMove { dx: 20, dy: 5 });
             std::thread::sleep(Duration::from_millis(30));
         }
-        crate::client::test_input(InputEvent::MouseButton { button: 0, down: true });
-        crate::client::test_input(InputEvent::MouseButton { button: 0, down: false });
+        t_input(InputEvent::MouseButton { button: 0, down: true });
+        t_input(InputEvent::MouseButton { button: 0, down: false });
         let got = wait_for(Duration::from_secs(6), || {
             let l = game_log_lines(out);
             let new = &l[before.min(l.len())..];
@@ -641,10 +687,13 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let new = l[before.min(l.len())..].join(", ");
         c.check(&format!("teclado y ratón llegan al juego{tag}"), got.is_some(), format!("recibido: {}", if new.is_empty() { "nada".into() } else { new.chars().take(200).collect::<String>() }));
         if round == 1 {
-            quality_steps(c);
-            admin_room_steps(c, out, &s);
-            admin_j2_steps(c, out, &s);
-            capture_steps(c, out);
+            // (cliente portátil: aún sin calidad automática, partida compartida ni capturas: M2)
+            if !portable() {
+                quality_steps(c);
+                admin_room_steps(c, out, &s);
+                admin_j2_steps(c, out, &s);
+                capture_steps(c, out);
+            }
             s.shared.lock().unwrap().quit = true;
             let closed = wait_for(Duration::from_secs(15), || game_log_lines(out).iter().any(|x| x == "Q").then_some(()));
             c.check("desconectar cierra el juego", closed.is_some(), "");
