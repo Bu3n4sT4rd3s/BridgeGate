@@ -195,6 +195,24 @@ fn main() {
                 }
             }
         }
+        // Prueba cruzada: la autoprueba con el pc1a en el PC1 de verdad (ver autoprueba.rs).
+        Some(cmd @ ("--cruzada-pc2" | "--cruzada-pc1")) => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            unsafe { std::env::set_var("PUENTE_LOG_NAME", if cmd == "--cruzada-pc2" { "prueba.log" } else { "prueba-cruzada-pc1.log" }) };
+            init_logging();
+            win::init_ffmpeg_log();
+            win::crash::install();
+            let arg = |i: usize| a.get(i).cloned().unwrap_or_default();
+            let out = std::path::PathBuf::from(arg(0));
+            let r = if cmd == "--cruzada-pc2" { autoprueba::cross_pc2(&out, std::path::Path::new(&arg(1)), &arg(2)) } else { autoprueba::cross_pc1(&out, &arg(1), &arg(2)) };
+            match r {
+                Ok(ok) => std::process::exit(if ok { 0 } else { 1 }),
+                Err(e) => {
+                    tracing::error!("prueba cruzada: {e:#}");
+                    std::process::exit(2);
+                }
+            }
+        }
         Some(cmd @ ("--autoprueba" | "--prueba-host" | "--prueba-cliente")) => {
             let a: Vec<String> = std::env::args().skip(2).collect();
             if cmd == "--autoprueba" {

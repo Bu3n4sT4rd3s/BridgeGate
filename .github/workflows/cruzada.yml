@@ -1,0 +1,112 @@
+name: prueba cruzada
+
+# Prueba de punta a punta entre los dos PCs de verdad: el PC2 (anfitrión con el juego de prueba, y dos
+# PC1 simulados para jugar juntos) y el PC1 (portátil: el pc1a se conecta de verdad por la red local).
+# Usa la pantalla, el teclado y el ratón de los dos PCs unos 10-15 min: tienen que estar encendidos,
+# desbloqueados y sin usar, y con Puente cerrado. Ver autoprueba.rs («prueba cruzada»).
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Compilación a probar (vacío = la última publicada)"
+        type: string
+        default: ""
+
+defaults:
+  run:
+    shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+
+env:
+  ProgressPreference: SilentlyContinue
+
+jobs:
+  preparar:
+    name: PC2 · IP y compilación
+    runs-on: [self-hosted, windows, puente]
+    outputs:
+      ip: ${{ steps.p.outputs.ip }}
+      tag: ${{ steps.p.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: p
+        run: |
+          $env:Path = "C:\Program Files\GitHub CLI;$env:Path"
+          $cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
+          $ip = $cfg.IPv4Address.IPAddress | Select-Object -First 1
+          $b = "${{ inputs.build }}"
+          if ($b) { $tag = "upd-$b" } else { $tag = (gh release list --repo "${{ github.repository }}" --limit 40 --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'upd-*' } | Select-Object -First 1) }
+          Write-Host "PC2: $ip · $tag"
+          "ip=$ip" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+  pc2:
+    name: PC2 · anfitrión
+    needs: preparar
+    runs-on: [self-hosted, windows, puente]
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Prueba
+        run: |
+          $env:Path = "C:\Program Files\GitHub CLI;$env:Path"
+          $base = "C:\Users\Public\puente-cruzada"
+          $key = "${{ github.run_id }}-${{ github.run_attempt }}"
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$base\bin", "$base\dl" | Out-Null
+          gh release download "${{ needs.preparar.outputs.tag }}" --repo "${{ github.repository }}" --pattern "*.zip" --dir "$base\dl"
+          Expand-Archive (Get-ChildItem "$base\dl\*.zip" | Select-Object -First 1).FullName -DestinationPath "$base\bin" -Force
+          Set-Content "$base\bin\no-actualizar.txt" "prueba cruzada"
+          # entrada por la red local: la carpeta compartida de la prueba y la conexión directa del PC1
+          netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
+          netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
+          if (-not (Get-Service ViGEmBus -ErrorAction SilentlyContinue)) {
+            $v = Start-Process -FilePath "$base\bin\ViGEmBus_1.22.0_x64_x86_arm64.exe" -ArgumentList "/quiet","/norestart" -PassThru
+            if (-not $v.WaitForExit(120000)) { $v.Kill() }
+          }
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc2", "$base\salida", "$base\bin\juego-prueba.exe", $key -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(960000)) { $p.Kill(); Write-Host "::warning::la prueba no acaba en 16 min" }
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
+          Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
+          Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$base\salida\*" -DestinationPath "$base\cruzada.zip" -Force
+          gh release create "cruzada-${{ github.run_number }}" "$base\cruzada.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba cruzada ${{ github.run_number }}" --notes "PC1 ↔ PC2 con ${{ needs.preparar.outputs.tag }}" --prerelease
+          if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba cruzada ha fallado (código $($p.ExitCode))" }
+
+  pc1:
+    name: PC1 · se conecta al PC2
+    needs: preparar
+    runs-on: [puente-pc1]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Prueba
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          $base = "C:\Users\Public\puente-cruzada"
+          $key = "${{ github.run_id }}-${{ github.run_attempt }}"
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$base\bin" | Out-Null
+          $h = @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
+          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ needs.preparar.outputs.tag }}" -Headers $h
+          $a = $rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
+          Invoke-WebRequest -UseBasicParsing $a.url -Headers @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/octet-stream" } -OutFile "$base\p.zip"
+          Expand-Archive "$base\p.zip" -DestinationPath "$base\bin" -Force
+          Set-Content "$base\bin\no-actualizar.txt" "prueba cruzada"
+          netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
+          netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc1", "$base\salida", "${{ needs.preparar.outputs.ip }}", $key -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
+          Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
+          Get-Content "$base\bin\prueba-cruzada-pc1.log" -Tail 40 -ErrorAction SilentlyContinue
+          Get-Content "$base\bin\prueba-pc1a.log" -Tail 60 -ErrorAction SilentlyContinue
+          Write-Host "código $($p.ExitCode)"
