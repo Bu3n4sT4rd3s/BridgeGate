@@ -559,7 +559,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
             // (datos para que mis otros PCs se conecten, y las MACs para encenderlo)
             let join = crate::account::JoinInfo::new(&identity_for_status, &crate::account::my_label(), &game).ok().and_then(|j| serde_json::to_string(&j).ok()).unwrap_or_default();
-            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs(), "local": local, "away": away }).to_string();
+            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs(), "local": local, "away": away, "cerrado": win::desktop::is_agent() && win::service::watch_mode() }).to_string();
             crate::account::publish_status(&json);
         })?;
     }
@@ -970,7 +970,23 @@ pub fn run_agent() -> Result<()> {
     anyhow::ensure!(store::service_dir().join("identidad.bin").exists(), "falta la copia de los datos para el servicio (abre Puente con tu usuario una vez)");
     let h = start(0, Box::new(|_: &str, _: &str| false))?;
     win::desktop::announce_agent();
-    info!("agente listo: atiende mientras el PC esté bloqueado");
+    info!("agente listo: atiende mientras el PC esté bloqueado{}", if win::service::watch_mode() { " (ahora de vigía: Puente cerrado)" } else { "" });
+    // Vigía (Puente del usuario cerrado): en cuanto alguien entra, se abre su Puente, que toma el
+    // relevo (el servicio cierra este agente y el PC1 se reconecta solo).
+    {
+        let active = h.active.clone();
+        std::thread::spawn(move || {
+            let mut last: Option<Instant> = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                let someone = !active.lock().unwrap().members.is_empty();
+                if someone && win::service::watch_mode() && last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    last = Some(Instant::now());
+                    win::service::open_user_puente();
+                }
+            }
+        });
+    }
     let active = h.active.clone();
     win::service::wait_quit_signal(move || {
         info!("agente: el servicio pide cerrar (PC desbloqueado)");
@@ -1969,6 +1985,14 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
         return;
     }
     store::set_marker("pendiente.json", peer, id);
+    // Vigía (PC desbloqueado, Puente cerrado): no hay que desbloquear; el Puente del usuario se
+    // está abriendo y abrirá el juego al tomar el relevo.
+    if win::service::watch_mode() {
+        info!("juego pedido con Puente cerrado: {} (se abre al tomar el relevo)", g.name);
+        *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "abriendo".into(), name: g.name, msg: "Abriendo Puente en el otro PC…".into(), desk: String::new() });
+        win::service::open_user_puente();
+        return;
+    }
     // Nunca se enseña la pantalla de bloqueo sin que el PC1 lo pida («Ver el escritorio»).
     let Some(pin) = store::unlock_pin() else {
         info!("juego pedido con el PC bloqueado: {} (sin PIN guardado)", g.name);

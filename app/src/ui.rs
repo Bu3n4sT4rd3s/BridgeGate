@@ -2166,7 +2166,9 @@ impl App {
                     let r = avatar_circle(ui, &pc.label, None, 96.0).on_hover_text(&pc.id);
                     ui.label(RichText::new(crate::account::display(&user, &pc.label, crate::account::my_pc_count())).strong());
                     let st = if !pc.online {
-                        RichText::new(tx!("○ Apagado", "○ Off")).weak()
+                        RichText::new(tx!("○ Apagado (o sin Puente)", "○ Off (or Puente closed)")).weak()
+                    } else if pc.closed {
+                        RichText::new(tx!("◐ Puente cerrado · se abre al conectar", "◐ Puente closed · opens when you connect")).color(Color32::from_rgb(120, 170, 230))
                     } else if pc.away {
                         RichText::new(tx!("○ Jugando en otro PC", "○ Playing on another PC")).color(Color32::from_rgb(230, 180, 80))
                     } else if pc.local {

@@ -72,24 +72,102 @@ fn service_main(_args: Vec<OsString>) {
 }
 
 /// ¿Necesita la sesión de la consola el agente? (nadie ha iniciado sesión, o está bloqueada)
-fn needs_agent(session: u32) -> bool {
+/// (hay usuario, está bloqueada) de la sesión; None si no se puede saber.
+fn session_state(session: u32) -> Option<(bool, bool)> {
     unsafe {
         let mut buf = PWSTR::null();
         let mut len = 0u32;
         if WTSQuerySessionInformationW(None, session, WTSSessionInfoEx, &mut buf, &mut len).is_err() || buf.is_null() {
-            return true;
+            return None;
         }
         let info = &*(buf.0 as *const WTSINFOEXW);
         let l1 = info.Data.WTSInfoExLevel1;
         let user = String::from_utf16_lossy(&l1.UserName).trim_end_matches('\0').to_string();
         let locked = l1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK;
         WTSFreeMemory(buf.0 as *mut _);
-        user.is_empty() || locked
+        Some((!user.is_empty(), locked))
+    }
+}
+
+fn needs_agent(session: u32) -> bool {
+    session_state(session).is_none_or(|(user, locked)| !user || locked)
+}
+
+/// Sesión iniciada y desbloqueada: si el agente está abierto es solo de «vigía» (el Puente del
+/// usuario está cerrado; se abre en cuanto alguien se conecta).
+pub fn watch_mode() -> bool {
+    let s = unsafe { WTSGetActiveConsoleSessionId() };
+    s != u32::MAX && session_state(s).is_some_and(|(user, locked)| user && !locked)
+}
+
+/// ¿Hay algún Puente abierto en la sesión (sin contar el agente)?
+fn user_puente_running(session: u32, skip: Option<u32>) -> bool {
+    use windows::Win32::System::{
+        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+        RemoteDesktop::ProcessIdToSessionId,
+    };
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return true };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let name = String::from_utf16_lossy(&e.szExeFile).trim_end_matches('\0').to_ascii_lowercase();
+            if name == "puente.exe" && Some(e.th32ProcessID) != skip {
+                let mut sid = u32::MAX;
+                if ProcessIdToSessionId(e.th32ProcessID, &mut sid).is_ok() && sid == session {
+                    found = true;
+                    break;
+                }
+            }
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+/// (Agente, SYSTEM) abre el Puente del usuario en su sesión, oculto junto al reloj.
+pub fn open_user_puente() -> bool {
+    use windows::Win32::System::{Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock}, RemoteDesktop::WTSQueryUserToken};
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        let mut tok = HANDLE::default();
+        if let Err(e) = WTSQueryUserToken(session, &mut tok) {
+            warn!("no se puede abrir el Puente del usuario (sin su sesión): {e}");
+            return false;
+        }
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let mut env: *mut std::ffi::c_void = std::ptr::null_mut();
+        let _ = CreateEnvironmentBlock(&mut env, Some(tok), false);
+        let mut cmd: Vec<u16> = format!("\"{}\" --segundo-plano", exe.display()).encode_utf16().chain([0]).collect();
+        let mut desktop: Vec<u16> = "winsta0\\default".encode_utf16().chain([0]).collect();
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        let dir = exe.parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
+        let r = CreateProcessAsUserW(Some(tok), &HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_UNICODE_ENVIRONMENT, if env.is_null() { None } else { Some(env) }, &dir, &si, &mut pi);
+        if !env.is_null() {
+            let _ = DestroyEnvironmentBlock(env);
+        }
+        let _ = CloseHandle(tok);
+        match r {
+            Ok(()) => {
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+                info!("abierto el Puente del usuario (alguien se conecta y estaba cerrado)");
+                true
+            }
+            Err(e) => {
+                warn!("no se pudo abrir el Puente del usuario: {e}");
+                false
+            }
+        }
     }
 }
 
 struct Agent {
     process: HANDLE,
+    pid: u32,
     session: u32,
 }
 
@@ -136,7 +214,7 @@ fn spawn_agent(session: u32) -> Option<Agent> {
         }
         let _ = CloseHandle(pi.hThread);
         info!("agente abierto en la sesión {session}");
-        Some(Agent { process: pi.hProcess, session })
+        Some(Agent { process: pi.hProcess, pid: pi.dwProcessId, session })
     }
 }
 
@@ -157,6 +235,9 @@ fn supervise(stop: &AtomicBool) {
     // Evento para pedir al agente que se cierre (lo abre el agente por su nombre).
     let quit = unsafe { CreateEventW(None, false, false, w!("Global\\PuenteAgenteSalir")) }.unwrap_or_default();
     let mut agent: Option<Agent> = None;
+    let mut closed_since: Option<std::time::Instant> = None;
+    let mut was_watch = false;
+    let (mut fails, mut retry_at, mut spawned_at) = (0u32, std::time::Instant::now(), std::time::Instant::now());
     let exe_stamp = || std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
     let started_stamp = exe_stamp();
     while !stop.load(Ordering::SeqCst) {
@@ -169,7 +250,20 @@ fn supervise(stop: &AtomicBool) {
             std::process::exit(1);
         }
         let session = unsafe { WTSGetActiveConsoleSessionId() };
-        let want = session != u32::MAX && needs_agent(session);
+        // Vigía: sesión iniciada pero sin Puente (lo cerraron o se cayó) → el agente atiende y,
+        // si alguien se conecta, abre el Puente del usuario. (20 s de margen: actualizaciones)
+        let closed = session != u32::MAX && !needs_agent(session) && !user_puente_running(session, agent.as_ref().map(|a| a.pid));
+        if !closed {
+            closed_since = None;
+        } else if closed_since.is_none() {
+            closed_since = Some(std::time::Instant::now());
+        }
+        let watch = closed_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(20));
+        if watch != was_watch {
+            info!("{}", if watch { "Puente cerrado con la sesión iniciada: el agente vigila" } else { "vigía: ya hay un Puente abierto (o el PC está bloqueado)" });
+            was_watch = watch;
+        }
+        let want = session != u32::MAX && (needs_agent(session) || watch);
         // (el evento es de reinicio automático: si se avisó sin nadie esperando se queda puesto, y
         // el agente nuevo se cerraría nada más abrirse; se limpia antes de cada arranque)
         let spawn = |s| {
@@ -182,15 +276,18 @@ fn supervise(stop: &AtomicBool) {
             (Some(a), true) if a.session == session && alive(a) => {}
             (Some(a), _) => {
                 if !alive(a) {
-                    warn!("el agente se cerró solo (mira puente-agente.log)");
+                    // (si se cierra nada más abrirse, no reabrirlo sin parar: cada vez espera más)
+                    fails = if spawned_at.elapsed() < Duration::from_secs(30) { (fails + 1).min(6) } else { 0 };
+                    retry_at = std::time::Instant::now() + Duration::from_secs(5u64 << fails);
+                    warn!("el agente se cerró solo (mira puente-agente.log); reintento en {} s", 5u64 << fails);
                 }
                 stop_agent(agent.take().unwrap(), quit);
-                if want {
-                    std::thread::sleep(Duration::from_secs(1));
-                    agent = spawn(session);
-                }
             }
-            (None, true) => agent = spawn(session),
+            (None, true) if std::time::Instant::now() >= retry_at => {
+                agent = spawn(session);
+                spawned_at = std::time::Instant::now();
+            }
+            (None, true) => {}
             (None, false) => {}
         }
         std::thread::sleep(Duration::from_millis(400));

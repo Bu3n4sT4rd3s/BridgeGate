@@ -622,6 +622,8 @@ pub struct MyPc {
     pub away: bool,
     /// Está preparado para encenderlo a distancia.
     pub wake: bool,
+    /// Encendido pero con Puente cerrado: lo atiende el servicio y Puente se abre al conectar.
+    pub closed: bool,
 }
 
 /// Mis PCs (menos este).
@@ -646,6 +648,7 @@ pub fn my_pcs() -> Vec<MyPc> {
                 local: v["local"].as_bool().unwrap_or(false),
                 away: v["away"].as_bool().unwrap_or(false),
                 wake: d.wake,
+                closed: v["cerrado"].as_bool().unwrap_or(false),
             }
         })
         .collect()
