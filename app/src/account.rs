@@ -245,7 +245,19 @@ pub fn on_resp(resp: AccResp) {
         AccResp::WakeRelay { macs } => {
             std::thread::spawn(move || crate::encendido::relay(&macs));
         }
-        AccResp::Woken => crate::encendido::mark_woken(),
+        // (si ya llevaba rato encendido no fue el encendido a distancia: alguien lo pidió creyéndolo
+        // apagado; si no, al acabar la partida se apagaba solo)
+        AccResp::Woken => {
+            #[cfg(windows)]
+            {
+                let up = crate::win::wake::secs_since_power_on();
+                if up > 20 * 60 {
+                    tracing::info!("encendido: el servidor dice que me encendieron a distancia, pero llevo {} min encendido: no cuenta", up / 60);
+                    return;
+                }
+            }
+            crate::encendido::mark_woken()
+        }
         AccResp::Profile { user, json } => {
             let mut g = PROFILES.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);
