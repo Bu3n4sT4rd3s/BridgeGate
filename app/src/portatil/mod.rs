@@ -351,3 +351,27 @@ fn abs(pos: egui::Pos2, video: egui::Rect) {
     let y = ((pos.y - video.top()) / video.height() * 65535.0).clamp(0.0, 65535.0) as u16;
     push(InputEvent::MouseAbs { x, y });
 }
+
+// ---------------------------------------------------------------- autoprueba («cliente Mac simulado»)
+
+/// Lo que manda ahora el PC2 (ancho, alto, fps).
+pub fn test_config() -> Option<(u32, u32, u32)> {
+    STATE.lock().unwrap().config.as_ref().map(|c| (c.width, c.height, c.fps))
+}
+
+/// Entrada como si viniera del teclado/ratón de la ventana.
+pub fn test_input(ev: InputEvent) {
+    push(ev);
+}
+
+/// Guarda en PNG el último frame decodificado y devuelve la fracción de píxeles «magenta» (el
+/// color del juego de prueba). (Sin ventana nadie se lleva el frame: se mira sin quitarlo.)
+pub fn test_screenshot(path: &std::path::Path) -> Option<f32> {
+    let f = FRAME.lock().unwrap();
+    let img = f.as_ref()?;
+    let magenta = img.px.chunks_exact(4).filter(|p| p[0] > 180 && p[2] > 180 && p[1] < 90).count();
+    if let Some(i) = image::RgbaImage::from_raw(img.w as u32, img.h as u32, img.px.clone()) {
+        let _ = i.save(path);
+    }
+    Some(magenta as f32 / (img.w * img.h).max(1) as f32)
+}

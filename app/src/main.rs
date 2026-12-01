@@ -224,7 +224,10 @@ fn main() {
             win::crash::install();
             let out = std::path::PathBuf::from(a.first().cloned().unwrap_or_else(|| "autoprueba".into()));
             let r = match cmd {
-                "--autoprueba" => autoprueba::run(&out, std::path::Path::new(a.get(1).map(String::as_str).unwrap_or("juego-prueba.exe"))).map(|ok| if ok { 0 } else { 1 }),
+                "--autoprueba" => {
+                    let game = std::path::Path::new(a.get(1).map(String::as_str).unwrap_or("juego-prueba.exe"));
+                    if a.get(2).map(String::as_str) == Some("mac") { autoprueba::run_mac(&out, game) } else { autoprueba::run(&out, game) }.map(|ok| if ok { 0 } else { 1 })
+                }
                 "--prueba-host" => autoprueba::host(&out, std::path::Path::new(a.get(1).map(String::as_str).unwrap_or(""))).map(|_| 0),
                 _ => autoprueba::client(&out, a.get(1).map(String::as_str).unwrap_or("pc1a")).map(|_| 0),
             };
