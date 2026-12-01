@@ -2604,6 +2604,7 @@ fn stream(
             if picture.right == 0 {
                 picture = RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 };
                 *inject::ABS_MAP.lock().unwrap() = Some(inject::AbsMap { desktop: cap.desktop, out, picture });
+                inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / out.0.max(1) as f32 } else { 1.0 });
             }
             let t0 = win::now_us();
             last_encode = t0;
@@ -2621,6 +2622,9 @@ fn stream(
                 _ => cap.host_stretches(),
             };
             picture = if stretch { RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 } } else { letterbox(cap_size, out) };
+            // ventana pequeña ampliada (solo el juego): el ratón, en la misma proporción
+            let pw = (picture.right - picture.left).max(1) as f32;
+            inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / pw } else { 1.0 });
             if cap_size.0 * out.1 != cap_size.1 * out.0 {
                 info!("imagen {}x{} en vídeo {}x{}: {}", cap_size.0, cap_size.1, out.0, out.1, if stretch { "estirada" } else { "con bandas" });
             }
