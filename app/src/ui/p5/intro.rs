@@ -101,6 +101,8 @@ pub struct Intro {
     hack: Hack,
     full: bool,
     restored: bool,
+    /// Último fotograma (para el glitch aleatorio, independiente de los FPS).
+    last_t: f32,
 }
 
 fn bs_texts() -> Vec<String> {
@@ -126,12 +128,21 @@ impl Intro {
         }
         #[cfg(windows)]
         crate::win::bloqueo::start();
-        Self { t0, video: Video::new(t0 + Duration::from_millis(6900)), hack: Hack::default(), full: false, restored: false }
+        Self { t0, video: Video::new(t0 + Duration::from_millis(6900)), hack: Hack::default(), full: false, restored: false, last_t: 0.0 }
     }
 
     /// Dibuja la intro encima de todo y se come el teclado y el ratón. true = ha terminado.
     pub fn ui(&mut self, ctx: &egui::Context) -> bool {
         let t = self.t0.elapsed().as_secs_f32();
+        // glitch progresivo y aleatorio sobre la firma (6,9 s → 13,3 s), como en z_intro.html
+        if (6.9..13.3).contains(&t) && !reduce_motion() {
+            let i = ((t - 6.9) / 6.4).powi(2);
+            let dt = (t - self.last_t).clamp(0.0, 0.1);
+            if rand::random::<f32>() < i * 0.12 * dt * 60.0 {
+                sfx::play("glitch");
+            }
+        }
+        self.last_t = t;
         // nada llega a lo de debajo
         ctx.input_mut(|i| {
             i.events.clear();

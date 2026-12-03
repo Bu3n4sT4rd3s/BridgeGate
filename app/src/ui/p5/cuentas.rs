@@ -46,6 +46,10 @@ pub struct Cuentas {
     pub unlocked: Option<std::time::Instant>,
     atlas: medalla::Atlas,
     logo: Option<egui::TextureHandle>,
+    /// Sonidos del desbloqueo ya programados / último nivel que sonó / cuentas conectadas antes.
+    snd: bool,
+    last_lv: (u32, f32),
+    linked_prev: Vec<bool>,
 }
 
 impl Cuentas {
@@ -54,7 +58,7 @@ impl Cuentas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { start: std::time::Instant::now(), sel: 0, unlocked: None, atlas: medalla::Atlas::new(ctx), logo }
+        Self { start: std::time::Instant::now(), sel: 0, unlocked: None, atlas: medalla::Atlas::new(ctx), logo, snd: false, last_lv: (0, 0.0), linked_prev: Vec::new() }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, cards: &[Card], unlock: Option<&Unlock>, msg: Option<(String, bool)>) -> Option<Action> {
@@ -84,6 +88,17 @@ impl Cuentas {
         let w = 300.0;
         let gap = 24.0;
         let x0 = 960.0 - (n as f32 * w + (n as f32 - 1.0) * gap) / 2.0;
+        // conectar + xp por cada cuenta que se acaba de conectar (zo_cuentas)
+        let now: Vec<bool> = cards.iter().map(|c| c.linked).collect();
+        if self.linked_prev.len() == now.len() {
+            for (a, b) in self.linked_prev.iter().zip(&now) {
+                if !a && *b {
+                    sfx::play("conectar");
+                    sfx::play_ex("xp", 0.25, 1.0);
+                }
+            }
+        }
+        self.linked_prev = now;
         for (i, c) in cards.iter().enumerate() {
             let on = i == self.sel;
             let a = ((el - 0.2 - i as f32 * 0.08) / 0.35).clamp(0.0, 1.0);
@@ -156,6 +171,25 @@ impl Cuentas {
             text(app, l, 960.0, 590.0, Align2::CENTER_CENTER, &tx("Steam y RetroAchievements tardan unos segundos en responder.", "Steam and RetroAchievements take a few seconds to answer."), inter(), 18.0, 0.0, G5);
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         } else {
+            if !self.snd {
+                // línea de tiempo de sonidos (zo_cuentas): barrido, golpe+cuenta por fuente, medallas
+                self.snd = true;
+                let at = |t: f32| (t - el).max(0.0);
+                if el < 3.0 {
+                    sfx::play_ex("barrido", at(0.0), 1.0);
+                    for i in 0..u.sources.len().min(6) {
+                        sfx::play_ex("golpe", at(0.2 + i as f32 * 0.15), 1.0);
+                        sfx::play_ex("cuenta", at(0.3 + i as f32 * 0.15), 1.0);
+                    }
+                    if u.rank > 1 {
+                        sfx::play_ex("rango", at(2.4), 1.0);
+                    }
+                    sfx::play_ex("barrido_vuelta", at(1.6), 1.0);
+                    for (i, (_, _, tier, tiers)) in u.badges.iter().take(8).enumerate() {
+                        sfx::play_ex(medal_sound(*tier, *tiers), at(1.8 + i as f32 * 0.12), 1.0);
+                    }
+                }
+            }
             // fuentes
             for (i, (name, xp)) in u.sources.iter().take(6).enumerate() {
                 let a = ((el - 0.2 - i as f32 * 0.15) / 0.3).clamp(0.0, 1.0);
@@ -200,6 +234,11 @@ impl Cuentas {
             let cy = l.inv(cr.min).y;
             text(app, l, 980.0, cy + 350.0, Align2::CENTER_CENTER, &tx("NIVEL", "LEVEL"), mono(), 13.0, 6.0, G4);
             let lv = (u.level as f32 * ease(((el - 1.0) / 1.4).clamp(0.0, 1.0))).round() as u32;
+            // tic por cada nivel que sube (como mucho uno cada 50 ms)
+            if lv > self.last_lv.0 && el - self.last_lv.1 > 0.05 && el < 3.0 {
+                sfx::play("tic");
+                self.last_lv = (lv, el);
+            }
             text(app, l, 980.0, cy + 430.0, Align2::CENTER_CENTER, &lv.max(1).to_string(), bcb(), 130.0, -2.0, N);
             let g = galley(app, l, &u.rank_name.to_uppercase(), bcb(), 28.0, 0.0, B);
             let rr = l.r(980.0 - g.size().x / l.scale / 2.0 - 20.0, cy + 500.0, g.size().x / l.scale + 40.0, 44.0);
@@ -239,5 +278,17 @@ impl Cuentas {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
         None
+    }
+}
+
+/// Sonido de una medalla según su nivel (las de un solo nivel suenan a oro).
+pub fn medal_sound(tier: u8, tiers: u8) -> &'static str {
+    if tiers <= 1 {
+        return "medalla_oro";
+    }
+    match tier {
+        0 | 1 => "medalla_bronce",
+        2 => "medalla_plata",
+        _ => "medalla_oro",
     }
 }

@@ -29,6 +29,9 @@ pub struct Tareas {
     enter: Anim,
     scroll: usize,
     logo: Option<egui::TextureHandle>,
+    /// Tareas ya hechas al verlas (None = aún no se ha dibujado) y cuándo se completó cada una aquí.
+    seen: Option<std::collections::HashSet<String>>,
+    stamped: std::collections::HashMap<String, std::time::Instant>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -50,7 +53,7 @@ impl Tareas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), scroll: 0, logo }
+        Self { enter: Anim::new(0.5), scroll: 0, logo, seen: None, stamped: Default::default() }
     }
 
     /// Devuelve true para volver.
@@ -126,6 +129,18 @@ impl Tareas {
             (134.0, tx("DIARIAS", "DAILY"), tx(&format!("SE RENUEVAN EN {} H {} MIN", to_mid / 3600, to_mid % 3600 / 60), &format!("RENEW IN {} H {} MIN", to_mid / 3600, to_mid % 3600 / 60)), &d.daily, tx("HAZ UNA AL DÍA PARA NO PERDER LA RACHA", "DO ONE A DAY TO KEEP THE STREAK")),
             (704.0, tx("SEMANALES", "WEEKLY"), tx(&format!("QUEDAN {days_left} DÍAS"), &format!("{days_left} DAYS LEFT")), &d.weekly, tx("LAS 3 EN UNA SEMANA: MEDALLA «SEMANA COMPLETA»", "ALL 3 IN A WEEK: «FULL WEEK» BADGE")),
         ];
+        // completar una tarea con la pantalla abierta: sello + xp (zr_tareas)
+        {
+            let now: std::collections::HashSet<String> = d.daily.iter().chain(&d.weekly).filter(|t| t.done).map(|t| t.text.clone()).collect();
+            if let Some(prev) = &self.seen {
+                for k_ in now.difference(prev) {
+                    sfx::play("sello");
+                    sfx::play_ex("xp", 0.9, 1.0);
+                    self.stamped.insert(k_.clone(), std::time::Instant::now());
+                }
+            }
+            self.seen = Some(now);
+        }
         for (ci, (x, title, sub, tasks, foot)) in cols.iter().enumerate() {
             let x = *x + 0.0 * ci as f32;
             let g = text(&app, &l, x, 514.0, Align2::LEFT_CENTER, title, bc(), 32.0, 0.0, B);
@@ -150,8 +165,14 @@ impl Tareas {
                 text(&app, &l, x + 486.0, y + 50.0, Align2::RIGHT_CENTER, "XP", mono(), 9.0, 0.0, if task.done { G3 } else { G4 });
                 let frac = task.progress as f32 / task.target.max(1) as f32;
                 if task.done {
+                    // sello que cae (2 → 1) si se acaba de completar
+                    let st = self.stamped.get(&task.text).map(|t0| (t0.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0)).unwrap_or(1.0);
+                    if st < 1.0 {
+                        ctx.request_repaint();
+                    }
+                    let sc = 2.0 - ease(st);
                     let sr = l.r(x + 384.0, y + 60.0, 90.0, 34.0);
-                    let sq: Vec<Pos2> = skew_quad(sr, 0.0).iter().map(|v| egui::emath::Rot2::from_angle(-0.1) * (*v - sr.center()) + sr.center().to_vec2()).map(|v| v.to_pos2()).collect();
+                    let sq: Vec<Pos2> = skew_quad(sr, 0.0).iter().map(|v| egui::emath::Rot2::from_angle(-0.1 - 0.3 * (1.0 - st)) * ((*v - sr.center()) * sc) + sr.center().to_vec2()).map(|v| v.to_pos2()).collect();
                     app.add(Shape::convex_polygon(sq.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
                     app.add(Shape::convex_polygon(sq.clone(), B, l.stroke(3.0, N)));
                     text(&app, &l, x + 429.0, y + 77.0, Align2::CENTER_CENTER, &tx("HECHO", "DONE"), bc(), 22.0, 0.0, N);

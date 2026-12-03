@@ -3067,6 +3067,16 @@ impl eframe::App for App {
         }
         self.ui_main(ui, frame);
         self.volver_partida_placa(ui.ctx());
+        // sonido cuando llega un aviso nuevo (w_avisos: «llega»)
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static LAST: AtomicUsize = AtomicUsize::new(usize::MAX);
+            let n = self.notice_count();
+            let prev = LAST.swap(n, Ordering::Relaxed);
+            if prev != usize::MAX && n > prev {
+                p5::sfx::play("aviso");
+            }
+        }
         p5::frame_over(ui.ctx());
         self.p5_transitions(&ctx);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se

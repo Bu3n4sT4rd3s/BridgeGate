@@ -48,6 +48,11 @@ pub struct Tickets {
     sel: usize,
     new: Option<Anim>,
     logo: Option<egui::TextureHandle>,
+    /// (id, mensajes, cerrado) del ticket visto el fotograma anterior; cuándo entró el último
+    /// mensaje y cuándo se marcó resuelto (para animarlos).
+    last: Option<(String, usize, bool)>,
+    msg_at: Option<std::time::Instant>,
+    solved_at: Option<Anim>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -68,7 +73,7 @@ impl Tickets {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.45), sel: 0, new: None, logo }
+        Self { enter: Anim::new(0.45), sel: 0, new: None, logo, last: None, msg_at: None, solved_at: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: Data, input: bool) -> Option<Action> {
@@ -184,6 +189,25 @@ impl Tickets {
         geom::fill(&app, &sheet.map(|v| v + l.v(-14.0, 14.0)), G3);
         geom::fill(&app, &sheet, B);
         if let Some(tk) = d.list.get(self.sel) {
+            let now = (tk.id.clone(), tk.msgs.len(), tk.status == "cerrado");
+            if let Some((id, n, closed)) = &self.last {
+                if *id == now.0 {
+                    if now.1 > *n {
+                        self.msg_at = Some(std::time::Instant::now());
+                        if tk.msgs.last().is_some_and(|m| !m.mine) {
+                            sfx::play("msg_recibido");
+                        }
+                    }
+                    if now.2 && !closed {
+                        self.solved_at = Some(Anim::new(0.35));
+                        sfx::play("sello");
+                    }
+                } else {
+                    self.msg_at = None;
+                    self.solved_at = None;
+                }
+            }
+            self.last = Some(now);
             if tk.status == "respondido" || !tk.msgs.is_empty() {
                 act = act.or(Some(Action::Seen(tk.id.clone()))).filter(|_| true);
             }
@@ -193,13 +217,19 @@ impl Tickets {
             // mensajes, de abajo arriba
             let mut y = 880.0;
             let clip = app.with_clip_rect(l.r(sx, 370.0, 1040.0, 530.0).intersect(app.clip_rect()));
-            for m in tk.msgs.iter().rev() {
+            let mt = self.msg_at.map(|t0| (t0.elapsed().as_secs_f32() / 0.3).clamp(0.0, 1.0)).unwrap_or(1.0);
+            if mt < 1.0 {
+                ctx.request_repaint();
+            }
+            for (mi, m) in tk.msgs.iter().rev().enumerate() {
                 let w = 700.0;
                 let job = egui::text::LayoutJob::simple(m.text.clone(), l.font(inter(), 18.0), if m.mine { B } else { N }, l.s(w - 40.0));
                 let g = clip.layout_job(job);
                 let h = g.size().y / l.scale + 50.0;
                 y -= h;
-                let x = if m.mine { sx + 1010.0 - w } else { sx + 34.0 };
+                // el último mensaje entra desde su lado (zt_tickets)
+                let slide = if mi == 0 { (1.0 - ease(mt)) * if m.mine { 60.0 } else { -60.0 } } else { 0.0 };
+                let x = if m.mine { sx + 1010.0 - w } else { sx + 34.0 } + slide;
                 let r = l.r(x, y, w, h - 10.0);
                 let q = skew_quad(r, -1.0).to_vec();
                 if m.mine {
@@ -233,12 +263,17 @@ impl Tickets {
                 let (rc, _) = button_light(ui, &app, &l, sx + 660.0 + ws, 926.0, &tx("RESUELTO [X]", "SOLVED [X]"), false, 22.0, "tk_close");
                 if (rs.clicked() || sent_enter) && !d.reply.trim().is_empty() {
                     act = Some(Action::Reply(tk.id.clone()));
+                    sfx::play("enviar");
                 }
                 if rc.clicked() {
                     act = Some(Action::Close(tk.id.clone()));
                 }
             } else {
                 text(&app, &l, sx + 34.0, 948.0, Align2::LEFT_CENTER, &tx("Marcado como resuelto.", "Marked as solved."), inter(), 18.0, 0.0, G3);
+                if let Some(a) = &self.solved_at {
+                    stamp(&app, &l, l.p(sx + 820.0, 300.0), &tx("RESUELTO", "SOLVED"), a);
+                    a.tick(&ctx);
+                }
             }
         }
         if let Some((m, err)) = &d.msg {
@@ -287,6 +322,7 @@ impl Tickets {
                 let (rc, _) = button_light(ui, &fg, &l, o.x + 60.0 + w, o.y + 560.0, &tx("CANCELAR [ESC]", "CANCEL [ESC]"), false, 24.0, "tk_no");
                 if rb.clicked() && ok {
                     act = Some(Action::New);
+                    sfx::play("enviar");
                     close = true;
                 }
                 if rc.clicked() || (!fresh && ctx.input(|i| i.key_pressed(Key::Escape))) {

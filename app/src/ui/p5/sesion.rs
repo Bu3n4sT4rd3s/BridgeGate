@@ -19,6 +19,7 @@ pub struct Data {
 pub struct Sesion {
     enter: Anim,
     skipped: bool,
+    snd: bool,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -38,7 +39,7 @@ impl Sesion {
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
         sfx::play("barrido");
-        Self { enter: Anim::new(0.5), skipped: false, logo }
+        Self { enter: Anim::new(0.5), skipped: false, logo, snd: false }
     }
 
     /// true = volver al inicio.
@@ -59,6 +60,20 @@ impl Sesion {
             }
         }
         let tt = if self.skipped || reduce_motion() { 99.0 } else { el };
+        if !self.snd && tt < 1.0 {
+            // sonidos (zp_sesion): xp por fila, contador y tic al llenar la barra
+            self.snd = true;
+            let n = d.xp.len().min(8);
+            for i in 0..n {
+                sfx::play_ex("xp", 0.8 + i as f32 * 0.35 - tt, 1.0);
+            }
+            if n > 0 {
+                sfx::play_ex("cuenta", 0.9 + n as f32 * 0.35 - tt, 1.0);
+                if d.level.is_some() {
+                    sfx::play_ex("tic", 1.7 + n as f32 * 0.35 - tt, 1.0);
+                }
+            }
+        }
         frame(&p, &l, screen);
         let app = p.with_clip_rect(app_rect(&l));
         let k = ease((tt / 0.5).clamp(0.0, 1.0));
