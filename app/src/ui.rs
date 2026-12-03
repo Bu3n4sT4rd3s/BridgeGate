@@ -106,6 +106,13 @@ struct App {
     p5demo: Option<Box<p5::demo::Demo>>,
     /// Inicio del rediseño (P-00) y el barrido entre pantallas (con la pantalla a la que se va).
     p5_inicio: Option<Box<p5::inicio::Inicio>>,
+    p5_bib: Option<Box<p5::biblioteca::Biblioteca>>,
+    p5_juego: Option<Box<p5::juego::Juego>>,
+    p5_con: Option<Box<p5::conectar::Conectar>>,
+    p5_pc: Option<Box<p5::pc::PcScreen>>,
+    p5_anadir: Option<Box<p5::anadir::Anadir>>,
+    /// Ver la ficha de PC con el aspecto antiguo (sus ajustes a distancia aún no tienen versión nueva).
+    p5_classic: bool,
     p5_sweep: Option<(p5::Anim, bool)>,
     p5_pending: Option<Screen>,
     p5_prev: Screen,
@@ -564,6 +571,12 @@ impl App {
         let mut a = Self {
             screen: Screen::Menu,
             p5_inicio: None,
+            p5_bib: None,
+            p5_juego: None,
+            p5_con: None,
+            p5_pc: None,
+            p5_anadir: None,
+            p5_classic: false,
             p5_sweep: None,
             p5_pending: None,
             p5_prev: Screen::Menu,
@@ -2233,45 +2246,56 @@ impl App {
                         .on_hover_text(tx!("Lo enciende aunque esté apagado y te conecta en cuanto arranque (tarda 1-2 minutos)", "Turns it on even if it's off and connects as soon as it boots (takes 1-2 minutes)"))
                         .clicked()
                     {
-                        crate::library::wake(&pc.macs);
-                        crate::encendido::relay(&pc.macs);
-                        if pc.wake {
-                            crate::account::send(puente_proto::AccReq::Wake { device: pc.id.clone(), delay_secs: 0 });
-                        } else {
-                            let (id, macs) = (pc.id.clone(), pc.macs.clone());
-                            let res = self.wake_res.clone();
-                            std::thread::spawn(move || {
-                                let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
-                                *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
-                            });
-                        }
-                        self.waking = Some((pc.id.clone(), std::time::Instant::now()));
-                        self.msg = tx!("Encendiendo «{}»: tarda 1-2 min y te conectas solo.", "Turning on «{}»: it takes 1-2 min and you'll connect by yourself.", pc.label);
+                        self.wake_pc(pc);
                     }
                 });
             }
         });
-        // encendiendo: en cuanto aparezca encendido (con datos para conectar), conectar
-        if let Some((id, t)) = self.waking.clone() {
-            if let Some(pc) = pcs.iter().find(|p| p.id == id && p.online && p.join.is_some()) {
-                self.waking = None;
-                if go.is_none() && !busy {
-                    self.msg = tx!("«{}» ya está encendido: conectando…", "«{}» is on: connecting…", pc.label);
-                    go = Some(pc.clone());
-                }
-            } else if t.elapsed() > Duration::from_secs(240) {
-                self.waking = None;
-                self.msg = tx!(
-                    "No se ha encendido en 4 min. En ese PC: Ajustes › Compartir este PC › Encendido a distancia (analizar y preparar), y revisa la BIOS.",
-                    "It didn't turn on in 4 min. On that PC: Settings › Share this PC › Remote power-on (analyze and set up), and check the BIOS."
-                );
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_secs(1));
-            }
+        if go.is_none() {
+            go = self.wake_poll(ui.ctx(), &pcs, busy);
         }
         if let Some(pc) = go {
             self.connect_own_click(pc.id.clone());
         }
+    }
+
+    /// «Encender y jugar»: paquete mágico local, relevo y, si está preparado, el servidor.
+    pub(super) fn wake_pc(&mut self, pc: &crate::account::MyPc) {
+        crate::library::wake(&pc.macs);
+        crate::encendido::relay(&pc.macs);
+        if pc.wake {
+            crate::account::send(puente_proto::AccReq::Wake { device: pc.id.clone(), delay_secs: 0 });
+        } else {
+            let (id, macs) = (pc.id.clone(), pc.macs.clone());
+            let res = self.wake_res.clone();
+            std::thread::spawn(move || {
+                let r = crate::connect::wake_remote(&crate::connect::ServerInfo::default(), &id, &macs);
+                *res.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
+            });
+        }
+        self.waking = Some((pc.id.clone(), std::time::Instant::now()));
+        self.msg = tx!("Encendiendo «{}»: tarda 1-2 min y te conectas solo.", "Turning on «{}»: it takes 1-2 min and you'll connect by yourself.", pc.label);
+    }
+
+    /// Encendiendo: en cuanto aparezca encendido (con datos para conectar), devuelve el PC.
+    pub(super) fn wake_poll(&mut self, ctx: &egui::Context, pcs: &[crate::account::MyPc], busy: bool) -> Option<crate::account::MyPc> {
+        let (id, t) = self.waking.clone()?;
+        if let Some(pc) = pcs.iter().find(|p| p.id == id && p.online && p.join.is_some()) {
+            self.waking = None;
+            if !busy {
+                self.msg = tx!("«{}» ya está encendido: conectando…", "«{}» is on: connecting…", pc.label);
+                return Some(pc.clone());
+            }
+        } else if t.elapsed() > Duration::from_secs(240) {
+            self.waking = None;
+            self.msg = tx!(
+                "No se ha encendido en 4 min. En ese PC: Ajustes › Compartir este PC › Encendido a distancia (analizar y preparar), y revisa la BIOS.",
+                "It didn't turn on in 4 min. On that PC: Settings › Share this PC › Remote power-on (analyze and set up), and check the BIOS."
+            );
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        None
     }
 
     /// Sin cuenta todavía: se enseña la bienvenida (crear o vincular). Devuelve true si la enseñó.
@@ -2865,6 +2889,9 @@ impl App {
     /// barrido; al volver al Inicio, el mismo barrido al revés.
     fn p5_transitions(&mut self, ctx: &egui::Context) {
         if self.screen != self.p5_prev {
+            if !matches!(self.screen, Screen::PcCfg(_)) {
+                self.p5_classic = false;
+            }
             if self.screen == Screen::Menu {
                 p5::sfx::play("barrido_vuelta");
                 if !p5::reduce_motion() {
@@ -3230,7 +3257,8 @@ impl App {
             return;
         }
         // (el menú de inicio no tiene barra: el puntito de avisos va en «Mi perfil»)
-        if self.screen != Screen::Menu {
+        let p5_on = crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some();
+        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc) || matches!(self.screen, Screen::PcCfg(_)) && !self.p5_classic)) {
             egui::Panel::top("cabecera").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.header(ui);
@@ -3250,9 +3278,19 @@ impl App {
                 });
             });
         }
-        if self.screen == Screen::Menu && (crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()) {
+        if p5_on && self.screen == Screen::Menu {
             // Inicio del rediseño: ocupa toda la ventana
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.inicio_screen(ui));
+        } else if p5_on && self.screen == Screen::Home {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.biblioteca_screen(ui));
+        } else if let (true, false, Screen::PcCfg(id)) = (p5_on, self.p5_classic, self.screen.clone()) {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.pc_screen(ui, &id));
+        } else if p5_on && self.screen == Screen::AddPc {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.anadir_screen(ui));
+        } else if p5_on && self.screen == Screen::Hosts {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.conectar_screen(ui));
+        } else if let (true, Screen::GameCfg(id)) = (p5_on, self.screen.clone()) {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.juego_screen(ui, &id));
         } else {
             egui::CentralPanel::default_margins().show(ui, |ui| self.screen_content(ui));
         }

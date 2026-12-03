@@ -2,8 +2,14 @@
 //! Fuente de verdad: `diseno/spec-egui.md` y los prototipos de `diseno/menu/p5/*.html`.
 //! Todas las medidas van en px del lienzo de diseño (1920×1080); `Lienzo` las pasa a la pantalla.
 
+pub mod anadir;
+pub mod biblioteca;
 pub mod bit;
+pub mod conectar;
 pub mod demo;
+pub mod form;
+pub mod juego;
+pub mod pc;
 pub mod geom;
 pub mod inicio;
 pub mod sfx;
@@ -670,4 +676,320 @@ mod tests {
         assert_eq!(thousands(999), "999");
         assert_eq!(thousands(0), "0");
     }
+}
+
+// ------------------------------------------------------------------ piezas de las secciones
+
+/// Letras recortadas de un título de sección (como `recorte()` de los prototipos, sin cinta).
+/// Devuelve el ancho en px del lienzo. `y` = línea de abajo de las letras.
+pub fn cut_title(p: &Painter, l: &Lienzo, x: f32, y: f32, t: &str, base: f32, seed: u64) -> f32 {
+    let mut s = seed;
+    let mut r = || {
+        s = (s * 9301 + 49297) % 233280;
+        s as f32 / 233280.0
+    };
+    let fams = [bc(), cormorant(), bc(), inter(), bcb()];
+    let mut cx = x;
+    for (i, c) in t.chars().enumerate() {
+        let low = i > 0 && r() < 0.45;
+        let ch: String = if low { c.to_lowercase().collect() } else { c.to_string() };
+        let fi = ((r() * 5.0).floor() as usize).min(4);
+        let size = (base * if i == 0 { 1.1 } else { 0.82 + r() * 0.3 }).round();
+        let inv = r() < 0.22;
+        let rot = (r() - 0.5) * 8.0;
+        let (fg, bg) = if inv { (N, Some(B)) } else { (B, None) };
+        let g = galley(p, l, &ch, fams[fi].clone(), size, 0.0, fg);
+        let w = g.size().x / l.scale + if inv { 8.0 } else { 4.0 };
+        let h = size * 0.95;
+        let center = l.p(cx + w / 2.0, y - h / 2.0);
+        if let Some(bg) = bg {
+            let m = geom::Af::translate(center.x, center.y).then(geom::Af::rotate(rot));
+            let (hw, hh) = (l.s(w) / 2.0, l.s(h) / 2.0);
+            geom::fill(p, &[m.t(-hw, -hh), m.t(hw, -hh), m.t(hw, hh), m.t(-hw, hh)], bg);
+        }
+        if fi == 1 || fi == 3 {
+            for k in 1..=3 {
+                text_rot(p, center + l.v(0.6 * k as f32, 0.0), g.clone(), rot, fg);
+            }
+        }
+        text_rot(p, center, g, rot, fg);
+        cx += w;
+    }
+    cx - x
+}
+
+/// «[<] VOLVER» de las secciones (placa blanca inclinada con sombra). Devuelve si se ha pulsado.
+pub fn back_button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str) -> bool {
+    let g = galley(p, l, label, bc(), 22.0, 0.0, N);
+    let w = g.size().x / l.scale + 28.0;
+    let r = l.r(x, y, w, 32.0);
+    let q = skew_quad(r, -12.0).to_vec();
+    p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
+    p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+    p.galley(r.center() - g.size() / 2.0, g, N);
+    let resp = ui.interact(r, ui.id().with(("p5back", label)), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// Cabecera de sección: «[<] VOLVER» + título recortado + subtítulo Mono. Devuelve si se vuelve.
+pub fn section_header(ui: &egui::Ui, p: &Painter, l: &Lienzo, title: &str, sub: &str, seed: u64) -> bool {
+    let back = back_button(ui, p, l, 106.0, 168.0, if en() { "[<] BACK" } else { "[<] VOLVER" });
+    let w = cut_title(p, l, 300.0, 208.0, title, 58.0, seed);
+    text(p, l, 300.0 + w + 22.0, 184.0, egui::Align2::LEFT_CENTER, sub, mono(), 15.0, 3.0, G4);
+    back
+}
+
+/// Botón de acción inclinado (BC 28, contorno blanco). `primary` = relleno blanco con sombras y «[>]».
+#[allow(clippy::too_many_arguments)]
+pub fn button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, primary: bool, px: f32, id: impl std::hash::Hash + std::fmt::Debug) -> (egui::Response, f32) {
+    let pre = if primary { galley(p, l, "[>] ", mono(), px * 0.7, 0.0, N).size().x / l.scale } else { 0.0 };
+    let g = galley(p, l, label, bc(), px, 0.0, if primary { N } else { B });
+    let w = g.size().x / l.scale + pre + 52.0;
+    let h = px * 1.55;
+    let r = l.r(x, y, w, h);
+    let q = skew_quad(r, -12.0).to_vec();
+    let resp = ui.interact(r, ui.id().with(("p5btn", id)), egui::Sense::click());
+    let hover = resp.hovered();
+    if primary {
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(10.0, 10.0)).collect(), Color32::BLACK, Stroke::NONE));
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
+        p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+        let gp = galley(p, l, "[>] ", mono(), px * 0.7, 0.0, N);
+        let x0 = r.left() + l.s(26.0);
+        p.galley(pos2(x0, r.center().y - gp.size().y / 2.0), gp, N);
+        p.galley(pos2(x0 + l.s(pre), r.center().y - g.size().y / 2.0), g, N);
+    } else {
+        p.add(Shape::convex_polygon(q, if hover { G3 } else { Color32::TRANSPARENT }, l.stroke(3.0, B)));
+        p.galley(r.center() - g.size() / 2.0, g, B);
+    }
+    if hover {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp, w)
+}
+
+/// Botón de línea discontinua («+ AÑADIR JUEGO [N]»).
+pub fn dashed_button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, id: &str) -> bool {
+    let g = galley(p, l, label, bc(), 22.0, 0.0, B);
+    let w = g.size().x / l.scale + 40.0;
+    let r = l.r(x, y, w, 36.0);
+    let q = skew_quad(r, -12.0);
+    let st = l.stroke(2.0, G5);
+    for k in 0..4 {
+        let (a, b) = (q[k], q[(k + 1) % 4]);
+        let len = a.distance(b);
+        let n = (len / l.s(10.0)).max(1.0) as usize;
+        for j in (0..n).step_by(2) {
+            let t0 = j as f32 / n as f32;
+            let t1 = ((j + 1) as f32 / n as f32).min(1.0);
+            p.line_segment([a + (b - a) * t0, a + (b - a) * t1], st);
+        }
+    }
+    p.galley(r.center() - g.size() / 2.0, g, B);
+    let resp = ui.interact(r, ui.id().with(("p5dash", id)), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// Imagen en un cuadrilátero cualquiera (carátulas giradas).
+pub fn image_quad(p: &Painter, tex: egui::TextureId, q: [Pos2; 4], tint: Color32) {
+    use egui::epaint::{Mesh, Vertex};
+    let uv = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+    let mut m = Mesh::with_texture(tex);
+    for k in 0..4 {
+        m.vertices.push(Vertex { pos: q[k], uv: uv[k], color: tint });
+    }
+    m.indices = vec![0, 1, 2, 0, 2, 3];
+    p.add(Shape::mesh(m));
+}
+
+/// Carátula girada: borde blanco de `border` px, sombras duras opcionales y la imagen (o un
+/// marcador gris con el nombre si aún no hay carátula). `center`, `w`, `h` en px del lienzo.
+#[allow(clippy::too_many_arguments)]
+pub fn cover(p: &Painter, l: &Lienzo, center: Pos2, w: f32, h: f32, rot: f32, border: f32, shadows: bool, tex: Option<&egui::TextureHandle>, name: &str, dim: f32) {
+    let m = geom::Af { a: l.scale, b: 0.0, c: 0.0, d: l.scale, e: l.origin.x, f: l.origin.y }.then(geom::Af::translate(center.x, center.y)).then(geom::Af::rotate(rot));
+    let q = |e: f32, dx: f32, dy: f32| [m.t(-w / 2.0 - e + dx, -h / 2.0 - e + dy), m.t(w / 2.0 + e + dx, -h / 2.0 - e + dy), m.t(w / 2.0 + e + dx, h / 2.0 + e + dy), m.t(-w / 2.0 - e + dx, h / 2.0 + e + dy)];
+    if shadows {
+        let s = border * 2.0;
+        geom::fill(p, &q(0.0, s * 1.9, s * 1.9), Color32::BLACK);
+        geom::fill(p, &q(0.0, s, s), Color32::from_rgb(0x5A, 0x5A, 0x60));
+    }
+    geom::fill(p, &q(0.0, 0.0, 0.0), Color32::from_gray((240.0 * (0.4 + 0.6 * dim)) as u8));
+    let inner = q(-border, 0.0, 0.0);
+    let tint = Color32::from_gray((255.0 * dim) as u8);
+    match tex {
+        Some(t) => image_quad(p, t.id(), inner, tint),
+        None => {
+            let sh = |c: u8| (c as f32 * dim) as u8;
+            geom::fill(p, &inner, Color32::from_rgb(sh(0x2A), sh(0x2A), sh(0x2E)));
+            let tri = [inner[3], inner[2], m.t(w / 2.0 - border, h * 0.05)];
+            geom::fill(p, &tri, Color32::from_rgb(sh(0x55), sh(0x55), sh(0x5B)));
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = l.s(w - border * 2.0 - 16.0);
+            job.append(name, 0.0, egui::text::TextFormat { font_id: l.font(cormorant(), (w / 7.0).clamp(14.0, 40.0)), color: Color32::from_gray((240.0 * dim.max(0.4)) as u8), ..Default::default() });
+            let g = p.layout_job(job);
+            let pos = m.t(-w / 2.0 + border + 8.0, h / 2.0 - border - 8.0 - g.size().y / l.scale);
+            p.add(egui::epaint::TextShape::new(l.p(pos.x, pos.y), g, B).with_angle(rot.to_radians()));
+        }
+    }
+}
+
+/// Etiqueta girada con fondo (p. ej. el PC de una carátula). `filled` = blanca con texto negro.
+#[allow(clippy::too_many_arguments)]
+pub fn tag(p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, fam: FontFamily, px: f32, rot: f32, filled: bool, border: f32) {
+    let (fg, bg) = if filled { (N, B) } else { (B, N) };
+    let g = galley(p, l, label, fam, px, 1.0, fg);
+    let (w, h) = (g.size().x / l.scale + 18.0, g.size().y / l.scale + 4.0);
+    let m = geom::Af { a: l.scale, b: 0.0, c: 0.0, d: l.scale, e: l.origin.x, f: l.origin.y }.then(geom::Af::translate(x, y)).then(geom::Af::rotate(rot));
+    let rect = |e: f32| vec![m.t(-e, -e), m.t(w + e, -e), m.t(w + e, h + e), m.t(-e, h + e)];
+    geom::fill(p, &rect(border), if filled { N } else { B });
+    geom::fill(p, &rect(0.0), bg);
+    let pos = m.t(9.0, 2.0);
+    p.add(egui::epaint::TextShape::new(l.p(pos.x, pos.y), g, fg).with_angle(rot.to_radians()));
+}
+
+/// Interruptor (cajita con cuadrado: a la derecha y blanco = sí).
+pub fn switch(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, on: bool, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
+    let r = l.r(x, y, 66.0, 30.0);
+    p.rect_stroke(r, 0.0, l.stroke(3.0, if on { B } else { G4 }), egui::StrokeKind::Inside);
+    let k = if on { l.r(x + 34.0, y + 7.0, 24.0, 12.0) } else { l.r(x + 8.0, y + 7.0, 24.0, 12.0) };
+    p.rect_filled(k, 0.0, if on { B } else { G4 });
+    let resp = ui.interact(r, ui.id().with(("p5sw", id)), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        sfx::play("interruptor");
+    }
+    resp.clicked()
+}
+
+/// Caja de texto con la estética del diseño (fondo negro, contorno G3 inclinado, Mono 18).
+/// `label` va delante en una placa blanca. Devuelve la respuesta del campo.
+#[allow(clippy::too_many_arguments)]
+pub fn text_field(ui: &mut egui::Ui, l: &Lienzo, x: f32, y: f32, w: f32, label: &str, value: &mut String, hint: &str, id: &str) -> egui::Response {
+    let p = ui.painter().clone();
+    let gl = galley(&p, l, label, bc(), 20.0, 0.0, N);
+    let lw = if label.is_empty() { 0.0 } else { gl.size().x / l.scale + 24.0 };
+    let r = l.r(x, y, w, 36.0);
+    let focus = ui.ctx().memory(|m| m.has_focus(egui::Id::new(("p5tf", id))));
+    let q = skew_quad(r, -12.0).to_vec();
+    if focus {
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
+    }
+    p.add(Shape::convex_polygon(q, Color32::BLACK, l.stroke(2.0, if focus { B } else { G3 })));
+    if lw > 0.0 {
+        let lr = l.r(x, y, lw, 36.0);
+        p.add(Shape::convex_polygon(skew_quad(lr, -12.0).to_vec(), B, Stroke::NONE));
+        p.galley(lr.center() - gl.size() / 2.0, gl, N);
+    }
+    let fr = l.r(x + lw + 12.0, y + 4.0, w - lw - 24.0, 28.0);
+    let te = egui::TextEdit::singleline(value)
+        .id(egui::Id::new(("p5tf", id)))
+        .frame(egui::Frame::NONE)
+        .font(l.font(mono(), 18.0))
+        .text_color(B)
+        .hint_text(egui::RichText::new(hint).color(G3).font(l.font(mono(), 18.0)))
+        .desired_width(fr.width());
+    ui.put(fr, te)
+}
+
+/// Fila de ajuste (t_juego / u_pc): placa oscura, título BC y ayuda Mono; la elegida, blanca.
+/// Devuelve la respuesta (clic = elegir).
+#[allow(clippy::too_many_arguments)]
+pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, h: f32, title: &str, help: &str, selected: bool, id: impl std::hash::Hash + std::fmt::Debug) -> egui::Response {
+    let r = l.r(x, y, w, h);
+    let resp = ui.interact(r, ui.id().with(("p5set", id)), egui::Sense::click());
+    let q = skew_quad(r, -4.0).to_vec();
+    if selected {
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
+        p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+    } else {
+        p.add(Shape::convex_polygon(q, FILA, Stroke::NONE));
+    }
+    let fg = if selected { N } else { B };
+    let g = galley(p, l, title, bc(), 23.0, 0.0, fg);
+    let ty = if help.is_empty() { r.center().y - g.size().y / 2.0 } else { r.top() + l.s(6.0) };
+    p.galley(pos2(r.left() + l.s(18.0), ty), g, fg);
+    if !help.is_empty() {
+        let g = galley(p, l, help, mono(), 12.0, 1.0, if selected { G3 } else { G4 });
+        p.galley(pos2(r.left() + l.s(18.0), r.bottom() - l.s(6.0) - g.size().y), g, G4);
+    }
+    resp
+}
+
+/// Encabezado numerado de grupo de ajustes («01  FICHA ———»).
+pub fn group_header(p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, num: &str, label: &str) {
+    let g = galley(p, l, num, bc(), 28.0, 0.0, B);
+    let nw = g.size().x / l.scale;
+    p.galley(l.p(x, y - 2.0), g, B);
+    let r = text(p, l, x + nw + 12.0, y + 14.0, egui::Align2::LEFT_CENTER, label, mono(), 14.0, 4.0, G4);
+    let lx = l.inv(r.right_center()).x + 14.0;
+    p.line_segment([l.p(lx, y + 14.0), l.p(x + w, y + 14.0)], l.stroke(1.0, LINEA.gamma_multiply(1.6)));
+}
+
+/// Selector de opciones en línea («AUTOMÁTICO · COMPETITIVO · NORMAL»): devuelve la pulsada.
+pub fn chips_select(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, y: f32, opts: &[String], cur: usize, id: &str) -> Option<usize> {
+    chips_select_on(ui, p, l, right, y, opts, cur, id, false)
+}
+
+/// Como `chips_select`; `light` = sobre fondo blanco (fila elegida).
+#[allow(clippy::too_many_arguments)]
+pub fn chips_select_on(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, y: f32, opts: &[String], cur: usize, id: &str, light: bool) -> Option<usize> {
+    let (act_bg, act_fg, off_fg, off_line) = if light { (N, B, G3, G4) } else { (B, N, G5, G3) };
+    let gs: Vec<_> = opts.iter().enumerate().map(|(i, o)| galley(p, l, o, bc(), 19.0, 0.0, if i == cur { act_fg } else { off_fg })).collect();
+    let ws: Vec<f32> = gs.iter().map(|g| g.size().x / l.scale + 24.0).collect();
+    let mut x = right - ws.iter().sum::<f32>() - 6.0 * (ws.len() as f32 - 1.0);
+    let mut out = None;
+    for (i, g) in gs.into_iter().enumerate() {
+        let r = l.r(x, y, ws[i], 28.0);
+        let q = skew_quad(r, -12.0).to_vec();
+        if i == cur {
+            p.add(Shape::convex_polygon(q, act_bg, Stroke::NONE));
+        } else {
+            p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, off_line)));
+        }
+        p.galley(r.center() - g.size() / 2.0, g, if i == cur { act_fg } else { off_fg });
+        let resp = ui.interact(r, ui.id().with(("p5chip", id, i)), egui::Sense::click());
+        if resp.clicked() {
+            out = Some(i);
+            sfx::play("interruptor");
+        }
+        x += ws[i] + 6.0;
+    }
+    out
+}
+
+/// Fondo común de las secciones: marco, estrellas suaves a la derecha.
+pub fn section_bg(p: &Painter, l: &Lienzo, screen: Rect) {
+    frame(p, l, screen);
+    let app = app_rect(l);
+    // patrón de rayas diagonales muy tenue a la izquierda (como t_juego)
+    let _ = app;
+}
+
+/// Botón inclinado para fondos blancos (diálogos, fichas): `filled` = negro con texto blanco.
+#[allow(clippy::too_many_arguments)]
+pub fn button_light(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, filled: bool, px: f32, id: &str) -> (egui::Response, f32) {
+    let g = galley(p, l, label, bc(), px, 0.0, if filled { B } else { N });
+    let w = g.size().x / l.scale + 44.0;
+    let r = l.r(x, y, w, px * 1.6);
+    let q = skew_quad(r, -12.0).to_vec();
+    let resp = ui.interact(r, ui.id().with(("p5btnl", id)), egui::Sense::click());
+    if filled {
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
+        p.add(Shape::convex_polygon(q, N, Stroke::NONE));
+    } else {
+        p.add(Shape::convex_polygon(q, if resp.hovered() { Color32::from_gray(210) } else { Color32::TRANSPARENT }, l.stroke(3.0, N)));
+    }
+    p.galley(r.center() - g.size() / 2.0, g, N);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp, w)
 }

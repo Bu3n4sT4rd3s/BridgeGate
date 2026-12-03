@@ -1,0 +1,231 @@
+//! Lista de ajustes del rediseño (t_juego, u_pc, ajustes): grupos numerados, filas con texto,
+//! botón, interruptor u opciones. ↑↓ / rueda eligen, Enter activa, ←→ cambian opciones.
+
+use super::*;
+use eframe::egui;
+use egui::{Align2, Key};
+
+pub enum Row {
+    /// «01  FICHA ———»
+    Group(String),
+    Text { title: String, help: String, value: String, hint: String },
+    Button { title: String, help: String, label: String },
+    Switch { title: String, help: String, on: bool },
+    Chips { title: String, help: String, opts: Vec<String>, cur: usize },
+    /// Solo texto (p. ej. un dato), sin interacción.
+    Info { title: String, value: String },
+}
+
+impl Row {
+    fn interactive(&self) -> bool {
+        !matches!(self, Row::Group(_) | Row::Info { .. })
+    }
+    fn height(&self) -> f32 {
+        match self {
+            Row::Group(_) => 46.0,
+            Row::Text { help, .. } | Row::Button { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } if !help.is_empty() => 62.0,
+            _ => 46.0,
+        }
+    }
+}
+
+/// Qué ha pasado en una fila.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ev {
+    /// Botón pulsado (o Enter en él).
+    Pressed,
+    /// Interruptor, opción o texto cambiados (el valor nuevo ya está en la fila).
+    Changed,
+}
+
+#[derive(Default)]
+pub struct Form {
+    pub sel: usize,
+    scroll: f32,
+    id: String,
+}
+
+impl Form {
+    pub fn new(id: &str) -> Self {
+        Self { sel: 0, scroll: 0.0, id: id.to_string() }
+    }
+
+    /// Dibuja las filas en el área (x, y, w, h) del lienzo. Devuelve (fila, evento).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ui(&mut self, ui: &mut egui::Ui, l: &Lienzo, x: f32, y: f32, w: f32, h: f32, rows: &mut [Row], input: bool) -> Option<(usize, Ev)> {
+        let ctx = ui.ctx().clone();
+        let inter: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.interactive()).map(|(i, _)| i).collect();
+        if inter.is_empty() {
+            return None;
+        }
+        if !inter.contains(&self.sel) {
+            self.sel = inter[0];
+        }
+        let typing = ctx.text_edit_focused();
+        let pos = inter.iter().position(|i| *i == self.sel).unwrap_or(0);
+        let mut out = None;
+        if input && !typing {
+            let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count());
+            let mut np = pos as isize + k(Key::ArrowDown) as isize - k(Key::ArrowUp) as isize;
+            np += scroll_steps(&ctx, &format!("form_{}", self.id)).signum() as isize;
+            let np = np.clamp(0, inter.len() as isize - 1) as usize;
+            if np != pos {
+                self.sel = inter[np];
+                sfx::nav("mover");
+            }
+            let (left, right, enter) = (k(Key::ArrowLeft) > 0, k(Key::ArrowRight) > 0, k(Key::Enter) > 0 || k(Key::Space) > 0);
+            match &mut rows[self.sel] {
+                Row::Chips { opts, cur, .. } if left || right => {
+                    let n = opts.len();
+                    *cur = if right { (*cur + 1) % n } else { (*cur + n - 1) % n };
+                    sfx::play("interruptor");
+                    out = Some((self.sel, Ev::Changed));
+                }
+                Row::Switch { on, .. } if enter => {
+                    *on = !*on;
+                    sfx::play("interruptor");
+                    out = Some((self.sel, Ev::Changed));
+                }
+                Row::Button { .. } if enter => {
+                    sfx::play("confirmar");
+                    out = Some((self.sel, Ev::Pressed));
+                }
+                Row::Text { .. } if enter => {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", format!("{}_{}", self.id, self.sel)))));
+                }
+                _ => {}
+            }
+        } else if typing && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter)) {
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::new(("p5tf", format!("{}_{}", self.id, self.sel)))));
+        }
+
+        // desplazamiento: que la elegida se vea
+        let mut tops = Vec::with_capacity(rows.len());
+        let mut acc = 0.0;
+        for r in rows.iter() {
+            tops.push(acc);
+            acc += r.height() + 6.0;
+        }
+        let total = acc;
+        let st = tops[self.sel];
+        let sh = rows[self.sel].height();
+        let mut target = self.scroll;
+        if st - target < 40.0 {
+            target = (st - 40.0).max(0.0);
+        }
+        if st + sh - target > h - 20.0 {
+            target = st + sh - h + 20.0;
+        }
+        target = target.clamp(0.0, (total - h).max(0.0));
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        self.scroll += (target - self.scroll) * if reduce_motion() { 1.0 } else { 1.0 - (-dt * 14.0).exp() };
+        if (target - self.scroll).abs() > 0.3 {
+            ctx.request_repaint();
+        }
+
+        let p = ui.painter().with_clip_rect(l.r(x - 10.0, y, w + 30.0, h).intersect(ui.clip_rect()));
+        let mut num = 0;
+        let rects: Vec<(usize, Rect)> = Vec::new();
+        let _ = rects;
+        for (i, r) in rows.iter_mut().enumerate() {
+            let ry = y + tops[i] - self.scroll;
+            let rh = r.height();
+            if ry + rh < y - 10.0 || ry > y + h + 10.0 {
+                if let Row::Group(_) = r {
+                    num += 1;
+                }
+                continue;
+            }
+            let on = i == self.sel;
+            let rid = format!("{}_{}", self.id, i);
+            match r {
+                Row::Group(label) => {
+                    num += 1;
+                    group_header(&p, l, x, ry + 10.0, w, &format!("{num:02}"), label);
+                }
+                Row::Info { title, value } => {
+                    let g = galley(&p, l, title, bc(), 21.0, 0.0, G5);
+                    p.galley(l.p(x + 18.0, ry + rh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, G5);
+                    text(&p, l, x + w - 18.0, ry + rh / 2.0, Align2::RIGHT_CENTER, value, mono(), 16.0, 2.0, B);
+                }
+                Row::Text { title, help, value, hint } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
+                    if resp.clicked() {
+                        self.sel = i;
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", rid.clone()))));
+                    }
+                    let fid = egui::Id::new(("p5tf", rid.clone()));
+                    let fr = l.r(x + w - 330.0, ry + rh / 2.0 - 16.0, 310.0, 30.0);
+                    let col = if on { N } else { B };
+                    let te = egui::TextEdit::singleline(value)
+                        .id(fid)
+                        .frame(egui::Frame::NONE)
+                        .font(l.font(mono(), 17.0))
+                        .text_color(col)
+                        .horizontal_align(egui::Align::RIGHT)
+                        .hint_text(egui::RichText::new(hint.as_str()).color(if on { G3 } else { G4 }).font(l.font(mono(), 17.0)))
+                        .desired_width(fr.width());
+                    let tr = ui.put(fr, te);
+                    p.line_segment([l.p(x + w - 330.0, ry + rh / 2.0 + 14.0), l.p(x + w - 20.0, ry + rh / 2.0 + 14.0)], l.stroke(2.0, if on { N } else { G4 }));
+                    if tr.changed() {
+                        out = Some((i, Ev::Changed));
+                    }
+                    if tr.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        out = Some((i, Ev::Pressed));
+                    }
+                    if tr.gained_focus() {
+                        self.sel = i;
+                    }
+                }
+                Row::Button { title, help, label } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
+                    let g = galley(&p, l, label, bc(), 19.0, 0.0, if on { N } else { B });
+                    let bw = g.size().x / l.scale + 28.0;
+                    let br = l.r(x + w - bw - 18.0, ry + rh / 2.0 - 15.0, bw, 30.0);
+                    p.rect_stroke(br, 0.0, l.stroke(2.0, if on { N } else { B }), egui::StrokeKind::Inside);
+                    p.galley(br.center() - g.size() / 2.0, g, B);
+                    if resp.clicked() {
+                        self.sel = i;
+                        sfx::play("confirmar");
+                        out = Some((i, Ev::Pressed));
+                    }
+                }
+                Row::Switch { title, help, on: v } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
+                    let sx = x + w - 84.0;
+                    let sy = ry + rh / 2.0 - 15.0;
+                    let r2 = l.r(sx, sy, 66.0, 30.0);
+                    let col = if on { N } else if *v { B } else { G4 };
+                    p.rect_stroke(r2, 0.0, l.stroke(3.0, col), egui::StrokeKind::Inside);
+                    let kn = if *v { l.r(sx + 34.0, sy + 8.0, 24.0, 12.0) } else { l.r(sx + 8.0, sy + 8.0, 24.0, 12.0) };
+                    p.rect_filled(kn, 0.0, col);
+                    if resp.clicked() {
+                        self.sel = i;
+                        *v = !*v;
+                        sfx::play("interruptor");
+                        out = Some((i, Ev::Changed));
+                    }
+                }
+                Row::Chips { title, help, opts, cur } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
+                    if resp.clicked() {
+                        self.sel = i;
+                    }
+                    let cy = if help.is_empty() { ry + rh / 2.0 - 14.0 } else { ry + 6.0 };
+                    if let Some(c) = chips_select_on(ui, &p, l, x + w - 16.0, cy, opts, *cur, &rid, on) {
+                        self.sel = i;
+                        *cur = c;
+                        out = Some((i, Ev::Changed));
+                    }
+                }
+            }
+        }
+        // barra de desplazamiento fina si no cabe
+        if total > h {
+            let bh = h * h / total;
+            let by = y + (h - bh) * (self.scroll / (total - h)).clamp(0.0, 1.0);
+            p.rect_filled(l.r(x + w + 14.0, by, 4.0, bh), 0.0, G4);
+        }
+        out
+    }
+}
