@@ -1,18 +1,23 @@
-//! XP, niveles y medallas (diseno/spec-xp.md). La app envía *hechos* (una partida, una captura…)
-//! y el servidor decide la XP. Un archivo por cuenta en PUENTE_DATA/xp/<usuario>.json.
-//! Sin topes salvo la primera vez de cada función; el tiempo de partida que se solapa con otra
-//! partida ya contada (p. ej. los dos PCs de la misma cuenta lo informan) no se cuenta dos veces.
+//! XP, niveles, medallas, tareas y ranking (diseno/spec-xp.md). La app envía *hechos* (una
+//! partida, una captura, un rato de juego…) y el servidor decide la XP. Un archivo por cuenta en
+//! PUENTE_DATA/xp/<usuario>.json. Sin topes salvo la primera vez de cada función y las tareas;
+//! el tiempo de partida que se solapa con otra ya contada (p. ej. los dos PCs de la misma cuenta lo
+//! informan) no se cuenta dos veces. Steam y RetroAchievements: `plataformas.rs`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// Lo que envía la app.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Event {
     /// Único por hecho: reenviarlo no suma dos veces.
     pub id: String,
-    /// "jugar" (yo en otro PC) · "anfitrion" (otros en mi PC) · "funcion" (detail = qué).
+    /// "jugar" (yo en otro PC) · "anfitrion" (otros en mi PC) · "funcion" (detail = qué) ·
+    /// "local" (rato de juego fuera de Puente; pc = id del juego) · "biblioteca" (stores) ·
+    /// "steam_link" (detail = respuesta de Steam) · "ra_link" (pc = usuario, detail = clave) ·
+    /// "unlink" (detail = steam|ra) · "privacidad" (detail = rank|plataformas, full = ocultar).
     pub kind: String,
     #[serde(default)]
     pub start: u64,
@@ -24,14 +29,23 @@ pub struct Event {
     /// Los demás de la partida («usuario» o «usuario-PC»).
     #[serde(default)]
     pub others: Vec<String>,
-    /// El PC donde se jugó (para «jugar»).
+    /// El PC donde se jugó (para «jugar») o el id del juego (para «local»).
     #[serde(default)]
     pub pc: String,
-    /// La sala estaba llena.
+    /// La sala estaba llena / ocultar (privacidad).
     #[serde(default)]
     pub full: bool,
     #[serde(default)]
     pub detail: String,
+    /// Tienda del juego (para «local»).
+    #[serde(default)]
+    pub source: String,
+    /// Segundos con actividad desde que se abrió el juego (para «local»).
+    #[serde(default)]
+    pub run: u64,
+    /// Juegos por tienda (para «biblioteca»).
+    #[serde(default)]
+    pub stores: BTreeMap<String, u64>,
 }
 
 fn no_hour() -> i8 {
@@ -51,6 +65,74 @@ pub struct Badge {
     pub ts: u64,
 }
 
+/// Contadores de un día o una semana (para las tareas y el ranking semanal).
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Period {
+    pub key: u64,
+    #[serde(default)]
+    pub c: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub games: BTreeSet<String>,
+    #[serde(default)]
+    pub done: BTreeSet<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct GameStat {
+    pub name: String,
+    pub secs: u64,
+    pub last: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct SteamGame {
+    pub name: String,
+    pub mins: u64,
+    /// Logros conseguidos (apiname).
+    #[serde(default)]
+    pub ach: BTreeSet<String>,
+    #[serde(default)]
+    pub total: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Steam {
+    pub id: String,
+    #[serde(default)]
+    pub last_sync: u64,
+    /// "ok", "privado", "error: …", "sincronizando".
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub games: BTreeMap<String, SteamGame>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RaGame {
+    pub name: String,
+    #[serde(default)]
+    pub ach: BTreeSet<String>,
+    #[serde(default)]
+    pub hard: BTreeSet<String>,
+    #[serde(default)]
+    pub total: u64,
+    /// Lo que decía el resumen la última vez (para no pedir el detalle si no cambió).
+    #[serde(default)]
+    pub seen: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Ra {
+    pub user: String,
+    pub key: String,
+    #[serde(default)]
+    pub last_sync: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub games: BTreeMap<String, RaGame>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Prog {
     pub xp: u64,
@@ -67,6 +149,29 @@ pub struct Prog {
     pub ivs: Vec<(u64, u64)>,
     #[serde(default)]
     pub seen: VecDeque<String>,
+    /// Juegos jugados fuera de Puente (id → nombre, segundos, última vez).
+    #[serde(default)]
+    pub games: BTreeMap<String, GameStat>,
+    /// Juegos por tienda (lo que dice el PC).
+    #[serde(default)]
+    pub lib: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub steam: Option<Steam>,
+    #[serde(default)]
+    pub ra: Option<Ra>,
+    #[serde(default)]
+    pub hide_rank: bool,
+    #[serde(default)]
+    pub hide_platforms: bool,
+    #[serde(default)]
+    pub day: Period,
+    #[serde(default)]
+    pub week: Period,
+    /// Días seguidos con alguna tarea hecha y el último de ellos.
+    #[serde(default)]
+    pub streak: u64,
+    #[serde(default)]
+    pub streak_day: u64,
 }
 
 /// Funciones de Puente que dan XP la primera vez (y cuentan para «Explorador»).
@@ -83,10 +188,29 @@ pub const FUNCIONES: &[(&str, &str)] = &[
 
 const XP_HORA: u64 = 60;
 const XP_HORA_JUNTOS: u64 = 30;
+const XP_HORA_LOCAL: u64 = 20;
+pub const XP_HORA_HISTORIAL: u64 = 5;
 const XP_PRIMERA: u64 = 50;
+pub const XP_JUEGO_100: u64 = 200;
+const XP_TAREA_DIA: u64 = 75;
+const XP_TAREA_SEMANA: u64 = 400;
 
-fn now() -> u64 {
+/// Tiendas que cuentan para «Multitienda».
+const TIENDAS: &[&str] = &["Steam", "Epic", "GOG", "Ubisoft", "Xbox", "EA", "Battle.net"];
+
+/// Un único cerrojo para leer-cambiar-guardar (la app y la sincronización de Steam a la vez).
+static LOCK: Mutex<()> = Mutex::new(());
+
+pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Día (en hora de España, aprox. UTC+1) y semana (de lunes a domingo).
+pub fn day_key(t: u64) -> u64 {
+    (t + 3600) / 86400
+}
+pub fn week_key(t: u64) -> u64 {
+    (day_key(t) + 3) / 7
 }
 
 pub fn dir() -> PathBuf {
@@ -112,6 +236,17 @@ fn save(user: &str, p: &Prog) {
             let _ = std::fs::rename(tmp, path(user));
         }
     }
+    RANK.lock().unwrap().take();
+}
+
+/// Lee, cambia y guarda con el cerrojo puesto.
+pub fn update<T>(user: &str, f: impl FnOnce(&mut Prog) -> T) -> (Prog, T) {
+    let _g = LOCK.lock().unwrap();
+    let mut p = load(user);
+    roll(&mut p);
+    let r = f(&mut p);
+    save(user, &p);
+    (p, r)
 }
 
 /// Nivel para una XP: hace falta 50·L² para llegar al nivel L (mínimo 1).
@@ -123,13 +258,42 @@ pub fn xp_for(level: u32) -> u64 {
     if level <= 1 { 0 } else { 50 * (level as u64) * (level as u64) }
 }
 
-fn add(p: &mut Prog, xp: u64, text: String) {
+/// Cambio de día/semana: los contadores del periodo empiezan de cero.
+fn roll(p: &mut Prog) {
+    let t = now();
+    if p.day.key != day_key(t) {
+        p.day = Period { key: day_key(t), ..Default::default() };
+    }
+    if p.week.key != week_key(t) {
+        p.week = Period { key: week_key(t), ..Default::default() };
+    }
+}
+
+pub fn add(p: &mut Prog, xp: u64, text: String) {
     if xp == 0 {
         return;
     }
     p.xp += xp;
+    *p.week.c.entry("xp".into()).or_default() += xp;
     p.ledger.push_front(Entry { ts: now(), xp, text });
     p.ledger.truncate(300);
+}
+
+/// Suma a un contador (total, del día y de la semana).
+pub fn bump(p: &mut Prog, key: &str, by: u64) {
+    *p.counters.entry(key.to_string()).or_default() += by;
+    *p.day.c.entry(key.to_string()).or_default() += by;
+    *p.week.c.entry(key.to_string()).or_default() += by;
+}
+
+/// Solo el total (cosas del historial: no cuentan para las tareas de hoy).
+pub fn bump_total(p: &mut Prog, key: &str, by: u64) {
+    *p.counters.entry(key.to_string()).or_default() += by;
+}
+
+fn set_max(p: &mut Prog, key: &str, v: u64) {
+    let e = p.counters.entry(key.to_string()).or_default();
+    *e = (*e).max(v);
 }
 
 /// Segundos de [a,b) que no están ya en `ivs`.
@@ -147,8 +311,15 @@ fn uncovered(ivs: &[(u64, u64)], a: u64, b: u64) -> u64 {
     (b - a).saturating_sub(covered)
 }
 
-fn bump(p: &mut Prog, key: &str, by: u64) {
-    *p.counters.entry(key.to_string()).or_default() += by;
+/// XP por logro según el % de jugadores que lo tienen.
+pub fn xp_logro(pct: f64) -> u64 {
+    match pct {
+        p if p < 1.0 => 100,
+        p if p < 5.0 => 50,
+        p if p < 20.0 => 25,
+        p if p < 50.0 => 10,
+        _ => 5,
+    }
 }
 
 /// Datos de la cuenta que hacen falta para las medallas.
@@ -157,57 +328,92 @@ pub struct AccData {
     pub friends: u64,
 }
 
+/// Qué tiene que hacer `main` tras un hecho.
+#[derive(Default)]
+pub struct After {
+    pub news: Vec<String>,
+    /// Hay que sincronizar Steam/RetroAchievements ya.
+    pub sync: bool,
+    /// Para enseñar al usuario (p. ej. por qué no se pudo conectar Steam).
+    pub msg: Option<(bool, String)>,
+    /// Cambió la XP o algún ajuste: mandar la vista nueva.
+    pub changed: bool,
+}
+
 /// Aplica un hecho. `account` resuelve «usuario» o «usuario-PC» al nombre de cuenta.
-/// Devuelve las novedades (subida de nivel, medallas) para avisar.
-pub fn apply(user: &str, ev: Event, acc: &AccData, account: &dyn Fn(&str) -> Option<String>) -> (Prog, Vec<String>) {
-    let mut p = load(user);
-    if ev.id.is_empty() || ev.id.len() > 80 || p.seen.contains(&ev.id) {
-        return (p, vec![]);
-    }
-    p.seen.push_back(ev.id.clone());
-    while p.seen.len() > 1000 {
-        p.seen.pop_front();
-    }
-    let lvl0 = level(p.xp);
+/// `steam_check` comprueba con Steam la respuesta de su inicio de sesión (→ SteamID).
+pub fn apply(user: &str, ev: Event, acc: &AccData, account: &dyn Fn(&str) -> Option<String>, steam_check: &dyn Fn(&str) -> Result<String, String>) -> (Prog, After) {
+    // (la comprobación con Steam va antes y sin el cerrojo: es una petición por internet)
+    let steam_id = (ev.kind == "steam_link").then(|| steam_check(&ev.detail));
+    let (p, after) = update(user, |p| {
+        let mut out = After::default();
+        if ev.id.is_empty() || ev.id.len() > 80 || p.seen.contains(&ev.id) {
+            return out;
+        }
+        p.seen.push_back(ev.id.clone());
+        while p.seen.len() > 1000 {
+            p.seen.pop_front();
+        }
+        let lvl0 = level(p.xp);
+        let xp0 = p.xp;
+        apply_inner(p, user, &ev, account, steam_id, &mut out);
+        check_tasks(p, user, &mut out);
+        let mut news = badges(p, acc);
+        let lvl1 = level(p.xp);
+        if lvl1 > lvl0 {
+            news.insert(0, format!("nivel:{lvl1}"));
+        }
+        out.news.splice(0..0, news);
+        out.changed = p.xp != xp0 || matches!(ev.kind.as_str(), "privacidad" | "unlink" | "ra_link" | "steam_link");
+        out
+    });
+    (p, after)
+}
+
+fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> Option<String>, steam_id: Option<Result<String, String>>, out: &mut After) {
     let t = now();
     match ev.kind.as_str() {
         "jugar" | "anfitrion" => {
             let secs = ev.secs.min(48 * 3600);
             let start = ev.start.min(t);
             let others: BTreeSet<String> = ev.others.iter().take(16).filter_map(|o| account(o)).filter(|o| o != user).collect();
-            if ev.kind == "anfitrion" && others.is_empty() && ev.others.is_empty() {
-                // nadie más en mi PC: no es una partida de Puente
-            } else if secs >= 30 {
-                let new = uncovered(&p.ivs, start, start + secs);
-                p.ivs.push((start, start + secs));
-                p.ivs.retain(|(_, e)| *e + 60 * 86400 > t);
-                bump(&mut p, "secs_sesion", new);
-                let place = if ev.kind == "jugar" { format!("en {}", ev.pc) } else { "en este PC".into() };
-                add(&mut p, new * XP_HORA / 3600, format!("{} min de partida {place}", new / 60));
-                if !others.is_empty() && p.firsts.insert("sala".into()) {
-                    bump(&mut p, "sala", 1);
-                    add(&mut p, XP_PRIMERA, "Primera vez: Jugar juntos en una sala".into());
+            if (ev.kind == "anfitrion" && others.is_empty() && ev.others.is_empty()) || secs < 30 {
+                return;
+            }
+            let new = uncovered(&p.ivs, start, start + secs);
+            p.ivs.push((start, start + secs));
+            p.ivs.retain(|(_, e)| *e + 60 * 86400 > t);
+            bump(p, "secs_sesion", new);
+            bump(p, "secs_any", new);
+            let place = if ev.kind == "jugar" { format!("en {}", ev.pc) } else { "en este PC".into() };
+            add(p, new * XP_HORA / 3600, format!("{} min de partida {place}", new / 60));
+            if !others.is_empty() && p.firsts.insert("sala".into()) {
+                bump(p, "sala", 1);
+                add(p, XP_PRIMERA, "Primera vez: Jugar juntos en una sala".into());
+            }
+            if !others.is_empty() {
+                bump(p, "secs_juntos", new);
+                add(p, new * XP_HORA_JUNTOS / 3600, format!("jugando con {}", others.iter().cloned().collect::<Vec<_>>().join(", ")));
+            }
+            if ev.kind == "jugar" {
+                bump(p, "jugar", 1);
+                if account(&ev.pc).is_some_and(|o| o != user) {
+                    bump(p, "invitado", 1);
                 }
-                if !others.is_empty() {
-                    bump(&mut p, "secs_juntos", new);
-                    add(&mut p, new * XP_HORA_JUNTOS / 3600, format!("jugando con {}", others.iter().cloned().collect::<Vec<_>>().join(", ")));
-                }
-                if ev.kind == "jugar" {
-                    bump(&mut p, "jugar", 1);
-                    if account(&ev.pc).is_some_and(|o| o != user) {
-                        bump(&mut p, "invitado", 1);
-                    }
-                } else if !others.is_empty() {
-                    bump(&mut p, "anfitrion", 1);
-                }
-                if ev.full {
-                    bump(&mut p, "sala_llena", 1);
-                }
-                match ev.hour {
-                    5..=7 => bump(&mut p, "madrugador", 1),
-                    2..=4 => bump(&mut p, "noctambulo", 1),
-                    _ => {}
-                }
+            } else if !others.is_empty() {
+                bump(p, "anfitrion", 1);
+            }
+            if new > 0 && p.day.c.get("dia_sesion").copied().unwrap_or(0) == 0 {
+                *p.day.c.entry("dia_sesion".into()).or_default() = 1;
+                *p.week.c.entry("dias_sesion".into()).or_default() += 1;
+            }
+            if ev.full {
+                bump(p, "sala_llena", 1);
+            }
+            match ev.hour {
+                5..=7 => bump(p, "madrugador", 1),
+                2..=4 => bump(p, "noctambulo", 1),
+                _ => {}
             }
         }
         "funcion" => {
@@ -215,26 +421,178 @@ pub fn apply(user: &str, ev: Event, acc: &AccData, account: &dyn Fn(&str) -> Opt
             let known = FUNCIONES.iter().find(|(k, _)| *k == d).map(|(_, n)| *n);
             let extra = ["mac", "teclado", "encendido"].contains(&d);
             if known.is_some() || extra {
-                bump(&mut p, d, 1);
+                bump(p, d, 1);
                 if p.firsts.insert(d.to_string()) {
                     if let Some(n) = known {
-                        add(&mut p, XP_PRIMERA, format!("Primera vez: {n}"));
+                        add(p, XP_PRIMERA, format!("Primera vez: {n}"));
                     }
                 }
             }
         }
+        "local" => {
+            let secs = ev.secs.min(24 * 3600);
+            if secs < 60 || ev.pc.is_empty() || ev.pc.len() > 120 {
+                return;
+            }
+            let g = p.games.entry(ev.pc.clone()).or_default();
+            let back = g.last > 0 && t.saturating_sub(g.last) >= 7 * 86400;
+            g.name = ev.detail.chars().take(80).collect();
+            g.secs += secs;
+            g.last = t;
+            let game_secs = g.secs;
+            if back {
+                bump(p, "recuperado", 1);
+            }
+            set_max(p, "max_juego_secs", game_secs);
+            bump(p, "secs_local", secs);
+            bump(p, "secs_any", secs);
+            if ev.pc.starts_with("emu:") {
+                bump(p, "secs_retro", secs);
+            }
+            if ev.run >= 6 * 3600 {
+                bump(p, "maraton", 1);
+            }
+            p.day.games.insert(ev.pc.clone());
+            p.week.games.insert(ev.pc.clone());
+            let n = p.week.games.len() as u64;
+            set_max(p, "variado_max", n);
+            // (si Steam está conectado, las horas de sus juegos salen de Steam)
+            let from_steam = ev.pc.starts_with("steam:") && p.steam.as_ref().is_some_and(|s| !s.id.is_empty());
+            if !from_steam {
+                add(p, secs * XP_HORA_LOCAL / 3600, format!("{} min jugando a {}", secs / 60, ev.detail.chars().take(60).collect::<String>()));
+            }
+        }
+        "biblioteca" => {
+            p.lib = ev.stores.iter().take(20).map(|(k, v)| (k.chars().take(30).collect(), (*v).min(100_000))).collect();
+        }
+        "steam_link" => match steam_id {
+            Some(Ok(id)) => {
+                p.steam = Some(Steam { id, status: "sincronizando".into(), ..Default::default() });
+                out.sync = true;
+                out.msg = Some((false, "Steam conectado: leyendo tus juegos y logros…".into()));
+            }
+            Some(Err(e)) => out.msg = Some((true, format!("No se pudo conectar Steam: {e}"))),
+            None => {}
+        },
+        "ra_link" => {
+            let user: String = ev.pc.trim().chars().take(40).collect();
+            let key: String = ev.detail.trim().chars().take(64).collect();
+            if user.is_empty() || key.is_empty() {
+                out.msg = Some((true, "Falta el usuario o la clave de RetroAchievements".into()));
+                return;
+            }
+            p.ra = Some(Ra { user, key, status: "sincronizando".into(), ..Default::default() });
+            out.sync = true;
+            out.msg = Some((false, "RetroAchievements conectado: leyendo tus logros…".into()));
+        }
+        // (lo ya ganado se queda: solo deja de sincronizar)
+        "unlink" => match ev.detail.as_str() {
+            "steam" => p.steam = None,
+            "ra" => p.ra = None,
+            _ => {}
+        },
+        "privacidad" => match ev.detail.as_str() {
+            "rank" => p.hide_rank = ev.full,
+            "plataformas" => p.hide_platforms = ev.full,
+            _ => {}
+        },
         _ => {}
     }
-    let mut news = badges(&mut p, acc);
-    let lvl1 = level(p.xp);
-    if lvl1 > lvl0 {
-        news.insert(0, format!("nivel:{lvl1}"));
-    }
-    save(user, &p);
-    (p, news)
 }
 
-/// Una medalla: id, nombre, descripción, umbrales (1 = sin niveles) y qué contador mira.
+// ------------------------------------------------------------------ tareas
+
+/// Una tarea: id, texto, contador que mira (del día/semana) y objetivo.
+pub struct Task {
+    pub id: &'static str,
+    pub text: &'static str,
+    pub key: &'static str,
+    pub target: u64,
+}
+
+pub const DIARIAS: &[Task] = &[
+    Task { id: "jugar30", text: "Juega 30 min", key: "secs_any", target: 1800 },
+    Task { id: "captura", text: "Haz una captura", key: "captura", target: 1 },
+    Task { id: "sesion20", text: "Juega 20 min con Puente en otro PC", key: "secs_sesion", target: 1200 },
+    Task { id: "logro", text: "Consigue un logro", key: "logros", target: 1 },
+    Task { id: "recuperar", text: "Juega a algo que no tocabas desde hace 7 días", key: "recuperado", target: 1 },
+    Task { id: "juntos30", text: "Juega 30 min con otra cuenta", key: "secs_juntos", target: 1800 },
+];
+
+pub const SEMANALES: &[Task] = &[
+    Task { id: "juntos3h", text: "Juega 3 h con otras cuentas", key: "secs_juntos", target: 3 * 3600 },
+    Task { id: "variado5", text: "Juega a 5 juegos distintos", key: "#juegos", target: 5 },
+    Task { id: "clip", text: "Guarda un clip", key: "clip", target: 1 },
+    Task { id: "logros10", text: "Consigue 10 logros", key: "logros", target: 10 },
+    Task { id: "dias3", text: "Juega con Puente 3 días distintos", key: "dias_sesion", target: 3 },
+    Task { id: "horas5", text: "Juega 5 h en total", key: "secs_any", target: 5 * 3600 },
+];
+
+fn hash(s: &str) -> u64 {
+    // FNV-1a: estable entre versiones (la elección de tareas no cambia al reiniciar)
+    s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+/// Las 3 tareas de este periodo para este usuario (siempre las mismas en el mismo periodo).
+pub fn pick(pool: &'static [Task], user: &str, key: u64, salt: &str) -> Vec<&'static Task> {
+    let mut v: Vec<&Task> = pool.iter().collect();
+    v.sort_by_key(|t| hash(&format!("{user}|{key}|{salt}|{}", t.id)));
+    v.truncate(3);
+    v
+}
+
+fn progress(per: &Period, t: &Task) -> u64 {
+    if t.key == "#juegos" { per.games.len() as u64 } else { per.c.get(t.key).copied().unwrap_or(0) }
+}
+
+fn check_tasks(p: &mut Prog, user: &str, out: &mut After) {
+    let today = p.day.key;
+    for t in pick(DIARIAS, user, p.day.key, "d") {
+        if !p.day.done.contains(t.id) && progress(&p.day, t) >= t.target {
+            p.day.done.insert(t.id.to_string());
+            if p.streak_day != today {
+                p.streak = if p.streak_day + 1 == today { p.streak + 1 } else { 1 };
+                p.streak_day = today;
+                let s = p.streak;
+                set_max(p, "racha_max", s);
+            }
+            let bonus = 100 + 10 * (p.streak / 7);
+            add(p, XP_TAREA_DIA * bonus / 100, format!("Tarea del día: {}", t.text));
+            out.news.push(format!("tarea:{}", t.text));
+        }
+    }
+    let bonus = 100 + 10 * (p.streak / 7);
+    let week = pick(SEMANALES, user, p.week.key, "s");
+    for t in &week {
+        if !p.week.done.contains(t.id) && progress(&p.week, t) >= t.target {
+            p.week.done.insert(t.id.to_string());
+            add(p, XP_TAREA_SEMANA * bonus / 100, format!("Tarea de la semana: {}", t.text));
+            out.news.push(format!("tarea:{}", t.text));
+            if week.iter().all(|w| p.week.done.contains(w.id)) {
+                bump_total(p, "semana_completa", 1);
+            }
+        }
+    }
+}
+
+fn tasks_view(p: &Prog, user: &str) -> serde_json::Value {
+    let one = |per: &Period, t: &Task, xp: u64| {
+        let unit = if t.key.starts_with("secs") { 60 } else { 1 };
+        serde_json::json!({ "id": t.id, "text": t.text, "progress": progress(per, t).min(t.target) / unit, "target": t.target / unit,
+            "min": unit == 60, "done": per.done.contains(t.id), "xp": xp })
+    };
+    let bonus = 100 + 10 * (p.streak / 7);
+    let streak = if p.streak_day + 1 >= p.day.key { p.streak } else { 0 };
+    serde_json::json!({
+        "daily": pick(DIARIAS, user, p.day.key, "d").into_iter().map(|t| one(&p.day, t, XP_TAREA_DIA * bonus / 100)).collect::<Vec<_>>(),
+        "weekly": pick(SEMANALES, user, p.week.key, "s").into_iter().map(|t| one(&p.week, t, XP_TAREA_SEMANA * bonus / 100)).collect::<Vec<_>>(),
+        "streak": streak, "bonus": bonus - 100,
+    })
+}
+
+// ------------------------------------------------------------------ medallas
+
+/// Una medalla: id, nombre, descripción, umbrales (1 = sin niveles) y qué mira.
 struct Def {
     id: &'static str,
     name: &'static str,
@@ -252,7 +610,33 @@ fn fundador_hasta() -> u64 {
     std::env::var("PUENTE_FUNDADOR_HASTA").ok().and_then(|v| v.parse().ok()).unwrap_or(1_798_761_600) // 2027-01-01
 }
 
+/// Juegos por tienda (con los de Steam de su cuenta si está conectada: son más fiables).
+pub fn stores(p: &Prog) -> BTreeMap<String, u64> {
+    let mut m = p.lib.clone();
+    if let Some(s) = p.steam.as_ref().filter(|s| !s.games.is_empty()) {
+        let e = m.entry("Steam".into()).or_default();
+        *e = (*e).max(s.games.len() as u64);
+    }
+    m
+}
+
+fn steam_mins(p: &Prog) -> u64 {
+    p.steam.as_ref().map(|s| s.games.values().map(|g| g.mins).sum()).unwrap_or(0)
+}
+
+/// Horas totales: Steam (si está) + lo jugado fuera de Steam + partidas de Puente.
+fn total_hours(p: &Prog) -> u64 {
+    let local_no_steam: u64 = p.games.iter().filter(|(id, _)| !(id.starts_with("steam:") && p.steam.is_some())).map(|(_, g)| g.secs).sum();
+    (steam_mins(p) * 60 + local_no_steam + c(p, "secs_sesion")) / 3600
+}
+
+fn max_game_hours(p: &Prog) -> u64 {
+    let steam = p.steam.as_ref().and_then(|s| s.games.values().map(|g| g.mins).max()).unwrap_or(0) / 60;
+    steam.max(c(p, "max_juego_secs") / 3600)
+}
+
 const DEFS: &[Def] = &[
+    // Puente
     Def { id: "primer_puente", name: "Primer puente", desc: "Tu primera partida en otro PC", steps: &[1], metric: |p, _| c(p, "jugar") },
     Def { id: "kilometros", name: "Kilómetros", desc: "Horas de partida con Puente", steps: &[10, 100, 500], metric: |p, _| c(p, "secs_sesion") / 3600 },
     Def { id: "madrugador", name: "Madrugador", desc: "Una partida empezada entre las 5 y las 8", steps: &[1], metric: |p, _| c(p, "madrugador") },
@@ -270,11 +654,27 @@ const DEFS: &[Def] = &[
         steps: &[FUNCIONES.len() as u64],
         metric: |p, _| FUNCIONES.iter().filter(|(k, _)| p.firsts.contains(*k)).count() as u64,
     },
+    // Social
     Def { id: "anfitrion", name: "Anfitrión", desc: "Veces que otra cuenta jugó en tu PC", steps: &[1, 10, 50], metric: |p, _| c(p, "anfitrion") },
     Def { id: "invitado", name: "Invitado", desc: "Jugar en el PC de otra cuenta", steps: &[1], metric: |p, _| c(p, "invitado") },
     Def { id: "cooperativo", name: "Cooperativo", desc: "Horas jugando con otras cuentas", steps: &[5, 50, 200], metric: |p, _| c(p, "secs_juntos") / 3600 },
     Def { id: "sala_llena", name: "Sala llena", desc: "Una partida con la sala completa", steps: &[1], metric: |p, _| c(p, "sala_llena") },
     Def { id: "embajador", name: "Embajador", desc: "Amigos añadidos", steps: &[1, 5, 15], metric: |_, a| a.friends },
+    // Juego (cualquier plataforma)
+    Def { id: "coleccionista", name: "Coleccionista", desc: "Juegos entre todas tus tiendas", steps: &[50, 200, 500], metric: |p, _| stores(p).iter().filter(|(k, _)| k.as_str() != "Emulador").map(|(_, v)| v).sum() },
+    Def { id: "veterano", name: "Veterano", desc: "Horas jugadas en total", steps: &[100, 1000, 5000], metric: |p, _| total_hours(p) },
+    Def { id: "monotematico", name: "Monotemático", desc: "500 h en un mismo juego", steps: &[500], metric: |p, _| max_game_hours(p) },
+    Def { id: "variado", name: "Variado", desc: "10 juegos distintos en una semana", steps: &[10], metric: |p, _| c(p, "variado_max") },
+    Def { id: "retro", name: "Retro", desc: "10 h en emuladores", steps: &[10], metric: |p, _| c(p, "secs_retro") / 3600 },
+    Def { id: "maraton", name: "Maratón", desc: "6 h seguidas en un juego (con actividad)", steps: &[1], metric: |p, _| c(p, "maraton") },
+    Def { id: "cazador", name: "Cazador de logros", desc: "Logros conseguidos (Steam y RetroAchievements)", steps: &[100, 1000, 5000], metric: |p, _| c(p, "logros") },
+    Def { id: "rareza", name: "Rareza", desc: "Un logro que tiene menos del 1 % de jugadores", steps: &[1], metric: |p, _| c(p, "logros_raros") },
+    Def { id: "perfeccionista", name: "Perfeccionista", desc: "Juegos con todos los logros", steps: &[1, 10, 50], metric: |p, _| c(p, "juegos_100") },
+    Def { id: "hardcore", name: "Hardcore", desc: "Un logro en modo hardcore de RetroAchievements", steps: &[1], metric: |p, _| c(p, "logros_hardcore") },
+    Def { id: "multitienda", name: "Multitienda", desc: "Juegos en 3 tiendas distintas", steps: &[3], metric: |p, _| stores(p).iter().filter(|(k, v)| **v > 0 && TIENDAS.contains(&k.as_str())).count() as u64 },
+    // Constancia
+    Def { id: "racha", name: "Racha", desc: "Días seguidos con alguna tarea hecha", steps: &[7, 30, 100], metric: |p, _| c(p, "racha_max") },
+    Def { id: "semana_completa", name: "Semana completa", desc: "Todas las tareas de una semana", steps: &[1], metric: |p, _| c(p, "semana_completa") },
     Def { id: "aniversario", name: "Aniversario", desc: "Un año con cuenta en Puente", steps: &[365], metric: |_, a| now().saturating_sub(a.created) / 86400 },
     Def { id: "fundador", name: "Fundador", desc: "Cuenta creada antes de la versión pública", steps: &[1], metric: |_, a| (a.created > 0 && a.created < fundador_hasta()) as u64 },
     Def { id: "probador", name: "Probador", desc: "Un ticket de soporte que llevó a un arreglo", steps: &[1], metric: |p, _| c(p, "probador") },
@@ -295,8 +695,9 @@ pub fn badges(p: &mut Prog, acc: &AccData) -> Vec<String> {
     news
 }
 
-/// Lo que ve la app (la mía con historial; la de otro sin él).
-pub fn view(user: &str, p: &mut Prog, acc: &AccData, with_ledger: bool) -> serde_json::Value {
+/// Lo que ve la app (la mía con historial, tareas y plataformas; la de otro sin ellos).
+pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::Value {
+    roll(p);
     let _ = badges(p, acc);
     let lvl = level(p.xp);
     let list: Vec<serde_json::Value> = DEFS
@@ -313,11 +714,65 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, with_ledger: bool) -> serde
         .collect();
     let mut out = serde_json::json!({
         "user": user, "xp": p.xp, "level": lvl, "from": xp_for(lvl), "to": xp_for(lvl + 1), "badges": list,
+        "hours": total_hours(p), "week_xp": p.week.c.get("xp").copied().unwrap_or(0),
     });
-    if with_ledger {
+    if mine || !p.hide_platforms {
+        out["platforms"] = serde_json::json!({
+            "steam": p.steam.as_ref().map(|s| serde_json::json!({ "status": s.status, "last_sync": s.last_sync, "games": s.games.len(),
+                "hours": steam_mins(p) / 60, "ach": s.games.values().map(|g| g.ach.len()).sum::<usize>() })),
+            "ra": p.ra.as_ref().map(|r| serde_json::json!({ "user": r.user, "status": r.status, "last_sync": r.last_sync, "games": r.games.len(),
+                "ach": r.games.values().map(|g| g.ach.len()).sum::<usize>(), "hard": r.games.values().map(|g| g.hard.len()).sum::<usize>() })),
+            "stores": stores(p),
+        });
+    }
+    if mine {
         out["ledger"] = serde_json::to_value(p.ledger.iter().take(40).collect::<Vec<_>>()).unwrap_or_default();
+        out["tasks"] = tasks_view(p, user);
+        out["hide_rank"] = p.hide_rank.into();
+        out["hide_platforms"] = p.hide_platforms.into();
     }
     out
+}
+
+// ------------------------------------------------------------------ ranking
+
+/// (usuario, xp total, xp de la semana, nivel, ¿oculto?) de todos; se rehace al cambiar algo.
+static RANK: Mutex<Option<Vec<(String, u64, u64, bool)>>> = Mutex::new(None);
+
+fn all_users() -> Vec<(String, u64, u64, bool)> {
+    if let Some(v) = RANK.lock().unwrap().clone() {
+        return v;
+    }
+    let wk = week_key(now());
+    let mut v = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir()) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(user) = name.strip_suffix(".json") else { continue };
+            let p = load(user);
+            let week = if p.week.key == wk { p.week.c.get("xp").copied().unwrap_or(0) } else { 0 };
+            v.push((user.to_string(), p.xp, week, p.hide_rank));
+        }
+    }
+    *RANK.lock().unwrap() = Some(v.clone());
+    v
+}
+
+/// Ranking «global», «semanal» o «amigos» (los 100 primeros + mi puesto).
+pub fn ranking(kind: &str, me: &str, friends: &BTreeSet<String>) -> serde_json::Value {
+    let mut v: Vec<(String, u64, u64, bool)> = all_users().into_iter().filter(|u| !u.3 || u.0 == me).collect();
+    if kind == "amigos" {
+        v.retain(|u| u.0 == me || friends.contains(&u.0));
+    }
+    let weekly = kind == "semanal";
+    v.sort_by(|a, b| (if weekly { b.2.cmp(&a.2) } else { b.1.cmp(&a.1) }).then_with(|| a.0.cmp(&b.0)));
+    let rows: Vec<serde_json::Value> = v
+        .iter()
+        .enumerate()
+        .filter(|(i, u)| *i < 100 || u.0 == me)
+        .map(|(i, u)| serde_json::json!({ "pos": i + 1, "user": u.0, "xp": if weekly { u.2 } else { u.1 }, "level": level(u.1), "me": u.0 == me, "hidden": u.3 }))
+        .collect();
+    serde_json::json!({ "kind": kind, "rows": rows, "total": v.len() })
 }
 
 #[cfg(test)]
@@ -341,28 +796,49 @@ mod tests {
     }
 
     #[test]
-    fn partida_y_medallas() {
+    fn tareas_estables() {
+        let a: Vec<&str> = pick(DIARIAS, "ana", 100, "d").iter().map(|t| t.id).collect();
+        let b: Vec<&str> = pick(DIARIAS, "ana", 100, "d").iter().map(|t| t.id).collect();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 3);
+    }
+
+    #[test]
+    fn partida_medallas_tareas_y_ranking() {
         let d = std::env::temp_dir().join(format!("xp-test-{}", std::process::id()));
         unsafe { std::env::set_var("PUENTE_XP_DIR", &d) };
         let acc = AccData { created: 1, friends: 0 };
         let account = |s: &str| -> Option<String> { Some(s.split('-').next().unwrap_or(s).to_string()) };
+        let no_steam = |_: &str| -> Result<String, String> { Err("x".into()) };
         let ev = Event { id: "a".into(), kind: "jugar".into(), start: now() - 7200, secs: 7200, hour: 6, others: vec!["ana".into()], pc: "ana-PC".into(), ..Default::default() };
-        let (p, news) = apply("yo", ev.clone(), &acc, &account);
-        assert_eq!(p.xp, 120 + 60 + 50); // + primera vez en sala
-        assert!(news.iter().any(|n| n == "medalla:primer_puente:1"));
-        assert!(news.iter().any(|n| n == "medalla:invitado:1"));
-        assert!(news.iter().any(|n| n == "medalla:madrugador:1"));
+        let (p, out) = apply("yo", ev.clone(), &acc, &account, &no_steam);
+        let base = 120 + 60 + 50; // 2 h + 2 h juntos + primera vez en sala
+        assert!(p.xp >= base, "{}", p.xp);
+        assert!(out.news.iter().any(|n| n == "medalla:primer_puente:1"));
+        assert!(out.news.iter().any(|n| n == "medalla:invitado:1"));
+        assert!(out.news.iter().any(|n| n == "medalla:madrugador:1"));
+        // 2 h jugadas: las tareas de tiempo de hoy/semana que toquen ya están hechas
+        let done = p.day.done.len() + p.week.done.len();
+        let after_tasks = p.xp;
         // repetido: no suma
-        let (p, _) = apply("yo", ev.clone(), &acc, &account);
-        assert_eq!(p.xp, 230);
+        let (p, _) = apply("yo", ev.clone(), &acc, &account, &no_steam);
+        assert_eq!(p.xp, after_tasks);
         // el mismo rato desde el otro lado: no suma horas otra vez
         let ev2 = Event { id: "b".into(), kind: "anfitrion".into(), others: vec!["ana".into()], ..ev };
-        let (p, _) = apply("yo", ev2, &acc, &account);
-        assert_eq!(p.xp, 230);
-        let (p, _) = apply("yo", Event { id: "c".into(), kind: "funcion".into(), detail: "captura".into(), ..Default::default() }, &acc, &account);
-        assert_eq!(p.xp, 280);
-        let (p, _) = apply("yo", Event { id: "d".into(), kind: "funcion".into(), detail: "captura".into(), ..Default::default() }, &acc, &account);
-        assert_eq!(p.xp, 280);
+        let (p, _) = apply("yo", ev2, &acc, &account, &no_steam);
+        assert_eq!(p.xp, after_tasks);
+        assert_eq!(p.day.done.len() + p.week.done.len(), done);
+        // rato de juego fuera de Puente: 20 XP/h
+        let (p2, _) = apply("yo", Event { id: "c".into(), kind: "local".into(), pc: "epic:x".into(), detail: "X".into(), secs: 3600, run: 7 * 3600, ..Default::default() }, &acc, &account, &no_steam);
+        assert!(p2.xp >= after_tasks + 20);
+        assert_eq!(p2.counters["maraton"], 1);
+        // ranking: ocultarse
+        let (_, _) = apply("ana", Event { id: "z".into(), kind: "funcion".into(), detail: "captura".into(), ..Default::default() }, &acc, &account, &no_steam);
+        let r = ranking("global", "ana", &BTreeSet::new());
+        assert_eq!(r["rows"][0]["user"], "yo");
+        let (_, _) = apply("yo", Event { id: "h".into(), kind: "privacidad".into(), detail: "rank".into(), full: true, ..Default::default() }, &acc, &account, &no_steam);
+        let r = ranking("global", "ana", &BTreeSet::new());
+        assert_eq!(r["rows"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(d);
     }
 }
