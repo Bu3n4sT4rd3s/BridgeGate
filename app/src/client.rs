@@ -2496,13 +2496,13 @@ fn update_layers(hwnd: HWND) {
     } else if players {
         ROOM_LAST.lock().unwrap().as_ref().map(|r| {
             let mut ls: Vec<String> = r.members.iter().map(|m| {
-                let mut l = if m.spectator { "👁 ".to_string() } else { format!("J{} ", m.slot) };
+                let mut l = if m.spectator { "MIRA · ".to_string() } else { format!("J{} · ", m.slot) };
                 l += &m.label();
                 if m.keyboard {
-                    l += " ⌨";
+                    l += " · TECLADO";
                 }
                 if m.admin {
-                    l += " 👑";
+                    l += " · ADMIN";
                 }
                 l
             }).collect();
@@ -2510,7 +2510,7 @@ fn update_layers(hwnd: HWND) {
             (ls.join("\n"), 0x00FFD7A0)
         })
     } else if INPUT_PAUSED.load(Ordering::SeqCst) {
-        Some(("⏸ Entrada en pausa".to_string(), 0x0080E0FF))
+        Some(("Entrada en pausa".to_string(), 0x0080E0FF))
     } else {
         BADGE_LAYER.load(Ordering::SeqCst).then(|| {
             let b = BADGE.lock().unwrap();
@@ -2525,7 +2525,7 @@ fn update_layers(hwnd: HWND) {
         let hc = HUD_CHAT.lock().unwrap();
         let mut lines: Vec<String> = hc.iter().filter(|(_, t)| typing.is_some() || t.elapsed() < Duration::from_secs(8)).map(|(l, _)| l.chars().take(90).collect()).collect();
         if let Some(t) = &typing {
-            lines.push(format!("› {t}▏   (Intro: enviar · Esc: cancelar)"));
+            lines.push(format!("› {t}_   (INTRO: ENVIAR · ESC: CANCELAR)"));
         }
         (lines.join("\n"), 0x00F0F0F0)
     });
