@@ -388,6 +388,60 @@ pub fn frame(p: &Painter, l: &Lienzo, screen: Rect) {
         }
     }
     p.rect(app_rect(l), l.s(34.0), N, l.stroke(4.0, B), egui::StrokeKind::Middle);
+    *FRAME_PASS.lock().unwrap() = Some(*l);
+}
+
+/// Degradado de 40 px arriba y/o abajo de una zona con desplazamiento (lo cortado se funde con el fondo).
+pub fn fade_edges(p: &Painter, l: &Lienzo, r: Rect, top: bool, bottom: bool) {
+    let band = |y0: f32, solid_up: bool| {
+        let rr = Rect::from_min_max(pos2(r.left(), y0), pos2(r.right(), y0 + l.s(40.0)));
+        let (a, b) = if solid_up { (N, Color32::TRANSPARENT) } else { (Color32::TRANSPARENT, N) };
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(rr.left_top(), a);
+        m.colored_vertex(rr.right_top(), a);
+        m.colored_vertex(rr.right_bottom(), b);
+        m.colored_vertex(rr.left_bottom(), b);
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(0, 2, 3);
+        p.add(Shape::mesh(m));
+    };
+    if top {
+        band(r.top(), true);
+    }
+    if bottom {
+        band(r.bottom() - l.s(40.0), false);
+    }
+}
+
+/// Lienzo del último `frame` pintado en esta pasada (para volver a pintar el borde encima).
+static FRAME_PASS: std::sync::Mutex<Option<Lienzo>> = std::sync::Mutex::new(None);
+
+/// Al final de la pasada: tapa lo que se haya salido por las esquinas redondeadas y vuelve a
+/// pintar el borde del marco encima de todo el contenido.
+pub fn frame_over(ctx: &egui::Context) {
+    let Some(l) = FRAME_PASS.lock().unwrap().take() else { return };
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("p5_marco_encima")));
+    let r = app_rect(&l);
+    let rad = l.s(34.0);
+    let n = 12;
+    for (corner, center, a0) in [
+        (r.left_top(), r.left_top() + vec2(rad, rad), std::f32::consts::PI),
+        (r.right_top(), r.right_top() + vec2(-rad, rad), 1.5 * std::f32::consts::PI),
+        (r.right_bottom(), r.right_bottom() + vec2(-rad, -rad), 0.0),
+        (r.left_bottom(), r.left_bottom() + vec2(rad, -rad), 0.5 * std::f32::consts::PI),
+    ] {
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(corner, NEGRO);
+        for i in 0..=n {
+            let a = a0 + i as f32 / n as f32 * std::f32::consts::FRAC_PI_2;
+            m.colored_vertex(center + vec2(a.cos(), a.sin()) * rad, NEGRO);
+        }
+        for i in 0..n as u32 {
+            m.add_triangle(0, 1 + i, 2 + i);
+        }
+        p.add(Shape::mesh(m));
+    }
+    p.rect_stroke(r, rad, l.stroke(4.0, B), egui::StrokeKind::Middle);
 }
 
 /// Caja de la app (dentro del marco).
@@ -954,8 +1008,13 @@ pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f3
     let ty = if help.is_empty() { r.center().y - g.size().y / 2.0 } else { r.top() + l.s(6.0) };
     p.galley(pos2(r.left() + l.s(18.0), ty), g, fg);
     if !help.is_empty() {
-        let g = galley(p, l, help, mono(), 12.0, 1.0, if selected { G3 } else { G4 });
-        p.galley(pos2(r.left() + l.s(18.0), r.bottom() - l.s(6.0) - g.size().y), g, G4);
+        // (una línea; si no cabe, termina en «…»)
+        let col = if selected { G3 } else { G4 };
+        let mut job = egui::text::LayoutJob::default();
+        job.append(help, 0.0, egui::text::TextFormat { font_id: l.font(mono(), 12.0), color: col, extra_letter_spacing: l.s(1.0), ..Default::default() });
+        job.wrap = egui::text::TextWrapping { max_width: r.width() - l.s(40.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        p.galley(pos2(r.left() + l.s(18.0), r.bottom() - l.s(6.0) - g.size().y), g, col);
     }
     resp
 }

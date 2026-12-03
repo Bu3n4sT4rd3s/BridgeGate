@@ -189,7 +189,7 @@ fn host_signal_session(ctx: &Arc<HostCtx>) -> Result<()> {
             }
             ServerMsg::Acc { resp } => crate::account::on_resp(resp),
             ServerMsg::Error { code: ErrorCode::NotAllowed } => {
-                bail!("otro Puente se ha registrado con esta misma identidad (¿dos hosts abiertos?)")
+                bail!("otro Bridge;Gate se ha registrado con esta misma identidad (¿dos hosts abiertos?)")
             }
             ServerMsg::Error { code } => warn!("señalización: error {code:?}"),
             _ => {}
@@ -503,7 +503,7 @@ impl ClientSig {
         while Instant::now() < deadline {
             match sig.recv(Duration::from_millis(500))? {
                 Some(ServerMsg::Waiting { session }) => return Ok(Self { sig, session, turn: None }),
-                Some(ServerMsg::Error { code: ErrorCode::HostOffline }) => bail!("el PC2 no está conectado (¿Puente abierto en modo host y con internet?)"),
+                Some(ServerMsg::Error { code: ErrorCode::HostOffline }) => bail!("el PC2 no está conectado (¿Bridge;Gate abierto en modo host y con internet?)"),
                 Some(ServerMsg::Error { code }) => bail!("el servidor rechazó la conexión ({code:?})"),
                 _ => {}
             }

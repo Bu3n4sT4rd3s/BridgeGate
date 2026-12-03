@@ -389,7 +389,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let key = c.peer_key.clone();
                 let shown = cfg.as_ref().map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
                 if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "conexion") {
-                    win::toast::show(&format!("conexion:{shown}"), "Puente", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") }, &[]);
+                    win::toast::show(&format!("conexion:{shown}"), "Bridge;Gate", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") }, &[]);
                 }
                 // Relevo del agente: el PC se acaba de desbloquear para este PC1.
                 if !win::desktop::is_agent() && store::service_enabled() {
@@ -635,12 +635,12 @@ pub fn run(args: HostArgs) -> Result<()> {
             Box::new(move |name: &str, huella: &str| {
                 if background {
                     let ok = if huella == "#entrar" {
-                        win::tray::ask("Puente", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
+                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
                     } else if huella == "#unirse" {
-                        win::tray::ask("Puente", &format!("«{name}» quiere unirse a la partida.\n\n¿Dejarle entrar?"))
+                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere unirse a la partida.\n\n¿Dejarle entrar?"))
                     } else {
                         win::tray::ask(
-                            "Puente — emparejar",
+                            "Bridge;Gate — emparejar",
                             &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
                         )
                     };
@@ -695,7 +695,7 @@ pub fn run(args: HostArgs) -> Result<()> {
             "e" => {
                 let code = ctx.new_pairing_code();
                 println!("  Código de emparejamiento: {code}  (un solo uso, caduca en 5 minutos)");
-                println!("  En el otro PC: Puente → 3) Emparejar, con el ID {host_id} y este código.");
+                println!("  En el otro PC: Bridge;Gate → 3) Emparejar, con el ID {host_id} y este código.");
             }
             "l" => {
                 let clients = ctx.store.clients()?;
@@ -816,19 +816,19 @@ fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Room>>, name: &str, host_id: &
     const OPEN: u32 = 3;
     const EXIT: u32 = 4;
     let (name, host_id) = (name.to_string(), host_id.to_string());
-    let tip = format!("Puente · PC2 «{name}»");
+    let tip = format!("Bridge;Gate · PC2 «{name}»");
     let menu = {
         let active = active.clone();
         let (name, host_id) = (name.clone(), host_id.clone());
         move || {
             let playing = Some(active.lock().unwrap().labels()).filter(|l| !l.is_empty());
             vec![
-                (100, format!("Puente · «{name}» · {host_id}"), false),
+                (100, format!("Bridge;Gate · «{name}» · {host_id}"), false),
                 (101, match &playing { Some(p) => format!("Jugando: «{p}»"), None => "Esperando conexiones".into() }, false),
                 (0, String::new(), false),
                 (PAIR, "Emparejar un PC nuevo…".into(), true),
                 (DISCONNECT, "Desconectar la sesión".into(), playing.is_some()),
-                (OPEN, "Abrir Puente".into(), true),
+                (OPEN, "Abrir Bridge;Gate".into(), true),
                 (0, String::new(), false),
                 (EXIT, "Salir (dejar de compartir)".into(), true),
             ]
@@ -839,8 +839,8 @@ fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Room>>, name: &str, host_id: &
             PAIR => {
                 let code = ctx.new_pairing_code();
                 win::tray::notify(
-                    "Puente — emparejar",
-                    &format!("En el otro PC: Puente → Emparejar.\n\nID de este PC:  {host_id}\nCódigo:  {code}\n\n(un solo uso, caduca en 5 minutos)"),
+                    "Bridge;Gate — emparejar",
+                    &format!("En el otro PC: Bridge;Gate → Emparejar.\n\nID de este PC:  {host_id}\nCódigo:  {code}\n\n(un solo uso, caduca en 5 minutos)"),
                 );
             }
             DISCONNECT => active.lock().unwrap().stop_all(),
@@ -968,7 +968,7 @@ fn locked_without_agent() -> Option<String> {
         return None;
     }
     Some(if store::service_enabled() {
-        "el PC2 está bloqueado y el servicio de Puente no responde (en el PC2, desmarca y vuelve a marcar «Poder entrar con este PC bloqueado» en Mis conexiones)".into()
+        "el PC2 está bloqueado y el servicio de Bridge;Gate no responde (en el PC2, desmarca y vuelve a marcar «Poder entrar con este PC bloqueado» en Mis conexiones)".into()
     } else {
         "el PC2 está bloqueado: desbloquéalo, o activa en el PC2 «Poder entrar con este PC bloqueado o recién encendido» (Mis conexiones)".into()
     })
@@ -977,7 +977,7 @@ fn locked_without_agent() -> Option<String> {
 /// `puente --agente`: el host como SYSTEM para la pantalla de bloqueo / inicio de sesión.
 pub fn run_agent() -> Result<()> {
     // (sin la copia de los datos del usuario no hay identidad: se crearía otra y otro ID)
-    anyhow::ensure!(store::service_dir().join("identidad.bin").exists(), "falta la copia de los datos para el servicio (abre Puente con tu usuario una vez)");
+    anyhow::ensure!(store::service_dir().join("identidad.bin").exists(), "falta la copia de los datos para el servicio (abre Bridge;Gate con tu usuario una vez)");
     let h = start(0, Box::new(|_: &str, _: &str| false))?;
     win::desktop::announce_agent();
     info!("agente listo: atiende mientras el PC esté bloqueado{}", if win::service::watch_mode() { " (ahora de vigía: Puente cerrado)" } else { "" });
@@ -2027,7 +2027,7 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
     // está abriendo y abrirá el juego al tomar el relevo.
     if win::service::watch_mode() {
         info!("juego pedido con Puente cerrado: {} (se abre al tomar el relevo)", g.name);
-        *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "abriendo".into(), name: g.name, msg: "Abriendo Puente en el otro PC…".into(), desk: String::new() });
+        *UNLOCK_STATUS.lock().unwrap() = Some(crate::library::GameStatus { state: "abriendo".into(), name: g.name, msg: "Abriendo Bridge;Gate en el otro PC…".into(), desk: String::new() });
         win::service::open_user_puente();
         return;
     }
@@ -2837,7 +2837,7 @@ fn spawn_wake_thread(active: Arc<Mutex<Room>>, host_id: String) {
                         crate::encendido::clear_woken();
                         set_wake_state(|w| w.shutdown_pending = true);
                         let _ = std::process::Command::new("shutdown")
-                            .args(["/s", "/t", "60", "/c", "Puente: este PC se encendió a distancia y ya no lo usa nadie. Se apagará en 1 minuto (para evitarlo: abre Puente → Cancelar apagado)."])
+                            .args(["/s", "/t", "60", "/c", "Bridge;Gate: este PC se encendió a distancia y ya no lo usa nadie. Se apagará en 1 minuto (para evitarlo: abre Bridge;Gate → Cancelar apagado)."])
                             .creation_flags(0x0800_0000)
                             .spawn();
                     }

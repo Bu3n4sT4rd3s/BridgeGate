@@ -244,7 +244,7 @@ impl Tickets {
         if let Some((m, err)) = &d.msg {
             text(&app, &l, 124.0, 960.0, Align2::LEFT_CENTER, m, inter(), 16.0, 0.0, if *err { B } else { G5 });
         }
-        if back_button(ui, &app, &l, 108.0, 1004.0, &tx("[<] VOLVER", "[<] BACK")) && free {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && free {
             act = Some(Action::Back);
         }
 

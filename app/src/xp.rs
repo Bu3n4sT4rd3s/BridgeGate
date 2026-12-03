@@ -116,8 +116,8 @@ fn steam_login() -> anyhow::Result<()> {
                     continue;
                 };
                 let ok = q.contains("openid.mode=id_res");
-                let html = if ok { "<h2>Listo: vuelve a Puente</h2><p>Ya puedes cerrar esta pestaña.</p>" } else { "<h2>No se conectó Steam</h2><p>Puedes cerrar esta pestaña e intentarlo otra vez.</p>" };
-                let body = format!("<!doctype html><meta charset=utf-8><title>Puente</title><body style='font-family:sans-serif;text-align:center;margin-top:15vh'>{html}</body>");
+                let html = if ok { "<h2>Listo: vuelve a Bridge;Gate</h2><p>Ya puedes cerrar esta pestaña.</p>" } else { "<h2>No se conectó Steam</h2><p>Puedes cerrar esta pestaña e intentarlo otra vez.</p>" };
+                let body = format!("<!doctype html><meta charset=utf-8><title>Bridge;Gate</title><body style='font-family:sans-serif;text-align:center;margin-top:15vh'>{html}</body>");
                 let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
                 if !ok {
                     anyhow::bail!("se canceló el inicio de sesión");

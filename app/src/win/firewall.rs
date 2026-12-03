@@ -75,7 +75,7 @@ pub fn ensure_in_background() {
                     info!("firewall de Windows: regla creada ({})", if ok { "bien" } else { "falló" });
                     return;
                 }
-                println!("  El Firewall de Windows bloquea a Puente en tu red local: Windows te pedirá permiso para arreglarlo (solo esta vez).");
+                println!("  El Firewall de Windows bloquea a Bridge;Gate en tu red local: Windows te pedirá permiso para arreglarlo (solo esta vez).");
                 warn!("firewall de Windows: falta el permiso; pidiendo administrador");
                 let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_str()), w!("--firewall"), None, SW_HIDE) };
                 // ShellExecute devuelve > 32 si se lanzó (aunque el usuario aún pueda cancelar el aviso).

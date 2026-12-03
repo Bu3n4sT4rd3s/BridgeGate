@@ -173,7 +173,7 @@ impl App {
         let mut changed = false;
         let levels: [(&str, String, String); 3] = [
             ("mine", tx!("🖥 Mis PCs", "🖥 My PCs"), tx!("Tus otros PCs (tu cuenta).", "Your other PCs (your account).")),
-            ("friends", tx!("👥 Amigos", "👥 Friends"), tx!("Tus amigos de Puente, cuando entran a tus partidas.", "Your Puente friends, when they join your games.")),
+            ("friends", tx!("👥 Amigos", "👥 Friends"), tx!("Tus amigos de Bridge;Gate, cuando entran a tus partidas.", "Your Bridge;Gate friends, when they join your games.")),
             ("guests", tx!("🎟 Con código", "🎟 With a code"), tx!("Quien entra con un código de partida sin ser tu amigo.", "Whoever comes in with a game code without being your friend.")),
         ];
         for (k, t, h) in levels {
@@ -226,7 +226,7 @@ impl App {
             });
         }
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.f_friend).hint_text(tx!("usuario de Puente", "Puente username")).desired_width(160.0));
+            ui.add(egui::TextEdit::singleline(&mut self.f_friend).hint_text(tx!("usuario de Bridge;Gate", "Bridge;Gate username")).desired_width(160.0));
             if ui.add_enabled(!self.f_friend.trim().is_empty(), egui::Button::new(tx!("Poner una excepción", "Add an exception"))).clicked() {
                 open = Some(self.f_friend.trim().to_string());
                 self.f_friend.clear();

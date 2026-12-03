@@ -164,7 +164,7 @@ impl App {
                     for (k, ..) in ACTIONS.iter().filter(|a| a.1 == gi) {
                         let cur = map.iter().find(|x| x.0 == *k).and_then(|x| x.1);
                         let label = if self.sc_wait == Some(*k) { t("PULSA LA COMBINACIÓN…", "PRESS THE COMBINATION…") } else { cur.map(|c| c.label(p5::en()).to_uppercase()).unwrap_or_else(|| t("SIN ASIGNAR", "NOT ASSIGNED")) };
-                        add(&format!("sc:{k}"), Row::Button { title: crate::atajos::name(k, p5::en()), help: t("Enter y pulsa la combinación (vale un botón del ratón: central, 4, 5 o la rueda). Supr la quita, R vuelve a la de siempre.", "Enter and press the combination (a mouse button works: middle, 4, 5 or the wheel). Del removes it, R restores the default."), label });
+                        add(&format!("sc:{k}"), Row::Button { title: crate::atajos::name(k, p5::en()), help: String::new(), label });
                     }
                 }
                 if !self.prof.shortcuts.is_empty() {

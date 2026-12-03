@@ -360,6 +360,16 @@ impl Biblioteca {
                 }
             }
         }
+        // salida por la derecha: las carátulas se funden con el fondo
+        let fr = Rect::from_min_max(l.p(1860.0 - 150.0, base_y - 150.0), l.p(1860.0, base_y + 150.0));
+        let mut m = egui::Mesh::default();
+        m.colored_vertex(fr.left_top(), Color32::TRANSPARENT);
+        m.colored_vertex(fr.right_top(), N);
+        m.colored_vertex(fr.right_bottom(), N);
+        m.colored_vertex(fr.left_bottom(), Color32::TRANSPARENT);
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(0, 2, 3);
+        p.add(Shape::mesh(m));
     }
 
     /// Vista de lista (L): filas negras con muesca; la elegida, blanca y desplazada.

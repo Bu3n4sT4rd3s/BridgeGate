@@ -102,8 +102,15 @@ impl Ajustes {
         }
         // título recortado y pestañas
         let tw = 124.0 + cut_title(&app, &l, 124.0 - 200.0 * (1.0 - t), 232.0, &tx("AJUSTES", "SETTINGS"), 64.0, 41);
-        text(&app, &l, 398.0, 127.0, Align2::LEFT_CENTER, "Q · E", mono(), 12.0, 4.0, G4);
-        let mut x = tw.max(380.0) + 10.0;
+        // chips «Q» y «E» a los lados de las pestañas (como en Biblioteca)
+        let key = |x: f32, k: &str| -> f32 {
+            let g = galley(&app, &l, k, mono(), 15.0, 0.0, N);
+            let r = Rect::from_min_size(l.p(x, 186.0) - vec2(0.0, g.size().y / 2.0 + l.s(2.0)), g.size() + l.v(16.0, 4.0));
+            app.rect_filled(r, 0.0, G5);
+            app.galley(r.min + l.v(8.0, 2.0), g, N);
+            x + r.width() / l.scale
+        };
+        let mut x = key(tw.max(380.0) + 10.0, "Q") + 14.0;
         for (i, (a_es, a_en, b_es, b_en)) in TABS.iter().enumerate() {
             let on = i == d.tab;
             let g = galley(&app, &l, if en() { a_en } else { a_es }, bc(), 24.0, 0.0, if on { N } else { G4 });
@@ -133,6 +140,7 @@ impl Ajustes {
             }
             x += w + 8.0;
         }
+        key(x + 6.0, "E");
 
         // lista
         let ta = self.tab_at.tick(&ctx);
@@ -175,7 +183,8 @@ impl Ajustes {
             }
         }
         text(&app, &l, px + 4.0, 778.0, Align2::LEFT_CENTER, title, inter(), 34.0, -1.0, B);
-        let job = egui::text::LayoutJob::simple(if help.is_empty() { String::new() } else { help.to_string() }, l.font(inter(), 19.0), G5, l.s(620.0));
+        let help = if help.is_empty() && d.tab == 4 { tx("Enter y pulsa la combinación (vale un botón del ratón: central, 4, 5 o la rueda). Supr la quita, R vuelve a la de siempre. Funcionan en la ventana del juego y no le llegan al juego.", "Enter and press the combination (a mouse button works: middle, 4, 5 or the wheel). Del removes it, R restores the default. They work in the game window and the game doesn't get them.") } else { help.to_string() };
+        let job = egui::text::LayoutJob::simple(help, l.font(inter(), 19.0), G5, l.s(620.0));
         app.galley(l.p(px + 4.0, 806.0), app.layout_job(job), G5);
 
         if back_button(ui, &app, &l, 108.0, 990.0, &tx("[<] VOLVER", "[<] BACK")) && free {

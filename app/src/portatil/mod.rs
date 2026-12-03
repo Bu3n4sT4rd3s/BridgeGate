@@ -313,7 +313,7 @@ pub fn ui_hook(ui: &mut egui::Ui) -> bool {
         }
         let menu_key = if cfg!(target_os = "macos") { "Cmd+Mayús+O" } else { "Ctrl+Mayús+O" };
         if !v.captured {
-            let t = format!("Haz clic para jugar · {menu_key}: menú de Puente");
+            let t = format!("Haz clic para jugar · {menu_key}: menú de Bridge;Gate");
             ui.painter().text(full.center_top() + egui::vec2(0.0, 12.0), egui::Align2::CENTER_TOP, t, egui::FontId::proportional(14.0), egui::Color32::from_white_alpha(200));
         }
         let stats_on = crate::profile::profile_cached().stats_overlay;

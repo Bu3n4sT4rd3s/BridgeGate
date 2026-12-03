@@ -170,8 +170,8 @@ impl Form {
                 Row::Info { title, value } => {
                     let g = galley(&p, l, title, bc(), 21.0, 0.0, G5);
                     let vw = galley(&p, l, value, mono(), 16.0, 2.0, B).size().x / l.scale;
-                    let p = p.with_clip_rect(l.r(x, ry, w - vw - 40.0, rh).intersect(p.clip_rect()));
-                    p.galley(l.p(x + 18.0, ry + rh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, G5);
+                    let pc = p.with_clip_rect(l.r(x, ry, w - vw - 40.0, rh).intersect(p.clip_rect()));
+                    pc.galley(l.p(x + 18.0, ry + rh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, G5);
                     text(&p, l, x + w - 18.0, ry + rh / 2.0, Align2::RIGHT_CENTER, value, mono(), 16.0, 2.0, B);
                 }
                 Row::Password { title, help, value } => {

@@ -323,7 +323,7 @@ impl Room {
     /// Aviso de Puente en el chat de la partida.
     pub fn post_system(&mut self, text: &str) {
         self.chat_seq += 1;
-        let j = serde_json::json!({ "seq": self.chat_seq, "from": "Puente", "id": 0, "text": text }).to_string();
+        let j = serde_json::json!({ "seq": self.chat_seq, "from": "Bridge;Gate", "id": 0, "text": text }).to_string();
         for x in &self.members {
             let _ = x.relay.send(Relay::Chat(j.clone()));
         }

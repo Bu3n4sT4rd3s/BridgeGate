@@ -334,7 +334,7 @@ pub const VIEW_ALL: u8 = 255; // todos juntos
 /// Súbela cada vez que cambie el formato de los paquetes: PC1 y PC2 deben tener la misma.
 pub const PROTO_VERSION: u32 = 2;
 
-pub const VERSION_MISMATCH: &str = "PC1 y PC2 tienen versiones distintas de Puente: se actualizan solas (el PC2 en unos minutos si nadie juega); si no, cierra y abre Puente en los dos PCs";
+pub const VERSION_MISMATCH: &str = "PC1 y PC2 tienen versiones distintas de Bridge;Gate: se actualizan solas (el PC2 en unos minutos si nadie juega); si no, cierra y abre Bridge;Gate en los dos PCs";
 
 // ---------------------------------------------------------------- vídeo: fragmentación + FEC
 

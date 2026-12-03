@@ -549,7 +549,7 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             // una cuenta de Steam = una cuenta de Puente (la comprobada gana a la no comprobada)
             if let Some((other, other_verified)) = owner(user, |o| o.steam.as_ref().filter(|s| s.id == id).map(|s| s.verified)) {
                 if other_verified || !verified {
-                    out.msg = Some((true, format!("Esa cuenta de Steam ya está en otra cuenta de Puente ({other})")));
+                    out.msg = Some((true, format!("Esa cuenta de Steam ya está en otra cuenta de Bridge;Gate ({other})")));
                     return;
                 }
                 let mut o = load(&other);
@@ -581,7 +581,7 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             }
             let low = ra_user.to_lowercase();
             if let Some((other, _)) = owner(user, |o| o.ra.as_ref().filter(|r| r.user.to_lowercase() == low).map(|_| true)) {
-                out.msg = Some((true, format!("Esa cuenta de RetroAchievements ya está en otra cuenta de Puente ({other})")));
+                out.msg = Some((true, format!("Esa cuenta de RetroAchievements ya está en otra cuenta de Bridge;Gate ({other})")));
                 return;
             }
             p.ra = Some(Ra { user: ra_user, key, status: "sincronizando".into(), ..Default::default() });
@@ -616,7 +616,7 @@ pub struct Task {
 pub const DIARIAS: &[Task] = &[
     Task { id: "jugar30", text: "Juega 30 min", key: "secs_any", target: 1800 },
     Task { id: "captura", text: "Haz una captura", key: "captura", target: 1 },
-    Task { id: "sesion20", text: "Juega 20 min con Puente en otro PC", key: "secs_sesion", target: 1200 },
+    Task { id: "sesion20", text: "Juega 20 min con Bridge;Gate en otro PC", key: "secs_sesion", target: 1200 },
     Task { id: "logro", text: "Consigue un logro", key: "logros", target: 1 },
     Task { id: "recuperar", text: "Juega a algo que no tocabas desde hace 7 días", key: "recuperado", target: 1 },
     Task { id: "juntos30", text: "Juega 30 min con otra cuenta", key: "secs_juntos", target: 1800 },
@@ -627,7 +627,7 @@ pub const SEMANALES: &[Task] = &[
     Task { id: "variado5", text: "Juega a 5 juegos distintos", key: "#juegos", target: 5 },
     Task { id: "clip", text: "Guarda un clip", key: "clip", target: 1 },
     Task { id: "logros10", text: "Consigue 10 logros", key: "logros", target: 10 },
-    Task { id: "dias3", text: "Juega con Puente 3 días distintos", key: "dias_sesion", target: 3 },
+    Task { id: "dias3", text: "Juega con Bridge;Gate 3 días distintos", key: "dias_sesion", target: 3 },
     Task { id: "horas5", text: "Juega 5 h en total", key: "secs_any", target: 5 * 3600 },
 ];
 
@@ -741,7 +741,7 @@ fn max_game_hours(p: &Prog) -> u64 {
 const DEFS: &[Def] = &[
     // Puente
     Def { id: "primer_puente", name: "Primer puente", desc: "Tu primera partida en otro PC", steps: &[1], metric: |p, _| c(p, "jugar") },
-    Def { id: "kilometros", name: "Kilómetros", desc: "Horas de partida con Puente", steps: &[10, 100, 500], metric: |p, _| c(p, "secs_sesion") / 3600 },
+    Def { id: "kilometros", name: "Kilómetros", desc: "Horas de partida con Bridge;Gate", steps: &[10, 100, 500], metric: |p, _| c(p, "secs_sesion") / 3600 },
     Def { id: "madrugador", name: "Madrugador", desc: "Una partida empezada entre las 5 y las 8", steps: &[1], metric: |p, _| c(p, "madrugador") },
     Def { id: "noctambulo", name: "Noctámbulo", desc: "Una partida empezada entre las 2 y las 5", steps: &[1], metric: |p, _| c(p, "noctambulo") },
     Def { id: "encendido", name: "Encendido a distancia", desc: "Encender un PC apagado desde fuera", steps: &[1], metric: |p, _| c(p, "encendido") },
@@ -753,7 +753,7 @@ const DEFS: &[Def] = &[
     Def {
         id: "explorador",
         name: "Explorador",
-        desc: "Usar cada función de Puente al menos una vez",
+        desc: "Usar cada función de Bridge;Gate al menos una vez",
         steps: &[FUNCIONES.len() as u64],
         metric: |p, _| FUNCIONES.iter().filter(|(k, _)| p.firsts.contains(*k)).count() as u64,
     },
@@ -778,7 +778,7 @@ const DEFS: &[Def] = &[
     // Constancia
     Def { id: "racha", name: "Racha", desc: "Días seguidos con alguna tarea hecha", steps: &[7, 30, 100], metric: |p, _| c(p, "racha_max") },
     Def { id: "semana_completa", name: "Semana completa", desc: "Todas las tareas de una semana", steps: &[1], metric: |p, _| c(p, "semana_completa") },
-    Def { id: "aniversario", name: "Aniversario", desc: "Un año con cuenta en Puente", steps: &[365], metric: |_, a| now().saturating_sub(a.created) / 86400 },
+    Def { id: "aniversario", name: "Aniversario", desc: "Un año con cuenta en Bridge;Gate", steps: &[365], metric: |_, a| now().saturating_sub(a.created) / 86400 },
     Def { id: "fundador", name: "Fundador", desc: "Cuenta creada antes de la versión pública", steps: &[1], metric: |_, a| (a.created > 0 && a.created < fundador_hasta()) as u64 },
     Def { id: "probador", name: "Probador", desc: "Un ticket de soporte que llevó a un arreglo", steps: &[1], metric: |p, _| c(p, "probador") },
 ];

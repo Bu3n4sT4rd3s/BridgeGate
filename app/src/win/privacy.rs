@@ -27,7 +27,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = windows::Win32::Graphics::Gdi::DeleteObject(brush.into());
                 SetBkMode(hdc, TRANSPARENT);
                 SetTextColor(hdc, COLORREF(0x00808080));
-                let mut text: Vec<u16> = "Puente: este PC se está usando a distancia".encode_utf16().collect();
+                let mut text: Vec<u16> = "Bridge;Gate: este PC se está usando a distancia".encode_utf16().collect();
                 DrawTextW(hdc, &mut text, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)

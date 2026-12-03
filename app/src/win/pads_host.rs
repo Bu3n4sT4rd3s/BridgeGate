@@ -209,7 +209,7 @@ fn install() {
         warn!("mandos: falta {INSTALLER} junto a puente.exe; instala ViGEmBus a mano para usar mandos");
         return;
     };
-    println!("  Ha llegado un mando: Puente va a instalar ViGEmBus (el driver de mandos virtuales).");
+    println!("  Ha llegado un mando: Bridge;Gate va a instalar ViGEmBus (el driver de mandos virtuales).");
     println!("  Acepta el permiso de Windows y sigue el instalador EN EL PC2 (Siguiente → Instalar).");
     let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL) };
     if r.0 as isize <= 32 {

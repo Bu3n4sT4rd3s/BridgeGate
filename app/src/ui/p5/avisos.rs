@@ -212,7 +212,7 @@ impl Avisos {
             y += h + 16.0;
         }
         text(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · ESC CLOSE"), mono(), 12.0, 4.0, G4);
-        if back_button(ui, &app, &l, 108.0, 1004.0, &tx("[<] VOLVER", "[<] BACK")) && input {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && input {
             act = Some(Action::Back);
         }
         if !self.enter.done() {

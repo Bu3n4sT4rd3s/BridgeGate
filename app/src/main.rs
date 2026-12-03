@@ -266,7 +266,7 @@ fn main() {
         Some("--desinstalar") => {
             init_logging();
             if let Err(e) = win::install::uninstall() {
-                win::tray::tell("Puente", &format!("No se pudo desinstalar: {e:#}"));
+                win::tray::tell("Bridge;Gate", &format!("No se pudo desinstalar: {e:#}"));
             }
             std::process::exit(0);
         }
@@ -278,7 +278,7 @@ fn main() {
                     std::process::exit(0);
                 }
                 Err(e) => {
-                    win::tray::tell("Puente", &format!("No se pudo instalar: {e:#}"));
+                    win::tray::tell("Bridge;Gate", &format!("No se pudo instalar: {e:#}"));
                     std::process::exit(1);
                 }
             }
@@ -382,7 +382,7 @@ fn menu() -> Option<Vec<String>> {
                 return Some(a);
             }
             "3" => {
-                println!("  En el PC2 escribe «e» en su ventana de Puente para ver el código.");
+                println!("  En el PC2 escribe «e» en su ventana de Bridge;Gate para ver el código.");
                 let id = ask("  ID del PC2 (p. ej. ABCD-EFGH-IJKL-MNOP): ");
                 let code = ask("  Código de emparejamiento: ");
                 return Some(vec!["--emparejar".into(), id, code]);
@@ -475,5 +475,5 @@ fn real_main(args: Vec<String>) -> Result<()> {
 /// Mac y Linux: solo la ventana de Puente para jugar a otros PCs (cliente portátil).
 #[cfg(not(windows))]
 fn real_main(args: Vec<String>) -> Result<()> {
-    bail!("opción no disponible en este sistema: {} (abre Puente sin opciones)", args.join(" "))
+    bail!("opción no disponible en este sistema: {} (abre Bridge;Gate sin opciones)", args.join(" "))
 }

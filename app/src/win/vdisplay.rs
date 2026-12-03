@@ -181,7 +181,7 @@ pub fn ensure_in_background() {
             return;
         }
         let Ok(exe) = std::env::current_exe() else { return };
-        println!("  Puente va a instalar su pantalla virtual (para jugar con los monitores del PC2 apagados).");
+        println!("  Bridge;Gate va a instalar su pantalla virtual (para jugar con los monitores del PC2 apagados).");
         println!("  Windows pedirá permiso y preguntará si instalas el driver de «SignPath Foundation»: acepta.");
         let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(exe.as_os_str()), w!("--instalar-pantalla"), None, SW_HIDE) };
         if r.0 as isize <= 32 {
