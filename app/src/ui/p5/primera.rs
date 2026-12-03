@@ -123,12 +123,14 @@ pub struct Primera {
     opened: std::time::Instant,
     pub done_at: Option<std::time::Instant>,
     logo: Option<egui::TextureHandle>,
+    /// Temblor de la hoja tras un error (y_primera «sh», 400 ms).
+    shake_at: Option<Instant>,
 }
 
 impl Primera {
     pub fn new(ctx: &egui::Context) -> Self {
         let now = std::time::Instant::now();
-        Self { start: now, step: 0, choice: 0, field: 0, mode: 0, err: String::new(), opened: now, done_at: None, logo: logo_color(ctx) }
+        Self { start: now, step: 0, choice: 0, field: 0, mode: 0, err: String::new(), opened: now, done_at: None, logo: logo_color(ctx), shake_at: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: Data) -> Option<Action> {
@@ -183,8 +185,18 @@ impl Primera {
         }
         // logo
         if let Some(lg) = &self.logo {
-            let s = 140.0 * (0.8 + 0.2 * t);
-            app.image(lg.id(), l.r(960.0 - s / 2.0, 325.0 - s / 2.0, s, s), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            // «slam»: cae de 2,4× girando −20° (600 ms)
+            let ks = if reduce_motion() { 1.0 } else { ease((el / 0.6).clamp(0.0, 1.0)) };
+            let s = 140.0 * (2.4 - 1.4 * ks);
+            let rot = egui::emath::Rot2::from_angle((-20.0 * (1.0 - ks)).to_radians());
+            let r = l.r(960.0 - s / 2.0, 325.0 - s / 2.0, s, s);
+            let mut m = egui::Mesh::with_texture(lg.id());
+            m.add_rect_with_uv(r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(ks));
+            let c = r.center();
+            for v in &mut m.vertices {
+                v.pos = c + rot * (v.pos - c);
+            }
+            app.add(Shape::mesh(m));
         }
         let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count());
         if self.step == 0 {
@@ -268,6 +280,19 @@ impl Primera {
     /// La hoja abierta (crear: blanca · vincular: oscura), inclinada sobre el suelo.
     fn sheet(&mut self, ui: &mut egui::Ui, app: &Painter, l: &Lienzo, d: Data) -> Option<Action> {
         let ctx = ui.ctx().clone();
+        let mut l2 = *l;
+        if let Some(t0) = self.shake_at {
+            let e = t0.elapsed().as_secs_f32() / 0.4;
+            if e < 1.0 {
+                // 20 % −12 · 40 % 10 · 60 % −6 · 80 % 3
+                let keys = [(0.0, 0.0), (0.2, -12.0), (0.4, 10.0), (0.6, -6.0), (0.8, 3.0), (1.0, 0.0)];
+                let i = keys.iter().rposition(|k| k.0 <= e).unwrap_or(0).min(4);
+                let (a, b) = (keys[i], keys[i + 1]);
+                l2.origin.x += l.s(a.1 + (b.1 - a.1) * (e - a.0) / (b.0 - a.0));
+                ctx.request_repaint();
+            }
+        }
+        let l = &l2;
         let create = self.step == 1;
         let (paper, ink, label_c, line_c, act_bg, act_line) = if create { (B, N, MUTE, LINE, PAPER2, N) } else { (Color32::from_rgb(0x14, 0x14, 0x16), B, G4, G3, Color32::from_rgb(0x1C, 0x1C, 0x1F), B) };
         // campos: (etiqueta, ayuda, valor, contraseña) + botón
@@ -431,18 +456,21 @@ impl Primera {
             if vals[0].is_empty() {
                 self.field = 0;
                 sfx::play("error");
+                self.shake_at = Some(Instant::now());
                 return None;
             }
             if vals[1].is_empty() || vals[1] != vals[2] {
                 self.err = tx("LAS CONTRASEÑAS NO COINCIDEN", "THE PASSWORDS DON'T MATCH");
                 self.field = 2;
                 sfx::play("error");
+                self.shake_at = Some(Instant::now());
                 return None;
             }
             if vals[1].chars().count() < 4 {
                 self.err = tx("MÍNIMO 4 CARACTERES", "AT LEAST 4 CHARACTERS");
                 self.field = 1;
                 sfx::play("error");
+                self.shake_at = Some(Instant::now());
                 return None;
             }
             self.err.clear();

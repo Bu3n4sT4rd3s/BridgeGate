@@ -60,11 +60,15 @@ pub struct Form {
     /// Para quien reutiliza el formulario en varias pestañas.
     pub tab: usize,
     id: String,
+    /// Entrada de las filas (q2_ajustes «entra»): pestaña y cuándo empezó.
+    born: Option<(usize, std::time::Instant)>,
+    /// Último valor de cada fila de opciones y cuándo cambió («cam», 350 ms).
+    chips: std::collections::HashMap<usize, (usize, std::time::Instant)>,
 }
 
 impl Form {
     pub fn new(id: &str) -> Self {
-        Self { sel: 0, scroll: 0.0, tab: 0, id: id.to_string() }
+        Self { sel: 0, scroll: 0.0, tab: 0, id: id.to_string(), born: None, chips: Default::default() }
     }
 
     /// Dibuja las filas en el área (x, y, w, h) del lienzo. Devuelve (fila, evento).
@@ -143,6 +147,14 @@ impl Form {
         }
 
         let p = ui.painter().with_clip_rect(l.r(x - 10.0, y, w + 30.0, h).intersect(ui.clip_rect()));
+        if self.born.is_none_or(|b| b.0 != self.tab) {
+            self.born = Some((self.tab, std::time::Instant::now() + super::trans::reveal_left()));
+        }
+        let bel = if reduce_motion() { 99.0 } else { self.born.map(|b| b.1.elapsed().as_secs_f32()).unwrap_or(99.0) };
+        if bel < 1.0 {
+            ctx.request_repaint();
+        }
+        let x0 = x;
         let mut num = 0;
         let rects: Vec<(usize, Rect)> = Vec::new();
         let _ = rects;
@@ -157,6 +169,10 @@ impl Form {
             }
             let on = i == self.sel;
             let rid = format!("{}_{}", self.id, i);
+            // entrada: desde la izquierda, 450 ms, escalonadas 40 ms (hasta la 8.ª)
+            let ke = ease(((bel - (i.min(8)) as f32 * 0.04) / 0.45).clamp(0.0, 1.0));
+            let x = x0 - 40.0 * (1.0 - ke);
+            let veil = 1.0 - ke;
             match r {
                 Row::Group(label) => {
                     num += 1;
@@ -275,12 +291,23 @@ impl Form {
                         self.sel = i;
                     }
                     let cy = if help.is_empty() { ry + rh / 2.0 - 14.0 } else { ry + 6.0 };
-                    if let Some(c) = chips_select_on(ui, &p, l, x + w - 16.0, cy, opts, *cur, &rid, on) {
+                    let e = self.chips.entry(i).or_insert((*cur, std::time::Instant::now() - std::time::Duration::from_secs(1)));
+                    if e.0 != *cur {
+                        *e = (*cur, std::time::Instant::now());
+                    }
+                    let kc = (e.1.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0);
+                    if kc < 1.0 {
+                        ctx.request_repaint();
+                    }
+                    if let Some(c) = chips_select_on(ui, &p, l, x + w - 16.0 + 12.0 * (1.0 - ease(kc)), cy, opts, *cur, &rid, on) {
                         self.sel = i;
                         *cur = c;
                         out = Some((i, Ev::Changed));
                     }
                 }
+            }
+            if veil > 0.0 {
+                p.rect_filled(l.r(x0 - 12.0, ry - 2.0, w + 34.0, rh + 4.0), 0.0, N.gamma_multiply(veil));
             }
         }
         // bordes con degradado: lo que queda cortado arriba o abajo se funde con el fondo
