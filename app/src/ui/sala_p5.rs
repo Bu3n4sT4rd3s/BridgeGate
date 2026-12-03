@@ -141,6 +141,10 @@ impl App {
             can_invite: admin || room.as_ref().is_some_and(|r| r.others_invite),
             reqs,
             vote,
+            last_vote: room.as_ref().filter(|r| r.vote.is_none()).and_then(|r| match &r.last_vote_kind {
+                Some((ok, k)) => Some(if *ok { t(&format!("Aprobado: {}", vote_text(k)), &format!("Passed: {}", vote_text(k))) } else { t(&format!("Rechazado: {}", vote_text(k)), &format!("Rejected: {}", vote_text(k))) }),
+                None => r.last_vote.clone(),
+            }),
             chat,
             me_label,
             chat_input: &mut chat_input,

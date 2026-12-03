@@ -354,7 +354,7 @@ impl App {
         }
         match act {
             None | Some(Action::EditDone) => {}
-            Some(Action::Notices) => self.p5_classic = true,
+            Some(Action::Notices) => self.p5_notices_req = true,
             Some(Action::Back) => self.screen = if other.is_some() { Screen::Friends } else { Screen::Menu },
             Some(Action::Sub(s)) => {
                 self.p5_psub = s;

@@ -139,6 +139,7 @@ struct App {
     /// Se ha pasado por la bienvenida en esta ejecución (tras crear la cuenta: tus cuentas).
     p5_onboarding: bool,
     p5_tickets_admin: bool,
+    p5_persona: Option<Box<p5::persona::Persona>>,
     p5_intro: Option<Box<p5::intro::Intro>>,
     /// Toca la intro en cuanto acaben la bienvenida y «tus cuentas».
     p5_intro_pending: bool,
@@ -648,6 +649,7 @@ impl App {
             p5_cuentas: None,
             p5_onboarding: false,
             p5_tickets_admin: false,
+            p5_persona: None,
             p5_intro: None,
             p5_intro_pending: std::env::var_os("PUENTE_P5_INTRO").is_some(),
             p5_muestra_hecha: false,
@@ -3026,7 +3028,15 @@ impl eframe::App for App {
             }
             return;
         }
-        // intro de la primera vez: encima de todo y sin dejar pasar teclas
+        // muestra: abrir la ficha de una persona
+        if let Some(u) = std::env::var("PUENTE_P5_PERSONA").ok().filter(|_| self.screen == Screen::Menu) {
+            static HECHO: std::sync::Once = std::sync::Once::new();
+            HECHO.call_once(|| {
+                self.screen = Screen::Person(u);
+                self.p5_prev = self.screen.clone();
+            });
+        }
+                // intro de la primera vez: encima de todo y sin dejar pasar teclas
         if self.p5_intro.is_none() && self.p5_intro_pending && !self.cuentas_due() && self.p5_primera.is_none() && p5_style() && p5::intro::sample_ready() {
             self.p5_intro_pending = false;
             self.p5_intro = Some(Box::new(p5::intro::Intro::new()));
@@ -3438,7 +3448,7 @@ impl App {
             self.p5_notices_req = false;
             self.p5_avisos = p5_on;
         }
-        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients | Screen::Profile | Screen::UserProfile(_) | Screen::Settings(_)) && !self.p5_classic)) {
+        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients | Screen::Profile | Screen::UserProfile(_) | Screen::Settings(_) | Screen::Person(_)) && !self.p5_classic)) {
             egui::Panel::top("cabecera").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.header(ui);
@@ -3473,7 +3483,16 @@ impl App {
         } else if p5_on && self.p5_end.is_some() {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.sesion_p5(ui));
         } else if p5_on && self.p5_avisos {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.avisos_p5_screen(ui));
+            // detrás, el Inicio (sin teclas ni clics) y oscurecido por el panel
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                let ev = ctx.input_mut(|i| std::mem::take(&mut i.events));
+                ui.add_enabled_ui(false, |ui| {
+                    ui.set_opacity(1.0);
+                    self.inicio_screen(ui);
+                });
+                ctx.input_mut(|i| i.events = ev);
+                self.avisos_p5_screen(ui);
+            });
         } else if p5_on && self.screen == Screen::Menu {
             // Inicio del rediseño: ocupa toda la ventana
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.inicio_screen(ui));
@@ -3490,6 +3509,8 @@ impl App {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| if self.p5_tickets_open && tab == 6 { self.tickets_p5_screen(ui) } else { self.ajustes_p5_screen(ui, tab) });
         } else if p5_on && self.screen == Screen::Friends {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.amigos_screen(ui));
+        } else if let (true, Screen::Person(u)) = (p5_on, self.screen.clone()) {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.persona_p5_screen(ui, &u));
         } else if p5_on && self.screen == Screen::Access {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.accesos_p5_screen(ui));
         } else if p5_on && self.screen == Screen::AddPc {
