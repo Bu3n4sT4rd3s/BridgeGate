@@ -10,6 +10,7 @@ pub mod dialogos;
 pub mod anadir;
 pub mod biblioteca;
 pub mod bit;
+pub mod intro;
 pub mod cuentas;
 pub mod compartir;
 pub mod conectar;

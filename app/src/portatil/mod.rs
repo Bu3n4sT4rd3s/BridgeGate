@@ -8,7 +8,7 @@ pub mod audio;
 mod portapapeles;
 mod sesion;
 pub mod teclas;
-mod video;
+pub mod video;
 
 use crate::net::{self, InputEvent};
 use eframe::egui;
