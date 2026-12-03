@@ -119,7 +119,7 @@ Varias tienen niveles **bronce / plata / oro**.
 - Se reconocen por el nombre del juego (`crates/signal/src/categorias.rs`): juegos de Steam (con horas), jugados fuera de Puente (con horas) e instalados en los PCs de la cuenta (la app manda la lista una vez al día).
 - **Géneros** (10): shooters, MOBA, lucha, carreras, soulslike, estrategia, MMO, supervivencia, deportes, terror. Bronce/plata/oro con **50 / 250 / 1000 h** en juegos de ese tipo **o** **3 / 6 / 10 juegos distintos** (lo que llegue antes).
 - **Sagas** (42): FIFA/EA FC, Persona, Shin Megami Tensei, Final Fantasy, Call of Duty, Assassin's Creed, Resident Evil, GTA, The Elder Scrolls, Fallout, Battlefield, Far Cry, Yakuza, FromSoftware, Kingdom Hearts, Metal Gear, Tomb Raider, Batman Arkham, Dragon Ball, Need for Speed, Total War, Civilization, Monster Hunter, Tales of, Mass Effect, Borderlands, Hitman, Sonic, Star Wars, LEGO, Los Sims, Diablo, Trails/Kiseki, Dragon Quest, Silent Hill, Devil May Cry, Halo, Pokémon, Zelda, Mario, Metroid, Crash y Spyro. **3 / 5 / 8 juegos distintos** de la saga (un solo juego nunca basta).
-- En el perfil, las bloqueadas de género/saga solo salen si ya hay algún juego de ese tipo. Añadir un género o saga = una línea en `CATS`.
+- En el perfil: las de **saga son secretas** (no se ven ni cuentan en el total hasta conseguirlas; decisión del usuario 2026-12-03); las de género bloqueadas solo salen si ya hay algún juego de ese tipo. Añadir un género o saga = una línea en `CATS`.
 
 ## 7. Tareas diarias/semanales (ejemplos; el servidor elige al azar de la lista)
 Diarias: jugar 30 min · hacer una captura · jugar a un juego que no tocabas desde hace 7 días · 20 min en sesión de Puente · conseguir un logro.

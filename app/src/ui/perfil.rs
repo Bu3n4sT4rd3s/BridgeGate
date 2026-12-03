@@ -790,12 +790,15 @@ fn xp_ui(ui: &mut egui::Ui, user: &str, mine: bool) {
         });
         let badges: Vec<serde_json::Value> = x["badges"].as_array().cloned().unwrap_or_default();
         let got: Vec<&serde_json::Value> = badges.iter().filter(|b| b["tier"].as_u64().unwrap_or(0) > 0).collect();
-        ui.label(RichText::new(tx!("🏅 Medallas: {} de {}", "🏅 Badges: {} of {}", got.len(), badges.len())).strong());
+        // (las de sagas concretas son secretas: no se ven ni se cuentan hasta conseguirlas)
+        let secret = |b: &serde_json::Value| b["group"] == "saga" && b["tier"].as_u64().unwrap_or(0) == 0;
+        let total = badges.iter().filter(|b| !secret(b)).count();
+        ui.label(RichText::new(tx!("🏅 Medallas: {} de {}", "🏅 Badges: {} of {}", got.len(), total)).strong());
         ui.horizontal_wrapped(|ui| {
             for b in &badges {
                 let (tier, tiers) = (b["tier"].as_u64().unwrap_or(0) as u8, b["tiers"].as_u64().unwrap_or(1) as u8);
                 // (las de género/saga bloqueadas solo si ya hay algo de progreso: son muchas)
-                if tier == 0 && (!mine || (!b["group"].is_null() && b["value"].as_u64().unwrap_or(0) == 0)) {
+                if tier == 0 && (!mine || secret(b) || (!b["group"].is_null() && b["value"].as_u64().unwrap_or(0) == 0)) {
                     continue;
                 }
                 let name = b["name"].as_str().unwrap_or("");
