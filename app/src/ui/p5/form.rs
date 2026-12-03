@@ -9,6 +9,8 @@ pub enum Row {
     /// «01  FICHA ———»
     Group(String),
     Text { title: String, help: String, value: String, hint: String },
+    /// Como `Text` pero con puntos (contraseñas).
+    Password { title: String, help: String, value: String },
     Button { title: String, help: String, label: String },
     Switch { title: String, help: String, on: bool },
     Chips { title: String, help: String, opts: Vec<String>, cur: usize },
@@ -17,13 +19,22 @@ pub enum Row {
 }
 
 impl Row {
+    /// (título, ayuda) para la vista previa.
+    pub fn texts(&self) -> (&str, &str) {
+        match self {
+            Row::Group(t) => (t, ""),
+            Row::Text { title, help, .. } | Row::Password { title, help, .. } | Row::Button { title, help, .. } | Row::Switch { title, help, .. } | Row::Chips { title, help, .. } => (title, help),
+            Row::Info { title, .. } => (title, ""),
+        }
+    }
+
     fn interactive(&self) -> bool {
         !matches!(self, Row::Group(_) | Row::Info { .. })
     }
     fn height(&self) -> f32 {
         match self {
             Row::Group(_) => 46.0,
-            Row::Text { help, .. } | Row::Button { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } if !help.is_empty() => 62.0,
+            Row::Text { help, .. } | Row::Password { help, .. } | Row::Button { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } if !help.is_empty() => 62.0,
             _ => 46.0,
         }
     }
@@ -90,7 +101,7 @@ impl Form {
                     sfx::play("confirmar");
                     out = Some((self.sel, Ev::Pressed));
                 }
-                Row::Text { .. } if enter => {
+                Row::Text { .. } | Row::Password { .. } if enter => {
                     ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", format!("{}_{}", self.id, self.sel)))));
                 }
                 _ => {}
@@ -147,6 +158,27 @@ impl Form {
                     let g = galley(&p, l, title, bc(), 21.0, 0.0, G5);
                     p.galley(l.p(x + 18.0, ry + rh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, G5);
                     text(&p, l, x + w - 18.0, ry + rh / 2.0, Align2::RIGHT_CENTER, value, mono(), 16.0, 2.0, B);
+                }
+                Row::Password { title, help, value } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
+                    let fid = egui::Id::new(("p5tf", rid.clone()));
+                    if resp.clicked() {
+                        self.sel = i;
+                        ctx.memory_mut(|m| m.request_focus(fid));
+                    }
+                    let fr = l.r(x + w - 330.0, ry + rh / 2.0 - 16.0, 310.0, 30.0);
+                    let te = egui::TextEdit::singleline(value).id(fid).password(true).frame(egui::Frame::NONE).font(l.font(mono(), 17.0)).text_color(if on { N } else { B }).horizontal_align(egui::Align::RIGHT).desired_width(fr.width());
+                    let tr = ui.put(fr, te);
+                    p.line_segment([l.p(x + w - 330.0, ry + rh / 2.0 + 14.0), l.p(x + w - 20.0, ry + rh / 2.0 + 14.0)], l.stroke(2.0, if on { N } else { G4 }));
+                    if tr.changed() {
+                        out = Some((i, Ev::Changed));
+                    }
+                    if tr.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                        out = Some((i, Ev::Pressed));
+                    }
+                    if tr.gained_focus() {
+                        self.sel = i;
+                    }
                 }
                 Row::Text { title, help, value, hint } => {
                     let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);

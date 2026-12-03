@@ -4,6 +4,9 @@
 
 pub mod accesos;
 pub mod amigos;
+pub mod ajustes;
+pub mod avisos;
+pub mod dialogos;
 pub mod anadir;
 pub mod biblioteca;
 pub mod bit;
@@ -19,6 +22,7 @@ pub mod perfil;
 pub mod plataformas;
 pub mod ranking;
 pub mod tareas;
+pub mod tickets;
 pub mod geom;
 pub mod inicio;
 pub mod sfx;
