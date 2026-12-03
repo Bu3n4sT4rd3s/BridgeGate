@@ -70,7 +70,7 @@ impl Ranking {
                 self.tab = (self.tab as isize + n).rem_euclid(3) as usize;
                 self.scroll = 0;
                 self.enter = Anim::new(0.5);
-                sfx::nav("pestana");
+                trans::tab(&ctx);
                 act = Some(Action::Tab(self.tab));
             }
             let mv = k(Key::ArrowDown) - k(Key::ArrowUp) + scroll_steps(&ctx, "p5_rank") as isize;

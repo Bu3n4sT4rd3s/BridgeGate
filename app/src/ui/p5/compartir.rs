@@ -48,6 +48,13 @@ pub struct Compartir {
     enter: Anim,
     hist: Option<Anim>,
     logo: Option<egui::TextureHandle>,
+    /// Crear sala (n4_compartir · crear()): cuándo se cortó la cinta, cuándo se abrió la sala,
+    /// cuándo se cerró y cuándo entró cada jugador.
+    cut_at: Option<std::time::Instant>,
+    opened_at: Option<std::time::Instant>,
+    closed_at: Option<std::time::Instant>,
+    prev: Option<(bool, [bool; 4])>,
+    slot_in: [Option<std::time::Instant>; 4],
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -73,15 +80,46 @@ impl Compartir {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), hist: None, logo }
+        Self { enter: Anim::new(0.5), hist: None, logo, cut_at: None, opened_at: None, closed_at: None, prev: None, slot_in: [None; 4] }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, input: bool) -> Option<Action> {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
-        let l = Lienzo::fit(screen);
+        let mut l = Lienzo::fit(screen);
         let p = ui.painter_at(screen);
         let mut act = None;
+        // ---- estado de la sala (para las animaciones de abrir/cerrar y de los que entran)
+        let now = std::time::Instant::now();
+        let occ: [bool; 4] = std::array::from_fn(|i| d.slots.get(i).is_some_and(|s| s.is_some()));
+        if let Some((was, prev_occ)) = self.prev {
+            if d.room_on && !was {
+                self.opened_at = Some(now);
+                self.closed_at = None;
+                sfx::play_ex("sello", 0.2, 1.0);
+            }
+            if !d.room_on && was {
+                self.closed_at = Some(now);
+                self.opened_at = None;
+                self.cut_at = None;
+            }
+            for i in 0..4 {
+                if occ[i] && !prev_occ[i] {
+                    self.slot_in[i] = Some(now);
+                }
+            }
+        }
+        self.prev = Some((d.room_on, occ));
+        let since = |t: Option<std::time::Instant>| if reduce_motion() { 99.0 } else { t.map(|t| t.elapsed().as_secs_f32()).unwrap_or(99.0) };
+        let (cut, open, closed) = (since(self.cut_at), since(self.opened_at), since(self.closed_at));
+        if cut > 3.0 && !d.room_on {
+            self.cut_at = None; // (la sala no llegó a abrirse)
+        }
+        // «vivo» empieza cuando ya se cortó la cinta (260 ms) y la sala está abierta
+        let open = if d.room_on { open.min(cut - 0.26) } else { 99.0 };
+        if cut < 3.0 || open < 3.0 || closed < 1.0 || self.slot_in.iter().any(|s| since(*s) < 1.0) {
+            ctx.request_repaint();
+        }
         sfx::keys(&ctx);
         let dialog = self.hist.is_some();
         if input && !dialog {
@@ -111,6 +149,17 @@ impl Compartir {
         }
         frame(&p, &l, screen);
         let app = p.with_clip_rect(app_rect(&l));
+        // sacudida al abrir la sala (320 ms, retardo 200 ms)
+        if (0.2..0.52).contains(&open) {
+            let k = (open - 0.2) / 0.32;
+            let (dx, dy) = match (k * 4.0) as usize {
+                0 => (-6.0 * k * 4.0, 4.0 * k * 4.0),
+                1 => (5.0, -3.0),
+                2 => (-2.0, 1.0),
+                _ => (0.0, 0.0),
+            };
+            l.origin += l.v(dx, dy);
+        }
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.5).clamp(0.0, 1.0)) };
         // blanco a la derecha, panel negro a la izquierda
@@ -241,11 +290,21 @@ impl Compartir {
         for (i, (sx, sy, rot)) in slots.iter().enumerate() {
             let (w, h) = (588.0, 196.0);
             let c = pos2(sx + w / 2.0, sy + h / 2.0);
+            // al abrir la sala, las plazas caen girando (rotateX 80° → 0, 650 ms, 1,2 s + 120 ms cada una)
+            let dt = ((open - 1.2 - i as f32 * 0.12) / 0.65).clamp(0.0, 1.0);
+            let fall = if open < 3.0 { ease(dt) } else { 1.0 };
+            let sy_ = 0.17 + 0.83 * fall;
+            let alpha = 0.2 + 0.8 * fall;
             let m = geom::Af { a: l.scale, b: 0.0, c: 0.0, d: l.scale, e: l.origin.x, f: l.origin.y }.then(geom::Af::translate(c.x, c.y)).then(geom::Af::rotate(*rot));
-            let q = [m.t(-w / 2.0, -h / 2.0), m.t(w / 2.0, -h / 2.0), m.t(w / 2.0, h / 2.0), m.t(-w / 2.0, h / 2.0)];
+            let q = [m.t(-w / 2.0, -h / 2.0 * sy_), m.t(w / 2.0, -h / 2.0 * sy_), m.t(w / 2.0, h / 2.0 * sy_), m.t(-w / 2.0, h / 2.0 * sy_)];
             let member = d.slots.get(i).and_then(|s| s.as_ref());
-            if let Some(mb) = member {
-                geom::fill(&app, &q, INK);
+            // jugador que entra: la plaza se rellena desde la izquierda y el nombre aparece
+            let ein = ease((since(self.slot_in[i]) / 0.45).clamp(0.0, 1.0));
+            if let Some(mb) = member.filter(|_| fall >= 1.0) {
+                let qf = [q[0], q[0] + (q[1] - q[0]) * ein, q[3] + (q[2] - q[3]) * ein, q[3]];
+                dashed_rect(&app, q, l.stroke(3.0, DIM), l.s(10.0));
+                geom::fill(&app, &qf, INK);
+                let app = app.with_clip_rect(Rect::from_points(&qf).expand(2.0).intersect(app.clip_rect()));
                 text(&app, &l, sx + 30.0, sy + 70.0, Align2::LEFT_CENTER, &mb.user.to_uppercase(), inter(), 46.0, -2.0, B);
                 text(&app, &l, sx + 32.0, sy + 120.0, Align2::LEFT_CENTER, &mb.device.to_uppercase(), mono(), 14.0, 3.0, G4);
                 let mut tags = Vec::new();
@@ -266,13 +325,17 @@ impl Compartir {
                     tx0 += r.width() / l.scale + 10.0;
                 }
             } else {
-                dashed_rect(&app, q, l.stroke(3.0, DIM), l.s(10.0));
-                app.line_segment([l.p(c.x - 120.0, c.y), l.p(c.x - 80.0, c.y)], l.stroke(4.0, DIM));
+                dashed_rect(&app, q, l.stroke(3.0, DIM.gamma_multiply(alpha)), l.s(10.0));
+                if fall >= 1.0 {
+                    app.line_segment([l.p(c.x - 120.0, c.y), l.p(c.x - 80.0, c.y)], l.stroke(4.0, DIM));
+                }
             }
-            text(&app, &l, sx + w - 20.0, sy + 50.0, Align2::RIGHT_CENTER, &format!("J{}", i + 1), bc(), 66.0, 0.0, if member.is_some() { G3 } else { DIM });
+            if fall >= 1.0 {
+                text(&app, &l, sx + w - 20.0, sy + 50.0, Align2::RIGHT_CENTER, &format!("J{}", i + 1), bc(), 66.0, 0.0, if member.is_some() { G3 } else { DIM });
+            }
         }
         // cinta negra en diagonal
-        if d.sharing && d.room_on {
+        if d.sharing && d.room_on && open > 1.0 {
             let (r, w) = button_light(ui, &app, &l, 1180.0, 690.0, &tx("VER LA SALA [ENTER]", "SEE THE ROOM [ENTER]"), true, 22.0, "comp_ver");
             if r.clicked() {
                 act = Some(Action::OpenRoom);
@@ -281,26 +344,86 @@ impl Compartir {
             if r.clicked() {
                 act = Some(Action::EndRoom);
             }
-        } else if d.sharing {
-            let (big, hint) = if d.room_on { (tx("VER LA SALA", "SEE THE ROOM"), tx("[ENTER]\nINVITAR, CÓDIGO,\nTECLADO, CHAT", "[ENTER]\nINVITE, CODE,\nKEYBOARD, CHAT")) } else { (tx("+ CREAR SALA", "+ CREATE ROOM"), tx("[ENTER]\nJUEGAS TÚ AQUÍ Y\nTUS AMIGOS SE UNEN", "[ENTER]\nYOU PLAY HERE AND\nYOUR FRIENDS JOIN")) };
-            let rb = [l.p(480.0 + 300.0 * (1.0 - t), 468.0), l.p(1864.0, 325.0), l.p(1864.0, 476.0), l.p(496.0 + 300.0 * (1.0 - t), 618.0)];
-            geom::fill(&app, &rb, INK);
-            let g = galley(&app, &l, &big, bc(), 104.0, 2.0, B);
-            let gw = g.size().x / l.scale;
-            text_rot(&app, l.p(rx + 50.0 + gw / 2.0, 512.0), g, -6.0, B);
-            for (k, line) in hint.lines().enumerate() {
-                let gh = galley(&app, &l, line, mono(), 15.0, 3.0, G4);
-                let hw = gh.size().x / l.scale;
-                let dx = gw / 2.0 + 50.0 + hw / 2.0;
-                text_rot(&app, l.p(rx + 50.0 + gw / 2.0 + dx, 512.0 - dx * 0.105 - 30.0 + k as f32 * 26.0), gh, -6.0, G4);
+        }
+        if d.sharing && (!d.room_on || open < 1.3) {
+            let big = tx("+ CREAR SALA", "+ CREATE ROOM");
+            let hint = tx("[ENTER]\nJUEGAS TÚ AQUÍ Y\nTUS AMIGOS SE UNEN", "[ENTER]\nYOU PLAY HERE AND\nYOUR FRIENDS JOIN");
+            // al cerrar la sala, la cinta vuelve (400 ms)
+            let back = if closed < 0.4 { ease(closed / 0.4) } else { 1.0 };
+            let ox = 300.0 * (1.0 - t) + 200.0 * (1.0 - back);
+            let rb = [l.p(480.0 + ox, 468.0), l.p(1864.0, 325.0), l.p(1864.0, 476.0), l.p(496.0 + ox, 618.0)];
+            let cut_x = l.p(rx + 690.0, 0.0).x;
+            // corte: tajo blanco 220 ms; luego las dos mitades salen volando (1 s)
+            let fly = if d.room_on { (open / 1.0).clamp(0.0, 1.0) } else { 0.0 };
+            let fe = 1.0 - (1.0 - fly).powi(3);
+            let halves: [(f32, Vec2, f32); 2] = [(-1.0, l.v(-1100.0, 260.0) * fe, -14.0 * fe), (1.0, l.v(1200.0, -300.0) * fe, 12.0 * fe)];
+            for (side, off, deg) in halves {
+                let alpha = (1.0 - fly * 1.25).clamp(0.0, 1.0) * back;
+                if alpha <= 0.0 {
+                    continue;
+                }
+                let full = app.clip_rect();
+                let half = if fly > 0.0 || cut < 99.0 {
+                    if side < 0.0 { Rect::from_min_max(full.min, pos2(cut_x, full.max.y)) } else { Rect::from_min_max(pos2(cut_x, full.min.y), full.max) }
+                } else if side < 0.0 {
+                    full
+                } else {
+                    continue;
+                };
+                let hp = app.with_clip_rect(half.translate(off).intersect(full));
+                let pivot = pos2(cut_x, l.p(0.0, 470.0).y);
+                let rot = egui::emath::Rot2::from_angle(deg.to_radians());
+                let tr = |v: Pos2| pivot + rot * (v - pivot) + off;
+                let sc = if cut < 0.26 { 1.0 + 0.03 * (cut / 0.26) } else { 1.0 };
+                let rq: Vec<Pos2> = rb.iter().map(|v| tr(pivot + (*v - pivot) * sc)).collect();
+                geom::fill(&hp, &rq, INK.gamma_multiply(alpha));
+                let g = galley(&hp, &l, &big, bc(), 104.0, 2.0, B);
+                let gw = g.size().x / l.scale;
+                text_rot(&hp, tr(l.p(rx + 50.0 + gw / 2.0, 512.0)), g, -6.0 + deg, B.gamma_multiply(alpha));
+                for (k, line) in hint.lines().enumerate() {
+                    let gh = galley(&hp, &l, line, mono(), 15.0, 3.0, G4);
+                    let hw = gh.size().x / l.scale;
+                    let dx = gw / 2.0 + 50.0 + hw / 2.0;
+                    text_rot(&hp, tr(l.p(rx + 50.0 + gw / 2.0 + dx, 512.0 - dx * 0.105 - 30.0 + k as f32 * 26.0)), gh, -6.0 + deg, G4.gamma_multiply(alpha));
+                }
             }
-            let hit = ui.interact(egui::Rect::from_points(&rb), ui.id().with("comp_cinta"), egui::Sense::click());
-            if hit.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            // el tajo
+            if cut < 0.26 + 0.3 {
+                let ky = (cut / 0.22).clamp(0.0, 1.0);
+                let fade = if cut > 0.26 { 1.0 - (cut - 0.26) / 0.3 } else { 1.0 };
+                let top = l.p(rx + 694.0, 380.0);
+                let bot = top + (l.p(rx + 664.0, 600.0) - top) * ky;
+                app.add(Shape::line_segment([top, bot], Stroke::new(l.s(16.0), INK.gamma_multiply(fade))));
+                app.add(Shape::line_segment([top, bot], Stroke::new(l.s(8.0), B.gamma_multiply(fade))));
             }
-            if hit.clicked() {
-                act = Some(if d.room_on { Action::OpenRoom } else { Action::CreateRoom });
+            if !d.room_on && cut >= 99.0 {
+                let hit = ui.interact(egui::Rect::from_points(&rb), ui.id().with("comp_cinta"), egui::Sense::click());
+                if hit.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if hit.clicked() {
+                    act = Some(Action::CreateRoom);
+                }
             }
+        }
+        // sello «SALA ABIERTA» que cruza (1,5 s) y destello (420 ms, retardo 180 ms)
+        if open < 1.5 {
+            let k = open / 1.5;
+            let x = if k < 0.3 { -1.3 + 1.3 * ease(k / 0.3) } else if k < 0.7 { 0.02 * (k - 0.3) / 0.4 } else { 0.02 + 1.28 * ((k - 0.7) / 0.3).powi(2) };
+            let g = galley(&app, &l, &tx("SALA ABIERTA", "ROOM OPEN"), bc(), 130.0, 0.0, INK);
+            let w = g.size().x / l.scale + 80.0;
+            let cx = 1200.0 + x * w;
+            let r = l.r(cx - w / 2.0, 440.0, w, 170.0);
+            let rot = egui::emath::Rot2::from_angle((-6.0f32).to_radians());
+            let q: Vec<Pos2> = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().map(|v| r.center() + rot * (*v - r.center())).collect();
+            app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(10.0, 10.0)).collect(), G3, Stroke::NONE));
+            app.add(Shape::convex_polygon(q, B, l.stroke(6.0, INK)));
+            text_rot(&app, r.center(), g, -6.0, INK);
+        }
+        if (0.18..0.6).contains(&open) {
+            let k = (open - 0.18) / 0.42;
+            let a = if k < 0.5 { k * 2.0 } else { (1.0 - k) * 2.0 } * 0.55;
+            app.rect_filled(app_rect(&l), 0.0, Color32::from_white_alpha((255.0 * a) as u8));
         }
         // juego
         let gx = rx;
@@ -360,6 +483,10 @@ impl Compartir {
         }
         if !input {
             return None;
+        }
+        if matches!(act, Some(Action::CreateRoom)) && !d.room_on && self.cut_at.is_none() {
+            self.cut_at = Some(std::time::Instant::now());
+            sfx::play("barrido");
         }
         act
     }

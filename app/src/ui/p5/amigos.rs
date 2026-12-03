@@ -131,12 +131,12 @@ impl Amigos {
             if k(Key::Q) > 0 {
                 self.tab = (self.tab + 4) % 5;
                 self.sel = 0;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             if k(Key::E) > 0 || k(Key::Tab) > 0 {
                 self.tab = (self.tab + 1) % 5;
                 self.sel = 0;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             if k(Key::N) > 0 {
                 self.open(if self.tab == 3 { Dlg::NewGroup } else { Dlg::Add });
@@ -193,7 +193,7 @@ impl Amigos {
             if ui.interact(r, ui.id().with(("am_tab", i)), egui::Sense::click()).clicked() {
                 self.tab = i;
                 self.sel = 0;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             x += w + 10.0;
         }

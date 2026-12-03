@@ -186,7 +186,7 @@ impl Biblioteca {
             self.tab = t as u8;
             self.sel = 0;
             self.last_id = None;
-            sfx::nav("pestana");
+            trans::tab(&ctx);
         }
         if dashed_button(ui, &app, &l, 700.0, 229.0, &tx("+ AÑADIR JUEGO [N]", "+ ADD GAME [N]"), "bib_add") {
             act = Some(Action::Add);

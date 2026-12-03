@@ -82,7 +82,7 @@ impl Medallas {
             let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count()) as isize;
             if k(Key::Q) + k(Key::E) + k(Key::Tab) > 0 {
                 self.tab = 1 - self.tab;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             let st = scroll_steps(&ctx, "p5_medallas") as isize;
             if self.tab == 0 && !order.is_empty() {
@@ -155,7 +155,7 @@ impl Medallas {
         text(&app, &l, 124.0, 216.0, Align2::LEFT_CENTER, &sub, mono(), 14.0, 5.0, G4);
         if let Some(i) = tabs(ui, &app, &l, 124.0, 238.0, &[&tx("MEDALLAS", "BADGES"), &tx("RANGOS", "RANKS")], self.tab) {
             self.tab = i;
-            sfx::nav("pestana");
+            trans::tab(&ctx);
         }
 
         // hoja blanca de la derecha

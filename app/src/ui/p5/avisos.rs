@@ -69,7 +69,7 @@ impl Avisos {
                 self.tab = (self.tab as isize + t).rem_euclid(4) as usize;
                 self.sel = 0;
                 self.bsel = 0;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             let mv = k(Key::ArrowDown) - k(Key::ArrowUp) + scroll_steps(&ctx, "p5_avisos") as isize;
             if mv != 0 && n > 0 {
@@ -146,7 +146,7 @@ impl Avisos {
             if ui.interact(r, ui.id().with(("av_tab", i)), egui::Sense::click()).clicked() && input {
                 self.tab = i;
                 self.sel = 0;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             x += w + 8.0;
         }
