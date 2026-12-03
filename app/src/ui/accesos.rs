@@ -342,3 +342,139 @@ impl App {
         }
     }
 }
+
+impl App {
+    /// P-32 · Accesos del rediseño (tabla por niveles).
+    pub(super) fn accesos_p5_screen(&mut self, ui: &mut egui::Ui) {
+        use super::p5::accesos::{Action, Cell, MRow, Person};
+        let ctx = ui.ctx().clone();
+        let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
+        const SCHED: [Option<(u8, u8)>; 5] = [None, Some((17, 21)), Some((16, 22)), Some((18, 23)), Some((10, 22))];
+        const LIMIT: [Option<u32>; 7] = [None, Some(30), Some(60), Some(90), Some(120), Some(180), Some(240)];
+        let keys = ["ask", "multi", "schedule", "limit", "games", "desktop", "locked", "power", "clipboard", "files"];
+        let levels = [self.prof.access.mine.clone(), self.prof.access.friends.clone(), self.prof.access.guests.clone()];
+        let yes = t("SÍ", "YES");
+        let rows_text: Vec<(String, String)> = perm_rows().into_iter().map(|(k, a, b)| (k.to_string(), format!("{a}\u{1}{b}"))).collect();
+        let title_help = |k: &str| -> (String, String) {
+            match k {
+                "schedule" => (t("Horario", "Schedule"), t("Fuera de ese horario no puede entrar. Enter cambia entre horarios.", "Outside those hours they can't come in. Enter cycles the schedules.")),
+                "limit" => (t("Límite al día", "Daily limit"), t("Minutos al día como mucho. Enter cambia el límite.", "Minutes per day at most. Enter changes the limit.")),
+                "games" => (t("Juegos que puede abrir", "Games they can open"), t("Enter abre la lista de juegos de este PC.", "Enter opens this PC's game list.")),
+                _ => rows_text.iter().find(|(kk, _)| kk == k).map(|(_, v)| {
+                    let mut it = v.split('\u{1}');
+                    (it.next().unwrap_or_default().to_string(), it.next().unwrap_or_default().trim_start_matches("⚠ ").to_string())
+                }).unwrap_or_default(),
+            }
+        };
+        let mut rows = Vec::new();
+        for (i, k) in keys.iter().enumerate() {
+            let (title, help) = title_help(k);
+            let cells: [Cell; 3] = std::array::from_fn(|c| {
+                let p = &levels[c];
+                match *k {
+                    "schedule" => Cell { text: p.schedule.map(|(a, b)| format!("{a:02}:00 - {b:02}:00")).unwrap_or_else(|| t("A CUALQUIER HORA", "ANY TIME")), on: None, na: false },
+                    "limit" => Cell { text: p.daily_min.map(|m| format!("{m} MIN")).unwrap_or_else(|| t("SIN LÍMITE", "NO LIMIT")), on: None, na: false },
+                    "games" => Cell { text: if p.denied.is_empty() { t("TODOS", "ALL") } else { t(&format!("TODOS MENOS {}", p.denied.len()), &format!("ALL BUT {}", p.denied.len())) }, on: None, na: false },
+                    "ask" if c == 0 => Cell { text: String::new(), on: None, na: true },
+                    _ => {
+                        let v = get(p, k);
+                        Cell { text: if v { yes.clone() } else { "NO".into() }, on: Some(v), na: false }
+                    }
+                }
+            });
+            let group = match i {
+                0 => Some(t("ENTRADA", "ENTRY")),
+                5 => Some(t("CONTROL DEL PC", "PC CONTROL")),
+                _ => None,
+            };
+            rows.push(MRow { group, title, help, cells });
+        }
+        let info = crate::account::info();
+        let friends: Vec<String> = info.as_ref().map(|i| i.friends.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
+        let badge = |u: &str| match self.prof.access_ex.get(u) {
+            Some(o) if o.blocked => t("SIN ACCESO", "NO ACCESS"),
+            Some(o) if o.count() > 0 => format!("{} EXC.", o.count()),
+            _ => String::new(),
+        };
+        let mut people: Vec<Person> = friends.iter().map(|f| Person { name: f.clone(), kind: t("amigo", "friend"), badge: badge(f) }).collect();
+        for u in self.prof.access_ex.keys().filter(|u| !friends.contains(u)) {
+            people.push(Person { name: u.clone(), kind: t("con código", "with a code"), badge: badge(u) });
+        }
+        let lvl = |p: &Perms| if p.desktop { t("TODO", "ALL") } else { t("SOLO JUGAR", "PLAY ONLY") };
+        let summary = t(
+            &format!("MIS PCS: {} · AMIGOS: {} · CON CÓDIGO: {} · {} EXCEPCIONES", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len()),
+            &format!("MY PCS: {} · FRIENDS: {} · WITH A CODE: {} · {} EXCEPTIONS", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len()),
+        );
+        let games = self.p5_acc_games.map(|c| {
+            let denied = &levels[c].denied;
+            (c, self.local_all.iter().filter(|(_, gc)| !gc.hidden).map(|(g, gc)| (g.id.clone(), gc.name.clone().unwrap_or_else(|| g.name.clone()), !denied.contains(&g.id))).collect())
+        });
+        let data = super::p5::accesos::Data { pc: crate::account::my_label(), summary, rows, people, notices: self.notice_count(), games };
+        let input = self.p5_prev == Screen::Access && self.p5_sweep.is_none();
+        let scr = self.p5_acc.get_or_insert_with(|| Box::new(super::p5::accesos::Accesos::new(&ctx)));
+        let act = scr.ui(ui, &data, input || self.p5_acc_games.is_some());
+        let mut changed = true;
+        match act {
+            None => changed = false,
+            Some(Action::Back) => {
+                changed = false;
+                self.screen = Screen::Clients;
+            }
+            Some(Action::Reset) => self.prof.access = Default::default(),
+            Some(Action::Person(u)) => {
+                changed = false;
+                self.person_from_profile = false;
+                self.screen = Screen::Person(u);
+            }
+            Some(Action::CloseGames) => {
+                changed = false;
+                self.p5_acc_games = None;
+            }
+            Some(Action::GamesAll(c, all)) => {
+                let p = level_mut(&mut self.prof.access, c);
+                p.denied = if all { Vec::new() } else { self.local_all.iter().map(|(g, _)| g.id.clone()).collect() };
+            }
+            Some(Action::GameToggle(c, id)) => {
+                let p = level_mut(&mut self.prof.access, c);
+                if p.denied.contains(&id) {
+                    p.denied.retain(|d| d != &id);
+                } else {
+                    p.denied.push(id);
+                }
+            }
+            Some(Action::Toggle(r, c)) => {
+                let p = level_mut(&mut self.prof.access, c);
+                match keys[r] {
+                    "schedule" => {
+                        let i = SCHED.iter().position(|s| *s == p.schedule).map(|i| (i + 1) % SCHED.len()).unwrap_or(0);
+                        p.schedule = SCHED[i];
+                    }
+                    "limit" => {
+                        let i = LIMIT.iter().position(|s| *s == p.daily_min).map(|i| (i + 1) % LIMIT.len()).unwrap_or(0);
+                        p.daily_min = LIMIT[i];
+                    }
+                    "games" => {
+                        changed = false;
+                        self.p5_acc_games = Some(c);
+                    }
+                    k => {
+                        let v = get(p, k);
+                        set(p, k, !v);
+                        super::p5::sfx::play("interruptor");
+                    }
+                }
+            }
+        }
+        if changed {
+            let _ = profile::save_profile(&self.prof);
+        }
+    }
+}
+
+fn level_mut(a: &mut crate::profile::Access, c: usize) -> &mut Perms {
+    match c {
+        0 => &mut a.mine,
+        1 => &mut a.friends,
+        _ => &mut a.guests,
+    }
+}

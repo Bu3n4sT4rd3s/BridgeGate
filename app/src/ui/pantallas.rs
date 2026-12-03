@@ -64,7 +64,7 @@ fn pending_count() -> usize {
 impl App {
     /// Avisos pendientes (puntito de la foto y «Mi perfil»).
     /// Solo cuentan los que no se han visto aún en «Mi perfil».
-    fn notice_count(&self) -> usize {
+    pub(super) fn notice_count(&self) -> usize {
         self.notice_keys().iter().filter(|k| !self.notices_seen.contains(*k)).count()
     }
 
@@ -344,6 +344,104 @@ impl App {
     }
 
     /// P-00 · Inicio del rediseño Bridge;Gate (`ui/p5/inicio.rs`) con los datos reales.
+    /// P-30 · Compartir este PC del rediseño.
+    pub(super) fn compartir_screen(&mut self, ui: &mut egui::Ui) {
+        use p5::compartir::{Action, Slot};
+        let ctx = ui.ctx().clone();
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
+        let room_on = self.host.as_ref().and_then(|h| h.local_id()).is_some() || muestra && std::env::var_os("PUENTE_P5_SALA").is_some();
+        let mut slots: Vec<Option<Slot>> = vec![None, None, None, None];
+        if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
+            for m in view.members.iter().filter(|m| !m.spectator) {
+                let i = (m.slot.max(1) as usize - 1).min(3);
+                if slots[i].is_none() {
+                    slots[i] = Some(Slot { user: m.user.clone(), device: m.device.clone(), keyboard: m.keyboard, admin: m.admin });
+                }
+            }
+        } else if muestra && room_on {
+            slots[0] = Some(Slot { user: "JUGADOR".into(), device: "PC-SALÓN".into(), keyboard: true, admin: true });
+            slots[1] = Some(Slot { user: "Ana".into(), device: "PC-ANA".into(), keyboard: false, admin: false });
+        }
+        let remote = match self.host.as_ref().and_then(|h| h.playing()) {
+            Some((key, n)) if key != crate::room::LOCAL_KEY => {
+                let who = self.clients.iter().find(|c| c.noise_public == key).map(|c| c.shown_name().to_string()).unwrap_or(n);
+                let st = backend::game_status();
+                Some((who, if matches!(st.state.as_str(), "abriendo" | "jugando") { t(&format!("está jugando a «{}»", st.name), &format!("is playing «{}»", st.name)) } else { t("está conectado", "is connected") }))
+            }
+            _ => None,
+        };
+        let st = backend::game_status();
+        let (game, game_state) = match st.state.as_str() {
+            "abriendo" => (st.name.clone(), t("ABRIÉNDOSE…", "OPENING…")),
+            "jugando" => (st.name.clone(), t("ABIERTO AHORA EN ESTE PC", "OPEN NOW ON THIS PC")),
+            _ if muestra => ("Iron Tide".into(), t("ABIERTO AHORA EN ESTE PC", "OPEN NOW ON THIS PC")),
+            _ => (String::new(), String::new()),
+        };
+        let history = profile::room_history()
+            .iter()
+            .rev()
+            .take(15)
+            .map(|r| (profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.players.join(", "), r.games.join(", ")))
+            .collect();
+        let a = &self.prof.access;
+        let lvl = |p: &crate::profile::Perms| if p.desktop { t("TODO", "ALL") } else { t("JUGAR", "PLAY") };
+        let access = t(&format!("MIS PCS: {} · AMIGOS: {} · CÓDIGO: {}", lvl(&a.mine), lvl(&a.friends), lvl(&a.guests)), &format!("MY PCS: {} · FRIENDS: {} · CODE: {}", lvl(&a.mine), lvl(&a.friends), lvl(&a.guests)));
+        let data = p5::compartir::Data {
+            pc: crate::account::my_label(),
+            sharing: self.prof.sharing,
+            error: self.host_err.as_ref().map(|e| (e.clone(), e.contains("ya está abierto"))),
+            room_on,
+            slots,
+            remote,
+            game,
+            game_state,
+            history,
+            access,
+            notices: self.notice_count(),
+        };
+        let input = self.p5_prev == Screen::Clients && self.p5_sweep.is_none();
+        let scr = self.p5_comp.get_or_insert_with(|| Box::new(p5::compartir::Compartir::new(&ctx)));
+        match scr.ui(ui, &data, input) {
+            None => {}
+            Some(Action::Back) => self.screen = Screen::Menu,
+            Some(Action::ToggleShare) => {
+                self.prof.sharing = !self.prof.sharing;
+                let _ = profile::save_profile(&self.prof);
+                p5::sfx::play("interruptor");
+                if !self.prof.sharing {
+                    if let Some(h) = &self.host {
+                        h.disconnect();
+                    }
+                }
+            }
+            Some(Action::CreateRoom) => {
+                if let Some(h) = &self.host {
+                    h.local_start();
+                }
+            }
+            Some(Action::EndRoom) => {
+                if let Some(h) = &self.host {
+                    h.local_stop();
+                }
+            }
+            Some(Action::OpenRoom) => self.p5_classic = true,
+            Some(Action::Library) => self.screen = Screen::Home,
+            Some(Action::Access) => self.screen = Screen::Access,
+            Some(Action::MoreSettings) => self.screen = Screen::Settings(3),
+            Some(Action::Disconnect) => {
+                if let Some(h) = &self.host {
+                    h.disconnect();
+                }
+            }
+            Some(Action::FixOld) => {
+                backend::close_other_instances();
+                self.host_err = None;
+                self.start_sharing(ctx.clone());
+            }
+        }
+    }
+
     /// P-22 · Añadir un PC del rediseño.
     pub(super) fn anadir_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -1857,3 +1955,112 @@ pub(super) fn quality_kind_picker(ui: &mut egui::Ui, prof: &mut profile::Profile
     }
 }
 
+
+impl App {
+    /// P-40 · Amigos del rediseño.
+    pub(super) fn amigos_screen(&mut self, ui: &mut egui::Ui) {
+        use p5::amigos::{Action, Device, Entry, Kind};
+        use puente_proto::AccReq;
+        let ctx = ui.ctx().clone();
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let mut info = crate::account::info().unwrap_or_default();
+        if info.friends.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+            let dev = |id: &str, label: &str, online: bool, status: &str| puente_proto::DeviceInfo { id: id.into(), label: label.into(), online, status: status.into(), ..Default::default() };
+            info.friends = vec![
+                puente_proto::FriendInfo { name: "Ana".into(), devices: vec![dev("a", "PC-Estudio", true, r#"{"game":"Iron Tide","players":2,"max":4}"#)] },
+                puente_proto::FriendInfo { name: "Marcos".into(), devices: vec![dev("m", "PC-Marcos", true, "{}")] },
+                puente_proto::FriendInfo { name: "Iris".into(), devices: vec![dev("i", "Portátil", false, "{}")] },
+            ];
+            info.requests_in = vec!["Kai".into()];
+            info.groups = vec![("Los del finde".into(), vec!["Ana".into(), "Marcos".into()])];
+        }
+        let friend_entry = |f: &puente_proto::FriendInfo| -> Entry {
+            let online = f.devices.iter().any(|d| d.online);
+            let mut game = String::new();
+            let mut badge = String::new();
+            let devices: Vec<Device> = f
+                .devices
+                .iter()
+                .map(|d| {
+                    let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
+                    let g = v["game"].as_str().unwrap_or("").to_string();
+                    let status = if !g.is_empty() {
+                        if game.is_empty() {
+                            game = g.clone();
+                            badge = t(&format!("JUGANDO · {}/{}", v["players"].as_u64().unwrap_or(0), v["max"].as_u64().unwrap_or(0)), &format!("PLAYING · {}/{}", v["players"].as_u64().unwrap_or(0), v["max"].as_u64().unwrap_or(0)));
+                        }
+                        t(&format!("jugando a {g}"), &format!("playing {g}"))
+                    } else {
+                        t("conectado", "online")
+                    };
+                    Device { id: d.id.clone(), label: d.label.clone(), online: d.online, wake: d.wake, status }
+                })
+                .collect();
+            let sub = if !game.is_empty() { t(&format!("jugando · {game}"), &format!("playing · {game}")) } else if online { t("en línea", "online") } else { t("desconectado", "offline") };
+            Entry { name: f.name.clone(), sub, badge, kind: Kind::Friend { online, game, devices } }
+        };
+        let mut friends = info.friends.clone();
+        friends.sort_by_key(|f| (!f.devices.iter().any(|d| d.online), f.name.to_lowercase()));
+        let online: Vec<Entry> = friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).map(friend_entry).collect();
+        let all: Vec<Entry> = friends.iter().map(friend_entry).collect();
+        let mut reqs: Vec<Entry> = crate::account::invites()
+            .into_iter()
+            .map(|inv| Entry { name: inv.from.clone(), sub: t("te invita a jugar", "invites you to play"), badge: t("INVITACIÓN", "INVITE"), kind: Kind::Invite { token: inv.token.clone(), game: inv.join.game.clone(), pc: inv.join.pc.clone() } })
+            .collect();
+        reqs.extend(info.requests_in.iter().map(|r| Entry { name: r.clone(), sub: t("quiere ser tu amigo", "wants to be your friend"), badge: t("NUEVA", "NEW"), kind: Kind::Request }));
+        reqs.extend(info.requests_out.iter().map(|r| Entry { name: r.clone(), sub: t("petición enviada", "request sent"), badge: String::new(), kind: Kind::Sent }));
+        let groups: Vec<Entry> = info.groups.iter().map(|(g, m)| Entry { name: g.clone(), sub: m.join(" · "), badge: String::new(), kind: Kind::Group { members: m.clone() } }).collect();
+        let blocked: Vec<Entry> = info.blocked.iter().map(|b| Entry { name: b.clone(), sub: t("bloqueado", "blocked"), badge: String::new(), kind: Kind::Blocked }).collect();
+        let names: Vec<String> = info.friends.iter().map(|f| f.name.clone()).collect();
+        let input = self.p5_prev == Screen::Friends && self.p5_sweep.is_none();
+        let notices = self.notice_count();
+        let mut add = std::mem::take(&mut self.f_friend);
+        let mut group = std::mem::take(&mut self.f_group);
+        let scr = self.p5_amigos.get_or_insert_with(|| Box::new(p5::amigos::Amigos::new(&ctx)));
+        let data = p5::amigos::Data {
+            tabs: [online, all, reqs, groups, blocked],
+            friends: names,
+            me: info.name.clone().unwrap_or_else(|| "JUGADOR".into()),
+            notices,
+            msg: crate::account::message(),
+            add_name: &mut add,
+            group_name: &mut group,
+        };
+        let act = scr.ui(ui, data, input);
+        self.f_friend = add;
+        self.f_group = group;
+        let busy = matches!(self.conn, Conn::Connecting(_));
+        match act {
+            None => {}
+            Some(Action::Back) => self.screen = Screen::Menu,
+            Some(Action::Profile(u)) => self.open_profile(u),
+            Some(Action::Exceptions(u)) => {
+                self.person_from_profile = false;
+                self.screen = Screen::Person(u);
+            }
+            Some(Action::Remove(u)) => crate::account::send(AccReq::FriendRemove { name: u }),
+            Some(Action::Block(u)) => crate::account::send(AccReq::Block { name: u }),
+            Some(Action::Unblock(u)) => crate::account::send(AccReq::Unblock { name: u }),
+            Some(Action::Accept(u)) => crate::account::send(AccReq::FriendAdd { name: u }),
+            Some(Action::Reject(u)) | Some(Action::Cancel(u)) => crate::account::send(AccReq::FriendRemove { name: u }),
+            Some(Action::Join(tok)) => {
+                if let Some(inv) = crate::account::invites().into_iter().find(|i| i.token == tok) {
+                    if !busy {
+                        crate::account::dismiss_invite(&tok);
+                        self.join_guest(inv.join.clone(), crate::account::GuestVia::Invite(tok));
+                    }
+                }
+            }
+            Some(Action::Ignore(tok)) => crate::account::dismiss_invite(&tok),
+            Some(Action::Wake(dev)) => crate::account::send(AccReq::Wake { device: dev, delay_secs: 0 }),
+            Some(Action::Add) => {
+                crate::account::send(AccReq::FriendAdd { name: self.f_friend.trim().to_string() });
+                self.f_friend.clear();
+            }
+            Some(Action::SetGroup(g, m)) => {
+                crate::account::send(AccReq::SetGroup { name: g, members: m });
+                self.f_group.clear();
+            }
+        }
+    }
+}

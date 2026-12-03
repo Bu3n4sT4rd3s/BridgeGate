@@ -1,0 +1,594 @@
+//! P-40 · Amigos (prototipo `o_amigos.html`): pestañas (en línea, todos, solicitudes, grupos,
+//! bloqueados), lista de placas a la izquierda y la ficha del elegido a la derecha.
+
+use super::*;
+use eframe::egui;
+use egui::{Align2, Key};
+
+pub struct Device {
+    pub id: String,
+    pub label: String,
+    pub online: bool,
+    pub wake: bool,
+    pub status: String,
+}
+
+pub enum Kind {
+    Friend { online: bool, game: String, devices: Vec<Device> },
+    Invite { token: String, game: String, pc: String },
+    Request,
+    Sent,
+    Group { members: Vec<String> },
+    Blocked,
+}
+
+pub struct Entry {
+    pub name: String,
+    pub sub: String,
+    pub badge: String,
+    pub kind: Kind,
+}
+
+pub struct Data<'a> {
+    /// Una lista por pestaña (en línea, todos, solicitudes, grupos, bloqueados).
+    pub tabs: [Vec<Entry>; 5],
+    pub friends: Vec<String>,
+    pub me: String,
+    pub notices: usize,
+    pub msg: Option<(String, bool)>,
+    pub add_name: &'a mut String,
+    pub group_name: &'a mut String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Back,
+    Profile(String),
+    Exceptions(String),
+    Remove(String),
+    Block(String),
+    Unblock(String),
+    Accept(String),
+    Reject(String),
+    Cancel(String),
+    Join(String),
+    Ignore(String),
+    Wake(String),
+    Add,
+    SetGroup(String, Vec<String>),
+}
+
+enum Dlg {
+    Add,
+    More(usize),
+    Pick { group: String, members: Vec<String>, new: bool },
+    NewGroup,
+}
+
+pub struct Amigos {
+    enter: Anim,
+    pub tab: usize,
+    sel: usize,
+    sel_at: Anim,
+    dlg: Option<(Anim, Dlg)>,
+    confirm: Option<String>,
+    logo: Option<egui::TextureHandle>,
+}
+
+fn tx(es: &str, en_: &str) -> String {
+    if en() { en_.to_string() } else { es.to_string() }
+}
+
+fn stripes(p: &Painter, l: &Lienzo, r: Rect, col: Color32, gap: f32) {
+    let clip = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let mut x = r.left() - r.height();
+    while x < r.right() {
+        clip.add(Shape::convex_polygon(vec![pos2(x, r.bottom()), pos2(x + l.s(gap * 0.5), r.bottom()), pos2(x + l.s(gap * 0.5) + r.height(), r.top()), pos2(x + r.height(), r.top())], col, Stroke::NONE));
+        x += l.s(gap);
+    }
+}
+
+impl Amigos {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        Self { enter: Anim::new(0.5), tab: 1, sel: 0, sel_at: Anim::new(0.3), dlg: None, confirm: None, logo }
+    }
+
+    fn open(&mut self, d: Dlg) {
+        self.dlg = Some((Anim::new(0.25), d));
+        sfx::play("abrir");
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut d: Data, input: bool) -> Option<Action> {
+        let ctx = ui.ctx().clone();
+        let screen = ui.max_rect();
+        let l = Lienzo::fit(screen);
+        let p = ui.painter_at(screen);
+        let mut act = None;
+        sfx::keys(&ctx);
+        let list = &d.tabs[self.tab];
+        let n = list.len();
+        if n > 0 && self.sel >= n {
+            self.sel = n - 1;
+        }
+        let dialog = self.dlg.is_some();
+        if input && !dialog && !ctx.text_edit_focused() {
+            let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count());
+            let st = scroll_steps(&ctx, "p5_amigos");
+            let mv = k(Key::ArrowDown) as isize + (st > 0) as isize - k(Key::ArrowUp) as isize - (st < 0) as isize;
+            if mv != 0 && n > 0 {
+                let s = (self.sel as isize + mv).clamp(0, n as isize - 1) as usize;
+                if s != self.sel {
+                    self.sel = s;
+                    self.sel_at = Anim::new(0.3);
+                    self.confirm = None;
+                    sfx::nav("mover");
+                }
+            }
+            if k(Key::Q) > 0 {
+                self.tab = (self.tab + 4) % 5;
+                self.sel = 0;
+                sfx::nav("pestana");
+            }
+            if k(Key::E) > 0 || k(Key::Tab) > 0 {
+                self.tab = (self.tab + 1) % 5;
+                self.sel = 0;
+                sfx::nav("pestana");
+            }
+            if k(Key::N) > 0 {
+                self.open(if self.tab == 3 { Dlg::NewGroup } else { Dlg::Add });
+            }
+            if let Some(e) = list.get(self.sel) {
+                if k(Key::Enter) > 0 {
+                    act = self.primary(e);
+                }
+                if k(Key::M) > 0 && matches!(e.kind, Kind::Friend { .. }) {
+                    self.open(Dlg::More(self.sel));
+                }
+                if k(Key::P) > 0 && matches!(e.kind, Kind::Friend { .. }) {
+                    act = Some(Action::Profile(e.name.clone()));
+                }
+            }
+            if k(Key::Escape) + k(Key::Backspace) > 0 {
+                act = Some(Action::Back);
+            }
+        }
+        frame(&p, &l, screen);
+        let app = p.with_clip_rect(app_rect(&l));
+        let el = self.enter.start.elapsed().as_secs_f32();
+        let t = if reduce_motion() { 1.0 } else { ease((el / 0.5).clamp(0.0, 1.0)) };
+        // mitad derecha algo más clara, en diagonal
+        geom::fill(&app, &[l.p(970.0, 50.0), l.p(1900.0, 50.0), l.p(1900.0, 1040.0), l.p(884.0, 1040.0)], Color32::from_rgb(0x15, 0x15, 0x18));
+        let online = d.tabs[0].len();
+        let status = match list.get(self.sel) {
+            Some(e) => tx(&format!("AMIGOS :: {online} en línea · {} seleccionado", e.name.to_lowercase()), &format!("FRIENDS :: {online} online · {} selected", e.name.to_lowercase())),
+            None => tx(&format!("AMIGOS :: {online} en línea"), &format!("FRIENDS :: {online} online")),
+        };
+        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
+        if clicks.sfx {
+            sfx::set_on(!sfx::on());
+        }
+        cut_title(&app, &l, 132.0, 232.0, &tx("AMIGOS", "FRIENDS"), 66.0, 77);
+        // pestañas con contador
+        let names = [tx("EN LÍNEA", "ONLINE"), tx("TODOS", "ALL"), tx("SOLICITUDES", "REQUESTS"), tx("GRUPOS", "GROUPS"), tx("BLOQUEADOS", "BLOCKED")];
+        let mut x = 130.0;
+        for (i, nm) in names.iter().enumerate() {
+            let on = i == self.tab;
+            let g = galley(&app, &l, nm, bc(), 19.0, 0.0, if on { N } else { G5 });
+            let gc = galley(&app, &l, &d.tabs[i].len().to_string(), mono(), 12.0, 0.0, if on { G3 } else { G4 });
+            let w = g.size().x / l.scale + gc.size().x / l.scale + 34.0;
+            let r = l.r(x, 316.0, w, 32.0);
+            let q = skew_quad(r, -12.0).to_vec();
+            if on {
+                app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
+                app.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else {
+                app.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, G3)));
+            }
+            app.galley(pos2(r.left() + l.s(14.0), r.center().y - g.size().y / 2.0), g.clone(), N);
+            app.galley(pos2(r.left() + l.s(18.0) + g.size().x, r.center().y - gc.size().y / 2.0 + l.s(2.0)), gc, N);
+            if ui.interact(r, ui.id().with(("am_tab", i)), egui::Sense::click()).clicked() {
+                self.tab = i;
+                self.sel = 0;
+                sfx::nav("pestana");
+            }
+            x += w + 10.0;
+        }
+        text(&app, &l, x + 10.0, 332.0, Align2::LEFT_CENTER, "Q · E", mono(), 13.0, 2.0, G4);
+
+        // lista: la elegida grande con rayas, las siguientes más pequeñas y apagadas
+        let list = &d.tabs[self.tab];
+        if list.is_empty() {
+            let msg = match self.tab {
+                0 => tx("Nadie en línea ahora mismo.", "Nobody online right now."),
+                2 => tx("Sin solicitudes ni invitaciones.", "No requests or invites."),
+                3 => tx("Sin grupos. Pulsa N para crear uno.", "No groups. Press N to create one."),
+                4 => tx("No has bloqueado a nadie.", "You haven't blocked anyone."),
+                _ => tx("Aún no tienes amigos. Pulsa N para añadir uno.", "No friends yet. Press N to add one."),
+            };
+            text(&app, &l, 170.0, 600.0, Align2::LEFT_CENTER, &msg, inter(), 24.0, 0.0, G4);
+        }
+        let st = self.sel_at.tick(&ctx);
+        for (k, e) in list.iter().enumerate().skip(self.sel.saturating_sub(1)).take(5) {
+            let rel = k as isize - self.sel as isize;
+            let (x0, y0, w, h, fade) = match rel {
+                -1 => (190.0, 440.0, 600.0, 90.0, 0.35),
+                0 => (170.0, 560.0, 676.0, 126.0, 1.0),
+                r => (152.0 + 0.0 * r as f32, 560.0 + 140.0 + (r - 1) as f32 * 110.0, 620.0 - (r - 1) as f32 * 14.0, 104.0, (0.75 - (r - 1) as f32 * 0.2).max(0.15)),
+            };
+            let x0 = x0 - 300.0 * (1.0 - t) - if rel == 0 { 30.0 * (1.0 - st) } else { 0.0 };
+            let r = l.r(x0, y0, w, h);
+            let q = skew_quad(r, -2.0).to_vec();
+            let fg = B.gamma_multiply(fade);
+            if rel == 0 {
+                app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(12.0, 12.0)).collect(), Color32::from_rgb(0x2E, 0x2E, 0x33), Stroke::NONE));
+                app.add(Shape::convex_polygon(q.clone(), N, Stroke::NONE));
+                stripes(&app, &l, l.r(x0 + w * 0.45, y0, w * 0.55, h), Color32::from_rgb(0x22, 0x22, 0x26), 40.0);
+                app.add(Shape::closed_line(q, l.stroke(4.0, B)));
+                // flecha de selección
+                let a = l.p(80.0, y0 + h / 2.0);
+                app.add(Shape::convex_polygon(vec![a + l.v(0.0, -20.0), a + l.v(26.0, 0.0), a + l.v(0.0, 20.0)], B, Stroke::NONE));
+            } else {
+                app.add(Shape::convex_polygon(q.clone(), Color32::from_rgb(0x13, 0x13, 0x16), Stroke::NONE));
+                app.add(Shape::closed_line(q, l.stroke(2.0, Color32::from_rgb(0x2A, 0x2A, 0x2E))));
+            }
+            let av = if rel == 0 { 42.0 } else { 36.0 };
+            let c = l.p(x0 + 30.0 + av, y0 + h / 2.0);
+            let (circle_bg, letter) = match e.kind {
+                Kind::Group { .. } => (G3, "#".to_string()),
+                _ => (B.gamma_multiply(fade.max(0.5)), e.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()),
+            };
+            app.circle_filled(c, l.s(av), circle_bg);
+            text(&app, &l, x0 + 30.0 + av, y0 + h / 2.0 + 2.0, Align2::CENTER_CENTER, &letter, inter(), av * 0.95, 0.0, N);
+            let tx0 = x0 + 50.0 + av * 2.0;
+            let gname = galley(&app, &l, &e.name.to_uppercase(), inter(), if rel == 0 { 40.0 } else { 32.0 }, -1.0, fg);
+            for kk in 0..=3 {
+                app.galley(l.p(tx0 + 0.5 * kk as f32, y0 + h / 2.0 - (if rel == 0 { 42.0 } else { 34.0 })), gname.clone(), fg);
+            }
+            let dot = matches!(e.kind, Kind::Friend { online: true, .. });
+            if dot {
+                app.circle_filled(l.p(tx0 + 6.0, y0 + h / 2.0 + 20.0), l.s(5.0), fg);
+            }
+            text(&app, &l, tx0 + if dot { 22.0 } else { 0.0 }, y0 + h / 2.0 + 20.0, Align2::LEFT_CENTER, &e.sub.to_uppercase(), mono(), 14.0, 3.0, if rel == 0 { G5 } else { G4.gamma_multiply(fade) });
+            if !e.badge.is_empty() && rel == 0 {
+                tag(&app, &l, x0 + w - 150.0, y0 + 10.0, &e.badge, bc(), 20.0, 4.0, true, 3.0);
+            }
+            let resp = ui.interact(r, ui.id().with(("am_fila", k)), egui::Sense::click());
+            if resp.clicked() && !dialog {
+                if rel == 0 {
+                    act = self.primary(e);
+                } else {
+                    self.sel = k;
+                    self.sel_at = Anim::new(0.3);
+                    self.confirm = None;
+                    sfx::nav("mover");
+                }
+            }
+        }
+        if n > 0 {
+            text(&app, &l, 314.0, 986.0, Align2::LEFT_CENTER, &format!("// {} / {} · ↑ ↓", self.sel + 1, n), mono(), 14.0, 3.0, G4);
+        }
+        if back_button(ui, &app, &l, 108.0, 972.0, &tx("[<] VOLVER", "[<] BACK")) {
+            act = Some(Action::Back);
+        }
+
+        // ---- arriba a la derecha: tu nombre y añadir
+        let (ra, _) = button_light_dark(ui, &app, &l, 1636.0, 140.0, &tx("+ AÑADIR AMIGO [N]", "+ ADD FRIEND [N]"), "am_add");
+        if ra {
+            self.open(Dlg::Add);
+        }
+        let tr = text(&app, &l, 1360.0 + 14.0, 156.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("TU USUARIO", "YOUR USERNAME"), d.me.to_uppercase()), mono(), 15.0, 3.0, G5);
+        app.add(Shape::closed_line(skew_quad(tr.expand2(l.v(14.0, 8.0)), -12.0).to_vec(), l.stroke(2.0, G3)));
+        if let Some((m, err)) = &d.msg {
+            text(&app, &l, 990.0, 156.0, Align2::LEFT_CENTER, m, inter(), 16.0, 0.0, if *err { B } else { G5 });
+        }
+
+        // ---- ficha del elegido
+        if let Some(e) = d.tabs[self.tab].get(self.sel) {
+            if let Some(a) = self.detail(ui, &app, &l, e, t) {
+                act = Some(a);
+            }
+        }
+        keys_help(&app, &l, &[("Q E", &tx("pestaña", "tab")), ("↑↓", &tx("elegir", "pick")), ("ENTER", &tx("acción", "action")), ("M", &tx("más", "more")), ("ESC", &tx("volver", "back"))]);
+
+        if let Some(a) = self.dialogs(ui, &l, screen, &mut d) {
+            act = Some(a);
+        }
+        if !self.enter.done() || !self.sel_at.done() {
+            ctx.request_repaint();
+        }
+        if !input {
+            return None;
+        }
+        act
+    }
+
+    fn primary(&mut self, e: &Entry) -> Option<Action> {
+        match &e.kind {
+            Kind::Friend { .. } => Some(Action::Profile(e.name.clone())),
+            Kind::Invite { token, .. } => Some(Action::Join(token.clone())),
+            Kind::Request => Some(Action::Accept(e.name.clone())),
+            Kind::Sent => Some(Action::Cancel(e.name.clone())),
+            Kind::Group { members } => {
+                self.open(Dlg::Pick { group: e.name.clone(), members: members.clone(), new: false });
+                None
+            }
+            Kind::Blocked => Some(Action::Unblock(e.name.clone())),
+        }
+    }
+
+    /// Ficha de la derecha.
+    fn detail(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, e: &Entry, t: f32) -> Option<Action> {
+        let mut act = None;
+        let x = 1004.0 + 300.0 * (1.0 - t);
+        // cartel con rayas
+        let banner = [l.p(x - 44.0, 188.0), l.p(x + 796.0, 172.0), l.p(x + 802.0, 408.0), l.p(x - 34.0, 436.0)];
+        geom::fill(p, &banner.map(|v| v + l.v(14.0, 14.0)), Color32::from_rgb(0x2E, 0x2E, 0x33));
+        geom::fill(p, &banner, Color32::from_rgb(0x1C, 0x1C, 0x20));
+        stripes(&p.with_clip_rect(egui::Rect::from_points(&banner)), l, egui::Rect::from_points(&banner), Color32::from_rgb(0x2C, 0x2C, 0x31), 60.0);
+        p.add(Shape::closed_line(banner.to_vec(), l.stroke(4.0, B)));
+        // avatar y nombre
+        let c = l.p(x + 92.0, 436.0);
+        p.circle_filled(c + l.v(8.0, 8.0), l.s(92.0), Color32::from_rgb(0x2E, 0x2E, 0x33));
+        p.circle(c, l.s(88.0), B, l.stroke(8.0, Color32::from_rgb(0x15, 0x15, 0x18)));
+        let letter = match e.kind {
+            Kind::Group { .. } => "#".to_string(),
+            _ => e.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default(),
+        };
+        text(p, l, x + 92.0, 440.0, Align2::CENTER_CENTER, &letter, inter(), 86.0, 0.0, N);
+        let gn = galley(p, l, &e.name.to_uppercase(), inter(), 78.0, -3.0, B);
+        let clip = p.with_clip_rect(l.r(x + 196.0, 430.0, 620.0, 100.0).intersect(p.clip_rect()));
+        for k in 0..=5 {
+            clip.galley(l.p(x + 204.0 + 0.6 * k as f32, 436.0), gn.clone(), B);
+        }
+        let mut y = 586.0;
+        match &e.kind {
+            Kind::Friend { online, game, devices } => {
+                p.circle_filled(l.p(x + 8.0, y), l.s(7.0), if *online { B } else { G3 });
+                text(p, l, x + 26.0, y, Align2::LEFT_CENTER, &e.sub.to_uppercase(), inter(), 22.0, 0.0, G5);
+                y += 50.0;
+                if !game.is_empty() {
+                    text(p, l, x + 150.0, y, Align2::LEFT_CENTER, &tx("JUGANDO AHORA", "PLAYING NOW"), mono(), 14.0, 4.0, G4);
+                    let gg = galley(p, l, &game.to_uppercase(), inter(), 46.0, -2.0, B);
+                    for k in 0..=4 {
+                        p.galley(l.p(x + 150.0 + 0.5 * k as f32, y + 14.0), gg.clone(), B);
+                    }
+                    cover(p, l, pos2(x + 64.0, y + 70.0), 120.0, 160.0, -4.0, 5.0, false, None, game, 1.0);
+                    y += 160.0;
+                }
+                // sus PCs
+                text(p, l, x, y + 10.0, Align2::LEFT_CENTER, &tx("SUS PCS", "THEIR PCS"), mono(), 14.0, 4.0, G4);
+                y += 30.0;
+                for dv in devices.iter().take(4) {
+                    let st = if dv.online { dv.status.clone() } else { tx("APAGADO", "OFF") };
+                    text(p, l, x, y + 14.0, Align2::LEFT_CENTER, &format!("{}  ·  {}", dv.label.to_uppercase(), st.to_uppercase()), mono(), 15.0, 2.0, if dv.online { B } else { G4 });
+                    if !dv.online && dv.wake {
+                        let (r, _) = button(ui, p, l, x + 440.0, y, &tx("ENCENDER", "TURN ON"), false, 16.0, ("am_wake", &dv.id));
+                        if r.clicked() {
+                            act = Some(Action::Wake(dv.id.clone()));
+                        }
+                    }
+                    y += 34.0;
+                }
+                let by = 920.0;
+                let (r1, w1) = button(ui, p, l, x, by, &tx("VER SU PERFIL [ENTER]", "SEE PROFILE [ENTER]"), true, 24.0, "am_perfil");
+                if r1.clicked() {
+                    act = Some(Action::Profile(e.name.clone()));
+                }
+                let (r2, w2) = button(ui, p, l, x + w1 + 24.0, by, &tx("PERMISOS", "PERMISSIONS"), false, 24.0, "am_perm");
+                if r2.clicked() {
+                    act = Some(Action::Exceptions(e.name.clone()));
+                }
+                let (r3, _) = button(ui, p, l, x + w1 + w2 + 48.0, by, &tx("MÁS [M]", "MORE [M]"), false, 24.0, "am_mas");
+                if r3.clicked() {
+                    self.open(Dlg::More(self.sel));
+                }
+            }
+            Kind::Invite { token, game, pc } => {
+                let g = if game.is_empty() { String::new() } else { tx(&format!(" a «{game}»"), &format!(" «{game}»")) };
+                text(p, l, x, y, Align2::LEFT_CENTER, &tx(&format!("Te invita a jugar{g} en «{pc}»."), &format!("Invites you to play{g} on «{pc}».")), inter(), 24.0, 0.0, G5);
+                let (r1, w1) = button(ui, p, l, x, 700.0, &tx("UNIRME [ENTER]", "JOIN [ENTER]"), true, 26.0, "am_unir");
+                let (r2, _) = button(ui, p, l, x + w1 + 24.0, 700.0, &tx("IGNORAR", "IGNORE"), false, 26.0, "am_ign");
+                if r1.clicked() {
+                    act = Some(Action::Join(token.clone()));
+                }
+                if r2.clicked() {
+                    act = Some(Action::Ignore(token.clone()));
+                }
+            }
+            Kind::Request => {
+                text(p, l, x, y, Align2::LEFT_CENTER, &tx("Quiere ser tu amigo.", "Wants to be your friend."), inter(), 24.0, 0.0, G5);
+                let (r1, w1) = button(ui, p, l, x, 700.0, &tx("ACEPTAR [ENTER]", "ACCEPT [ENTER]"), true, 26.0, "am_acep");
+                let (r2, w2) = button(ui, p, l, x + w1 + 24.0, 700.0, &tx("RECHAZAR", "REJECT"), false, 26.0, "am_rech");
+                let (r3, _) = button(ui, p, l, x + w1 + w2 + 48.0, 700.0, &tx("BLOQUEAR", "BLOCK"), false, 26.0, "am_bloq");
+                if r1.clicked() {
+                    act = Some(Action::Accept(e.name.clone()));
+                }
+                if r2.clicked() {
+                    act = Some(Action::Reject(e.name.clone()));
+                }
+                if r3.clicked() {
+                    act = Some(Action::Block(e.name.clone()));
+                }
+            }
+            Kind::Sent => {
+                text(p, l, x, y, Align2::LEFT_CENTER, &tx("Petición enviada. Esperando a que acepte.", "Request sent. Waiting for them to accept."), inter(), 24.0, 0.0, G5);
+                let (r1, _) = button(ui, p, l, x, 700.0, &tx("CANCELAR PETICIÓN [ENTER]", "CANCEL REQUEST [ENTER]"), false, 26.0, "am_canc");
+                if r1.clicked() {
+                    act = Some(Action::Cancel(e.name.clone()));
+                }
+            }
+            Kind::Group { members } => {
+                text(p, l, x, y, Align2::LEFT_CENTER, &tx(&format!("{} en el grupo. Clic en uno para quitarlo.", members.len()), &format!("{} in the group. Click one to remove them.", members.len())), inter(), 22.0, 0.0, G5);
+                let mut cx = x;
+                let mut cy = y + 40.0;
+                for m in members {
+                    let g = galley(p, l, &format!("{}  ✕", m.to_uppercase()), bc(), 20.0, 0.0, N);
+                    let w = g.size().x / l.scale + 24.0;
+                    if cx + w > x + 800.0 {
+                        cx = x;
+                        cy += 44.0;
+                    }
+                    let r = l.r(cx, cy, w, 34.0);
+                    p.add(Shape::convex_polygon(skew_quad(r, -10.0).to_vec(), B, Stroke::NONE));
+                    p.galley(r.center() - g.size() / 2.0, g, N);
+                    if ui.interact(r, ui.id().with(("am_miembro", m)), egui::Sense::click()).clicked() {
+                        act = Some(Action::SetGroup(e.name.clone(), members.iter().filter(|x| *x != m).cloned().collect()));
+                    }
+                    cx += w + 10.0;
+                }
+                let (r1, w1) = button(ui, p, l, x, 900.0, &tx("+ AÑADIR [ENTER]", "+ ADD [ENTER]"), true, 24.0, "am_g_add");
+                let (r2, _) = button(ui, p, l, x + w1 + 24.0, 900.0, &tx("BORRAR GRUPO", "DELETE GROUP"), false, 24.0, "am_g_del");
+                if r1.clicked() {
+                    self.open(Dlg::Pick { group: e.name.clone(), members: members.clone(), new: false });
+                }
+                if r2.clicked() {
+                    act = Some(Action::SetGroup(e.name.clone(), Vec::new()));
+                }
+            }
+            Kind::Blocked => {
+                text(p, l, x, y, Align2::LEFT_CENTER, &tx("Bloqueado: no puede verte ni escribirte.", "Blocked: they can't see you or message you."), inter(), 24.0, 0.0, G5);
+                let (r1, _) = button(ui, p, l, x, 700.0, &tx("DESBLOQUEAR [ENTER]", "UNBLOCK [ENTER]"), false, 26.0, "am_desb");
+                if r1.clicked() {
+                    act = Some(Action::Unblock(e.name.clone()));
+                }
+            }
+        }
+        act
+    }
+
+    fn dialogs(&mut self, ui: &mut egui::Ui, l: &Lienzo, screen: Rect, d: &mut Data) -> Option<Action> {
+        let (a, _) = self.dlg.as_ref()?;
+        let a = *a;
+        let ctx = ui.ctx().clone();
+        let fresh = a.start.elapsed().as_secs_f32() < 0.05;
+        let mut out = None;
+        let mut close = false;
+        let mut next: Option<Dlg> = None;
+        let esc = !fresh && ctx.input(|i| i.key_pressed(Key::Escape));
+        let enter = !fresh && ctx.input(|i| i.key_pressed(Key::Enter));
+        let r = l.r(560.0, 300.0, 800.0, 440.0);
+        let dlg = &self.dlg.as_ref().unwrap().1;
+        egui::Area::new(egui::Id::new("am_dlg")).order(egui::Order::Foreground).fixed_pos(screen.min).show(&ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let fg = ui.painter().clone();
+            dialog_box(&fg, l, screen, r, &a);
+            a.tick(&ctx);
+            let o = l.inv(r.min);
+            match dlg {
+                Dlg::Add | Dlg::NewGroup => {
+                    let add = matches!(dlg, Dlg::Add);
+                    text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &if add { tx("AÑADIR UN AMIGO", "ADD A FRIEND") } else { tx("GRUPO NUEVO", "NEW GROUP") }, bc(), 40.0, 0.0, N);
+                    text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &if add { tx("Escribe su usuario de Bridge;Gate: le llega una petición.", "Type their Bridge;Gate username: they get a request.") } else { tx("Ponle un nombre; luego eliges quién está.", "Give it a name; then pick who's in it.") }, inter(), 18.0, 0.0, G3);
+                    if !fresh && !ctx.text_edit_focused() && a.start.elapsed().as_secs_f32() < 0.3 {
+                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "am_campo"))));
+                    }
+                    let field: &mut String = if add { &mut *d.add_name } else { &mut *d.group_name };
+                    text_field(ui, l, o.x + 40.0, o.y + 150.0, 720.0, &if add { tx("USUARIO", "USERNAME") } else { tx("NOMBRE", "NAME") }, field, "", "am_campo");
+                    let (rb, w) = button_light(ui, &fg, l, o.x + 40.0, o.y + 340.0, &if add { tx("ENVIAR PETICIÓN", "SEND REQUEST") } else { tx("SIGUIENTE", "NEXT") }, true, 24.0, "am_ok");
+                    let (rc, _) = button_light(ui, &fg, l, o.x + 60.0 + w, o.y + 340.0, &tx("CANCELAR [ESC]", "CANCEL [ESC]"), false, 24.0, "am_no");
+                    if (rb.clicked() || enter) && !field.trim().is_empty() {
+                        if add {
+                            out = Some(Action::Add);
+                            close = true;
+                        } else {
+                            next = Some(Dlg::Pick { group: field.trim().to_string(), members: Vec::new(), new: true });
+                        }
+                    }
+                    if rc.clicked() || esc {
+                        close = true;
+                    }
+                }
+                Dlg::More(i) => {
+                    let name = d.tabs[self.tab].get(*i).map(|e| e.name.clone()).unwrap_or_default();
+                    text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &name.to_uppercase(), bc(), 40.0, 0.0, N);
+                    let opts = [(tx("VER SU PERFIL", "SEE PROFILE"), "p"), (tx("PERMISOS EN ESTE PC", "PERMISSIONS ON THIS PC"), "x"), (tx("QUITAR DE AMIGOS", "REMOVE FRIEND"), "q"), (tx("BLOQUEAR", "BLOCK"), "b")];
+                    for (k, (lab, key)) in opts.iter().enumerate() {
+                        let armed = self.confirm.as_deref() == Some(*key);
+                        let lab = if armed { tx(&format!("{lab} · PULSA OTRA VEZ"), &format!("{lab} · PRESS AGAIN")) } else { lab.clone() };
+                        let (rb, _) = button_light(ui, &fg, l, o.x + 40.0 + k as f32 * 8.0, o.y + 100.0 + k as f32 * 64.0, &lab, armed, 24.0, &format!("am_m{k}"));
+                        if rb.clicked() {
+                            match *key {
+                                "p" => {
+                                    out = Some(Action::Profile(name.clone()));
+                                    close = true;
+                                }
+                                "x" => {
+                                    out = Some(Action::Exceptions(name.clone()));
+                                    close = true;
+                                }
+                                k2 if armed => {
+                                    out = Some(if k2 == "q" { Action::Remove(name.clone()) } else { Action::Block(name.clone()) });
+                                    close = true;
+                                }
+                                k2 => self.confirm = Some(k2.to_string()),
+                            }
+                        }
+                    }
+                    if esc || (!fresh && ctx.input(|i| i.key_pressed(Key::M))) {
+                        close = true;
+                    }
+                }
+                Dlg::Pick { group, members, new } => {
+                    text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("AÑADIR A", "ADD TO"), group.to_uppercase()), bc(), 36.0, 0.0, N);
+                    let cand: Vec<&String> = d.friends.iter().filter(|f| !members.contains(f)).collect();
+                    if cand.is_empty() {
+                        text(&fg, l, o.x + 40.0, o.y + 110.0, Align2::LEFT_CENTER, &tx("Ya están todos tus amigos.", "All your friends are already in."), inter(), 19.0, 0.0, G3);
+                    }
+                    let mut cx = o.x + 40.0;
+                    let mut cy = o.y + 100.0;
+                    for f in cand.iter().take(24) {
+                        let g = galley(&fg, l, &format!("+ {}", f.to_uppercase()), bc(), 20.0, 0.0, N);
+                        let w = g.size().x / l.scale + 24.0;
+                        if cx + w > o.x + 760.0 {
+                            cx = o.x + 40.0;
+                            cy += 46.0;
+                        }
+                        let rr = l.r(cx, cy, w, 36.0);
+                        fg.add(Shape::convex_polygon(skew_quad(rr, -10.0).to_vec(), Color32::TRANSPARENT, l.stroke(2.0, N)));
+                        fg.galley(rr.center() - g.size() / 2.0, g, N);
+                        if ui.interact(rr, ui.id().with(("am_pick", *f)), egui::Sense::click()).clicked() {
+                            let mut all = members.clone();
+                            all.push((*f).clone());
+                            out = Some(Action::SetGroup(group.clone(), all));
+                            close = true;
+                        }
+                        cx += w + 10.0;
+                    }
+                    let _ = new;
+                    let (rc, _) = button_light(ui, &fg, l, o.x + 40.0, o.y + 360.0, &tx("CERRAR [ESC]", "CLOSE [ESC]"), true, 22.0, "am_pick_x");
+                    if rc.clicked() || esc {
+                        close = true;
+                    }
+                }
+            }
+        });
+        if let Some(nd) = next {
+            self.dlg = Some((Anim::new(0.2), nd));
+        } else if close {
+            self.dlg = None;
+            self.confirm = None;
+            sfx::play("cerrar");
+        }
+        out
+    }
+}
+
+/// «+ AÑADIR AMIGO»: placa blanca inclinada con texto negro (para fondos oscuros).
+fn button_light_dark(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, id: &str) -> (bool, f32) {
+    let g = galley(p, l, label, bc(), 22.0, 0.0, N);
+    let w = g.size().x / l.scale + 36.0;
+    let r = l.r(x, y, w, 34.0);
+    let q = skew_quad(r, -12.0).to_vec();
+    p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
+    p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+    p.galley(r.center() - g.size() / 2.0, g, N);
+    let resp = ui.interact(r, ui.id().with(("p5bld", id)), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp.clicked(), w)
+}
