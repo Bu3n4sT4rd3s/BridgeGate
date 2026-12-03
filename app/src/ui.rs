@@ -3096,6 +3096,14 @@ impl App {
     /// Barrido entre pantallas del rediseño: al salir del Inicio cambia de pantalla a mitad del
     /// barrido; al volver al Inicio, el mismo barrido al revés.
     fn p5_transitions(&mut self, ctx: &egui::Context) {
+        // cualquier cambio de pantalla: se vuelve a la vieja y se cambia a mitad de la transición
+        // (SEMITONO, TELE o ESTRELLA al azar; spec-egui §12)
+        if self.screen != self.p5_prev && self.p5_sweep.is_none() && self.p5_pending.is_none() && p5_style() && !p5::reduce_motion() && self.p5_intro.is_none() {
+            let to = std::mem::replace(&mut self.screen, self.p5_prev.clone());
+            self.p5_pending = Some(to);
+            let secs = p5::trans::start(ctx);
+            self.p5_sweep = Some((p5::Anim::new(secs), false));
+        }
         if self.screen != self.p5_prev {
             self.p5_classic = false;
             if !matches!(self.screen, Screen::Settings(6)) {
@@ -3105,34 +3113,28 @@ impl App {
                 self.p5_psub = 0;
             }
             if self.screen == Screen::Menu {
-                p5::sfx::play("barrido_vuelta");
-                if !p5::reduce_motion() {
-                    self.p5_sweep = Some((p5::Anim::new(0.8), true));
-                }
                 if let Some(i) = self.p5_inicio.as_mut() {
                     i.reenter();
                 }
             }
             self.p5_prev = self.screen.clone();
         }
-        let Some((a, back)) = self.p5_sweep else {
+        let Some((a, _)) = self.p5_sweep else {
             if let Some(s) = self.p5_pending.take() {
                 self.screen = s;
             }
+            p5::trans::draw(ctx);
             return;
         };
         if a.lin() >= 0.5 {
             if let Some(s) = self.p5_pending.take() {
-                self.screen = s.clone();
-                self.p5_prev = s;
+                self.screen = s;
             }
         }
         if a.done() {
             self.p5_sweep = None;
-            return;
         }
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("p5_barrido")));
-        p5::sweep(&p, ctx.content_rect(), &a, back);
+        p5::trans::draw(ctx);
         ctx.request_repaint();
     }
 

@@ -136,7 +136,7 @@ impl Demo {
         title(&app, &l, 120.0 + shake, 140.0, "PIEZAS COMUNES", "// BRIDGE;GATE · FASE 1", &self.enter);
         if let Some(t) = tabs(ui, &app, &l, 120.0, 260.0, &TABS, self.tab) {
             self.tab = t;
-            sfx::nav("pestana");
+            trans::tab(&ctx);
         }
 
         // ---- filas en escalera, con la placa blanca que salta (120 ms, ligero sobrepaso)

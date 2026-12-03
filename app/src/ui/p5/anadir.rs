@@ -64,11 +64,11 @@ impl Anadir {
             let k = |key: Key| ctx.input(|i| i.key_pressed(key));
             if k(Key::ArrowLeft) && self.side == 1 {
                 self.side = 0;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             if k(Key::ArrowRight) && self.side == 0 {
                 self.side = 1;
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             let st = scroll_steps(&ctx, "p5_anadir");
             if self.side == 1 && !d.requests.is_empty() {
@@ -201,7 +201,7 @@ impl Anadir {
                 let s = if pc.x > edge { 1 } else { 0 };
                 if s != self.side {
                     self.side = s;
-                    sfx::nav("pestana");
+                    trans::tab(&ctx);
                 }
             }
         }

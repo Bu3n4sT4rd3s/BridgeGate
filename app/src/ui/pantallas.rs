@@ -350,7 +350,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
         let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
-        let room_on = self.host.as_ref().and_then(|h| h.local_id()).is_some() || muestra && std::env::var_os("PUENTE_P5_SALA").is_some();
+        // (muestra: «crear sala» abre una sala de mentira y van entrando jugadores)
+        static MUESTRA_SALA: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let fake = if muestra { *MUESTRA_SALA.lock().unwrap() } else { None };
+        let room_on = self.host.as_ref().and_then(|h| h.local_id()).is_some() || muestra && (std::env::var_os("PUENTE_P5_SALA").is_some() || fake.is_some());
         let mut slots: Vec<Option<Slot>> = vec![None, None, None, None];
         if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
             for m in view.members.iter().filter(|m| !m.spectator) {
@@ -359,6 +362,15 @@ impl App {
                     slots[i] = Some(Slot { user: m.user.clone(), device: m.device.clone(), keyboard: m.keyboard, admin: m.admin });
                 }
             }
+        } else if let Some(t0) = fake {
+            let e = t0.elapsed().as_secs_f32();
+            let all = [("JUGADOR", "PC-SALÓN", true, true), ("Ana", "PC-ANA", false, false), ("Kai", "PORTÁTIL-KAI", false, false)];
+            for (i, (u, dv, kb, ad)) in all.iter().enumerate() {
+                if e > [1.76, 4.26, 5.66][i] {
+                    slots[i] = Some(Slot { user: (*u).into(), device: (*dv).into(), keyboard: *kb, admin: *ad });
+                }
+            }
+            ctx.request_repaint();
         } else if muestra && room_on {
             slots[0] = Some(Slot { user: "JUGADOR".into(), device: "PC-SALÓN".into(), keyboard: true, admin: true });
             slots[1] = Some(Slot { user: "Ana".into(), device: "PC-ANA".into(), keyboard: false, admin: false });
@@ -418,11 +430,15 @@ impl App {
             Some(Action::CreateRoom) => {
                 if let Some(h) = &self.host {
                     h.local_start();
+                } else if muestra {
+                    *MUESTRA_SALA.lock().unwrap() = Some(std::time::Instant::now());
                 }
             }
             Some(Action::EndRoom) => {
                 if let Some(h) = &self.host {
                     h.local_stop();
+                } else if muestra {
+                    *MUESTRA_SALA.lock().unwrap() = None;
                 }
             }
             Some(Action::OpenRoom) => self.p5_classic = true,
@@ -1036,13 +1052,8 @@ impl App {
             }
         };
         if let Some(t) = target {
-            p5::sfx::play("barrido");
-            if p5::reduce_motion() {
-                self.screen = t;
-            } else {
-                self.p5_pending = Some(t);
-                self.p5_sweep = Some((p5::Anim::new(0.8), false));
-            }
+            // (la transición la pone p5_transitions)
+            self.screen = t;
         }
     }
 

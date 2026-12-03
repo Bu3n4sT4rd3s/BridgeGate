@@ -96,7 +96,7 @@ impl Accesos {
             let up = k(Key::ArrowUp) as isize + (st < 0) as isize;
             if k(Key::Tab) > 0 {
                 self.zone = if self.zone == 0 && np > 0 { 1 } else { 0 };
-                sfx::nav("pestana");
+                trans::tab(&ctx);
             }
             if self.zone == 0 {
                 let r = (self.row as isize + down - up).clamp(0, nr as isize - 1) as usize;
