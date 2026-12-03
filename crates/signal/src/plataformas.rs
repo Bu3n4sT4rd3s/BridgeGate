@@ -15,7 +15,8 @@ fn agent() -> ureq::Agent {
 
 fn get_json(url: &str) -> Result<serde_json::Value, String> {
     let mut r = agent().get(url).call().map_err(|e| e.to_string())?;
-    r.body_mut().with_config().limit(20 * 1024 * 1024).read_json::<serde_json::Value>().map_err(|e| e.to_string())
+    let text = r.body_mut().with_config().limit(20 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 fn pause() {
