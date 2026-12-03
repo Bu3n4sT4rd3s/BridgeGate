@@ -35,7 +35,7 @@ fn reg_string(path: &str, name: &str) -> Option<String> {
 pub fn run() -> String {
     let t0 = Instant::now();
     let mut r = Report { text: String::new(), fails: 0 };
-    r.line(None, "Puente", crate::update::version_text());
+    r.line(None, "Bridge;Gate", crate::update::version_text());
     r.line(None, "Windows", format!("compilación {}", reg_string(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild").unwrap_or_default()));
     r.line(None, "Carpeta", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
 
@@ -100,11 +100,11 @@ pub fn run() -> String {
     // red
     let t = Instant::now();
     let ok = crate::signal_client::tls_stream(crate::signal_client::SIGNAL_ADDR, crate::signal_client::SIGNAL_CERT_SHA256, std::time::Duration::from_secs(10)).is_ok();
-    r.line(Some(ok), "Servidor de Puente", if ok { format!("responde ({} ms)", t.elapsed().as_millis()) } else { "no responde".into() });
+    r.line(Some(ok), "Servidor de Bridge;Gate", if ok { format!("responde ({} ms)", t.elapsed().as_millis()) } else { "no responde".into() });
     let fw = std::process::Command::new("netsh").args(["advfirewall", "firewall", "show", "rule", "name=Puente"]).creation_flags(NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false);
     r.line(Some(fw), "Regla del cortafuegos", if fw { "existe" } else { "no existe" });
 
-    let head = format!("Autodiagnóstico de Puente · {} · {} fallos · {:.1} s\n", crate::update::version_text(), r.fails, t0.elapsed().as_secs_f32());
+    let head = format!("Autodiagnóstico de Bridge;Gate · {} · {} fallos · {:.1} s\n", crate::update::version_text(), r.fails, t0.elapsed().as_secs_f32());
     head + &r.text
 }
 

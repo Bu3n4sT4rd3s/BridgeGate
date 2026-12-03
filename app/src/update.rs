@@ -211,7 +211,7 @@ fn install_windows(m: &Manifest) -> Result<()> {
     // Primero se extrae todo a una carpeta temporal (si algo falla, no se toca nada).
     let staging = dir.join(".actualizacion");
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).context("no se puede escribir en la carpeta de Puente")?;
+    std::fs::create_dir_all(&staging).context("no se puede escribir en la carpeta de Bridge;Gate")?;
     let mut files = Vec::new();
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
@@ -343,7 +343,7 @@ pub fn at_startup() {
         return;
     }
     let Some(m) = available() else { return };
-    println!("  Hay una versión nueva de Puente (compilación {}, tienes la {BUILD}). Actualizando…", m.build);
+    println!("  Hay una versión nueva de Bridge;Gate (compilación {}, tienes la {BUILD}). Actualizando…", m.build);
     match install(&m) {
         Ok(()) => {
             println!("  Actualizado. Abriendo la versión nueva…\n");
@@ -354,7 +354,7 @@ pub fn at_startup() {
                 }
                 Err(e) => {
                     warn!("no se pudo abrir la versión nueva ({e}); ciérralo y vuelve a abrirlo");
-                    println!("  Cierra Puente y vuelve a abrirlo para usar la versión nueva.");
+                    println!("  Cierra Bridge;Gate y vuelve a abrirlo para usar la versión nueva.");
                 }
             }
         }
@@ -389,7 +389,7 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
                 continue;
             }
             let Some(m) = available() else { continue };
-            println!("\n  Hay una versión nueva de Puente (compilación {}). Actualizando…", m.build);
+            println!("\n  Hay una versión nueva de Bridge;Gate (compilación {}). Actualizando…", m.build);
             if let Err(e) = install(&m) {
                 warn!("actualización fallida: {e:#}");
                 continue;

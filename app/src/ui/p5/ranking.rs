@@ -123,7 +123,7 @@ impl Ranking {
             super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&q)), &l, &q, col.gamma_multiply(0.9), 30.0);
             app.rect_filled(l.r(x + 16.0, top + 84.0, w, 14.0), 0.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
             // número gigante de fondo
-            text(&app, &l, x + w / 2.0, 880.0, Align2::CENTER_CENTER, &(idx + 1).to_string(), bc(), 200.0, 0.0, col.gamma_multiply(0.8));
+            text(&app.with_clip_rect(Rect::from_points(&q).intersect(app.clip_rect())), &l, x + w / 2.0, 880.0, Align2::CENTER_CENTER, &(idx + 1).to_string(), bc(), 200.0, 0.0, col.gamma_multiply(0.8));
             let c = l.p(x + w / 2.0 + 8.0, top + 70.0);
             app.circle_filled(c, l.s(76.0), Color32::from_rgb(0x9A, 0x9A, 0xA0));
             app.circle_filled(c, l.s(68.0), Color32::from_rgb(0x2A, 0x2A, 0x2F));
@@ -204,7 +204,7 @@ impl Ranking {
         }
         let g = text(&app, &l, 1018.0, 995.0, Align2::LEFT_CENTER, &tx("OCULTARME DEL RANKING", "HIDE ME FROM THE RANKING"), bcb(), 19.0, 0.0, B);
         text(&app, &l, l.inv(g.right_center()).x + 14.0, 995.0, Align2::LEFT_CENTER, &tx("[H] · TU NIVEL Y MEDALLAS SIGUEN EN TU PERFIL", "[H] · YOUR LEVEL AND BADGES STAY ON YOUR PROFILE"), mono(), 12.0, 3.0, G4);
-        if back_button(ui, &app, &l, 108.0, 1004.0, &tx("[<] VOLVER", "[<] BACK")) {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) {
             act = Some(Action::Back);
         }
         if !self.enter.done() {

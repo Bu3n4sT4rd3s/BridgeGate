@@ -57,7 +57,7 @@ fn shortcut(link: &Path, target: &Path) -> Result<()> {
         if let Some(d) = target.parent() {
             sl.SetWorkingDirectory(&HSTRING::from(d.as_os_str()))?;
         }
-        sl.SetDescription(w!("Puente: juega en tu otro PC"))?;
+        sl.SetDescription(w!("Bridge;Gate: juega en tu otro PC"))?;
         if let Some(d) = link.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -102,9 +102,9 @@ pub fn install() -> Result<PathBuf> {
     let dst_s = dst.display().to_string();
     let ver = crate::update::version_text();
     for (name, kind, value) in [
-        ("DisplayName", "REG_SZ", "Puente"),
+        ("DisplayName", "REG_SZ", "Bridge;Gate"),
         ("DisplayVersion", "REG_SZ", ver.as_str()),
-        ("Publisher", "REG_SZ", "Puente"),
+        ("Publisher", "REG_SZ", "Bridge;Gate"),
         ("InstallLocation", "REG_SZ", dst_s.as_str()),
         ("DisplayIcon", "REG_SZ", exe_s.as_str()),
         ("UninstallString", "REG_SZ", un.as_str()),
@@ -143,10 +143,10 @@ pub fn install_admin(autostart: bool) -> bool {
 /// Desinstala: quita accesos, entrada, arranque y archivos (los datos de emparejamiento se
 /// conservan salvo que el usuario diga lo contrario).
 pub fn uninstall() -> Result<()> {
-    if !super::tray::ask("Desinstalar Puente", "¿Quitar Puente de este PC?") {
+    if !super::tray::ask("Desinstalar Bridge;Gate", "¿Quitar Bridge;Gate de este PC?") {
         return Ok(());
     }
-    let wipe_data = super::tray::ask("Desinstalar Puente", "¿Borrar también tus datos (PCs emparejados, contraseñas recordadas)?\n\nSi dices que no, al reinstalar seguirá todo emparejado.");
+    let wipe_data = super::tray::ask("Desinstalar Bridge;Gate", "¿Borrar también tus datos (PCs emparejados, contraseñas recordadas)?\n\nSi dices que no, al reinstalar seguirá todo emparejado.");
     let dir = install_dir();
     // Administrador: arranque con Windows y exclusión de Defender.
     if let Ok(exe) = std::env::current_exe() {
@@ -166,7 +166,7 @@ pub fn uninstall() -> Result<()> {
     // Este exe está en uso: lo borra un cmd aparte cuando Puente se cierre.
     let cmd = format!("ping -n 6 127.0.0.1 > nul & rmdir /s /q \"{}\"", dir.display());
     let _ = Command::new("cmd").args(["/c", &cmd]).creation_flags(CREATE_NO_WINDOW).spawn();
-    super::tray::tell("Puente", "Puente se ha desinstalado.");
+    super::tray::tell("Bridge;Gate", "Bridge;Gate se ha desinstalado.");
     Ok(())
 }
 

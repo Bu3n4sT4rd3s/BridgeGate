@@ -11,7 +11,7 @@ fn muestra() -> bool {
 /// XP de ejemplo para las capturas (`PUENTE_P5_MUESTRA`).
 fn sample_xp() -> serde_json::Value {
     let now = crate::store::now_secs();
-    let b = |id: &str, name: &str, tier: u8, tiers: u8, ts: u64| serde_json::json!({ "id": id, "name": name, "desc": "Horas de partida con Puente", "tier": tier, "tiers": tiers, "ts": ts, "value": 120, "next": 500 });
+    let b = |id: &str, name: &str, tier: u8, tiers: u8, ts: u64| serde_json::json!({ "id": id, "name": name, "desc": "Horas de partida con Bridge;Gate", "tier": tier, "tiers": tiers, "ts": ts, "value": 120, "next": 500 });
     let mut badges = vec![
         b("primer_puente", "Primer puente", 1, 1, now - 900),
         b("kilometros", "Kilómetros", 2, 3, now - 3600),

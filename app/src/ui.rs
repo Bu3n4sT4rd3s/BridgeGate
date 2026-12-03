@@ -1423,7 +1423,7 @@ impl App {
             });
         });
         // Pestañas: Partida · Juegos · Imagen y sonido · PC · Puente
-        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos", "🎮 Games"), tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC"), tx!("☰ Puente", "☰ Puente")];
+        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos", "🎮 Games"), tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC"), tx!("☰ Bridge;Gate", "☰ Bridge;Gate")];
         let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
         egui::Area::new(egui::Id::new("ov_tabs")).anchor(egui::Align2::CENTER_TOP, [0.0, 118.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
@@ -1843,7 +1843,7 @@ impl App {
             });
         });
         // Pestañas: Partida · Juegos · Puente
-        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos de este PC", "🎮 Games on this PC"), tx!("☰ Puente", "☰ Puente")];
+        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos de este PC", "🎮 Games on this PC"), tx!("☰ Bridge;Gate", "☰ Bridge;Gate")];
         let tab = self.ov_tab.min(2);
         egui::Area::new(egui::Id::new("lov_tabs")).anchor(egui::Align2::CENTER_TOP, [0.0, 118.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
@@ -2179,7 +2179,7 @@ impl App {
             ui.selectable_value(&mut self.game_filter, 1, tx!("★ Favoritos", "★ Favorites"));
             ui.selectable_value(&mut self.game_filter, 2, tx!("Ocultos", "Hidden"));
             ui.separator();
-            if ui.button(tx!("+ Añadir juego", "+ Add game")).on_hover_text(tx!("Para juegos que Puente no encuentra solo: elige su .exe", "For games Puente doesn't find by itself: pick its .exe")).clicked() {
+            if ui.button(tx!("+ Añadir juego", "+ Add game")).on_hover_text(tx!("Para juegos que Bridge;Gate no encuentra solo: elige su .exe", "For games Bridge;Gate doesn't find by itself: pick its .exe")).clicked() {
                 self.add_game_dialog();
             }
         });
@@ -2334,9 +2334,9 @@ impl App {
                     let r = avatar_circle(ui, &pc.label, None, 96.0).on_hover_text(&pc.id);
                     ui.label(RichText::new(crate::account::display(&user, &pc.label, crate::account::my_pc_count())).strong());
                     let st = if !pc.online {
-                        RichText::new(tx!("○ Apagado (o sin Puente)", "○ Off (or Puente closed)")).weak()
+                        RichText::new(tx!("○ Apagado (o sin Bridge;Gate)", "○ Off (or Bridge;Gate closed)")).weak()
                     } else if pc.closed {
-                        RichText::new(tx!("◐ Puente cerrado · se abre al conectar", "◐ Puente closed · opens when you connect")).color(Color32::from_rgb(120, 170, 230))
+                        RichText::new(tx!("◐ Bridge;Gate cerrado · se abre al conectar", "◐ Bridge;Gate closed · opens when you connect")).color(Color32::from_rgb(120, 170, 230))
                     } else if pc.away {
                         RichText::new(tx!("○ Jugando en otro PC", "○ Playing on another PC")).color(Color32::from_rgb(230, 180, 80))
                     } else if pc.local {
@@ -2445,7 +2445,7 @@ impl App {
                 true
             }
             None => {
-                ui.label(RichText::new(if crate::account::online() { tx!("Cargando tu cuenta…", "Loading your account…") } else { tx!("Conectando con el servidor de Puente…", "Connecting to the Puente server…") }).weak());
+                ui.label(RichText::new(if crate::account::online() { tx!("Cargando tu cuenta…", "Loading your account…") } else { tx!("Conectando con el servidor de Bridge;Gate…", "Connecting to the Bridge;Gate server…") }).weak());
                 true
             }
         }
@@ -2454,7 +2454,7 @@ impl App {
     /// Crear una cuenta (este PC queda a su cargo) o pedir que este PC pase a una cuenta existente.
     fn welcome_screen(&mut self, ui: &mut egui::Ui, pending: Option<String>) {
         use puente_proto::AccReq;
-        ui.heading(tx!("Bienvenido a Puente", "Welcome to Puente"));
+        ui.heading(tx!("Bienvenido a Bridge;Gate", "Welcome to Bridge;Gate"));
         if let Some((m, err)) = crate::account::message() {
             ui.label(RichText::new(m).color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
         }
@@ -2630,7 +2630,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spinner();
                 if self.handover_until.is_some() {
-                    ui.label(tx!("Abriendo Puente en el otro PC… (unos segundos)", "Opening Puente on the other PC… (a few seconds)"));
+                    ui.label(tx!("Abriendo Bridge;Gate en el otro PC… (unos segundos)", "Opening Bridge;Gate on the other PC… (a few seconds)"));
                 } else {
                     ui.label(tx!("Reconectando con el otro PC…", "Reconnecting to the other PC…"));
                 }
@@ -2660,8 +2660,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new(tx!(
-                    "Abriendo Puente en ese PC (estaba cerrado): en unos segundos se reconecta solo. Ya puedes elegir juego.",
-                    "Opening Puente on that PC (it was closed): it reconnects by itself in a few seconds. You can already pick a game."
+                    "Abriendo Bridge;Gate en ese PC (estaba cerrado): en unos segundos se reconecta solo. Ya puedes elegir juego.",
+                    "Opening Bridge;Gate on that PC (it was closed): it reconnects by itself in a few seconds. You can already pick a game."
                 )).color(Color32::from_rgb(230, 180, 80)));
             });
         }
@@ -2764,7 +2764,7 @@ impl App {
         let mut retry = false;
         if let Some(e) = &self.host_err {
             ui.label(RichText::new(tx!("Este PC no se puede compartir: {e}", "This PC can't be shared: {e}")).color(Color32::LIGHT_RED));
-            if e.contains("ya está abierto") && ui.button(tx!("Cerrar el Puente antiguo y compartir desde aquí", "Close the old Puente and share from here")).clicked() {
+            if e.contains("ya está abierto") && ui.button(tx!("Cerrar el Bridge;Gate antiguo y compartir desde aquí", "Close the old Bridge;Gate and share from here")).clicked() {
                 backend::close_other_instances();
                 retry = true;
             }
@@ -2898,8 +2898,8 @@ impl App {
             }
             if !starts_alone {
                 ui.label(RichText::new(tx!(
-                    "⚠ Activa arriba «Estar siempre disponible»: si no, al encenderse no habrá Puente para conectarse.",
-                    "⚠ Turn on «Always available» above: otherwise there's no Puente to connect to after it boots."
+                    "⚠ Activa arriba «Estar siempre disponible»: si no, al encenderse no habrá Bridge;Gate para conectarse.",
+                    "⚠ Turn on «Always available» above: otherwise there's no Bridge;Gate to connect to after it boots."
                 )).color(Color32::from_rgb(230, 180, 80)));
             }
             if w.analyzing {
@@ -3067,6 +3067,7 @@ impl eframe::App for App {
         }
         self.ui_main(ui, frame);
         self.volver_partida_placa(ui.ctx());
+        p5::frame_over(ui.ctx());
         self.p5_transitions(&ctx);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)
@@ -3446,7 +3447,7 @@ impl App {
             egui::CentralPanel::default_margins().show(ui, |ui| {
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(tx!("El menú de Puente está abierto encima del juego", "The Puente menu is open over the game")).size(18.0));
+                    ui.label(RichText::new(tx!("El menú de Bridge;Gate está abierto encima del juego", "The Bridge;Gate menu is open over the game")).size(18.0));
                     ui.label(RichText::new(tx!("Ctrl+Mayús+O o Esc para volver al juego", "Ctrl+Shift+O or Esc to go back to the game")).weak());
                 });
             });
@@ -3477,7 +3478,7 @@ impl App {
         if backend::offer_install() {
             egui::Panel::bottom("instalar").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(tx!("Puente no está instalado en este PC (se ejecuta desde esta carpeta).", "Puente is not installed on this PC (it runs from this folder)."));
+                    ui.label(tx!("Bridge;Gate no está instalado en este PC (se ejecuta desde esta carpeta).", "Bridge;Gate is not installed on this PC (it runs from this folder)."));
                     if ui.button(tx!("Instalar", "Install")).on_hover_text(tx!("Menú Inicio, escritorio, desinstalador y exclusión de Defender", "Start menu, desktop, uninstaller and Defender exclusion")).clicked() {
                         match backend::install() {
                             Ok(()) => std::process::exit(0),
@@ -3579,7 +3580,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::update::upload_logs_background(k);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
+        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
@@ -4142,13 +4143,13 @@ mod backend {
             .name("bandeja".into())
             .spawn(move || {
                 let _ = crate::win::tray::run(
-                    "Puente",
+                    "Bridge;Gate",
                     || {
                         let share = crate::profile::profile_cached().sharing;
                         vec![
-                            (9, if share { "Puente · compartiendo este PC".into() } else { "Puente · sin compartir".into() }, false),
+                            (9, if share { "Bridge;Gate · compartiendo este PC".into() } else { "Bridge;Gate · sin compartir".into() }, false),
                             (0, String::new(), false),
-                            (1, "Abrir Puente".into(), true),
+                            (1, "Abrir Bridge;Gate".into(), true),
                             (3, if share { "✔ Compartir este PC".into() } else { "Compartir este PC".into() }, true),
                             (0, String::new(), false),
                             (2, "Salir".into(), true),
@@ -5021,7 +5022,7 @@ struct Capture {
 pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
     unsafe { std::env::set_var("PUENTE_CAPTURAS", "1") };
     std::fs::create_dir_all(&out)?;
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Puente").with_inner_size([1180.0, 760.0]), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_inner_size([1180.0, 760.0]), ..Default::default() };
     let tray = Arc::new(TrayFlags::default());
     eframe::run_native(
         "Puente",
@@ -5350,7 +5351,7 @@ impl App {
             ui.label(RichText::new(m).color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
         }
         let Some(info) = crate::account::info() else {
-            ui.label(RichText::new(if crate::account::online() { tx!("Cargando…", "Loading…") } else { tx!("Sin conexión con el servidor de Puente (este PC debe estar compartiendo).", "No connection to the Puente server (this PC must be sharing).") }).weak());
+            ui.label(RichText::new(if crate::account::online() { tx!("Cargando…", "Loading…") } else { tx!("Sin conexión con el servidor de Bridge;Gate (este PC debe estar compartiendo).", "No connection to the Bridge;Gate server (this PC must be sharing).") }).weak());
             return;
         };
         let busy = matches!(self.conn, Conn::Connecting(_));
@@ -5595,7 +5596,7 @@ impl App {
         egui::CentralPanel::default_margins().show(ui, |ui| {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Puente");
+                ui.heading("Bridge;Gate");
                 let user = crate::account::my_account().map(|a| a.0).unwrap_or_default();
                 ui.label(tx!("Contraseña de la cuenta «{user}»", "Password of the account «{user}»"));
                 let r = ui.add(egui::TextEdit::singleline(&mut self.lock_pw).password(true).desired_width(220.0));

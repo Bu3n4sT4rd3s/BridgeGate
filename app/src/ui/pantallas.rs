@@ -91,7 +91,7 @@ impl App {
 
     fn screen_title(&self) -> String {
         match &self.screen {
-            Screen::Menu => "Puente".into(),
+            Screen::Menu => "Bridge;Gate".into(),
             Screen::Home => tx!("Mis juegos", "My games"),
             Screen::Profile => tx!("Mi perfil", "My profile"),
             Screen::Hosts | Screen::PcCfg(_) | Screen::AddPc => tx!("Jugar en otro PC", "Play on another PC"),
@@ -126,7 +126,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             if self.screen == Screen::Menu {
-                ui.label(RichText::new("Puente").size(22.0).strong());
+                ui.label(RichText::new("Bridge;Gate").size(22.0).strong());
             } else {
                 let parent = self.parent_screen();
                 let back = if parent == Screen::Menu { tx!("‹ Menú", "‹ Menu") } else { tx!("‹ Volver", "‹ Back") };
@@ -223,7 +223,7 @@ impl App {
             self.exit_confirm = false;
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Puente").size(26.0).strong());
+            ui.label(RichText::new("Bridge;Gate").size(26.0).strong());
             ui.add_space(10.0);
             ui.label(self.status_text());
         });
@@ -295,7 +295,7 @@ impl App {
                 if self.exit_confirm {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.set_width(340.0);
-                        ui.label(tx!("Si sales, nadie podrá conectarse a este PC. ¿Salir o dejar Puente junto al reloj?", "If you quit, nobody can connect to this PC. Quit or keep Puente next to the clock?"));
+                        ui.label(tx!("Si sales, nadie podrá conectarse a este PC. ¿Salir o dejar Bridge;Gate junto al reloj?", "If you quit, nobody can connect to this PC. Quit or keep Bridge;Gate next to the clock?"));
                         ui.horizontal(|ui| {
                             if ui.button(tx!("Dejar junto al reloj", "Keep next to the clock")).clicked() {
                                 self.exit_confirm = false;
@@ -1020,7 +1020,10 @@ impl App {
             Action::Open(4) => Some(Screen::Profile),
             Action::Open(_) => Some(Screen::Settings(0)),
             Action::Back => {
-                self.back_to_sala(&ctx);
+                // (solo con una partida de verdad: la de las capturas de muestra no existe)
+                if matches!(self.conn, Conn::Playing) || self.host.as_ref().is_some_and(|h| h.local_id().is_some()) {
+                    self.back_to_sala(&ctx);
+                }
                 None
             }
             Action::Hide => {
@@ -1184,7 +1187,7 @@ impl App {
 
     fn settings_account(&mut self, ui: &mut egui::Ui) {
         let Some(info) = crate::account::info() else {
-            ui.label(RichText::new(tx!("Conectando con el servidor de Puente…", "Connecting to the Puente server…")).weak());
+            ui.label(RichText::new(tx!("Conectando con el servidor de Bridge;Gate…", "Connecting to the Bridge;Gate server…")).weak());
             return;
         };
         let Some(name) = info.name.clone() else {
@@ -1212,7 +1215,7 @@ impl App {
         });
         help(ui, tx!("Mínimo 4 caracteres.", "At least 4 characters."));
         ui.add_space(8.0);
-        if ui.checkbox(&mut self.prof.lock_on_open, tx!("Pedir mi contraseña al abrir Puente en este PC", "Ask for my password when opening Puente on this PC")).changed() {
+        if ui.checkbox(&mut self.prof.lock_on_open, tx!("Pedir mi contraseña al abrir Bridge;Gate en este PC", "Ask for my password when opening Bridge;Gate on this PC")).changed() {
             let _ = profile::save_profile(&self.prof);
         }
         help(ui, tx!("Útil si este PC lo usa más gente: sin la contraseña no pueden usar tu cuenta.", "Useful if other people use this PC: without the password they can't use your account."));
@@ -1377,7 +1380,7 @@ impl App {
             }
             ui.label(RichText::new(tx!("Estar siempre disponible", "Always available")).strong());
         });
-        help(ui, tx!("Puente arranca con Windows y deja entrar aunque el PC esté bloqueado o recién encendido. Pide permiso de administrador.", "Puente starts with Windows and lets people in even when the PC is locked or just started. Asks for admin permission."));
+        help(ui, tx!("Bridge;Gate arranca con Windows y deja entrar aunque el PC esté bloqueado o recién encendido. Pide permiso de administrador.", "Bridge;Gate starts with Windows and lets people in even when the PC is locked or just started. Asks for admin permission."));
         if svc != auto {
             ui.label(RichText::new(tx!("Ahora: {} · {}", "Now: {} · {}", if svc { tx!("entrar con el PC bloqueado: sí", "entering while locked: yes") } else { tx!("entrar con el PC bloqueado: no", "entering while locked: no") }, if auto { tx!("abrir al encender: sí", "open at startup: yes") } else { tx!("abrir al encender: no", "open at startup: no") })).small().color(AMBER));
         }
@@ -1535,7 +1538,7 @@ impl App {
     /// «Comprobar que todo va bien» (autodiagnóstico).
     fn diag_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(tx!("Comprobar que todo va bien", "Check that everything works")).strong());
-        help(ui, tx!("Revisa pantalla, gráfica, sonido, red y servidor. El resultado también llega al soporte de Puente.", "Checks screen, graphics, sound, network and server. The result also reaches Puente support."));
+        help(ui, tx!("Revisa pantalla, gráfica, sonido, red y servidor. El resultado también llega al soporte de Bridge;Gate.", "Checks screen, graphics, sound, network and server. The result also reaches Bridge;Gate support."));
         if ui.button(tx!("Comprobar ahora", "Check now")).clicked() {
             let out = self.diag_out.clone();
             *out.lock().unwrap() = Some(tx!("Comprobando…", "Checking…"));
@@ -1560,16 +1563,16 @@ impl App {
     /// Versión, instalar / desinstalar.
     fn version_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(crate::update::version_text());
-        help(ui, tx!("Puente se actualiza solo.", "Puente updates by itself."));
+        help(ui, tx!("Bridge;Gate se actualiza solo.", "Bridge;Gate updates by itself."));
         if backend::offer_install() {
-            if ui.button(tx!("Instalar Puente en este PC", "Install Puente on this PC")).clicked() {
+            if ui.button(tx!("Instalar Bridge;Gate en este PC", "Install Bridge;Gate on this PC")).clicked() {
                 match backend::install() {
                     Ok(()) => std::process::exit(0),
                     Err(e) => self.msg = tx!("No se pudo instalar: {e:#}", "Couldn't install: {e:#}"),
                 }
             }
             help(ui, tx!("Menú Inicio, escritorio y actualizaciones automáticas.", "Start menu, desktop and automatic updates."));
-        } else if ui.button(tx!("Desinstalar Puente…", "Uninstall Puente…")).clicked() {
+        } else if ui.button(tx!("Desinstalar Bridge;Gate…", "Uninstall Bridge;Gate…")).clicked() {
             if let Ok(exe) = std::env::current_exe() {
                 let _ = std::process::Command::new(exe).arg("--desinstalar").spawn();
             }
@@ -1811,7 +1814,7 @@ impl App {
 
     pub(super) fn add_pc_screen(&mut self, ui: &mut egui::Ui) {
         ui.heading(tx!("Añadir un PC a tu cuenta", "Add a PC to your account"));
-        help(ui, tx!("Instala Puente en el otro PC y elige una de estas dos formas:", "Install Puente on the other PC and choose one of these two ways:"));
+        help(ui, tx!("Instala Bridge;Gate en el otro PC y elige una de estas dos formas:", "Install Bridge;Gate on the other PC and choose one of these two ways:"));
         ui.add_space(6.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1824,7 +1827,7 @@ impl App {
                     ui.label(RichText::new(c).size(22.0).strong().color(BLUE));
                 }
             });
-            help(ui, tx!("En el otro PC, al abrir Puente: «Vincular este PC a una cuenta que ya tienes» → escribe el código. Caduca en 5 minutos.", "On the other PC, when opening Puente: «Link this PC to an account you already have» → type the code. Expires in 5 minutes."));
+            help(ui, tx!("En el otro PC, al abrir Bridge;Gate: «Vincular este PC a una cuenta que ya tienes» → escribe el código. Caduca en 5 minutos.", "On the other PC, when opening Bridge;Gate: «Link this PC to an account you already have» → type the code. Expires in 5 minutes."));
         });
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1874,7 +1877,7 @@ impl App {
         // 3. Conceptos
         ui.add_space(12.0);
         ui.separator();
-        egui::CollapsingHeader::new(RichText::new(tx!("Conceptos de Puente", "Puente concepts")).size(17.0).strong()).id_salt("conceptos").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(tx!("Conceptos de Bridge;Gate", "Bridge;Gate concepts")).size(17.0).strong()).id_salt("conceptos").show(ui, |ui| {
         let concepts = [
                 (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
                 (tx!("Compartir este PC", "Share this PC"), tx!("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
@@ -1984,8 +1987,8 @@ pub(super) fn manual_quality_ui(ui: &mut egui::Ui, prof: &mut profile::Profile) 
             ui.end_row();
         });
         help(ui, tx!(
-            "Más Mbps = imagen más nítida (Wi-Fi: 10-20, cable: 30-50). Más fps = más fluido, pero gasta más. Si la red va justa, Puente baja un poco por debajo de esto para que no se corte.",
-            "More Mbps = sharper picture (Wi-Fi: 10-20, cable: 30-50). More fps = smoother, but uses more. If the network struggles, Puente goes a bit below this so it doesn't cut out."
+            "Más Mbps = imagen más nítida (Wi-Fi: 10-20, cable: 30-50). Más fps = más fluido, pero gasta más. Si la red va justa, Bridge;Gate baja un poco por debajo de esto para que no se corte.",
+            "More Mbps = sharper picture (Wi-Fi: 10-20, cable: 30-50). More fps = smoother, but uses more. If the network struggles, Bridge;Gate goes a bit below this so it doesn't cut out."
         ));
     }
     if prof.manual_quality != before {

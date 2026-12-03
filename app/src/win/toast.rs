@@ -35,7 +35,7 @@ fn register() {
     unsafe {
         let mut h = HKEY::default();
         if RegCreateKeyExW(HKEY_CURRENT_USER, &key, None, None, REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut h, None).is_ok() {
-            let name: Vec<u16> = "Puente".encode_utf16().chain([0]).collect();
+            let name: Vec<u16> = "Bridge;Gate".encode_utf16().chain([0]).collect();
             let bytes = std::slice::from_raw_parts(name.as_ptr() as *const u8, name.len() * 2);
             let _ = RegSetValueExW(h, &HSTRING::from("DisplayName"), None, REG_SZ, Some(bytes));
             let _ = RegCloseKey(h);

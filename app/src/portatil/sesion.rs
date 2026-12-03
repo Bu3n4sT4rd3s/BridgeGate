@@ -493,7 +493,7 @@ pub fn run(c: Ctx) -> Result<()> {
                     if payload.first() == Some(&2) {
                         g.lost = true;
                         g.handover = true;
-                        g.error = Some("abriendo Puente en el otro PC".into());
+                        g.error = Some("abriendo Bridge;Gate en el otro PC".into());
                     } else if payload.first() == Some(&1) {
                         g.lost = true;
                         g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());

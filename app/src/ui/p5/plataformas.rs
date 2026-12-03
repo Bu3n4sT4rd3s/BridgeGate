@@ -237,7 +237,7 @@ impl Plataformas {
                 }
             }
         }
-        if back_button(ui, &app, &l, 108.0, 1004.0, &tx("[<] VOLVER", "[<] BACK")) && free {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && free {
             act = Some(Action::Back);
         }
 

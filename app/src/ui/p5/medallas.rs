@@ -179,7 +179,7 @@ impl Medallas {
                 y += v.len().div_ceil(PER_ROW).max(if *f == 5 { 1 } else { 0 }) as f32 * 122.0 + 14.0;
             }
             let total = y - 300.0;
-            let view = 720.0;
+            let view = 640.0;
             let mut target = self.scroll;
             if sel_y - 300.0 - target > view - 150.0 {
                 target = sel_y - 300.0 - view + 150.0;
@@ -193,7 +193,7 @@ impl Medallas {
             if (target - self.scroll).abs() > 0.3 {
                 ctx.request_repaint();
             }
-            let clip = app.with_clip_rect(l.r(100.0, 286.0, 1110.0, 744.0).intersect(app.clip_rect()));
+            let clip = app.with_clip_rect(l.r(100.0, 286.0, 1110.0, 664.0).intersect(app.clip_rect()));
             for (fi, (f, v)) in fams.iter().enumerate() {
                 let fy = tops[fi] - self.scroll;
                 let (k, n_es, n_en, s_es, s_en) = FAMILIES[*f];
@@ -228,6 +228,8 @@ impl Medallas {
                     }
                 }
             }
+            // degradado en los bordes de la lista, como en los formularios
+            fade_edges(&app, &l, l.r(100.0, 286.0, 1110.0, 664.0), self.scroll > 1.0, total - self.scroll > view + 1.0);
             if total > view {
                 let bh = view * view / total;
                 let by = 300.0 + (view - bh) * (self.scroll / (total - view)).clamp(0.0, 1.0);
@@ -345,7 +347,7 @@ impl Medallas {
             let legend = egui::text::LayoutJob::simple(tx("CADA RANGO AÑADE UNA PIEZA AL EMBLEMA: CINTA, CORONA, ALAS, LAUREL… EL ÚLTIMO LLEGA EN UNOS DOS AÑOS DE JUEGO.", "EACH RANK ADDS A PIECE TO THE EMBLEM: RIBBON, CROWN, WINGS, LAUREL… THE LAST ONE TAKES ABOUT TWO YEARS OF PLAY."), l.font(mono(), 13.0), G4, l.s(530.0));
             app.galley(l.p(sx + 30.0, 740.0), app.layout_job(legend), G4);
         }
-        if back_button(ui, &app, &l, 108.0, 1004.0, &tx("[<] VOLVER AL PERFIL", "[<] BACK TO PROFILE")) {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER AL PERFIL", "[<] BACK TO PROFILE")) {
             back = true;
         }
         if !self.enter.done() || !self.sel_at.done() {

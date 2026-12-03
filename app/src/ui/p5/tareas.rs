@@ -190,7 +190,7 @@ impl Tareas {
         if d.ledger.is_empty() {
             text(&app, &l, hx, 580.0, Align2::LEFT_CENTER, &tx("Aún no has ganado XP.", "No XP earned yet."), inter(), 18.0, 0.0, G4);
         }
-        if back_button(ui, &app, &l, 108.0, 1004.0, &tx("[<] VOLVER AL PERFIL", "[<] BACK TO PROFILE")) {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER AL PERFIL", "[<] BACK TO PROFILE")) {
             back = true;
         }
         if !self.enter.done() {

@@ -533,7 +533,7 @@ impl App {
         let palette = self.palette_of(format!("mi_foto:{}", self.banner_rev), profile::avatar());
         card_ui(ui, &CardData { name: self.prof.name.clone(), json, avatar, banner, palette });
         xp_ui(ui, "", true);
-        help(ui, tx!("Así te ve cualquiera con quien coincidas en Puente (amigos, gente de tus partidas).", "That's how anyone you meet on Puente sees you (friends, people in your games)."));
+        help(ui, tx!("Así te ve cualquiera con quien coincidas en Bridge;Gate (amigos, gente de tus partidas).", "That's how anyone you meet on Bridge;Gate sees you (friends, people in your games)."));
         ui.add_space(8.0);
         ui.heading(tx!("Editar perfil", "Edit profile"));
         let before = (self.prof.name.clone(), self.prof.card.clone());
@@ -677,11 +677,11 @@ impl App {
         let mut close = None;
         egui::Window::new(tx!("Estas son tus cuentas", "These are your accounts")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.label(tx!("Puente las ha encontrado en este PC. Al conectarlas, tus horas, juegos y logros cuentan para tu nivel y tus medallas.", "Puente found them on this PC. Once connected, your hours, games and achievements count towards your level and badges."));
+            ui.label(tx!("Bridge;Gate las ha encontrado en este PC. Al conectarlas, tus horas, juegos y logros cuentan para tu nivel y tus medallas.", "Bridge;Gate found them on this PC. Once connected, your hours, games and achievements count towards your level and badges."));
             ui.add_space(6.0);
             accounts_list(ui, &d, linked_steam, linked_ra);
             ui.add_space(4.0);
-            ui.label(RichText::new(tx!("Cada cuenta de una plataforma solo puede estar en una cuenta de Puente. Puedes cambiarlo cuando quieras en Mi perfil › Plataformas.", "Each platform account can only be in one Puente account. You can change it anytime in My profile › Platforms.")).small().weak());
+            ui.label(RichText::new(tx!("Cada cuenta de una plataforma solo puede estar en una cuenta de Bridge;Gate. Puedes cambiarlo cuando quieras en Mi perfil › Plataformas.", "Each platform account can only be in one Bridge;Gate account. You can change it anytime in My profile › Platforms.")).small().weak());
             ui.horizontal(|ui| {
                 if ui.button(RichText::new(tx!("Conectar", "Connect")).strong()).clicked() {
                     close = Some(true);
@@ -960,7 +960,7 @@ fn xp_platforms_ui(ui: &mut egui::Ui, x: &serde_json::Value) {
             let list: Vec<String> = m.iter().map(|(k, v)| format!("{k}: {v}")).collect();
             ui.label(RichText::new(tx!("Juegos por tienda: {}", "Games per store: {}", list.join(" · "))).small().weak());
         }
-        ui.label(RichText::new(tx!("Las horas de cualquier juego de tu biblioteca cuentan aunque no lo abras desde Puente (solo mientras usas teclado, ratón o mando).", "Hours in any game of your library count even if not opened from Puente (only while you use keyboard, mouse or controller).")).small().weak());
+        ui.label(RichText::new(tx!("Las horas de cualquier juego de tu biblioteca cuentan aunque no lo abras desde Bridge;Gate (solo mientras usas teclado, ratón o mando).", "Hours in any game of your library count even if not opened from Bridge;Gate (only while you use keyboard, mouse or controller).")).small().weak());
         ui.separator();
         let mut hide_rank = x["hide_rank"].as_bool().unwrap_or(false);
         if ui.checkbox(&mut hide_rank, tx!("Ocultarme del ranking", "Hide me from the ranking")).on_hover_text(tx!("Tu nivel y tus medallas siguen saliendo en tu perfil.", "Your level and badges still show on your profile.")).changed() {

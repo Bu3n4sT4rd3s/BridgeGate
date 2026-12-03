@@ -15,7 +15,7 @@ pub(super) fn kinds() -> Vec<(&'static str, String, String)> {
         ("archivo", tx!("Archivo recibido", "File received"), tx!("Con botón para abrir la carpeta.", "With a button to open the folder.")),
         ("apagado", tx!("Este PC se va a apagar solo", "This PC is about to shut down by itself"), tx!("Tras encenderse a distancia, con botón para cancelar.", "After a remote power-on, with a button to cancel.")),
         ("bateria", tx!("Mando con poca batería", "Controller with low battery"), String::new()),
-        ("actualizacion", tx!("Puente se ha actualizado", "Puente has been updated"), String::new()),
+        ("actualizacion", tx!("Bridge;Gate se ha actualizado", "Bridge;Gate has been updated"), String::new()),
         ("xp", tx!("Subes de nivel o de rango, o completas una tarea", "Level or rank up, or task done"), tx!("Las medallas nuevas no avisan: se ven en Mi perfil.", "New badges don't notify: see them in My profile.")),
     ]
 }
@@ -43,8 +43,8 @@ impl App {
         if self.prof.last_build != build {
             if self.prof.last_build != 0 && build > self.prof.last_build {
                 let v = crate::update::version_text();
-                self.update_notice = Some(tx!("Puente se ha actualizado ({v}).", "Puente has been updated ({v})."));
-                self.toast_once("actualizacion", format!("upd{build}"), "Puente".into(), tx!("Se ha actualizado a la versión {v}.", "Updated to version {v}."), &[]);
+                self.update_notice = Some(tx!("Bridge;Gate se ha actualizado ({v}).", "Bridge;Gate has been updated ({v})."));
+                self.toast_once("actualizacion", format!("upd{build}"), "Bridge;Gate".into(), tx!("Se ha actualizado a la versión {v}.", "Updated to version {v}."), &[]);
             }
             self.prof.last_build = build;
             let _ = profile::save_profile(&self.prof);
@@ -76,7 +76,7 @@ impl App {
         }
         // ---- apagado automático tras encenderse a distancia
         if backend::wake_state().shutdown_pending {
-            self.toast_once("apagado", "apagado".into(), "Puente".into(), tx!("Este PC se apagará en menos de 1 minuto (se encendió a distancia y ya no hay nadie).", "This PC will shut down in under a minute (it was turned on remotely and nobody is using it)."), &[("cancelshutdown".to_string(), tx!("Cancelar apagado", "Cancel shutdown"))]);
+            self.toast_once("apagado", "apagado".into(), "Bridge;Gate".into(), tx!("Este PC se apagará en menos de 1 minuto (se encendió a distancia y ya no hay nadie).", "This PC will shut down in under a minute (it was turned on remotely and nobody is using it)."), &[("cancelshutdown".to_string(), tx!("Cancelar apagado", "Cancel shutdown"))]);
         } else {
             self.toasted.remove("apagado");
         }
@@ -102,7 +102,7 @@ impl App {
             // (las medallas no salen como aviso de Windows: con el historial llegan muchas a la vez)
             if !n.starts_with("🏅") {
                 let key = format!("xp:{n}");
-                self.toast_once("xp", key, "Puente".into(), n.clone(), &[]);
+                self.toast_once("xp", key, "Bridge;Gate".into(), n.clone(), &[]);
             }
             if matches!(self.conn, Conn::Playing) {
                 backend::show_flash(n);
@@ -159,7 +159,7 @@ impl App {
 
     /// Ajustes › Notificaciones.
     pub(super) fn settings_notifications(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(tx!("Qué avisos salen en Windows (abajo a la derecha), aunque Puente esté minimizado. En Puente siempre los verás en 🔔.", "Which notices show up in Windows (bottom right), even with Puente minimized. In Puente you always see them under 🔔.")).small().weak());
+        ui.label(RichText::new(tx!("Qué avisos salen en Windows (abajo a la derecha), aunque Bridge;Gate esté minimizado. En Bridge;Gate siempre los verás en 🔔.", "Which notices show up in Windows (bottom right), even with Bridge;Gate minimized. In Bridge;Gate you always see them under 🔔.")).small().weak());
         ui.add_space(6.0);
         let mut changed = false;
         for (k, name, help) in kinds() {
@@ -181,7 +181,7 @@ impl App {
         }
         ui.add_space(6.0);
         if ui.button(tx!("Probar un aviso", "Try a notice")).clicked() {
-            backend::toast("prueba", "Puente", &tx!("Así se ven los avisos de Puente.", "This is what Puente's notices look like."), &[]);
+            backend::toast("prueba", "Bridge;Gate", &tx!("Así se ven los avisos de Bridge;Gate.", "This is what Bridge;Gate's notices look like."), &[]);
         }
     }
 }
@@ -195,7 +195,7 @@ impl App {
             ui.set_width(ui.available_width().min(620.0));
             ui.add(egui::TextEdit::singleline(&mut self.t_subject).hint_text(tx!("Asunto (p. ej. «No se oye el juego»)", "Subject (e.g. «No game sound»)")).char_limit(80).desired_width(f32::INFINITY));
             ui.add(egui::TextEdit::multiline(&mut self.t_text).hint_text(tx!("Explicación: ¿qué pasa? ¿cuándo empezó? ¿qué estabas haciendo?", "Explanation: what happens? when did it start? what were you doing?")).desired_rows(4).desired_width(f32::INFINITY));
-            ui.checkbox(&mut self.t_diag, tx!("Adjuntar el diagnóstico y el registro de Puente", "Attach Puente's diagnostics and log"));
+            ui.checkbox(&mut self.t_diag, tx!("Adjuntar el diagnóstico y el registro de Bridge;Gate", "Attach Bridge;Gate's diagnostics and log"));
             ui.label(RichText::new(tx!("Ayuda mucho a encontrar el fallo. No incluye contraseñas ni tus archivos.", "It helps a lot to find the problem. It doesn't include passwords or your files.")).small().weak());
             let busy = self.t_sending.load(Ordering::SeqCst);
             if ui.add_enabled(!busy && !self.t_text.trim().is_empty() && !self.t_subject.trim().is_empty(), egui::Button::new(if busy { tx!("Enviando…", "Sending…") } else { tx!("Enviar ticket", "Send ticket") })).clicked() {
@@ -351,7 +351,7 @@ impl App {
             if support > self.prof.tickets_seen.get(&id).copied().unwrap_or(0) {
                 let text = tx!("El soporte ha respondido a tu ticket {id}.", "Support has answered your ticket {id}.");
                 self.ticket_notice = Some(text.clone());
-                self.toast_once("actualizacion", format!("ticket:{id}:{support}"), tx!("Soporte de Puente", "Puente support"), text, &[("tickets".to_string(), tx!("Ver", "View"))]);
+                self.toast_once("actualizacion", format!("ticket:{id}:{support}"), tx!("Soporte de Bridge;Gate", "Bridge;Gate support"), text, &[("tickets".to_string(), tx!("Ver", "View"))]);
             }
         }
     }

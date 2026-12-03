@@ -1245,7 +1245,7 @@ pub fn launch_from(id: &str, remote: bool) {
     };
     if is_blocked(&e.game.id, files.iter().map(String::as_str).chain(exe_name.as_deref())) {
         warn!("juego bloqueado: {}", e.game.name);
-        set_status(&mut st, "bloqueado", &e.game.name, "este juego no se puede abrir desde Puente");
+        set_status(&mut st, "bloqueado", &e.game.name, "este juego no se puede abrir desde Bridge;Gate");
         return;
     }
     // Había otro juego abierto: se cierra (solo uno a la vez).

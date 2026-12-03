@@ -86,7 +86,7 @@ pub const ACTIONS: &[(&str, usize, &str, &str, Option<Combo>)] = &[
     ("mute", 3, "Silenciar el otro PC sí/no", "Mute the other PC on/off", None),
     ("controls", 4, "Abrir mis controles del juego", "Open my game controls", None),
     ("close_game", 4, "Cerrar el juego (pulsar dos veces)", "Close the game (press twice)", None),
-    ("back_to_puente", 4, "Volver a Puente (minimiza el vídeo)", "Back to Puente (minimizes the video)", None),
+    ("back_to_puente", 4, "Volver a Bridge;Gate (minimiza el vídeo)", "Back to Bridge;Gate (minimizes the video)", None),
     ("input_pause", 4, "Pausa de entrada (el juego no recibe nada)", "Input pause (the game gets nothing)", None),
 ];
 
