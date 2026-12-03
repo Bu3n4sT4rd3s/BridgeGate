@@ -263,6 +263,25 @@ impl Form {
                 }
             }
         }
+        // bordes con degradado: lo que queda cortado arriba o abajo se funde con el fondo
+        let fade = |p: &egui::Painter, top: f32, solid_up: bool| {
+            let r = l.r(x - 10.0, top, w + 30.0, 40.0);
+            let (a, b) = if solid_up { (N, Color32::TRANSPARENT) } else { (Color32::TRANSPARENT, N) };
+            let mut m = egui::Mesh::default();
+            m.colored_vertex(r.left_top(), a);
+            m.colored_vertex(r.right_top(), a);
+            m.colored_vertex(r.right_bottom(), b);
+            m.colored_vertex(r.left_bottom(), b);
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(0, 2, 3);
+            p.add(egui::Shape::mesh(m));
+        };
+        if self.scroll > 1.0 {
+            fade(&p, y, true);
+        }
+        if total - self.scroll > h + 1.0 {
+            fade(&p, y + h - 40.0, false);
+        }
         // barra de desplazamiento fina si no cabe
         if total > h {
             let bh = h * h / total;

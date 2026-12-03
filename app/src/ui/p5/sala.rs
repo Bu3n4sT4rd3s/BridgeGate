@@ -35,6 +35,8 @@ pub struct GameCard {
 }
 
 pub struct Data<'a> {
+    /// Sesión en este PC (el dueño juega aquí): sin Imagen y sonido ni PC; «Terminar sesión».
+    pub local: bool,
     pub game: String,
     pub pc: String,
     pub time: String,
@@ -202,7 +204,9 @@ impl Sala {
         } else if input && !typing {
             let t = k(Key::E) - k(Key::Q);
             if t != 0 {
-                let n = (self.tab as isize + t).rem_euclid(5) as usize;
+                let vis: &[usize] = if d.local { &[0, 1, 4] } else { &[0, 1, 2, 3, 4] };
+                let at = vis.iter().position(|v| *v == self.tab).unwrap_or(0) as isize;
+                let n = vis[(at + t).rem_euclid(vis.len() as isize) as usize];
                 self.tab = n;
                 sfx::nav("pestana");
                 act = Some(Action::Tab(n));
@@ -268,7 +272,8 @@ impl Sala {
         }
         // ---- izquierda
         let lx = 104.0 - 200.0 * (1.0 - t);
-        text(&p, &l, lx, 160.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("JUGANDO EN", "PLAYING ON"), d.pc.to_uppercase()), mono(), 14.0, 5.0, G5);
+        let head = if d.local { tx("SESIÓN EN ESTE PC", "SESSION ON THIS PC") } else { tx("JUGANDO EN", "PLAYING ON") };
+        text(&p, &l, lx, 160.0, Align2::LEFT_CENTER, &format!("{head} · {}", d.pc.to_uppercase()), mono(), 14.0, 5.0, G5);
         let clip_l = p.with_clip_rect(l.r(60.0, 170.0, 560.0, 80.0));
         text(&clip_l, &l, lx - 2.0, 204.0, Align2::LEFT_CENTER, &if d.game.is_empty() { tx("CONECTADO", "CONNECTED") } else { d.game.to_uppercase() }, inter(), 60.0, -3.0, B);
         text(&p, &l, lx, 244.0, Align2::LEFT_CENTER, &d.time.to_uppercase(), mono(), 14.0, 4.0, G5);
@@ -303,13 +308,16 @@ impl Sala {
         }
         // ---- pestañas
         text(&p, &l, 790.0, 212.0, Align2::CENTER_CENTER, "Q · E", mono(), 12.0, 4.0, G4);
+        let mut row = 0;
         for (i, (es, en_)) in TABS.iter().enumerate() {
             // (en «Partida» el chat ocupa ese hueco: se desconecta con D)
-            if i == 5 && self.tab == 0 {
+            if i == 5 && self.tab == 0 || d.local && (i == 2 || i == 3) {
                 continue;
             }
+            let (es, en_) = if d.local && i == 5 { (&"TERMINAR SESIÓN", &"END SESSION") } else { (es, en_) };
             let on = i == self.tab;
-            let y = 256.0 + i as f32 * 86.0;
+            let y = 256.0 + row as f32 * 86.0;
+            row += 1;
             let x = 712.0 - (y - 256.0) * 0.2 + 300.0 * (1.0 - t);
             let label = if en() { *en_ } else { *es };
             let g = galley(&p, &l, label, bcb(), 26.0, 0.0, if on { N } else { B });
@@ -468,7 +476,7 @@ impl Sala {
         if d.can_invite {
             hints.push(tx("I INVITAR", "I INVITE"));
         }
-        hints.push(tx("D DESCONECTAR", "D DISCONNECT"));
+        hints.push(if d.local { tx("D TERMINAR", "D END") } else { tx("D DESCONECTAR", "D DISCONNECT") });
         let mut hx = cx;
         for h in &hints {
             let (key, rest) = h.split_once(' ').unwrap_or((h, ""));
@@ -763,7 +771,7 @@ impl Sala {
         if n == 0 {
             text(p, l, cx, 340.0, Align2::LEFT_CENTER, &tx("No hay juegos.", "No games."), inter(), 20.0, 0.0, G4);
         }
-        text(p, l, cx, 1000.0, Align2::LEFT_CENTER, &tx("← → ↑↓ ELEGIR · ENTER ABRIR (O PROPONER A VOTACIÓN) · / BUSCAR", "← → ↑↓ PICK · ENTER OPEN (OR PROPOSE A VOTE) · / SEARCH"), mono(), 12.0, 3.0, G4);
+        text(p, l, cx, 1000.0, Align2::LEFT_CENTER, &if d.local { tx("← → ↑↓ ELEGIR · ENTER ABRIR · / BUSCAR", "← → ↑↓ PICK · ENTER OPEN · / SEARCH") } else { tx("← → ↑↓ ELEGIR · ENTER ABRIR (O PROPONER A VOTACIÓN) · / BUSCAR", "← → ↑↓ PICK · ENTER OPEN (OR PROPOSE A VOTE) · / SEARCH") }, mono(), 12.0, 3.0, G4);
     }
 }
 

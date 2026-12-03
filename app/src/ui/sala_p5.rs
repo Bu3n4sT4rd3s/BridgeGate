@@ -123,6 +123,7 @@ impl App {
         let scr = self.p5_sala.get_or_insert_with(|| Box::new(p5::sala::Sala::new(ctx)));
         scr.tab = tab;
         let data = p5::sala::Data {
+            local: false,
             game: if in_game { status.name.clone() } else { String::new() },
             pc: to.clone(),
             time,
@@ -309,6 +310,19 @@ impl App {
         if std::env::var_os("PUENTE_P5_SALA").is_none() {
             return false;
         }
+        if std::env::var("PUENTE_P5_SALA").as_deref() == Ok("local") {
+            if self.local.is_empty() {
+                self.local = ["Iron Tide", "Neon Drift", "Hollow Peaks", "Grid Zero", "Ashfall", "Paper Moon"].iter().enumerate().map(|(i, n)| Game { id: format!("custom:{i}"), name: n.to_string(), source: "Steam".into(), ..Default::default() }).collect();
+            }
+            let r = ctx.content_rect();
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(r, 0.0, Color32::from_rgb(0x20, 0x26, 0x30));
+            let mut st = crate::library::GameStatus::default();
+            st.state = "jugando".into();
+            st.name = "Neon Drift".into();
+            self.sala_local_p5(ctx, &st);
+            ctx.request_repaint_after(Duration::from_millis(33));
+            return true;
+        }
         if self.shared.is_none() {
             use crate::room::{MemberView, RoomView};
             let m = |id, user: &str, slot, admin, keyboard, spectator| MemberView { id, user: user.into(), device: String::new(), admin, keyboard, spectator, slot, pcs: 1, ..Default::default() };
@@ -345,5 +359,212 @@ impl App {
         }
         self.sala_p5(ctx, &games, &status, false);
         true
+    }
+}
+
+impl App {
+    /// La sala nueva en la sesión local (el dueño juega en este PC y los demás se unen).
+    /// Devuelve true si hay que cerrar el overlay.
+    pub(super) fn sala_local_p5(&mut self, ctx: &egui::Context, status: &crate::library::GameStatus) -> bool {
+        use p5::sala::{Action, GameCard, Player, Req};
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
+        let room = self.host.as_ref().and_then(|h| h.room_view());
+        let asks = self.host.as_ref().map(|h| h.join_asks()).unwrap_or_default();
+        let chat = self.host.as_ref().map(|h| h.chat_lines()).unwrap_or_default();
+        let chat: Vec<(String, String)> = chat.iter().rev().take(30).rev().cloned().collect();
+        let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
+        let avatars = room.as_ref().map(|r| self.room_avatars(ctx, r)).unwrap_or_default();
+        let mut players: Vec<Player> = room.as_ref().map(|r| r.members.iter().map(|m| Player {
+            id: m.id,
+            name: m.label(),
+            sub: if m.id == r.you { t("tú", "you") } else if m.pcs > 1 { m.device.clone() } else { String::new() },
+            user: m.user.clone(),
+            slot: m.slot,
+            admin: m.admin,
+            keyboard: m.keyboard,
+            spectator: m.spectator,
+            muted: m.muted,
+            me: m.id == r.you,
+            queued: m.queued,
+            avatar: avatars.get(&m.user).cloned(),
+        }).collect()).unwrap_or_default();
+        if players.is_empty() {
+            // (solo tú por ahora)
+            let tex = self.avatar_tex(ctx);
+            players.push(Player { id: 0, name: if self.prof.name.is_empty() { "JUGADOR".into() } else { self.prof.name.clone() }, sub: t("tú", "you"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar: tex });
+        }
+        let mut reqs: Vec<Req> = asks.iter().map(|(id, label)| Req { text: t(&format!("«{label}» quiere unirse a la partida"), &format!("«{label}» wants to join the game")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
+        if let Some(r) = &room {
+            for m in r.members.iter().filter(|m| m.id != r.you && (m.wants_play || m.wants_keyboard)) {
+                reqs.push(if m.wants_play {
+                    Req { text: t(&format!("«{}» quiere jugar", m.label()), &format!("«{}» wants to play", m.label())), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
+                } else {
+                    Req { text: t(&format!("«{}» pide el teclado", m.label()), &format!("«{}» asks for the keyboard", m.label())), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
+                });
+            }
+        }
+        let vote = room.as_ref().and_then(|r| r.vote.as_ref().map(|v| {
+            let what = v.kind.as_ref().map(vote_text).unwrap_or_else(|| v.text.clone());
+            (t(&format!("{} propone {what} · sí {}/{} · {} s", v.by, v.yes, v.needed, v.secs_left), &format!("{} proposes to {what} · yes {}/{} · {} s", v.by, v.yes, v.needed, v.secs_left)), true, v.mine)
+        }));
+        let mut games = self.local.clone();
+        crate::library::sort_games(&mut games, 1);
+        let cards: Vec<GameCard> = games.iter().take(120).map(|g| GameCard { name: g.name.clone(), tex: self.local_tex(ctx, &g.id), playing: in_game && g.name == status.name }).collect();
+        let me_label = self.prof.name.clone();
+        let mut chat_input = std::mem::take(&mut self.chat_input);
+        let mut search = std::mem::take(&mut self.search);
+        let tab = match self.ov_tab { 0 | 1 => self.ov_tab as usize, _ => 4 };
+        let screen = ctx.content_rect();
+        let input = !self.p5_sala_disc && self.ctl.is_none();
+        let scr = self.p5_sala.get_or_insert_with(|| Box::new(p5::sala::Sala::new(ctx)));
+        scr.tab = tab;
+        let data = p5::sala::Data {
+            local: true,
+            game: if in_game { status.name.clone() } else { String::new() },
+            pc: if muestra { "PC-Salón".into() } else { crate::account::my_label() },
+            time: String::new(),
+            role: t("TÚ TIENES EL TECLADO · ERES EL DUEÑO", "YOU HAVE THE KEYBOARD · YOU'RE THE OWNER"),
+            stats: Vec::new(),
+            status: room.as_ref().map(|r| r.status.clone()).unwrap_or_default(),
+            closed: room.as_ref().is_some_and(|r| r.closed),
+            max: room.as_ref().map(|r| r.max).unwrap_or(4),
+            max_spec: room.as_ref().map(|r| r.max_spectators).unwrap_or(0),
+            pads_locked: self.host.as_ref().is_some_and(|h| h.pads_locked()),
+            guests_launch: room.as_ref().is_some_and(|r| r.guests_launch),
+            others_invite: room.as_ref().is_some_and(|r| r.others_invite),
+            players,
+            reserved: room.as_ref().map(|r| r.reserved.clone()).unwrap_or_default(),
+            admin: true,
+            can_invite: true,
+            reqs,
+            vote,
+            last_vote: room.as_ref().filter(|r| r.vote.is_none()).and_then(|r| match &r.last_vote_kind {
+                Some((ok, k)) => Some(if *ok { t(&format!("Aprobado: {}", vote_text(k)), &format!("Passed: {}", vote_text(k))) } else { t(&format!("Rechazado: {}", vote_text(k)), &format!("Rejected: {}", vote_text(k))) }),
+                None => r.last_vote.clone(),
+            }),
+            chat,
+            me_label,
+            chat_input: &mut chat_input,
+            notice: None,
+            games: cards,
+            search: &mut search,
+            in_game,
+            notices: 0,
+        };
+        let mut act = None;
+        egui::Area::new(egui::Id::new("p5_sala")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+            act = scr.ui(&mut ui, data, input);
+        });
+        self.chat_input = chat_input;
+        self.search = search;
+        // la app (pestaña BRIDGE;GATE) e Invitar, aún clásicas, dentro de la zona de la pestaña
+        let l = p5::Lienzo::fit(screen);
+        let cr = p5::sala::content_rect(&l);
+        if tab == 4 || self.p5_sala_invite {
+            let saved = ctx.global_style().visuals.clone();
+            ctx.set_visuals(egui::Visuals::dark());
+            egui::Area::new(egui::Id::new("p5_sala_cls")).order(egui::Order::Foreground).fixed_pos(cr.min).show(ctx, |ui| {
+                ui.set_width(cr.width());
+                ui.set_max_width(cr.width());
+                egui::Frame::new().fill(Color32::from_rgb(0x0B, 0x0B, 0x0D)).inner_margin(12.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt(("sala_lcls", tab, self.p5_sala_invite)).max_height(cr.height() - 24.0).show(ui, |ui| {
+                        if self.p5_sala_invite {
+                            ui.label(RichText::new(t("INVITAR", "INVITE")).size(26.0).strong().color(Color32::WHITE));
+                            if ui.button(t("‹ Volver a la partida (Esc)", "‹ Back to the game (Esc)")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                self.p5_sala_invite = false;
+                            }
+                            ui.add_space(8.0);
+                            self.invite_controls(ui, true);
+                        } else {
+                            if self.screen != Screen::Menu {
+                                self.header(ui);
+                                ui.separator();
+                            }
+                            self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
+                        }
+                    });
+                });
+            });
+            ctx.set_visuals(saved);
+        }
+        // terminar la sesión (se confirma)
+        let mut end = false;
+        if self.p5_sala_disc {
+            let b = [t("TERMINAR", "END"), t("CANCELAR", "CANCEL")];
+            let title = t("¿Terminar la sesión?", "End the session?");
+            let body = t("Los que se hayan unido saldrán. El juego sigue abierto en este PC.", "Everyone who joined will leave. The game stays open on this PC.");
+            match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "terminar_local", tag: &t("TERMINAR SESIÓN", "END SESSION"), title: &title, code: None, big: None, bar: None, body: &body, buttons: &b }) {
+                Some(0) => {
+                    end = true;
+                    self.p5_sala_disc = false;
+                }
+                Some(_) => self.p5_sala_disc = false,
+                None => {}
+            }
+        }
+        let mut close = false;
+        match act {
+            None => {}
+            Some(Action::Close) => {
+                if self.p5_sala_invite {
+                    self.p5_sala_invite = false;
+                } else {
+                    close = true;
+                }
+            }
+            Some(Action::Tab(i)) => {
+                self.p5_sala_invite = false;
+                if i == 4 && self.ov_tab != 4 {
+                    self.screen = Screen::Menu;
+                }
+                self.ov_tab = i as u8;
+            }
+            Some(Action::Disconnect) => self.p5_sala_disc = true,
+            Some(Action::Room(RoomCmd::Approve { id, ok })) => {
+                if let Some(h) = &self.host {
+                    h.answer_ask(id, ok);
+                }
+            }
+            Some(Action::Room(c)) => {
+                if let Some(h) = &self.host {
+                    h.room_cmd(c);
+                }
+            }
+            Some(Action::Profile(u)) => {
+                self.ov_tab = 4;
+                self.open_profile(u);
+            }
+            Some(Action::Chat(m)) => {
+                if let Some(h) = &self.host {
+                    if let Err(e) = h.local_chat(&m) {
+                        self.msg = e;
+                    }
+                }
+            }
+            Some(Action::Invite) => self.p5_sala_invite = true,
+            Some(Action::Launch(name)) => {
+                if let Some(g) = games.iter().find(|g| g.name == name) {
+                    backend::launch_local(&g.id);
+                }
+            }
+            Some(Action::Controls) => self.open_controls(&status.name),
+            Some(Action::CloseGame) => backend::close_local_game(),
+        }
+        if end {
+            if let Some(h) = &self.host {
+                h.local_stop();
+            }
+            self.p5_sala = None;
+            self.set_overlay(ctx, false);
+            return false;
+        }
+        if close {
+            self.p5_sala = None;
+            self.p5_sala_invite = false;
+        }
+        close
     }
 }

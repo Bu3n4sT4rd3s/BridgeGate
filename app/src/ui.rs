@@ -1782,6 +1782,19 @@ impl App {
             }
         }
         let status = backend::local_status();
+        if p5_style() {
+            if self.sala_local_p5(ctx, &status) && self.ctl.is_none() {
+                self.toggle_overlay_user(ctx, false);
+            }
+            self.overlay_reveal_step(ctx);
+            self.overlay_cover(ctx);
+            self.prueba_button(ctx);
+            if self.overlay {
+                ctx.set_cursor_icon(egui::CursorIcon::None);
+            }
+            ctx.request_repaint_after(Duration::from_millis(33));
+            return;
+        }
         let playing = matches!(status.state.as_str(), "abriendo" | "jugando");
         let saved_visuals = ctx.global_style().visuals.clone();
         ctx.set_visuals(egui::Visuals::dark());
