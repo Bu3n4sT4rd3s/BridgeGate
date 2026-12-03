@@ -319,6 +319,9 @@ pub fn sync(user: &str, acc: &AccData) -> Vec<String> {
     let lvl1 = xp::level(p.xp);
     if lvl1 > lvl0 {
         news.insert(0, format!("nivel:{lvl1}"));
+        if xp::rank(lvl1) > xp::rank(lvl0) {
+            news.insert(0, format!("rango:{}:{}", xp::rank(lvl1), xp::RANGOS[xp::rank(lvl1) - 1].1));
+        }
     }
     news
 }

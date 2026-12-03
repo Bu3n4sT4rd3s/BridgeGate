@@ -742,6 +742,11 @@ fn xp_ui(ui: &mut egui::Ui, user: &str, mine: bool) {
         ui.set_width(ui.available_width().min(560.0));
         ui.horizontal(|ui| {
             ui.label(RichText::new(tx!("Nivel {lvl}", "Level {lvl}")).size(20.0).strong());
+            ui.label(RichText::new(format!("👑 {} · {}", tx!("Rango {}/{}", "Rank {}/{}", x["rank"], x["ranks"]), x["rank_name"].as_str().unwrap_or(""))).strong())
+                .on_hover_text(match x["rank_next"].as_u64() {
+                    Some(n) => tx!("Siguiente rango en el nivel {n}", "Next rank at level {n}"),
+                    None => tx!("Rango máximo", "Top rank"),
+                });
             let frac = if to > from { (xp.saturating_sub(from)) as f32 / (to - from) as f32 } else { 0.0 };
             ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).desired_width(220.0).text(format!("{xp} / {to} XP")));
         });
@@ -914,7 +919,7 @@ fn xp_ranking_ui(ui: &mut egui::Ui) {
                 let t = |s: String| if me { RichText::new(s).strong() } else { RichText::new(s) };
                 ui.label(t(format!("#{}", row["pos"])));
                 ui.label(t(format!("{}{}", row["user"].as_str().unwrap_or(""), if row["hidden"].as_bool().unwrap_or(false) { tx!(" (oculto)", " (hidden)") } else { String::new() })));
-                ui.label(t(tx!("nv {}", "lv {}", row["level"])));
+                ui.label(t(tx!("nv {} · rango {}", "lv {} · rank {}", row["level"], row["rank"])));
                 ui.label(t(format!("{} XP", row["xp"])));
                 ui.end_row();
             }

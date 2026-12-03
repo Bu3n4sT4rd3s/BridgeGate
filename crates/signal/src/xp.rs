@@ -258,6 +258,26 @@ pub fn xp_for(level: u32) -> u64 {
     if level <= 1 { 0 } else { 50 * (level as u64) * (level as u64) }
 }
 
+/// Rangos: (nivel desde el que se tiene, nombre provisional; el diseño pone los definitivos).
+/// Cada vez más separados; el último (nivel 85, 361 250 XP) cuesta unos 2 años a ~500 XP/día.
+pub const RANGOS: &[(u32, &str)] = &[
+    (1, "Novato"),
+    (3, "Iniciado"),
+    (6, "Aprendiz"),
+    (10, "Aventurero"),
+    (15, "Curtido"),
+    (22, "Experto"),
+    (32, "Maestro"),
+    (45, "Élite"),
+    (62, "Campeón"),
+    (85, "Leyenda"),
+];
+
+/// Rango (1..=10) de un nivel.
+pub fn rank(level: u32) -> usize {
+    RANGOS.iter().filter(|(l, _)| level >= *l).count().max(1)
+}
+
 /// Cambio de día/semana: los contadores del periodo empiezan de cero.
 fn roll(p: &mut Prog) {
     let t = now();
@@ -362,6 +382,9 @@ pub fn apply(user: &str, ev: Event, acc: &AccData, account: &dyn Fn(&str) -> Opt
         let lvl1 = level(p.xp);
         if lvl1 > lvl0 {
             news.insert(0, format!("nivel:{lvl1}"));
+            if rank(lvl1) > rank(lvl0) {
+                news.insert(0, format!("rango:{}:{}", rank(lvl1), RANGOS[rank(lvl1) - 1].1));
+            }
         }
         out.news.splice(0..0, news);
         out.changed = p.xp != xp0 || matches!(ev.kind.as_str(), "privacidad" | "unlink" | "ra_link" | "steam_link");
@@ -715,6 +738,8 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
     let mut out = serde_json::json!({
         "user": user, "xp": p.xp, "level": lvl, "from": xp_for(lvl), "to": xp_for(lvl + 1), "badges": list,
         "hours": total_hours(p), "week_xp": p.week.c.get("xp").copied().unwrap_or(0),
+        "rank": rank(lvl), "rank_name": RANGOS[rank(lvl) - 1].1, "rank_from": RANGOS[rank(lvl) - 1].0,
+        "rank_next": RANGOS.get(rank(lvl)).map(|r| r.0), "ranks": RANGOS.len(),
     });
     if mine || !p.hide_platforms {
         out["platforms"] = serde_json::json!({
@@ -770,7 +795,7 @@ pub fn ranking(kind: &str, me: &str, friends: &BTreeSet<String>) -> serde_json::
         .iter()
         .enumerate()
         .filter(|(i, u)| *i < 100 || u.0 == me)
-        .map(|(i, u)| serde_json::json!({ "pos": i + 1, "user": u.0, "xp": if weekly { u.2 } else { u.1 }, "level": level(u.1), "me": u.0 == me, "hidden": u.3 }))
+        .map(|(i, u)| serde_json::json!({ "pos": i + 1, "user": u.0, "xp": if weekly { u.2 } else { u.1 }, "level": level(u.1), "rank": rank(level(u.1)), "me": u.0 == me, "hidden": u.3 }))
         .collect();
     serde_json::json!({ "kind": kind, "rows": rows, "total": v.len() })
 }
@@ -786,6 +811,15 @@ mod tests {
         assert_eq!(level(4999), 9);
         assert_eq!(level(125_000), 50);
         assert_eq!(xp_for(10), 5000);
+        assert_eq!(rank(1), 1);
+        assert_eq!(rank(2), 1);
+        assert_eq!(rank(3), 2);
+        assert_eq!(rank(84), 9);
+        assert_eq!(rank(85), 10);
+        assert_eq!(rank(300), 10);
+        // el último rango: unos 2 años a 500 XP/día
+        let days = xp_for(85) / 500;
+        assert!((700..=760).contains(&days), "{days}");
     }
 
     #[test]
