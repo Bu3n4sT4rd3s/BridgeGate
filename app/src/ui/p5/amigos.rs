@@ -484,7 +484,7 @@ impl Amigos {
                     text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &if add { tx("AÑADIR UN AMIGO", "ADD A FRIEND") } else { tx("GRUPO NUEVO", "NEW GROUP") }, bc(), 40.0, 0.0, N);
                     text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &if add { tx("Escribe su usuario de Bridge;Gate: le llega una petición.", "Type their Bridge;Gate username: they get a request.") } else { tx("Ponle un nombre; luego eliges quién está.", "Give it a name; then pick who's in it.") }, inter(), 18.0, 0.0, G3);
                     if !fresh && !ctx.text_edit_focused() && a.start.elapsed().as_secs_f32() < 0.3 {
-                        ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "am_campo"))));
+                        focus_field(&ctx, "am_campo");
                     }
                     let field: &mut String = if add { &mut *d.add_name } else { &mut *d.group_name };
                     text_field(ui, l, o.x + 40.0, o.y + 150.0, 720.0, &if add { tx("USUARIO", "USERNAME") } else { tx("NOMBRE", "NAME") }, field, "", "am_campo");

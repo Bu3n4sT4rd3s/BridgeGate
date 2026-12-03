@@ -10,6 +10,7 @@ pub mod dialogos;
 pub mod anadir;
 pub mod biblioteca;
 pub mod bit;
+pub mod cuentas;
 pub mod compartir;
 pub mod conectar;
 pub mod demo;
@@ -20,6 +21,7 @@ pub mod medallas;
 pub mod pc;
 pub mod perfil;
 pub mod plataformas;
+pub mod primera;
 pub mod ranking;
 pub mod sala;
 pub mod sesion;
@@ -1013,4 +1015,10 @@ pub fn button_light(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labe
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (resp, w)
+}
+
+/// Da el foco a un campo de texto sin que la tecla que lo pide (Enter, «/», «T»…) llegue a él.
+pub fn focus_field(ctx: &egui::Context, id: &str) {
+    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, .. } | egui::Event::Text(_))));
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", id))));
 }

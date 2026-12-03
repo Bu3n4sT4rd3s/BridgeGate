@@ -102,6 +102,8 @@ impl Form {
                     out = Some((self.sel, Ev::Pressed));
                 }
                 Row::Text { .. } | Row::Password { .. } if enter => {
+                    // (el mismo Enter no debe llegar al campo: lo cerraría al momento)
+                    ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter | Key::Space, .. } | egui::Event::Text(_))));
                     ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", format!("{}_{}", self.id, self.sel)))));
                 }
                 _ => {}
