@@ -52,7 +52,7 @@ impl Medallas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.3), scroll: 0.0, logo, last_id: None }
+        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.6), scroll: 0.0, logo, last_id: None }
     }
 
     /// Devuelve true para volver al perfil.
@@ -126,14 +126,14 @@ impl Medallas {
                 let s = s.clamp(0, order.len() as isize - 1) as usize;
                 if s != self.sel {
                     self.sel = s;
-                    self.sel_at = Anim::new(0.3);
+                    self.sel_at = Anim::new(0.6);
                     sfx::nav("mover");
                 }
             } else if self.tab == 1 {
                 let s = (self.rsel as isize + k(Key::ArrowRight) - k(Key::ArrowLeft) + 3 * (k(Key::ArrowDown) - k(Key::ArrowUp)) + st.signum()).clamp(0, 8) as usize;
                 if s != self.rsel {
                     self.rsel = s;
-                    self.sel_at = Anim::new(0.3);
+                    self.sel_at = Anim::new(0.6);
                     sfx::nav("mover");
                 }
             }
@@ -225,7 +225,7 @@ impl Medallas {
                     }
                     if ui.interact(r, ui.id().with(("md", bi)), egui::Sense::click()).clicked() {
                         self.sel = idx;
-                        self.sel_at = Anim::new(0.3);
+                        self.sel_at = Anim::new(0.6);
                         sfx::nav("mover");
                     }
                 }
@@ -270,7 +270,12 @@ impl Medallas {
                     }
                     ctx.request_repaint();
                 }
-                medalla::draw(&app, &l, atlas, l.p(sx + 296.0, 380.0 - 10.0 * (1.0 - a)), 200.0, &b.id, &b.name, b.tier, b.tiers);
+                // entrada de la ficha (600 ms: 0,6 → 1,08 → 1) y levitación (dlev, 2,8 s)
+                let k = self.sel_at.start.elapsed().as_secs_f32() / 0.6;
+                let sc = if reduce_motion() || k >= 1.0 { 1.0 } else if k < 0.7 { 0.6 + 0.48 * ease(k / 0.7) } else { 1.08 - 0.08 * ease((k - 0.7) / 0.3) };
+                let lev = if reduce_motion() { 0.0 } else { -2.0 - 10.0 * (el * std::f32::consts::TAU / 2.8).sin() };
+                medalla::draw(&app, &l, atlas, l.p(sx + 296.0, 380.0 + lev), 200.0 * sc, &b.id, &b.name, b.tier, b.tiers);
+                ctx.request_repaint();
                 let (_, n_es, n_en, ..) = FAMILIES[f];
                 let kind = if b.tiers <= 1 { tx("ÚNICA", "UNIQUE") } else { tx("3 NIVELES", "3 TIERS") };
                 text(&app, &l, sx + 30.0, 560.0, Align2::LEFT_CENTER, &format!("// {} · {kind}", if en() { n_en } else { n_es }), mono(), 14.0, 4.0, G3);
@@ -329,7 +334,7 @@ impl Medallas {
                 }
                 if ui.interact(r, ui.id().with(("rg", i)), egui::Sense::click()).clicked() {
                     self.rsel = i;
-                    self.sel_at = Anim::new(0.3);
+                    self.sel_at = Anim::new(0.6);
                 }
             }
             let i = self.rsel;

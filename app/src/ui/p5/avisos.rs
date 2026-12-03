@@ -34,6 +34,13 @@ pub struct Avisos {
     sel: usize,
     bsel: usize,
     logo: Option<egui::TextureHandle>,
+    /// Cuándo apareció cada aviso (entrada), los que se acaban de ir (salida) y el timbre.
+    seen: std::collections::HashMap<String, std::time::Instant>,
+    last: Vec<(String, String, String, String, f32, f32, f32)>,
+    ghosts: Vec<((String, String, String, String, f32, f32, f32), std::time::Instant)>,
+    unread_prev: Option<usize>,
+    ring_at: Option<std::time::Instant>,
+    last_n: usize,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -46,7 +53,7 @@ impl Avisos {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.35), tab: 0, sel: 0, bsel: 0, logo }
+        Self { enter: Anim::new(0.35), tab: 0, sel: 0, bsel: 0, logo, seen: Default::default(), last: Vec::new(), ghosts: Vec::new(), unread_prev: None, ring_at: None, last_n: 0 }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, input: bool) -> Option<Action> {
@@ -117,9 +124,23 @@ impl Avisos {
         geom::fill(&app, &panel, Color32::from_rgb(0x0B, 0x0B, 0x0D));
         app.line_segment([panel[0], panel[3]], l.stroke(4.0, B));
         // cabecera
+        // timbre al llegar uno nuevo (w_avisos «ring», 800 ms)
+        if self.unread_prev.is_some_and(|u| unread > u) {
+            self.ring_at = Some(std::time::Instant::now());
+        }
+        self.unread_prev = Some(unread);
+        let rk = self.ring_at.map(|t0| t0.elapsed().as_secs_f32() / 0.8).unwrap_or(1.0);
+        let ang = if rk < 1.0 && !reduce_motion() {
+            ctx.request_repaint();
+            let deg = if rk < 0.2 { 18.0 * rk / 0.2 } else if rk < 0.4 { 18.0 - 32.0 * (rk - 0.2) / 0.2 } else { -14.0 * (1.0 - (rk - 0.4) / 0.6) };
+            deg.to_radians()
+        } else {
+            0.0
+        };
         let br = l.r(px + 44.0, 142.0, 66.0, 30.0);
-        app.add(Shape::convex_polygon(skew_quad(br, -10.0).to_vec(), B, Stroke::NONE));
-        text(&app, &l, px + 77.0, 157.0, Align2::CENTER_CENTER, &unread.to_string(), bcb(), 22.0, 0.0, N);
+        let rot = egui::emath::Rot2::from_angle(ang);
+        app.add(Shape::convex_polygon(skew_quad(br, -10.0).iter().map(|v| br.center() + rot * (*v - br.center())).collect(), B, Stroke::NONE));
+        text_rot(&app, br.center(), galley(&app, &l, &unread.to_string(), bcb(), 22.0, 0.0, N), ang.to_degrees(), N);
         let tw = text(&app, &l, px + 124.0, 152.0, Align2::LEFT_CENTER, &tx("AVISOS", "NOTICES"), inter(), 64.0, -3.0, B);
         text(&app, &l, l.inv(tw.right_center()).x + 18.0, 168.0, Align2::LEFT_CENTER, &tx(&format!("{} AVISOS · {unread} SIN LEER", d.items.len()), &format!("{} NOTICES · {unread} UNREAD", d.items.len())), mono(), 13.0, 4.0, G4);
         let (rm, _) = button(ui, &app, &l, 1560.0 + off, 206.0, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), false, 18.0, "av_m");
@@ -161,6 +182,9 @@ impl Avisos {
         let mut y = 268.0;
         let clip = app.with_clip_rect(l.r(0.0, 250.0, 1920.0, 790.0).intersect(app.clip_rect()));
         let mut last_unread: Option<bool> = None;
+        let now = std::time::Instant::now();
+        let fresh = self.seen.is_empty();
+        let mut drawn = Vec::new();
         for (i, it) in shown.iter().enumerate().skip(first) {
             if y > 1040.0 {
                 break;
@@ -175,7 +199,16 @@ impl Avisos {
             let on = i == self.sel;
             let has_b = !it.buttons.is_empty();
             let h = if has_b { 128.0 } else { 92.0 };
-            let x0 = px + 4.0 - (y - 268.0) * 0.12 + if on { -20.0 } else { 0.0 };
+            // entrada: desde la derecha, escalonada (500 ms)
+            let t0 = *self.seen.entry(it.key.clone()).or_insert(if fresh { now + std::time::Duration::from_millis(((i - first) as u64) * 50) } else { now });
+            let ea = if reduce_motion() { 1.0 } else { (now.saturating_duration_since(t0).as_secs_f32() / 0.5).clamp(0.0, 1.0) };
+            if ea < 1.0 {
+                ctx.request_repaint();
+            }
+            let x0 = px + 4.0 - (y - 268.0) * 0.12 + if on { -20.0 } else { 0.0 } + 80.0 * (1.0 - ease(ea));
+            drawn.push((it.key.clone(), it.tag.clone(), it.title.clone(), it.body.clone(), x0, y, h));
+            // (opacidad 0 → 1 con la entrada: se tapa con el fondo del panel)
+            let veil = 1.0 - ease(ea);
             let cr = [l.p(x0, y), l.p(1800.0, y), l.p(1792.0, y + h), l.p(x0 - 6.0, y + h)];
             if on {
                 geom::fill(&clip, &cr.map(|v| v + l.v(10.0, 10.0)), G3);
@@ -209,7 +242,32 @@ impl Avisos {
                 self.bsel = 0;
                 sfx::nav("mover");
             }
+            if veil > 0.0 {
+                geom::fill(&clip, &[l.p(x0 - 30.0, y - 4.0), l.p(1830.0, y - 4.0), l.p(1830.0, y + h + 12.0), l.p(x0 - 36.0, y + h + 12.0)], Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * veil) as u8));
+            }
             y += h + 16.0;
+        }
+        // salida: los que se acaban de ir se van a la derecha girando (450 ms)
+        for old in std::mem::take(&mut self.last) {
+            if !drawn.iter().any(|d| d.0 == old.0) && shown.len() < self.last_n {
+                self.ghosts.push((old, now));
+            }
+        }
+        self.last_n = shown.len();
+        self.last = drawn;
+        self.ghosts.retain(|(_, t0)| t0.elapsed().as_secs_f32() < 0.45);
+        for ((_, tag, title, body, x0, y, h), t0) in &self.ghosts {
+            let k = ease(t0.elapsed().as_secs_f32() / 0.45);
+            let a = 1.0 - k;
+            let (x0, y, h) = (*x0 + 300.0 * k, *y, *h);
+            let c = l.p(x0 + 400.0, y + h / 2.0);
+            let rot = egui::emath::Rot2::from_angle(4f32.to_radians() * k);
+            let cr: Vec<Pos2> = [l.p(x0, y), l.p(1800.0, y), l.p(1792.0, y + h), l.p(x0 - 6.0, y + h)].iter().map(|v| c + rot * (*v - c)).collect();
+            geom::fill(&clip, &cr, Color32::from_rgba_unmultiplied(0x17, 0x17, 0x1A, (255.0 * a) as u8));
+            text(&clip, &l, x0 + 28.0, y + 22.0, Align2::LEFT_CENTER, tag, bcb(), 13.0, 1.0, G4.gamma_multiply(a));
+            text(&clip, &l, x0 + 28.0, y + 48.0, Align2::LEFT_CENTER, title, bcb(), 26.0, 0.0, B.gamma_multiply(a));
+            text(&clip, &l, x0 + 28.0, y + 74.0, Align2::LEFT_CENTER, body, inter(), 17.0, 0.0, G5.gamma_multiply(a));
+            ctx.request_repaint();
         }
         text(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · ESC CLOSE"), mono(), 12.0, 4.0, G4);
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && input {

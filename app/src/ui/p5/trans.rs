@@ -87,6 +87,19 @@ pub fn tab(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+/// Lo que le queda a la mitad que destapa (0 si no hay transición o aún está tapando).
+pub fn reveal_left() -> std::time::Duration {
+    let g = CUR.lock().unwrap();
+    match g.as_ref() {
+        Some(s) => {
+            let total = std::time::Duration::from_secs_f32(s.kind.secs());
+            let e = s.start.elapsed();
+            if e >= total / 2 { total.saturating_sub(e) } else { std::time::Duration::ZERO }
+        }
+        None => std::time::Duration::ZERO,
+    }
+}
+
 /// Progreso 0..1 (None si no hay ninguna).
 pub fn progress() -> Option<f32> {
     CUR.lock().unwrap().as_ref().map(|s| (s.start.elapsed().as_secs_f32() / s.kind.secs()).min(1.0))

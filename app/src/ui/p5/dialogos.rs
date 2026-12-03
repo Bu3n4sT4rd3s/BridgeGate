@@ -24,13 +24,16 @@ pub struct State {
     id: String,
     anim: Option<Anim>,
     sel: usize,
+    /// Número grande anterior y cuándo cambió (aro: pop 500 ms).
+    big: Option<(String, std::time::Instant)>,
 }
 
 /// Pinta el diálogo (encima de todo). Devuelve el botón pulsado.
 pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
     if st.id != s.id || st.anim.is_none() {
         st.id = s.id.to_string();
-        st.anim = Some(Anim::new(0.25));
+        st.anim = Some(Anim::new(0.55));
+        st.big = None;
         st.sel = 0;
         sfx::play("abrir");
     }
@@ -69,9 +72,12 @@ pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
         let p = ui.painter().clone();
         let t = a.tick(ctx);
         p.rect_filled(screen, 0.0, Color32::from_black_alpha((190.0 * t) as u8));
+        // tarjeta (x_dialogos «tarj», 550 ms): sube un 10 % y pasa de 0,92 a 1
         let dy = 40.0 * (1.0 - t);
         let (x0, y0, w, h) = (530.0, 340.0 + dy, 870.0, if s.code.is_some() || s.big.is_some() { 400.0 } else { 300.0 });
-        let sheet = [l.p(x0, y0 + 20.0), l.p(x0 + w, y0), l.p(x0 + w + 16.0, y0 + h - 30.0), l.p(x0 + 12.0, y0 + h)];
+        let sc = 0.92 + 0.08 * t;
+        let cc = l.p(x0 + w / 2.0, y0 + h / 2.0);
+        let sheet = [l.p(x0, y0 + 20.0), l.p(x0 + w, y0), l.p(x0 + w + 16.0, y0 + h - 30.0), l.p(x0 + 12.0, y0 + h)].map(|v| cc + (v - cc) * sc);
         geom::fill(&p, &sheet.map(|v| v + l.v(18.0, 18.0)), Color32::from_rgb(0x3A, 0x3A, 0x40));
         geom::fill(&p, &sheet, B);
         // cinta de rayas
@@ -93,22 +99,38 @@ pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
         let mut y = y0 + 64.0 + th + 10.0;
         if let Some(code) = s.code {
             let mut x = x0 + 54.0;
-            for ch in code.chars() {
+            let el = a.start.elapsed().as_secs_f32();
+            for (ci, ch) in code.chars().enumerate() {
                 if matches!(ch, '-' | ':' | ' ') {
                     p.circle_filled(l.p(x + 10.0, y + 42.0), l.s(5.0), G4);
                     x += 22.0;
                     continue;
                 }
-                let r = l.r(x, y, 62.0, 78.0);
-                p.add(Shape::convex_polygon(skew_quad(r, -5.0).to_vec(), N, Stroke::NONE));
-                text(&p, &l, x + 31.0, y + 40.0, Align2::CENTER_CENTER, &ch.to_uppercase().to_string(), bcb(), 50.0, 0.0, B);
+                // huella: cada ficha cae (450 ms, escalonadas 60 ms)
+                let k = if reduce_motion() { 1.0 } else { ((el - 0.25 - ci as f32 * 0.06) / 0.45).clamp(0.0, 1.0) };
+                if k < 1.0 {
+                    ctx.request_repaint();
+                }
+                let fy = -30.0 * (1.0 - ease(k));
+                let r = l.r(x, y + fy, 62.0, 78.0);
+                p.add(Shape::convex_polygon(skew_quad(r, -5.0).to_vec(), N.gamma_multiply(k), Stroke::NONE));
+                text(&p, &l, x + 31.0, y + 40.0 + fy, Align2::CENTER_CENTER, &ch.to_uppercase().to_string(), bcb(), 50.0, 0.0, B.gamma_multiply(k));
                 x += 70.0;
             }
             text(&p, &l, x + 18.0, y + 24.0, Align2::LEFT_CENTER, "HUELLA", mono(), 13.0, 4.0, G4);
             y += 92.0;
         }
         if let Some(big) = &s.big {
-            text(&p, &l, x0 + 52.0, y + 40.0, Align2::LEFT_CENTER, big, bcb(), 80.0, 0.0, N);
+            if st.big.as_ref().map(|b| b.0.as_str()) != Some(big.as_str()) {
+                st.big = Some((big.to_string(), std::time::Instant::now()));
+            }
+            let k = st.big.as_ref().map(|b| (b.1.elapsed().as_secs_f32() / 0.5).clamp(0.0, 1.0)).unwrap_or(1.0);
+            if k < 1.0 {
+                ctx.request_repaint();
+            }
+            let g = galley(&p, &l, big, bcb(), 80.0 * (1.5 - 0.5 * ease(k)), 0.0, N);
+            let gy = l.p(x0 + 52.0, y + 40.0).y - g.size().y / 2.0;
+            p.galley(pos2(l.p(x0 + 52.0, 0.0).x, gy), g, N.gamma_multiply(0.2 + 0.8 * ease(k)));
             y += 86.0;
         }
         if let Some(f) = s.bar {

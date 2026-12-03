@@ -99,6 +99,8 @@ pub struct Sala {
     /// Mensajes del chat vistos y cuándo llegó el último (sonido y entrada).
     chat_n: Option<usize>,
     chat_at: Option<std::time::Instant>,
+    /// Cuándo apareció cada jugador (entrada de su plaza, r_sala «entra» 500 ms).
+    pl_in: std::collections::HashMap<u32, std::time::Instant>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -116,7 +118,7 @@ impl Sala {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo, chat_n: None, chat_at: None }
+        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo, chat_n: None, chat_at: None, pl_in: Default::default() }
     }
 
     /// Opciones de la ficha de un jugador: (texto, orden, pide confirmar).
@@ -395,9 +397,18 @@ impl Sala {
         let slots = d.max.clamp(1, 4);
         for n in 1..=slots {
             let i = (n - 1) as usize;
-            let (x, y) = (cx + (i % 2) as f32 * 446.0, 238.0 + (i / 2) as f32 * 132.0);
-            let r = l.r(x, y, 420.0, 116.0);
             let pl = d.players.iter().enumerate().find(|(_, pl)| pl.slot == n && !pl.spectator);
+            let now = std::time::Instant::now();
+            let first = self.pl_in.is_empty();
+            let ein = pl.map(|(_, pl)| {
+                let t0 = *self.pl_in.entry(pl.id).or_insert(if first { now + std::time::Duration::from_millis(120 * i as u64) } else { now });
+                if reduce_motion() { 1.0 } else { (now.saturating_duration_since(t0).as_secs_f32() / 0.5).clamp(0.0, 1.0) }
+            }).unwrap_or(1.0);
+            if ein < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            let (x, y) = (cx + (i % 2) as f32 * 446.0 + 40.0 * (1.0 - ease(ein)), 238.0 + (i / 2) as f32 * 132.0);
+            let r = l.r(x, y, 420.0, 116.0);
             let on = pl.is_some_and(|(pi, _)| order.get(self.sel) == Some(&pi));
             p.text(l.p(x + 404.0, y + 34.0), Align2::RIGHT_CENTER, format!("J{n}"), l.font(bcb(), 46.0), G3);
             match pl {
@@ -405,6 +416,9 @@ impl Sala {
                     p.rect_filled(r, 0.0, Color32::from_rgb(0x16, 0x16, 0x19));
                     p.rect_stroke(r, 0.0, l.stroke(if on { 4.0 } else { 2.0 }, if on { B } else { G3 }), egui::StrokeKind::Inside);
                     self.member(ui, p, l, x, y, pl, true);
+                    if ein < 1.0 {
+                        p.rect_filled(r.expand(l.s(3.0)), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * (1.0 - ease(ein))) as u8));
+                    }
                     if ui.interact(r, ui.id().with(("sala_pl", n)), egui::Sense::click()).clicked() && input {
                         self.sel = order.iter().position(|o| *o == pi).unwrap_or(0);
                         self.ficha = Some((pl.id, 0, None));
