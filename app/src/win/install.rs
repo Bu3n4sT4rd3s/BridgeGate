@@ -29,14 +29,24 @@ pub fn install_dir() -> PathBuf {
 }
 
 fn start_menu_link() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Start Menu\Programs\Puente.lnk"))
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Microsoft\Windows\Start Menu\Programs\Bridge;Gate.lnk"))
 }
 
 fn desktop_link() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Desktop").join("Puente.lnk"))
+    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Desktop").join("Bridge;Gate.lnk"))
 }
 
 /// ¿Se está ejecutando desde la carpeta de instalación?
+/// Los accesos directos de antes se llamaban «Puente»: se renombran a «Bridge;Gate».
+pub fn migrate_links() {
+    for new in [start_menu_link(), desktop_link()].into_iter().flatten() {
+        let old = new.with_file_name("Puente.lnk");
+        if old.exists() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
+}
+
 pub fn running_installed() -> bool {
     std::env::current_exe()
         .ok()

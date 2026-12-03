@@ -113,14 +113,15 @@ pub fn run(tip: &str, menu: impl Fn() -> Vec<Item> + 'static, click: impl Fn(u32
         let class = w!("PuenteBandeja");
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Puente"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(inst.into()), None)?;
+        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Bridge;Gate"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(inst.into()), None)?;
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            // (el icono del .exe, recurso 1; si no está, el genérico)
+            hIcon: LoadIconW(Some(inst.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION))?,
             ..Default::default()
         };
         for (i, c) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {

@@ -41,6 +41,9 @@ libloading = "0.8"
 # (también en Windows: sonidos de la interfaz, ui/p5/sfx.rs)
 cpal = "0.18.2"
 
+[build-dependencies]
+winresource = "0.1"
+
 [target."cfg(not(windows))".dependencies]
 libc = "0.2"
 arboard = { version = "3", default-features = false }
