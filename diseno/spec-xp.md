@@ -12,20 +12,20 @@ de **ocultarse del ranking**; la lista de medallas la propone Claude (abajo) y e
 
 ## 2. Niveles
 - XP total para llegar al nivel L: `36 · L²` → nv 10 = 3 600 · nv 25 = 22 500 · nv 50 = 90 000 · nv 100 = 360 000. Sin nivel máximo.
-- **9 rangos, el último en el nivel 100** (decisión del usuario 2026-12-03). Regla: cada salto se repite dos veces y luego crece 5 niveles (5, 5, 10, 10, 15, 15, 20, 20). Tope a unos 2 años de juego activo. Nombres provisionales; nombre e insignia definitivos los decide el diseño P3R:
+- **9 rangos, el último en el nivel 100** (decisión del usuario 2026-12-03). Regla: cada salto se repite dos veces y luego crece 5 niveles (5, 5, 10, 10, 15, 15, 20, 20). Tope a unos 2 años de juego activo. Nombres elegidos por el usuario (2026-12-03); las insignias las decide el diseño P3R:
   | Rango | Desde nivel | XP | A ~500 XP/día |
   |---|---|---|---|
-  | 1 Novato | 1 | 0 | al empezar |
-  | 2 Iniciado | 5 | 900 | 2 días |
-  | 3 Aprendiz | 10 | 3 600 | 1 semana |
-  | 4 Aventurero | 20 | 14 400 | ~1 mes |
-  | 5 Curtido | 30 | 32 400 | ~2 meses |
-  | 6 Experto | 45 | 72 900 | ~5 meses |
-  | 7 Maestro | 60 | 129 600 | ~8,5 meses |
-  | 8 Campeón | 80 | 230 400 | ~15 meses |
-  | 9 Leyenda | 100 | 360 000 | ~2 años (muy activo ~15 meses; casual ~6,5 años) |
+  | 1 Cojo | 1 | 0 | al empezar |
+  | 2 Algo es algo | 5 | 900 | 2 días |
+  | 3 Ni tan mal | 10 | 3 600 | 1 semana |
+  | 4 Le sabes | 20 | 14 400 | ~1 mes |
+  | 5 Basado | 30 | 32 400 | ~2 meses |
+  | 6 Gaymer | 45 | 72 900 | ~5 meses |
+  | 7 Agarra la pala | 60 | 129 600 | ~8,5 meses |
+  | 8 Madre el bicho | 80 | 230 400 | ~15 meses |
+  | 9 Nada más que ver | 100 | 360 000 | ~2 años (muy activo ~15 meses; casual ~6,5 años) |
   Los niveles siguen subiendo después del 100. Vista: `rank`, `rank_name`, `rank_from`, `rank_next`, `ranks`; aviso `rango:N:nombre`.
-- Ejemplo con historial: 2 000 h en Steam + 500 logros normales ≈ 17 500 XP → nivel ~22 (rango 4, Aventurero). Un usuario nuevo llega a nv 5-8 en su primera semana.
+- Ejemplo con historial: 2 000 h en Steam + 500 logros normales ≈ 17 500 XP → nivel ~22 (rango 4, Le sabes). Un usuario nuevo llega a nv 5-8 en su primera semana.
 
 ## 3. Fuentes de XP (valores iniciales, ajustables)
 | Fuente | XP | Topes / condiciones | Fiable |
