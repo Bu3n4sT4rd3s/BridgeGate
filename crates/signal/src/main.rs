@@ -30,6 +30,7 @@ use futures_util::{SinkExt, StreamExt};
 use hmac::{KeyInit, Mac};
 mod accounts;
 mod tickets;
+mod categorias;
 mod plataformas;
 mod xp;
 use puente_proto::*;

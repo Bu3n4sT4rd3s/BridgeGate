@@ -310,7 +310,8 @@ impl Tracker {
         if now / 86400 != self.lib_day {
             self.lib_day = now / 86400;
             let counts = crate::win::library::store_counts();
-            send(serde_json::json!({ "id": format!("b-{}-{}", self.lib_day, rand::random::<u16>()), "kind": "biblioteca", "stores": counts }));
+            let games = crate::win::library::all_names();
+            send(serde_json::json!({ "id": format!("b-{}-{}", self.lib_day, rand::random::<u16>()), "kind": "biblioteca", "stores": counts, "games": games }));
         }
         let busy = crate::update::BUSY_HOST.load(std::sync::atomic::Ordering::Relaxed);
         let active = self.active() && !busy;

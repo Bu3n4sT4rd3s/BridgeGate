@@ -1089,6 +1089,11 @@ pub fn running_games() -> Vec<Game> {
     out
 }
 
+/// (XP) Todos los juegos de la biblioteca (id, nombre original) para las medallas de género y saga.
+pub fn all_names() -> Vec<(String, String)> {
+    entries().1.into_iter().map(|e| (e.game.id, e.game.name)).collect()
+}
+
 /// (XP) Cuántos juegos hay de cada tienda.
 pub fn store_counts() -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
