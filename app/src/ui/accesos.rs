@@ -478,3 +478,96 @@ fn level_mut(a: &mut crate::profile::Access, c: usize) -> &mut Perms {
         _ => &mut a.guests,
     }
 }
+
+impl App {
+    /// P-33 · Excepciones de una persona (rediseño).
+    pub(super) fn persona_p5_screen(&mut self, ui: &mut egui::Ui, user: &str) {
+        use super::p5::form::{Ev, Row};
+        let ctx = ui.ctx().clone();
+        let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
+        const SCHED: [(u8, u8); 4] = [(17, 21), (16, 22), (18, 23), (10, 22)];
+        const LIMIT: [u32; 6] = [30, 60, 90, 120, 180, 240];
+        let friend = crate::account::info().is_some_and(|i| i.friends.iter().any(|f| f.name == user));
+        let base = if friend { self.prof.access.friends.clone() } else { self.prof.access.guests.clone() };
+        let mut o = self.prof.access_ex.get(user).cloned().unwrap_or_default();
+        let before = o.clone();
+        let mut keys: Vec<String> = Vec::new();
+        let mut rows: Vec<Row> = Vec::new();
+        let mut add = |k: &str, r: Row| {
+            keys.push(k.to_string());
+            rows.push(r);
+        };
+        add("blocked", Row::Switch { title: t("Puede entrar en este PC", "Can come into this PC"), help: t("Solo cambia lo que marques; el resto sigue su nivel.", "Only what you change applies; the rest follows their level."), on: !o.blocked });
+        let games = self.local_all.clone();
+        if !o.blocked {
+            add("", Row::Group(t("PERMISOS", "PERMISSIONS")));
+            for (k, title, help) in perm_rows() {
+                let lv = if get(&base, k) { t("COMO SU NIVEL (SÍ)", "AS LEVEL (YES)") } else { t("COMO SU NIVEL (NO)", "AS LEVEL (NO)") };
+                let cur = match *over(&mut o, k) { None => 0, Some(true) => 1, Some(false) => 2 };
+                add(&format!("p:{k}"), Row::Chips { title, help: help.replace('⚠', "").trim().to_string(), opts: vec![lv, t("SÍ", "YES"), "NO".into()], cur });
+            }
+            add("", Row::Group(t("CUÁNDO Y CUÁNTO", "WHEN AND HOW LONG")));
+            let mut sopts = vec![t("COMO SU NIVEL", "AS LEVEL"), t("A CUALQUIER HORA", "ANY TIME")];
+            sopts.extend(SCHED.iter().map(|(a, b)| format!("{a}-{b} H")));
+            let scur = match o.schedule { None => 0, Some(None) => 1, Some(Some(s)) => 2 + SCHED.iter().position(|x| *x == s).unwrap_or(0) };
+            add("sched", Row::Chips { title: t("Horario", "Schedule"), help: t("Fuera de ese horario no puede entrar.", "Outside those hours they can't come in."), opts: sopts, cur: scur });
+            let mut lopts = vec![t("COMO SU NIVEL", "AS LEVEL"), t("SIN LÍMITE", "NO LIMIT")];
+            lopts.extend(LIMIT.iter().map(|m| format!("{m} MIN")));
+            let lcur = match o.daily_min { None => 0, Some(None) => 1, Some(Some(m)) => 2 + LIMIT.iter().position(|x| *x >= m).unwrap_or(LIMIT.len() - 1) };
+            add("limit", Row::Chips { title: t("Límite al día", "Daily limit"), help: String::new(), opts: lopts, cur: lcur });
+            add("", Row::Group(t("JUEGOS", "GAMES")));
+            add("own", Row::Switch { title: t("Elegir sus juegos", "Choose their games"), help: t("Si no, puede abrir los de su nivel.", "Otherwise they can open their level's."), on: o.denied.is_some() });
+            if let Some(den) = &o.denied {
+                for (g, c) in games.iter().filter(|(_, c)| !c.hidden) {
+                    add(&format!("g:{}", g.id), Row::Switch { title: c.name.clone().unwrap_or_else(|| g.name.clone()), help: String::new(), on: !den.contains(&g.id) });
+                }
+            }
+        }
+        if !o.is_empty() {
+            add("clear", Row::Button { title: t("Quitar sus excepciones", "Remove their exceptions"), help: t("Vuelve a seguir su nivel en todo.", "Back to following their level in everything."), label: t("QUITAR", "REMOVE") });
+        }
+        let changes = [o.multi, o.desktop, o.locked, o.power, o.clipboard, o.files, o.ask].iter().filter(|x| x.is_some()).count() + o.schedule.is_some() as usize + o.daily_min.is_some() as usize + o.denied.is_some() as usize;
+        let history: Vec<(String, String, String)> = profile::room_history().into_iter().filter(|r| r.players.iter().any(|p| p.contains(user))).rev().take(8).map(|r| (profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.games.join(", "))).collect();
+        let avatar = self.user_avatar_tex(&ctx, user).map(|t| t.id());
+        let data = super::p5::persona::Data { user: user.to_string(), level: if friend { t("Amigos", "Friends") } else { t("Con código", "With a code") }, blocked: o.blocked, changes, history, avatar, notices: self.notice_count() };
+        let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
+        let scr = self.p5_persona.get_or_insert_with(|| Box::new(super::p5::persona::Persona::new(&ctx, user)));
+        if scr.user != user {
+            **scr = super::p5::persona::Persona::new(&ctx, user);
+        }
+        let (back, ev) = scr.ui(ui, &data, &mut rows, input);
+        if let Some((i, e)) = ev {
+            let key = keys[i].clone();
+            match (&rows[i], key.as_str()) {
+                (Row::Switch { on, .. }, "blocked") => o.blocked = !on,
+                (Row::Chips { cur, .. }, k) if k.starts_with("p:") => *over(&mut o, &k[2..]) = match cur { 1 => Some(true), 2 => Some(false), _ => None },
+                (Row::Chips { cur, .. }, "sched") => o.schedule = match cur { 0 => None, 1 => Some(None), c => Some(Some(SCHED[c - 2])) },
+                (Row::Chips { cur, .. }, "limit") => o.daily_min = match cur { 0 => None, 1 => Some(None), c => Some(Some(LIMIT[c - 2])) },
+                (Row::Switch { on, .. }, "own") => o.denied = on.then(|| base.denied.clone()),
+                (Row::Switch { on, .. }, k) if k.starts_with("g:") => {
+                    if let Some(d) = o.denied.as_mut() {
+                        let id = k[2..].to_string();
+                        d.retain(|x| *x != id);
+                        if !on {
+                            d.push(id);
+                        }
+                    }
+                }
+                (_, "clear") if e == Ev::Pressed => o = PermsOver::default(),
+                _ => {}
+            }
+        }
+        if o != before {
+            if o.is_empty() {
+                self.prof.access_ex.remove(user);
+            } else {
+                self.prof.access_ex.insert(user.to_string(), o);
+            }
+            let _ = profile::save_profile(&self.prof);
+        }
+        if back {
+            self.p5_persona = None;
+            self.screen = if self.person_from_profile { Screen::UserProfile(user.to_string()) } else { Screen::Access };
+        }
+    }
+}

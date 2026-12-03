@@ -476,7 +476,11 @@ impl App {
             Sens,
             Mon,
             Name,
-            Remote,
+            RemB(&'static str),
+            RemMax,
+            RemSpec,
+            RemAppr,
+            RemSend,
             Unlink,
         }
         let ctx = ui.ctx().clone();
@@ -533,7 +537,26 @@ impl App {
         push(Row::Group(t("NOMBRE Y CUENTA", "NAME AND ACCOUNT")), Tag::None);
         let name_val = self.renaming.as_ref().filter(|(r, _)| r == id).map(|(_, v)| v.clone()).unwrap_or_else(|| pc.label.clone());
         push(Row::Text { title: t("Cambiar nombre", "Rename"), help: t("Escribe y pulsa Enter para guardarlo.", "Type and press Enter to save it."), value: name_val, hint: pc.label.clone() }, Tag::Name);
-        push(Row::Button { title: t("Ajustes de ese PC…", "That PC's settings…"), help: t("Lo que comparte, permisos y su encendido, a distancia.", "What it shares, permissions and power, remotely."), label: t("ABRIR", "OPEN") }, Tag::Remote);
+        push(Row::Group(t("AJUSTES DE ESE PC, A DISTANCIA", "THAT PC'S SETTINGS, REMOTELY")), Tag::None);
+        if self.dev_cfg.as_ref().is_none_or(|(d, _)| d != id) {
+            self.dev_cfg = Some((id.to_string(), serde_json::json!({})));
+        }
+        let dv = self.dev_cfg.as_ref().map(|d| d.1.clone()).unwrap_or_default();
+        let will = |k: &str| if dv.get(k).is_some() { t("Cambiará al enviarlo.", "Will change when sent.") } else { String::new() };
+        for (k, es, en) in [
+            ("room_guests_launch", "Los demás pueden abrir y cambiar de juego", "Others can open and change games"),
+            ("room_others_invite", "Los demás pueden invitar", "Others can invite"),
+            ("own_pcs_direct", "Mis otros PCs entran sin pedir permiso", "My other PCs join without asking"),
+            ("privacy_screen", "Pantalla de privacidad mientras juegan", "Privacy screen while playing"),
+            ("mute_remote", "Silenciar sus altavoces mientras juegan", "Mute its speakers while playing"),
+        ] {
+            push(Row::Switch { title: t(es, en), help: will(k), on: dv[k].as_bool().unwrap_or(false) }, Tag::RemB(k));
+        }
+        push(Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: will("room_max"), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (dv["room_max"].as_u64().unwrap_or(4).clamp(1, 8) - 1) as usize }, Tag::RemMax);
+        const SPEC: [u64; 8] = [0, 1, 2, 4, 6, 8, 12, 16];
+        push(Row::Chips { title: t("Espectadores como máximo", "Max spectators"), help: will("room_spectators"), opts: SPEC.iter().map(|n| n.to_string()).collect(), cur: SPEC.iter().position(|n| *n >= dv["room_spectators"].as_u64().unwrap_or(4)).unwrap_or(7) }, Tag::RemSpec);
+        push(Row::Chips { title: t("Quién deja entrar a una partida en curso", "Who lets people into a game in progress"), help: will("room_approval"), opts: vec![t("EL ADMIN", "THE ADMIN"), t("EL DUEÑO", "THE OWNER"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match dv["room_approval"].as_u64().unwrap_or(1) { 2 => 1, 0 => 2, _ => 0 } }, Tag::RemAppr);
+        push(Row::Button { title: t("Enviar a ese PC", "Send to that PC"), help: t("Solo se cambian los que toques. Si está apagado, se aplican al encenderse.", "Only what you touch changes. If it's off, they apply when it starts."), label: t("ENVIAR", "SEND") }, Tag::RemSend);
         push(Row::Button { title: t("Quitar de mi cuenta…", "Remove from my account…"), help: String::new(), label: t("QUITAR", "REMOVE") }, Tag::Unlink);
         let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
         let data = p5::pc::Data {
@@ -568,7 +591,33 @@ impl App {
                     }
                     self.renaming = None;
                 }
-                (Tag::Remote, _, Ev::Pressed) => self.p5_classic = true,
+                (Tag::RemB(k), Row::Switch { on, .. }, _) => {
+                    if let Some((_, v)) = self.dev_cfg.as_mut() {
+                        v[k] = serde_json::Value::Bool(*on);
+                    }
+                }
+                (Tag::RemMax, Row::Chips { cur, .. }, _) => {
+                    if let Some((_, v)) = self.dev_cfg.as_mut() {
+                        v["room_max"] = serde_json::json!(*cur + 1);
+                    }
+                }
+                (Tag::RemSpec, Row::Chips { cur, .. }, _) => {
+                    if let Some((_, v)) = self.dev_cfg.as_mut() {
+                        v["room_spectators"] = serde_json::json!([0, 1, 2, 4, 6, 8, 12, 16][*cur]);
+                    }
+                }
+                (Tag::RemAppr, Row::Chips { cur, .. }, _) => {
+                    if let Some((_, v)) = self.dev_cfg.as_mut() {
+                        v["room_approval"] = serde_json::json!([1, 2, 0][*cur]);
+                    }
+                }
+                (Tag::RemSend, _, Ev::Pressed) => {
+                    if let Some((_, v)) = self.dev_cfg.take() {
+                        if v.as_object().is_some_and(|o| !o.is_empty()) {
+                            crate::account::send(AccReq::PushConfig { device: id.to_string(), json: v.to_string() });
+                        }
+                    }
+                }
                 (Tag::Unlink, _, Ev::Pressed) => scr.ask_unlink(),
                 _ => {}
             }

@@ -100,15 +100,13 @@ impl Avisos {
                 act = Some(Action::Back);
             }
         }
-        frame(&p, &l, screen);
         let app = p.with_clip_rect(app_rect(&l));
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.35).clamp(0.0, 1.0)) };
-        // lado izquierdo: rayas tenues (el inicio queda detrás)
-        for i in 0..14 {
-            let x = -200.0 + i as f32 * 90.0;
-            app.line_segment([l.p(x, 1040.0), l.p(x + 500.0, 120.0)], l.stroke(1.0, Color32::from_rgb(0x16, 0x16, 0x19)));
-        }
+        // el Inicio queda detrás, oscurecido
+        app.rect_filled(app_rect(&l), 0.0, Color32::from_black_alpha((205.0 * t) as u8));
+        // (la barra de arriba es la de avisos: tapa la del Inicio)
+        app.rect_filled(l.r(60.0, 60.0, 1800.0, 62.0), 0.0, Color32::from_rgb(0x0B, 0x0B, 0x0C));
         let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &tx(&format!("avisos :: {unread} sin leer"), &format!("notices :: {unread} unread")), notices: unread, sfx_on: sfx::on() });
         if clicks.sfx {
             sfx::set_on(!sfx::on());
@@ -124,7 +122,7 @@ impl Avisos {
         text(&app, &l, px + 77.0, 157.0, Align2::CENTER_CENTER, &unread.to_string(), bcb(), 22.0, 0.0, N);
         let tw = text(&app, &l, px + 124.0, 152.0, Align2::LEFT_CENTER, &tx("AVISOS", "NOTICES"), inter(), 64.0, -3.0, B);
         text(&app, &l, l.inv(tw.right_center()).x + 18.0, 168.0, Align2::LEFT_CENTER, &tx(&format!("{} AVISOS · {unread} SIN LEER", d.items.len()), &format!("{} NOTICES · {unread} UNREAD", d.items.len())), mono(), 13.0, 4.0, G4);
-        let (rm, _) = button(ui, &app, &l, 1540.0 + off, 150.0, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), false, 18.0, "av_m");
+        let (rm, _) = button(ui, &app, &l, 1560.0 + off, 206.0, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), false, 18.0, "av_m");
         if rm.clicked() && input {
             act = Some(Action::MarkAll);
         }

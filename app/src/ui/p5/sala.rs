@@ -54,6 +54,8 @@ pub struct Data<'a> {
     pub reqs: Vec<Req>,
     /// (texto, puedo votar, mi voto)
     pub vote: Option<(String, bool, Option<bool>)>,
+    /// Resultado de la última votación (si no hay otra en marcha).
+    pub last_vote: Option<String>,
     pub chat: Vec<(String, String)>,
     pub me_label: String,
     pub chat_input: &'a mut String,
@@ -448,6 +450,15 @@ impl Sala {
             text(&clip, l, cx + 16.0, y + 16.0, Align2::LEFT_CENTER, &t, bcb(), 20.0, 0.0, N);
             text(p, l, cx + 850.0, y + 16.0, Align2::RIGHT_CENTER, &keys, mono(), 13.0, 3.0, N);
             y += 52.0;
+        } else if let Some(lv) = &d.last_vote {
+            let r = l.r(cx, y - 4.0, 866.0, 34.0);
+            p.rect_stroke(r, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
+            let g = galley(p, l, &tx("VOTACIÓN", "VOTE"), mono(), 11.0, 3.0, N);
+            let tr = l.r(cx + 10.0, y + 3.0, g.size().x / l.scale + 14.0, 20.0);
+            p.rect_filled(tr, 0.0, G4);
+            p.galley(tr.center() - g.size() / 2.0, g, N);
+            text(p, l, cx + 20.0 + tr.width() / l.scale, y + 13.0, Align2::LEFT_CENTER, lv, bcb(), 18.0, 0.0, G5);
+            y += 46.0;
         }
         // atajos de la sala
         let mut hints = vec![tx("ENTER FICHA", "ENTER PROFILE")];

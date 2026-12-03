@@ -21,6 +21,7 @@ pub mod medalla;
 pub mod medallas;
 pub mod pc;
 pub mod perfil;
+pub mod persona;
 pub mod plataformas;
 pub mod primera;
 pub mod ranking;
