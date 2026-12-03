@@ -141,6 +141,8 @@ struct App {
     p5_tickets_admin: bool,
     p5_persona: Option<Box<p5::persona::Persona>>,
     p5_sala_form: Option<Box<p5::form::Form>>,
+    /// Se ha salido de la sala a la app (pestaña BRIDGE;GATE › VOLVER): Some(sesión local).
+    p5_ov_local: Option<bool>,
     p5_intro: Option<Box<p5::intro::Intro>>,
     /// Toca la intro en cuanto acaben la bienvenida y «tus cuentas».
     p5_intro_pending: bool,
@@ -652,6 +654,7 @@ impl App {
             p5_tickets_admin: false,
             p5_persona: None,
             p5_sala_form: None,
+            p5_ov_local: None,
             p5_intro: None,
             p5_intro_pending: std::env::var_os("PUENTE_P5_INTRO").is_some(),
             p5_muestra_hecha: false,
@@ -3063,6 +3066,7 @@ impl eframe::App for App {
             }
         }
         self.ui_main(ui, frame);
+        self.volver_partida_placa(ui.ctx());
         self.p5_transitions(&ctx);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)
@@ -3690,6 +3694,12 @@ mod backend {
 
     pub fn sensitivity() -> f64 {
         crate::client::sensitivity()
+    }
+    pub fn input_paused() -> bool {
+        crate::client::input_paused()
+    }
+    pub fn set_input_paused(on: bool) {
+        crate::client::set_input_paused(on)
     }
 
     pub fn voice_on() -> bool {
@@ -4366,6 +4376,10 @@ mod backend {
     pub fn sensitivity() -> f64 {
         crate::portatil::sensitivity()
     }
+    pub fn input_paused() -> bool {
+        false
+    }
+    pub fn set_input_paused(_on: bool) {}
     pub fn voice_on() -> bool {
         crate::portatil::voice_on()
     }

@@ -974,6 +974,7 @@ impl App {
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { format!(" · {}", st.name.to_uppercase()) } else { String::new() };
             (tx!("VOLVER A {}", "BACK TO {}", to.to_uppercase()), tx!("SIGUES CONECTADO{game}", "STILL CONNECTED{game}"))
         });
+        let back = back.or_else(|| (self.p5_ov_local == Some(true) && self.host.as_ref().is_some_and(|h| h.local_id().is_some())).then(|| (tx!("VOLVER A LA SESIÓN", "BACK TO THE SESSION"), tx!("SIGUES JUGANDO EN ESTE PC", "STILL PLAYING ON THIS PC"))));
         // (muestra para capturas de prueba: amigos y «Volver a…» con datos de ejemplo)
         let (friends, back) = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
             (
@@ -1018,7 +1019,10 @@ impl App {
             }
             Action::Open(4) => Some(Screen::Profile),
             Action::Open(_) => Some(Screen::Settings(0)),
-            Action::Back => Some(Screen::Remote),
+            Action::Back => {
+                self.back_to_sala(&ctx);
+                None
+            }
             Action::Hide => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 None

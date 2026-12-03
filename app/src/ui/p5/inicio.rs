@@ -236,7 +236,10 @@ impl Inicio {
             if r && d.back.is_some() {
                 act = Some(Action::Back);
             }
-            if esc {
+            if esc && d.back.is_some() {
+                // (conectado: Esc vuelve a la partida)
+                act = Some(Action::Back);
+            } else if esc {
                 // (siempre se pregunta: Esc no debe cerrar el programa de golpe)
                 self.exit = Some((Anim::new(0.3), 0));
                 sfx::play("abrir");
