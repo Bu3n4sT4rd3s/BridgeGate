@@ -192,7 +192,7 @@ impl Demo {
         if !self.decrypt.done() {
             ctx.request_repaint();
         }
-        text(&app, &l, px, 650.0, Align2::LEFT_TOP, "NIVEL 24 → 25", bc(), 25.0, 0.0, B);
+        text(&app, &l, px, 650.0, Align2::LEFT_TOP, "NIVEL 24 ▶ 25", bc(), 25.0, 0.0, B);
         progress(&app, l.r(px, 690.0, 620.0, 18.0), 0.64 * et, false);
         let white = l.r(px, 740.0, 620.0, 90.0);
         app.add(Shape::convex_polygon(skew_quad(white, -8.0).to_vec(), B, Stroke::NONE));

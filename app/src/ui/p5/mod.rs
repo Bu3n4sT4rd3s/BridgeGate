@@ -43,6 +43,9 @@ pub fn cormorant() -> FontFamily {
 /// Añade las fuentes del diseño (todas OFL) a las de egui, con las de siempre de respaldo
 /// para símbolos que no traigan.
 pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
+    // símbolos que BC y Mono no traen (▶ ◆ ▌ ✕ flechas): subconjunto de DejaVu Sans Bold
+    // (licencia libre Bitstream Vera/DejaVu), el primero de los respaldos
+    fonts.font_data.insert("p5-simbolos".into(), Arc::new(egui::FontData::from_static(include_bytes!("../../../assets/p5/simbolos.ttf"))));
     let list: [(&str, &'static [u8]); 5] = [
         ("bc", include_bytes!("../../../assets/p5/BarlowCondensed-ExtraBoldItalic.ttf")),
         ("bcb", include_bytes!("../../../assets/p5/BarlowCondensed-BoldItalic.ttf")),
@@ -53,7 +56,7 @@ pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
     let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     for (name, data) in list {
         fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(data)));
-        let mut fam = vec![name.to_string()];
+        let mut fam = vec![name.to_string(), "p5-simbolos".to_string()];
         fam.extend(fallback.iter().cloned());
         fonts.families.insert(FontFamily::Name(name.into()), fam);
     }
@@ -404,30 +407,38 @@ pub fn row(ui: &egui::Ui, p: &Painter, l: &Lienzo, r: Rect, label: &str, data: &
     resp
 }
 
-/// Pestañas Q/E: etiquetas BC, la activa en placa blanca, chip «Q · E» al lado.
-/// Devuelve la pestaña pulsada con el ratón.
+/// Pestañas Q/E (l2_biblioteca): chips «Q» y «E» a los lados; cada pestaña es una placa inclinada
+/// con contorno G3; la activa, blanca con sombra dura. Devuelve la pestaña pulsada con el ratón.
 pub fn tabs(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labels: &[&str], active: usize) -> Option<usize> {
     let mut clicked = None;
-    let mut cx = x;
-    let g = galley(p, l, "Q", mono(), 13.0, 0.0, G4);
-    p.galley(l.p(cx, y + 9.0), g, G4);
-    cx += 26.0;
+    let h = 38.0;
+    let key = |cx: f32, k: &str| -> f32 {
+        let g = galley(p, l, k, mono(), 15.0, 0.0, N);
+        let r = Rect::from_min_size(l.p(cx, y + h / 2.0) - vec2(0.0, g.size().y / 2.0 + l.s(2.0)), g.size() + l.v(16.0, 4.0));
+        p.rect_filled(r, 0.0, G5);
+        p.galley(r.min + l.v(8.0, 2.0), g, N);
+        cx + r.width() / l.scale
+    };
+    let mut cx = key(x, "Q") + 12.0;
     for (i, lab) in labels.iter().enumerate() {
         let on = i == active;
-        let g = galley(p, l, lab, bc(), 24.0, 0.0, if on { N } else { G5 });
-        let w = g.size().x / l.scale + 28.0;
-        let r = l.r(cx, y, w, 38.0);
+        let g = galley(p, l, lab, bc(), 22.0, 0.0, if on { N } else { G5 });
+        let w = g.size().x / l.scale + 36.0;
+        let r = l.r(cx, y, w, h);
+        let q = skew_quad(r, -12.0).to_vec();
         if on {
-            p.add(Shape::convex_polygon(skew_quad(r, -12.0).to_vec(), B, Stroke::NONE));
+            p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
+            p.add(Shape::convex_polygon(q, B, l.stroke(2.0, B)));
+        } else {
+            p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, G3)));
         }
         p.galley(r.center() - g.size() / 2.0, g, if on { N } else { G5 });
         if ui.interact(r, ui.id().with(("tab", i, lab)), egui::Sense::click()).clicked() {
             clicked = Some(i);
         }
-        cx += w + 8.0;
+        cx += w + 10.0;
     }
-    let g = galley(p, l, "E", mono(), 13.0, 0.0, G4);
-    p.galley(l.p(cx + 4.0, y + 9.0), g, G4);
+    key(cx + 2.0, "E");
     clicked
 }
 
