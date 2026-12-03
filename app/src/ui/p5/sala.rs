@@ -568,6 +568,7 @@ impl Sala {
         // escribir
         let fr = l.r(cx - 330.0, 970.0, 1190.0, 40.0);
         p.add(Shape::convex_polygon(skew_quad(fr, -3.0).to_vec(), Color32::from_rgb(0x10, 0x10, 0x12), l.stroke(1.5, G3)));
+        let before = d.chat_input.chars().count();
         let te = egui::TextEdit::singleline(d.chat_input)
             .id(egui::Id::new(("p5tf", "sala_chat")))
             .frame(egui::Frame::NONE)
@@ -576,7 +577,6 @@ impl Sala {
             .char_limit(300)
             .hint_text(egui::RichText::new(tx("ESCRIBE UN MENSAJE… (T)", "WRITE A MESSAGE… (T)")).color(G4).font(l.font(mono(), 15.0)))
             .desired_width(fr.width() - l.s(260.0));
-        let before = d.chat_input.chars().count();
         let resp = ui.put(l.r(cx - 310.0, 978.0, 900.0, 26.0), te);
         if resp.changed() && d.chat_input.chars().count() > before {
             sfx::play("teclear");
