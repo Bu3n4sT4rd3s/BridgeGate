@@ -35,8 +35,8 @@ pub struct Data<'a> {
     pub avatar: Option<&'a egui::TextureHandle>,
     pub banner: Option<&'a egui::TextureHandle>,
     pub xp: Option<Xp>,
-    /// (nombre, horas, carátula)
-    pub favs: Vec<(String, u64, Option<egui::TextureHandle>)>,
+    /// Huecos de favoritos: (nombre, horas, carátula); `None` = hueco vacío («+ ELEGIR FAVORITO»).
+    pub favs: Vec<Option<(String, u64, Option<egui::TextureHandle>)>>,
     pub stats: Vec<(String, String)>,
     /// Horas por día de esta semana (lunes primero); vacío = no se enseña.
     pub week: Vec<f32>,
@@ -75,6 +75,8 @@ pub struct Perfil {
     pub editing: bool,
     edit_at: Anim,
     pub form: Form,
+    /// Hueco de favorito que hay que elegir al abrir la edición.
+    pub edit_focus: Option<usize>,
     sessions: Option<(Anim, usize)>,
     confirm: Option<&'static str>,
     logo: Option<egui::TextureHandle>,
@@ -149,7 +151,7 @@ impl Perfil {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), editing: false, edit_at: Anim::new(0.3), form: Form::new("perfil_ed"), sessions: None, confirm: None, logo, user: user.to_string() }
+        Self { enter: Anim::new(0.5), editing: false, edit_at: Anim::new(0.3), form: Form::new("perfil_ed"), edit_focus: None, sessions: None, confirm: None, logo, user: user.to_string() }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, atlas: &Atlas, rows: &mut [Row], input: bool) -> (Option<Action>, Option<(usize, Ev)>) {
@@ -384,10 +386,36 @@ impl Perfil {
         if d.favs.is_empty() {
             text(&app, &l, 130.0, 740.0, Align2::LEFT_CENTER, &if d.mine { tx("Juega un poco y aparecerán aquí.", "Play a bit and they'll show up here.") } else { tx("Nada que enseñar.", "Nothing to show.") }, inter(), 18.0, 0.0, G4);
         }
-        for (i, (name, hours, tex)) in d.favs.iter().take(3).enumerate() {
+        for (i, slot) in d.favs.iter().take(3).enumerate() {
             let cx = 198.0 + i as f32 * 168.0;
-            let rot = [-3.0, 1.5, 4.0][i];
-            cover(&app, &l, pos2(cx, 744.0 + 30.0 * (1.0 - t) * (i + 1) as f32), 146.0, 192.0, rot, 4.0, true, tex.as_ref(), name, 1.0);
+            let rot: f32 = [-3.0, 1.5, 4.0][i];
+            let cy = 744.0 + 30.0 * (1.0 - t) * (i + 1) as f32;
+            let Some((name, hours, tex)) = slot else {
+                // hueco vacío: contorno discontinuo y «+ ELEGIR FAVORITO»
+                let r = Rect::from_center_size(l.p(cx, cy), l.v(146.0, 192.0));
+                let q = skew_quad(r, 0.0).map(|v| egui::emath::Rot2::from_angle(rot.to_radians()) * (v - r.center()) + r.center().to_vec2()).map(|v| v.to_pos2());
+                for k in 0..4 {
+                    let (a, b) = (q[k], q[(k + 1) % 4]);
+                    let n = ((b - a).length() / l.s(10.0)) as usize;
+                    for s2 in (0..n).step_by(2) {
+                        app.line_segment([a + (b - a) * (s2 as f32 / n as f32), a + (b - a) * ((s2 + 1) as f32 / n as f32)], l.stroke(2.0, G4));
+                    }
+                }
+                text(&app, &l, cx, cy - 14.0, Align2::CENTER_CENTER, "+", bc(), 48.0, 0.0, G4);
+                text(&app, &l, cx, cy + 26.0, Align2::CENTER_CENTER, &tx("ELEGIR", "PICK A"), bc(), 18.0, 0.0, G4);
+                text(&app, &l, cx, cy + 46.0, Align2::CENTER_CENTER, &tx("FAVORITO", "FAVORITE"), bc(), 18.0, 0.0, G4);
+                let resp = ui.interact(r, ui.id().with(("pf_favslot", i)), egui::Sense::click());
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() && free && d.mine {
+                    self.editing = true;
+                    self.edit_at = Anim::new(0.3);
+                    self.edit_focus = Some(i);
+                }
+                continue;
+            };
+            cover(&app, &l, pos2(cx, cy), 146.0, 192.0, rot, 4.0, true, tex.as_ref(), name, 1.0);
             let g = galley(&app, &l, &name.to_uppercase(), bc(), 19.0, 0.0, B);
             let clip = app.with_clip_rect(l.r(cx - 72.0, 850.0, 150.0, 30.0).intersect(app.clip_rect()));
             clip.galley(l.p(cx - 66.0, 854.0), g.clone(), B);

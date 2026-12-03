@@ -219,7 +219,7 @@ impl Plataformas {
             }
             let mut bx = sx + 30.0;
             for (j, (lab, id)) in it.buttons.iter().enumerate() {
-                let keyl = if j == 0 { " ENTER" } else { " X" };
+                let keyl = if j == 0 { " [ENTER]" } else { " [X]" };
                 let (r, w) = button_light(ui, &app, &l, bx, 880.0, &format!("{lab}{keyl}"), j == 0, 24.0, &format!("plat_b{j}"));
                 if r.clicked() && free {
                     pressed_btn = Some(j);
