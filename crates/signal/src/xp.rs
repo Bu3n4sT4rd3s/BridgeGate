@@ -297,18 +297,18 @@ pub fn xp_for(level: u32) -> u64 {
     if level <= 1 { 0 } else { K * (level as u64) * (level as u64) }
 }
 
-/// Rangos: (nivel desde el que se tiene, nombre provisional; el diseño pone los definitivos).
+/// Rangos: (nivel desde el que se tiene, nombre elegido por el usuario el 2026-12-03).
 /// Regla: cada salto se repite dos veces y luego crece 5 niveles (5, 5, 10, 10, 15, 15, 20, 20); el último (nivel 100, 360 000 XP) cuesta unos 2 años a ~500 XP/día.
 pub const RANGOS: &[(u32, &str)] = &[
-    (1, "Novato"),
-    (5, "Iniciado"),
-    (10, "Aprendiz"),
-    (20, "Aventurero"),
-    (30, "Curtido"),
-    (45, "Experto"),
-    (60, "Maestro"),
-    (80, "Campeón"),
-    (100, "Leyenda"),
+    (1, "Cojo"),
+    (5, "Algo es algo"),
+    (10, "Ni tan mal"),
+    (20, "Le sabes"),
+    (30, "Basado"),
+    (45, "Gaymer"),
+    (60, "Agarra la pala"),
+    (80, "Madre el bicho"),
+    (100, "Nada más que ver"),
 ];
 
 /// Rango (1..=9) de un nivel.
