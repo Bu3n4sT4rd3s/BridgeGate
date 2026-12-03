@@ -124,6 +124,7 @@ impl App {
         scr.tab = tab;
         let data = p5::sala::Data {
             local: false,
+            covered: self.p5_sala_invite,
             game: if in_game { status.name.clone() } else { String::new() },
             pc: to.clone(),
             time,
@@ -166,7 +167,12 @@ impl App {
         // pestañas que aún son clásicas: dentro de la zona de la pestaña
         let l = p5::Lienzo::fit(screen);
         let cr = p5::sala::content_rect(&l);
-        if (2..=4).contains(&tab) || self.p5_sala_invite {
+        if self.p5_sala_invite {
+            self.sala_tab_p5(ctx, 6, status, input, admin, false);
+        } else if (2..=3).contains(&tab) {
+            self.sala_tab_p5(ctx, tab, status, input, admin, false);
+        }
+        if tab == 4 && !self.p5_sala_invite {
             let saved = ctx.global_style().visuals.clone();
             ctx.set_visuals(egui::Visuals::dark());
             egui::Area::new(egui::Id::new("p5_sala_cls")).order(egui::Order::Foreground).fixed_pos(cr.min).show(ctx, |ui| {
@@ -174,26 +180,11 @@ impl App {
                 ui.set_max_width(cr.width());
                 egui::Frame::new().fill(Color32::from_rgb(0x0B, 0x0B, 0x0D)).inner_margin(12.0).show(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt(("sala_cls", tab, self.p5_sala_invite)).max_height(cr.height() - 24.0).show(ui, |ui| {
-                        if self.p5_sala_invite {
-                            ui.label(RichText::new(t("INVITAR", "INVITE")).size(26.0).strong().color(Color32::WHITE));
-                            if ui.button(t("‹ Volver a la partida (Esc)", "‹ Back to the game (Esc)")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                self.p5_sala_invite = false;
-                            }
-                            ui.add_space(8.0);
-                            self.invite_controls(ui, admin);
-                        } else {
-                            match tab {
-                                2 => self.picture_and_sound(ui, status),
-                                3 => self.remote_pc_tab(ui),
-                                _ => {
-                                    if self.screen != Screen::Menu {
-                                        self.header(ui);
-                                        ui.separator();
-                                    }
-                                    self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
-                                }
-                            }
+                        if self.screen != Screen::Menu {
+                            self.header(ui);
+                            ui.separator();
                         }
+                        self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
                     });
                 });
             });
@@ -392,7 +383,7 @@ impl App {
         if players.is_empty() {
             // (solo tú por ahora)
             let tex = self.avatar_tex(ctx);
-            players.push(Player { id: 0, name: if self.prof.name.is_empty() { "JUGADOR".into() } else { self.prof.name.clone() }, sub: t("tú", "you"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar: tex });
+            players.push(Player { id: 0, name: if muestra || self.prof.name.is_empty() { "JUGADOR".into() } else { self.prof.name.clone() }, sub: t("tú", "you"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar: tex });
         }
         let mut reqs: Vec<Req> = asks.iter().map(|(id, label)| Req { text: t(&format!("«{label}» quiere unirse a la partida"), &format!("«{label}» wants to join the game")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
         if let Some(r) = &room {
@@ -421,6 +412,7 @@ impl App {
         scr.tab = tab;
         let data = p5::sala::Data {
             local: true,
+            covered: self.p5_sala_invite,
             game: if in_game { status.name.clone() } else { String::new() },
             pc: if muestra { "PC-Salón".into() } else { crate::account::my_label() },
             time: String::new(),
@@ -463,7 +455,10 @@ impl App {
         // la app (pestaña BRIDGE;GATE) e Invitar, aún clásicas, dentro de la zona de la pestaña
         let l = p5::Lienzo::fit(screen);
         let cr = p5::sala::content_rect(&l);
-        if tab == 4 || self.p5_sala_invite {
+        if self.p5_sala_invite {
+            self.sala_tab_p5(ctx, 6, status, input, true, true);
+        }
+        if tab == 4 && !self.p5_sala_invite {
             let saved = ctx.global_style().visuals.clone();
             ctx.set_visuals(egui::Visuals::dark());
             egui::Area::new(egui::Id::new("p5_sala_cls")).order(egui::Order::Foreground).fixed_pos(cr.min).show(ctx, |ui| {
@@ -471,20 +466,11 @@ impl App {
                 ui.set_max_width(cr.width());
                 egui::Frame::new().fill(Color32::from_rgb(0x0B, 0x0B, 0x0D)).inner_margin(12.0).show(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt(("sala_lcls", tab, self.p5_sala_invite)).max_height(cr.height() - 24.0).show(ui, |ui| {
-                        if self.p5_sala_invite {
-                            ui.label(RichText::new(t("INVITAR", "INVITE")).size(26.0).strong().color(Color32::WHITE));
-                            if ui.button(t("‹ Volver a la partida (Esc)", "‹ Back to the game (Esc)")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                self.p5_sala_invite = false;
-                            }
-                            ui.add_space(8.0);
-                            self.invite_controls(ui, true);
-                        } else {
-                            if self.screen != Screen::Menu {
-                                self.header(ui);
-                                ui.separator();
-                            }
-                            self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
+                        if self.screen != Screen::Menu {
+                            self.header(ui);
+                            ui.separator();
                         }
+                        self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
                     });
                 });
             });
