@@ -558,6 +558,11 @@ fn primera_due() -> bool {
 }
 
 /// Diálogos con el estilo nuevo (con cuenta, o forzado para las pruebas).
+/// Icono de la ventana: el logo de Bridge;Gate.
+fn app_icon() -> Arc<egui::IconData> {
+    Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icono.png")).unwrap_or_default())
+}
+
 fn p5_style() -> bool {
     crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()
 }
@@ -3585,6 +3590,8 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     // autodiagnóstico tras cada actualización (me llega con los logs)
     #[cfg(windows)]
     crate::win::diag::after_update_background();
+    #[cfg(windows)]
+    crate::win::install::migrate_links();
     // actualizaciones también sin compartir este PC (p. ej. el PC1), cuando no se está jugando
     crate::update::host_background(crate::update::idle, backend::before_update);
     // logs de diagnóstico al servidor (solo si el desarrollador ha autorizado este PC)
@@ -3592,7 +3599,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::update::upload_logs_background(k);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
+        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
@@ -5034,7 +5041,7 @@ struct Capture {
 pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
     unsafe { std::env::set_var("PUENTE_CAPTURAS", "1") };
     std::fs::create_dir_all(&out)?;
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_inner_size([1180.0, 760.0]), ..Default::default() };
+    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1180.0, 760.0]), ..Default::default() };
     let tray = Arc::new(TrayFlags::default());
     eframe::run_native(
         "Puente",
