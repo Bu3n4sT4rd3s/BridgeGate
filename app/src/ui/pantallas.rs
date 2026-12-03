@@ -1267,19 +1267,33 @@ impl App {
 
     fn settings_shortcuts(&mut self, ui: &mut egui::Ui) {
         use crate::atajos::{ACTIONS, Combo, GROUPS};
-        help(ui, tx!("Funcionan en la ventana del juego (no llegan al juego). Pulsa «Cambiar» y luego la combinación que quieras; Esc cancela. Las que no tienen tecla las puedes asignar tú.", "They work in the game window (the game doesn't get them). Press «Change» and then the combination you want; Esc cancels. You can assign the ones without a key yourself."));
+        help(ui, tx!("Funcionan en la ventana del juego (no llegan al juego). Pulsa «Cambiar» y luego la combinación que quieras (también vale un botón del ratón: central, 4, 5 o la rueda, con Ctrl/Alt/Mayús); Esc cancela. Las que no tienen tecla las puedes asignar tú.", "They work in the game window (the game doesn't get them). Press «Change» and then the combination you want (a mouse button works too: middle, 4, 5 or the wheel, with Ctrl/Alt/Shift); Esc cancels. You can assign the ones without a key yourself."));
         // capturando una combinación
         if let Some(action) = self.sc_wait {
+            // (también botones del ratón: central, 4 y 5, y la rueda; los clics izquierdo y derecho no,
+            // para no romper el uso normal)
             let got = ui.ctx().input(|i| {
                 i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((if *key == egui::Key::Escape { None } else { egui_scancode(*key) }, *key == egui::Key::Escape, *modifiers)),
+                    egui::Event::PointerButton { button, pressed: true, modifiers, .. } => {
+                        let n = match button {
+                            egui::PointerButton::Middle => 2,
+                            egui::PointerButton::Extra1 => 3,
+                            egui::PointerButton::Extra2 => 4,
+                            _ => return None,
+                        };
+                        Some((Some(crate::controls::MOUSE + n), false, *modifiers))
+                    }
+                    egui::Event::MouseWheel { delta, modifiers, .. } if delta.y != 0.0 => {
+                        Some((Some(crate::controls::MOUSE + if delta.y > 0.0 { crate::controls::WHEEL_UP } else { crate::controls::WHEEL_DOWN }), false, *modifiers))
+                    }
                     _ => None,
                 })
             });
-            if let Some((key, m)) = got {
-                if key == egui::Key::Escape {
+            if let Some((sc, esc, m)) = got {
+                if esc {
                     self.sc_wait = None;
-                } else if let Some(sc) = egui_scancode(key) {
+                } else if let Some(sc) = sc {
                     let c = Combo { ctrl: m.ctrl, alt: m.alt, shift: m.shift, sc };
                     let map = crate::atajos::effective(&self.prof.shortcuts);
                     if let Some(other) = crate::atajos::conflict(&map, action, c) {
@@ -1288,8 +1302,10 @@ impl App {
                     } else {
                         self.msg.clear();
                     }
-                    if !(m.ctrl || m.alt) && !(sc >= 0x3B && sc <= 0x44 || sc == 0x57 || sc == 0x58) {
+                    if !(m.ctrl || m.alt) && !(sc >= 0x3B && sc <= 0x44 || sc == 0x57 || sc == 0x58) && sc < crate::controls::MOUSE {
                         self.msg = tx!("⚠ Sin Ctrl ni Alt, esa tecla ya no llegará al juego.", "⚠ Without Ctrl or Alt, that key won't reach the game any more.");
+                    } else if !(m.ctrl || m.alt || m.shift) && sc >= crate::controls::MOUSE {
+                        self.msg = tx!("⚠ Sin Ctrl, Alt ni Mayús, ese botón del ratón ya no llegará al juego.", "⚠ Without Ctrl, Alt or Shift, that mouse button won't reach the game any more.");
                     }
                     self.prof.shortcuts.insert(action.to_string(), c.encode());
                     let _ = profile::save_profile(&self.prof);

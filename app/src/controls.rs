@@ -30,6 +30,9 @@ pub const RT: u32 = 1 << 17;
 
 /// Botones del ratón como «teclas» de `to_pad`.
 pub const MOUSE: u16 = 0xF000;
+/// Rueda arriba / abajo como «botones» (solo para atajos): MOUSE + esto.
+pub const WHEEL_UP: u16 = 5;
+pub const WHEEL_DOWN: u16 = 6;
 
 /// A qué va una tecla en el mando.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -366,6 +369,8 @@ pub fn key_name(sc: u16) -> String {
             0 => "Clic izq.".into(),
             1 => "Clic der.".into(),
             2 => "Clic central".into(),
+            WHEEL_UP => "Rueda arriba".into(),
+            WHEEL_DOWN => "Rueda abajo".into(),
             n => format!("Ratón {}", n + 1),
         };
     }

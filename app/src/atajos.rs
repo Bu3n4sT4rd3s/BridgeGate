@@ -144,5 +144,12 @@ mod tests {
         assert_eq!(conflict(&m, "chat", o), Some("overlay"));
         assert_eq!(Combo::decode(&o.encode()), Some(o));
         assert_eq!(o.label(false), "Ctrl+Mayús+O");
+        // botones del ratón (central, 4, 5, rueda) con modificadores
+        let m4 = Combo { ctrl: true, alt: false, shift: false, sc: crate::controls::MOUSE + 3 };
+        assert_eq!(Combo::decode(&m4.encode()), Some(m4));
+        assert_eq!(m4.label(false), "Ctrl+Ratón 4");
+        user.insert("mute".to_string(), m4.encode());
+        assert_eq!(action_for(&effective(&user), m4), Some("mute"));
+        assert_eq!(crate::controls::key_name(crate::controls::MOUSE + crate::controls::WHEEL_UP), "Rueda arriba");
     }
 }

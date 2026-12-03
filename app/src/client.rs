@@ -2049,6 +2049,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+/// Acción de un atajo con un botón del ratón o la rueda (`sc` = MOUSE + n) y los modificadores.
+fn mouse_shortcut(sc: u16) -> Option<&'static str> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+    let combo = crate::atajos::Combo { ctrl: key_down(VK_CONTROL.0), alt: key_down(VK_MENU.0), shift: key_down(VK_SHIFT.0), sc };
+    crate::atajos::action_for(&SHORTCUTS.lock().unwrap(), combo)
+}
+
 fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
     unsafe {
         let mut raw = RAWINPUT::default();
@@ -2094,13 +2101,48 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
                 (RI_MOUSE_BUTTON_5_DOWN, 4, true),
                 (RI_MOUSE_BUTTON_5_UP, 4, false),
             ];
+            // Atajos con botones del ratón (central, 4, 5) o la rueda: no llegan al otro PC.
+            let mut shortcut: Option<&'static str> = None;
             for (flag, button, down) in buttons {
                 if f & flag != 0 {
+                    let sc = crate::controls::MOUSE + button as u16;
+                    if button >= 2 {
+                        if !down && SWALLOW.lock().unwrap().remove(&sc) {
+                            continue;
+                        }
+                        if down {
+                            if let Some(a) = mouse_shortcut(sc) {
+                                SWALLOW.lock().unwrap().insert(sc);
+                                shortcut = Some(a);
+                                continue;
+                            }
+                        }
+                    }
                     st.push(InputEvent::MouseButton { button, down });
                 }
             }
             if f & RI_MOUSE_WHEEL != 0 {
-                st.push(InputEvent::Wheel { delta: data });
+                let sc = crate::controls::MOUSE + if data > 0 { crate::controls::WHEEL_UP } else { crate::controls::WHEEL_DOWN };
+                match mouse_shortcut(sc) {
+                    Some(a) => shortcut = Some(a),
+                    None => st.push(InputEvent::Wheel { delta: data }),
+                }
+            }
+            if let Some(action) = shortcut {
+                match action {
+                    "fullscreen" => {
+                        drop(st);
+                        toggle_fullscreen(hwnd);
+                    }
+                    "back_to_puente" => {
+                        set_captured(hwnd, &mut st, false);
+                        drop(st);
+                        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                        signal_event(w!("Local\\PuenteMostrar"));
+                    }
+                    a => run_action(hwnd, &mut st, a),
+                }
+                return;
             }
             if f & RI_MOUSE_HWHEEL != 0 {
                 st.push(InputEvent::HWheel { delta: data });
