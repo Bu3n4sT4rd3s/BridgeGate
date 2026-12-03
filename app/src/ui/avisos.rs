@@ -358,6 +358,10 @@ impl App {
 }
 
 /// Lo que se adjunta a un ticket: el autodiagnóstico y el final del registro.
+pub(super) fn ticket_diag_pub() -> String {
+    ticket_diag()
+}
+
 fn ticket_diag() -> String {
     #[cfg(windows)]
     let mut d = crate::win::diag::run();

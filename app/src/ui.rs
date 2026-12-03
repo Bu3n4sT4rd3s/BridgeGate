@@ -81,6 +81,7 @@ pub mod p5;
 mod pantallas;
 mod perfil;
 mod perfil_p5;
+mod ajustes_p5;
 mod prueba;
 
 enum Conn {
@@ -124,6 +125,13 @@ struct App {
     p5_tareas: Option<Box<p5::tareas::Tareas>>,
     p5_plat: Option<Box<p5::plataformas::Plataformas>>,
     p5_notices_req: bool,
+    p5_ajustes: Option<Box<p5::ajustes::Ajustes>>,
+    p5_tickets_open: bool,
+    p5_avisos: bool,
+    p5_dlg: p5::dialogos::State,
+    p5_shutdown_hidden: bool,
+    p5_avisos_scr: Option<Box<p5::avisos::Avisos>>,
+    p5_tickets: Option<Box<p5::tickets::Tickets>>,
     /// Ver la ficha de PC con el aspecto antiguo (sus ajustes a distancia aún no tienen versión nueva).
     p5_classic: bool,
     p5_sweep: Option<(p5::Anim, bool)>,
@@ -522,6 +530,11 @@ pub fn wake_ui() {
     }
 }
 
+/// Diálogos con el estilo nuevo (con cuenta, o forzado para las pruebas).
+fn p5_style() -> bool {
+    crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()
+}
+
 /// Espera la cuenta atrás de antes de conectar (Ajustes › Jugar en otro PC). true = conectar.
 fn countdown(sh: &Shared) -> bool {
     let p = profile::profile_cached();
@@ -601,6 +614,13 @@ impl App {
             p5_tareas: None,
             p5_plat: None,
             p5_notices_req: false,
+            p5_ajustes: None,
+            p5_tickets_open: false,
+            p5_avisos: false,
+            p5_dlg: Default::default(),
+            p5_shutdown_hidden: false,
+            p5_avisos_scr: None,
+            p5_tickets: None,
             p5_classic: false,
             p5_sweep: None,
             p5_pending: None,
@@ -991,39 +1011,68 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
-        // fondo oscurecido + aviso grande en el centro
-        let screen = ctx.content_rect();
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("conectando_fondo"))).rect_filled(screen, 0.0, Color32::from_black_alpha(140));
-        egui::Area::new(egui::Id::new("conectando")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Tooltip).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).inner_margin(20.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let go_now = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().go_now);
-                    let left = (self.prof.connect_countdown as u64).saturating_sub(secs);
-                    if left > 0 && !go_now {
-                        // cuenta atrás: todavía no se ha empezado a conectar
-                        ui.label(RichText::new(format!("{left}")).size(48.0).strong().color(Color32::from_rgb(110, 170, 255)));
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(tx!("Te conectas a «{to}»", "Connecting you to «{to}»")).strong());
-                            ui.label(RichText::new(if self.prof.countdown_connect { tx!("en {left} s…", "in {left} s…") } else { tx!("acepta antes de {left} s o se cancela", "accept within {left} s or it's cancelled") }).weak());
-                        });
-                        ui.add_space(8.0);
-                        if ui.button(RichText::new(tx!("✔ Aceptar", "✔ Accept")).strong()).clicked() {
-                            if let Some(s) = &self.shared {
-                                s.lock().unwrap().go_now = true;
-                            }
-                        }
-                    } else {
-                        ui.spinner();
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(tx!("Conectando a «{to}»…", "Connecting to «{to}»…")).strong());
-                            ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).monospace().weak());
-                        });
-                        ui.add_space(8.0);
+        if p5_style() {
+            let go_now = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().go_now);
+            let total = self.prof.connect_countdown as u64;
+            let left = total.saturating_sub(secs);
+            let counting = left > 0 && !go_now;
+            let (title, big, bar, body, buttons) = if counting {
+                (
+                    tx!("Te conectas a «{to}»", "Connecting you to «{to}»"),
+                    format!("0:{left:02}"),
+                    Some(left as f32 / total.max(1) as f32),
+                    if self.prof.countdown_connect { tx!("Se conecta sola al acabar la cuenta atrás.", "It connects by itself when the countdown ends.") } else { tx!("Acepta antes de que acabe o se cancela.", "Accept before it ends or it's cancelled.") },
+                    vec![tx!("ACEPTAR", "ACCEPT"), tx!("CANCELAR", "CANCEL")],
+                )
+            } else {
+                (tx!("Conectando a «{to}»…", "Connecting to «{to}»…"), format!("{}:{:02}", secs / 60, secs % 60), None, String::new(), vec![tx!("CANCELAR", "CANCEL")])
+            };
+            let tag = if counting { tx!("CUENTA ATRÁS", "COUNTDOWN") } else { tx!("CONECTANDO", "CONNECTING") };
+            let id = if counting { "cuenta" } else { "conectando" };
+            match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id, tag: &tag, title: &title, code: None, big: Some(big), bar, body: &body, buttons: &buttons }) {
+                Some(0) if counting => {
+                    if let Some(s) = &self.shared {
+                        s.lock().unwrap().go_now = true;
                     }
-                    cancel = ui.button(tx!("✖ Cancelar", "✖ Cancel")).clicked();
+                }
+                Some(_) => cancel = true,
+                None => {}
+            }
+        } else {
+            // fondo oscurecido + aviso grande en el centro
+            let screen = ctx.content_rect();
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("conectando_fondo"))).rect_filled(screen, 0.0, Color32::from_black_alpha(140));
+            egui::Area::new(egui::Id::new("conectando")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Tooltip).show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).inner_margin(20.0).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let go_now = self.shared.as_ref().is_some_and(|s| s.lock().unwrap().go_now);
+                        let left = (self.prof.connect_countdown as u64).saturating_sub(secs);
+                        if left > 0 && !go_now {
+                            // cuenta atrás: todavía no se ha empezado a conectar
+                            ui.label(RichText::new(format!("{left}")).size(48.0).strong().color(Color32::from_rgb(110, 170, 255)));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(tx!("Te conectas a «{to}»", "Connecting you to «{to}»")).strong());
+                                ui.label(RichText::new(if self.prof.countdown_connect { tx!("en {left} s…", "in {left} s…") } else { tx!("acepta antes de {left} s o se cancela", "accept within {left} s or it's cancelled") }).weak());
+                            });
+                            ui.add_space(8.0);
+                            if ui.button(RichText::new(tx!("✔ Aceptar", "✔ Accept")).strong()).clicked() {
+                                if let Some(s) = &self.shared {
+                                    s.lock().unwrap().go_now = true;
+                                }
+                            }
+                        } else {
+                            ui.spinner();
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(tx!("Conectando a «{to}»…", "Connecting to «{to}»…")).strong());
+                                ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).monospace().weak());
+                            });
+                            ui.add_space(8.0);
+                        }
+                        cancel = ui.button(tx!("✖ Cancelar", "✖ Cancel")).clicked();
+                    });
                 });
             });
-        });
+        }
         if cancel {
             tracing::info!("conexión cancelada por el usuario");
             self.user_quit = true;
@@ -2839,10 +2888,42 @@ impl App {
         });
     }
 
+    /// Apagado automático tras encenderse a distancia (también sale como aviso de Windows).
+    fn shutdown_dialog(&mut self, ctx: &egui::Context) {
+        let sample = std::env::var("PUENTE_P5_DIALOGO").ok();
+        if !backend::wake_state().shutdown_pending && sample.as_deref() != Some("apagado") {
+            self.p5_shutdown_hidden = false;
+            if let Some(v) = sample.as_deref().filter(|v| *v == "huella") {
+                let b = [tx!("ACEPTAR", "ACCEPT"), tx!("RECHAZAR", "REJECT")];
+                let _ = (v, p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: "«PC-ESTUDIO» quiere conectarse a este PC.", code: Some("7C2E-9A41"), big: None, bar: None, body: &tx!("Comprueba que coincide con la que muestra ese PC.", "Check that it matches the one shown on that PC."), buttons: &b }));
+            }
+            return;
+        }
+        if self.p5_shutdown_hidden || !p5_style() {
+            return;
+        }
+        let b = [tx!("CANCELAR APAGADO", "CANCEL SHUTDOWN"), tx!("VALE", "OK")];
+        match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "apagado", tag: &tx!("AUTOAPAGADO", "AUTO SHUTDOWN"), title: &tx!("Este PC se va a apagar solo", "This PC is about to shut down"), code: None, big: None, bar: None, body: &tx!("Se apagará en menos de 1 minuto: se encendió a distancia y ya no hay nadie.", "It will shut down in under a minute: it was turned on remotely and nobody is using it."), buttons: &b }) {
+            Some(0) => {
+                backend::wake_cancel_shutdown();
+                self.p5_shutdown_hidden = true;
+            }
+            Some(_) => self.p5_shutdown_hidden = true,
+            None => {}
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
     fn approval_dialog(&mut self, ctx: &egui::Context) {
         let pending = self.approval.lock().unwrap().as_ref().map(|(n, h, _)| (n.clone(), h.clone()));
         let Some((name, huella)) = pending else { return };
         let mut answer: Option<bool> = None;
+        if p5_style() {
+            let (title, code) = if huella == "#entrar" { (tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now."), None) } else { (tx!("«{name}» quiere conectarse a este PC.", "«{name}» wants to connect to this PC."), Some(huella.as_str())) };
+            let body = if code.is_some() { tx!("Comprueba que coincide con la que muestra ese PC.", "Check that it matches the one shown on that PC.") } else { String::new() };
+            let buttons = [tx!("ACEPTAR", "ACCEPT"), tx!("RECHAZAR", "REJECT")];
+            answer = p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: &title, code, big: None, bar: None, body: &body, buttons: &buttons }).map(|i| i == 0);
+        } else {
         egui::Window::new(tx!("Nueva conexión", "New connection")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             if huella == "#entrar" {
                 ui.label(tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now."));
@@ -2861,6 +2942,7 @@ impl App {
                 }
             });
         });
+        }
         if let Some(a) = answer {
             if let Some((_, _, tx)) = self.approval.lock().unwrap().take() {
                 let _ = tx.send(a);
@@ -2915,6 +2997,9 @@ impl App {
     fn p5_transitions(&mut self, ctx: &egui::Context) {
         if self.screen != self.p5_prev {
             self.p5_classic = false;
+            if !matches!(self.screen, Screen::Settings(6)) {
+                self.p5_tickets_open = false;
+            }
             if !matches!(self.screen, Screen::Profile | Screen::UserProfile(_)) || !matches!(self.p5_prev, Screen::Profile | Screen::UserProfile(_)) {
                 self.p5_psub = 0;
             }
@@ -3284,12 +3369,11 @@ impl App {
         }
         // (el menú de inicio no tiene barra: el puntito de avisos va en «Mi perfil»)
         let p5_on = crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some();
-        if self.p5_notices_req && self.screen == Screen::Profile && self.p5_prev == Screen::Profile {
-            // (los avisos aún se leen en el perfil clásico: fase 6)
-            self.p5_classic = true;
+        if self.p5_notices_req {
             self.p5_notices_req = false;
+            self.p5_avisos = p5_on;
         }
-        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients | Screen::Profile | Screen::UserProfile(_)) && !self.p5_classic)) {
+        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients | Screen::Profile | Screen::UserProfile(_) | Screen::Settings(_)) && !self.p5_classic)) {
             egui::Panel::top("cabecera").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.header(ui);
@@ -3309,7 +3393,12 @@ impl App {
                 });
             });
         }
-        if p5_on && self.screen == Screen::Menu {
+        // (antes que las pantallas: los diálogos se quedan las teclas)
+        self.approval_dialog(&ctx);
+        self.shutdown_dialog(&ctx);
+        if p5_on && self.p5_avisos {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.avisos_p5_screen(ui));
+        } else if p5_on && self.screen == Screen::Menu {
             // Inicio del rediseño: ocupa toda la ventana
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.inicio_screen(ui));
         } else if p5_on && self.screen == Screen::Home {
@@ -3321,6 +3410,8 @@ impl App {
         } else if p5_on && !self.p5_classic && matches!(self.screen, Screen::Profile | Screen::UserProfile(_)) {
             let other = if let Screen::UserProfile(u) = &self.screen { Some(u.clone()) } else { None };
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.perfil_p5_screen(ui, other));
+        } else if let (true, false, Screen::Settings(tab)) = (p5_on, self.p5_classic, self.screen.clone()) {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| if self.p5_tickets_open && tab == 6 { self.tickets_p5_screen(ui) } else { self.ajustes_p5_screen(ui, tab) });
         } else if p5_on && self.screen == Screen::Friends {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.amigos_screen(ui));
         } else if p5_on && self.screen == Screen::Access {
@@ -3334,7 +3425,6 @@ impl App {
         } else {
             egui::CentralPanel::default_margins().show(ui, |ui| self.screen_content(ui));
         }
-        self.approval_dialog(&ctx);
         ctx.request_repaint_after(Duration::from_millis(if matches!(self.conn, Conn::Idle) { 1000 } else { 250 }));
     }
 }

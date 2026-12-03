@@ -965,7 +965,7 @@ impl App {
             }
             Action::Notices => {
                 self.p5_notices_req = true;
-                Some(Screen::Profile)
+                None
             }
             Action::Open(4) => Some(Screen::Profile),
             Action::Open(_) => Some(Screen::Settings(0)),
@@ -1367,14 +1367,15 @@ impl App {
         self.wake_panel(ui, svc || auto);
     }
 
-    fn settings_shortcuts(&mut self, ui: &mut egui::Ui) {
-        use crate::atajos::{ACTIONS, Combo, GROUPS};
-        help(ui, tx!("Funcionan en la ventana del juego (no llegan al juego). Pulsa «Cambiar» y luego la combinación que quieras (también vale un botón del ratón: central, 4, 5 o la rueda, con Ctrl/Alt/Mayús); Esc cancela. Las que no tienen tecla las puedes asignar tú.", "They work in the game window (the game doesn't get them). Press «Change» and then the combination you want (a mouse button works too: middle, 4, 5 or the wheel, with Ctrl/Alt/Shift); Esc cancels. You can assign the ones without a key yourself."));
+    /// Si se está esperando una combinación para un atajo, la recoge (teclas, botones del ratón
+    /// central/4/5 y la rueda; Esc cancela).
+    pub(super) fn shortcut_capture(&mut self, ctx: &egui::Context) {
+        use crate::atajos::Combo;
         // capturando una combinación
         if let Some(action) = self.sc_wait {
             // (también botones del ratón: central, 4 y 5, y la rueda; los clics izquierdo y derecho no,
             // para no romper el uso normal)
-            let got = ui.ctx().input(|i| {
+            let got = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     egui::Event::Key { key, pressed: true, modifiers, .. } => Some((if *key == egui::Key::Escape { None } else { egui_scancode(*key) }, *key == egui::Key::Escape, *modifiers)),
                     egui::Event::PointerButton { button, pressed: true, modifiers, .. } => {
@@ -1416,6 +1417,12 @@ impl App {
                 }
             }
         }
+    }
+
+    fn settings_shortcuts(&mut self, ui: &mut egui::Ui) {
+        use crate::atajos::{ACTIONS, Combo, GROUPS};
+        help(ui, tx!("Funcionan en la ventana del juego (no llegan al juego). Pulsa «Cambiar» y luego la combinación que quieras (también vale un botón del ratón: central, 4, 5 o la rueda, con Ctrl/Alt/Mayús); Esc cancela. Las que no tienen tecla las puedes asignar tú.", "They work in the game window (the game doesn't get them). Press «Change» and then the combination you want (a mouse button works too: middle, 4, 5 or the wheel, with Ctrl/Alt/Shift); Esc cancels. You can assign the ones without a key yourself."));
+        self.shortcut_capture(ui.ctx());
         if !self.msg.is_empty() {
             ui.label(RichText::new(&self.msg).small().color(AMBER));
         }
