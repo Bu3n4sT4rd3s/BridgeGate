@@ -388,7 +388,7 @@ impl App {
         let lvl = |p: &crate::profile::Perms| if p.desktop { t("TODO", "ALL") } else { t("JUGAR", "PLAY") };
         let access = t(&format!("MIS PCS: {} · AMIGOS: {} · CÓDIGO: {}", lvl(&a.mine), lvl(&a.friends), lvl(&a.guests)), &format!("MY PCS: {} · FRIENDS: {} · CODE: {}", lvl(&a.mine), lvl(&a.friends), lvl(&a.guests)));
         let data = p5::compartir::Data {
-            pc: crate::account::my_label(),
+            pc: if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "PC-Salón".into() } else { crate::account::my_label() },
             sharing: self.prof.sharing,
             error: self.host_err.as_ref().map(|e| (e.clone(), e.contains("ya está abierto"))),
             room_on,
@@ -963,7 +963,11 @@ impl App {
                 crate::account::send(AccReq::Get);
                 Some(Screen::Friends)
             }
-            Action::Open(4) | Action::Notices => Some(Screen::Profile),
+            Action::Notices => {
+                self.p5_notices_req = true;
+                Some(Screen::Profile)
+            }
+            Action::Open(4) => Some(Screen::Profile),
             Action::Open(_) => Some(Screen::Settings(0)),
             Action::Back => Some(Screen::Remote),
             Action::Hide => {

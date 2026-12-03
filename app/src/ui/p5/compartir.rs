@@ -307,7 +307,7 @@ impl Compartir {
         let cq = [l.p(gx, 742.0), l.p(gx + 152.0, 732.0), l.p(gx + 166.0, 930.0), l.p(gx + 12.0, 940.0)];
         dashed_rect(&app, cq, l.stroke(3.0, DIM), l.s(9.0));
         text_rot(&app, l.p(gx + 84.0, 836.0), galley(&app, &l, if d.game.is_empty() { "—" } else { "▶" }, bc(), 40.0, 0.0, DIM), -4.0, DIM);
-        text(&app, &l, gx + 190.0, 747.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("JUEGO", "GAME"), d.pc.to_uppercase()), mono(), 14.0, 4.0, Color32::from_gray(120));
+        text(&app, &l, gx + 190.0, 747.0, Align2::LEFT_CENTER, &tx("JUEGO · EN ESTE PC", "GAME · ON THIS PC"), mono(), 14.0, 4.0, Color32::from_gray(120));
         let gname = if d.game.is_empty() { tx("SIN JUEGO ABIERTO", "NO GAME OPEN") } else { d.game.to_uppercase() };
         let gn = galley(&app, &l, &gname, inter(), 48.0, -2.0, INK);
         let gclip = app.with_clip_rect(l.r(gx + 186.0, 760.0, 560.0, 64.0).intersect(app.clip_rect()));

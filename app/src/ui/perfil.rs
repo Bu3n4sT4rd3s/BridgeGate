@@ -230,7 +230,7 @@ impl App {
     }
 
     /// Colores de una foto (con caché).
-    fn palette_of(&mut self, key: String, bytes: Option<Vec<u8>>) -> Vec<[u8; 3]> {
+    pub(super) fn palette_of(&mut self, key: String, bytes: Option<Vec<u8>>) -> Vec<[u8; 3]> {
         if let Some(p) = self.palettes.get(&key) {
             return p.clone();
         }
@@ -290,7 +290,7 @@ impl App {
     }
 
     /// Abre el editor para elegir qué parte de la imagen se ve (foto o fondo).
-    fn open_crop(&mut self, bytes: Vec<u8>, banner: bool) {
+    pub(super) fn open_crop(&mut self, bytes: Vec<u8>, banner: bool) {
         match profile::image_size(&bytes) {
             Some((w, h)) if w >= 8 && h >= 8 => {
                 self.crop_seq += 1;

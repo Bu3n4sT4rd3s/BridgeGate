@@ -12,7 +12,13 @@ pub mod conectar;
 pub mod demo;
 pub mod form;
 pub mod juego;
+pub mod medalla;
+pub mod medallas;
 pub mod pc;
+pub mod perfil;
+pub mod plataformas;
+pub mod ranking;
+pub mod tareas;
 pub mod geom;
 pub mod inicio;
 pub mod sfx;
@@ -692,7 +698,7 @@ pub fn cut_title(p: &Painter, l: &Lienzo, x: f32, y: f32, t: &str, base: f32, se
 /// Como `cut_title` con tinta y papel a elegir (sobre fondo blanco: tinta negra).
 #[allow(clippy::too_many_arguments)]
 pub fn cut_title_ink(p: &Painter, l: &Lienzo, x: f32, y: f32, t: &str, base: f32, seed: u64, ink: Color32, paper: Color32) -> f32 {
-    let mut s = seed;
+    let mut s = seed % 233280;
     let mut r = || {
         s = (s * 9301 + 49297) % 233280;
         s as f32 / 233280.0
