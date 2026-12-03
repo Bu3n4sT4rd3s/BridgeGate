@@ -203,7 +203,7 @@ impl Demo {
 
         if let Some(a) = &self.stamp {
             a.tick(&ctx);
-            stamp(&app, &l, l.p(1560.0, 600.0), "¡HECHO!", a);
+            stamp(&app, &l, l.p(1560.0, 600.0), "HECHO", a);
         }
         for (i, (h, b, a)) in self.toasts.iter().enumerate() {
             a.tick(&ctx);
