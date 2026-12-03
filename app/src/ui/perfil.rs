@@ -653,6 +653,44 @@ impl App {
         });
     }
 
+    /// «Estas son tus cuentas»: lo que Puente encuentra en el PC (Steam, RetroArch, tiendas), para
+    /// conectarlo todo de una vez. Se enseña una vez; luego está en Mi perfil › Plataformas.
+    pub(super) fn accounts_window(&mut self, ctx: &egui::Context) {
+        if self.prof.xp_cuentas || matches!(self.conn, Conn::Playing) || crate::account::my_name().is_none() {
+            return;
+        }
+        let Some(x) = crate::xp::get("") else { return };
+        let Some(d) = crate::xp::detected() else { return };
+        let (linked_steam, linked_ra) = (!x["platforms"]["steam"].is_null(), !x["platforms"]["ra"].is_null());
+        if !((d.steam.is_some() && !linked_steam) || (d.ra.is_some() && !linked_ra)) {
+            return;
+        }
+        let mut close = None;
+        egui::Window::new(tx!("Estas son tus cuentas", "These are your accounts")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(tx!("Puente las ha encontrado en este PC. Al conectarlas, tus horas, juegos y logros cuentan para tu nivel y tus medallas.", "Puente found them on this PC. Once connected, your hours, games and achievements count towards your level and badges."));
+            ui.add_space(6.0);
+            accounts_list(ui, &d, linked_steam, linked_ra);
+            ui.add_space(4.0);
+            ui.label(RichText::new(tx!("Cada cuenta de una plataforma solo puede estar en una cuenta de Puente. Puedes cambiarlo cuando quieras en Mi perfil › Plataformas.", "Each platform account can only be in one Puente account. You can change it anytime in My profile › Platforms.")).small().weak());
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new(tx!("Conectar", "Connect")).strong()).clicked() {
+                    close = Some(true);
+                }
+                if ui.button(tx!("Ahora no", "Not now")).clicked() {
+                    close = Some(false);
+                }
+            });
+        });
+        if let Some(c) = close {
+            if c {
+                crate::xp::link_detected(&d, linked_steam, linked_ra);
+            }
+            self.prof.xp_cuentas = true;
+            let _ = profile::save_profile(&self.prof);
+        }
+    }
+
     // ------------------------------------------------------------ P-51 · perfil de otra persona
 
     pub(super) fn user_profile_screen(&mut self, ui: &mut egui::Ui, user: &str) {
@@ -825,10 +863,36 @@ fn xp_tasks_ui(ui: &mut egui::Ui, t: &serde_json::Value) {
     }
 }
 
+/// Las cuentas encontradas en el PC, una por línea.
+fn accounts_list(ui: &mut egui::Ui, d: &crate::xp::Detected, linked_steam: bool, linked_ra: bool) {
+    let done = |l: bool| if l { tx!(" ✅ conectada", " ✅ connected") } else { String::new() };
+    if let Some((_, name)) = &d.steam {
+        ui.label(format!("🎮 Steam: {name}{}", done(linked_steam)));
+    }
+    if let Some(u) = &d.ra {
+        ui.label(format!("🏆 RetroAchievements: {u}{}", done(linked_ra)));
+    }
+    for (store, n) in d.stores.iter().filter(|(s, n)| s != "Steam" && *n > 0) {
+        ui.label(tx!("📦 {store}: {n} juegos (se cuentan solos)", "📦 {store}: {n} games (counted automatically)"));
+    }
+}
+
 /// Steam, RetroAchievements y privacidad.
 fn xp_platforms_ui(ui: &mut egui::Ui, x: &serde_json::Value) {
     egui::CollapsingHeader::new(tx!("🔗 Plataformas y privacidad", "🔗 Platforms and privacy")).id_salt("xp_plat").show(ui, |ui| {
         let pl = &x["platforms"];
+        // lo encontrado en este PC y aún sin conectar
+        if let Some(d) = crate::xp::detected() {
+            let (ls, lr) = (!pl["steam"].is_null(), !pl["ra"].is_null());
+            if (d.steam.is_some() && !ls) || (d.ra.is_some() && !lr) {
+                ui.label(RichText::new(tx!("En este PC hay:", "On this PC:")).strong());
+                accounts_list(ui, &d, ls, lr);
+                if ui.button(tx!("Conectar lo encontrado", "Connect what was found")).clicked() {
+                    crate::xp::link_detected(&d, ls, lr);
+                }
+                ui.separator();
+            }
+        }
         let ago = |t: u64| if t == 0 { tx!("aún no", "not yet") } else { profile::ago(t) };
         // Steam
         let st = &pl["steam"];

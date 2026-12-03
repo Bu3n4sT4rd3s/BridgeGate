@@ -155,6 +155,9 @@ pub struct Profile {
     /// Avisos de Windows apagados (claves de ui::avisos::kinds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notif_off: Vec<String>,
+    /// Ya se enseñó «Estas son tus cuentas» (XP: plataformas encontradas en el PC).
+    #[serde(default)]
+    pub xp_cuentas: bool,
     /// Última compilación con la que se abrió Puente (para avisar de la actualización).
     #[serde(default)]
     pub last_build: u32,
@@ -217,6 +220,7 @@ impl Default for Profile {
             diag_off: false,
             shortcuts: HashMap::new(),
             notif_off: Vec::new(),
+            xp_cuentas: false,
             last_build: 0,
             chat_overlay: true,
             role_badge: true,

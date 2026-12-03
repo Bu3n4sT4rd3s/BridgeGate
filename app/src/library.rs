@@ -119,6 +119,58 @@ impl Assembler {
     }
 }
 
+/// (XP) Cuentas de Steam de `config/loginusers.vdf`: (SteamID64, nombre, ¿la más reciente?).
+pub fn steam_login_users(text: &str) -> Vec<(String, String, bool)> {
+    // tokens: Some(texto) o None (llave)
+    let mut tokens: Vec<Option<String>> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut s = String::new();
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                    s.push(c);
+                }
+                tokens.push(Some(s));
+            }
+            '{' | '}' => tokens.push(None),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        if let (Some(id), None) = (&tokens[i], &tokens[i + 1]) {
+            if id.len() == 17 && id.bytes().all(|b| b.is_ascii_digit()) {
+                let (mut name, mut recent) = (String::new(), false);
+                let mut j = i + 2;
+                while j + 1 < tokens.len() {
+                    match (&tokens[j], &tokens[j + 1]) {
+                        (None, _) => break,
+                        (Some(k), Some(v)) => {
+                            if k.eq_ignore_ascii_case("PersonaName") {
+                                name = v.clone();
+                            } else if k.eq_ignore_ascii_case("MostRecent") {
+                                recent = v == "1";
+                            }
+                            j += 2;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                out.push((id.clone(), name, recent));
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Pares "clave" "valor" de un fichero VDF/ACF de Steam (sin anidar; basta para lo que se lee).
 pub fn vdf_pairs(text: &str) -> Vec<(String, String)> {
     let mut tokens = Vec::new();
@@ -831,6 +883,13 @@ mod tests {
         let mut a = Assembler::default();
         let p = split(&[], 1);
         assert_eq!(a.push(&p[0]).unwrap(), Vec::<Game>::new());
+    }
+
+    #[test]
+    fn steam_cuentas() {
+        let t = "\"users\"\n{\n\t\"76561198000000001\"\n\t{\n\t\t\"AccountName\"\t\"ana\"\n\t\t\"PersonaName\"\t\"Ana\"\n\t\t\"MostRecent\"\t\"0\"\n\t}\n\t\"76561198000000002\"\n\t{\n\t\t\"PersonaName\"\t\"Bea\"\n\t\t\"MostRecent\"\t\"1\"\n\t}\n}";
+        let u = steam_login_users(t);
+        assert_eq!(u, vec![("76561198000000001".to_string(), "Ana".to_string(), false), ("76561198000000002".to_string(), "Bea".to_string(), true)]);
     }
 
     #[test]

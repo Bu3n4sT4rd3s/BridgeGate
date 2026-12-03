@@ -95,6 +95,8 @@ impl App {
         } else if crate::account::tickets(Duration::from_secs(3600)).is_some() && self.ticket_notice.is_none() {
             self.check_tickets();
         }
+        // ---- «Estas son tus cuentas» (una vez: plataformas encontradas en el PC)
+        self.accounts_window(ctx);
         // ---- nivel y medallas (también encima del juego, sin cortarlo)
         for n in crate::xp::take_news() {
             let key = format!("xp:{n}");

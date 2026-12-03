@@ -1089,6 +1089,37 @@ pub fn running_games() -> Vec<Game> {
     out
 }
 
+/// (XP) Cuentas de este PC: Steam (SteamID64, nombre) con la que se entra, y el usuario de
+/// RetroAchievements de RetroArch.
+pub fn detected_accounts() -> (Option<(String, String)>, Option<String>) {
+    let steam = reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath").and_then(|root| {
+        let text = std::fs::read_to_string(PathBuf::from(root.replace('/', "\\")).join("config").join("loginusers.vdf")).ok()?;
+        let users = crate::library::steam_login_users(&text);
+        users.iter().find(|u| u.2).or(users.first()).map(|u| (u.0.clone(), u.1.clone()))
+    });
+    let mut cfgs: Vec<PathBuf> = Vec::new();
+    if let Some(a) = std::env::var_os("APPDATA") {
+        cfgs.push(PathBuf::from(a).join("RetroArch").join("retroarch.cfg"));
+    }
+    for e in entries().1 {
+        if let Launch::Exe { path, .. } = &e.launch {
+            if path.file_name().is_some_and(|f| f.eq_ignore_ascii_case("retroarch.exe")) {
+                if let Some(d) = path.parent() {
+                    cfgs.push(d.join("retroarch.cfg"));
+                }
+            }
+        }
+    }
+    let ra = cfgs.iter().find_map(|c| {
+        let text = std::fs::read_to_string(c).ok()?;
+        text.lines().find_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            (k.trim() == "cheevos_username").then(|| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
+        })
+    });
+    (steam, ra)
+}
+
 /// (XP) Todos los juegos de la biblioteca (id, nombre original) para las medallas de género y saga.
 pub fn all_names() -> Vec<(String, String)> {
     entries().1.into_iter().map(|e| (e.game.id, e.game.name)).collect()

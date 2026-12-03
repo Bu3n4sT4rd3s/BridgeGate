@@ -190,12 +190,16 @@ struct RaNew {
 }
 
 fn ra_fetch(ra: &xp::Ra) -> Result<Vec<RaNew>, String> {
-    let (u, y) = (urlenc(&ra.user), urlenc(&ra.key));
+    let key = if ra.key.is_empty() { std::env::var("RA_API_KEY").unwrap_or_default() } else { ra.key.clone() };
+    if key.is_empty() {
+        return Err("falta la clave de RetroAchievements en el servidor".into());
+    }
+    let (u, y) = (urlenc(&ra.user), urlenc(&key));
     let mut results = Vec::new();
     let mut offset = 0;
     loop {
         let url = format!("https://retroachievements.org/API/API_GetUserCompletionProgress.php?u={u}&y={y}&c=500&o={offset}");
-        let v = get_json(&url).map_err(|e| format!("RetroAchievements: {}", e.replace(&ra.key, "***")))?;
+        let v = get_json(&url).map_err(|e| format!("RetroAchievements: {}", e.replace(&key, "***")))?;
         let page = v["Results"].as_array().cloned().unwrap_or_default();
         let total = v["Total"].as_u64().unwrap_or(0);
         offset += page.len();

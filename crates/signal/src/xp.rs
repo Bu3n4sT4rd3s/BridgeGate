@@ -101,6 +101,12 @@ pub struct SteamGame {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Steam {
     pub id: String,
+    /// Comprobada con el inicio de sesión de Steam (si no, la vio la app en el PC).
+    #[serde(default)]
+    pub verified: bool,
+    /// Nombre en Steam (para enseñarlo).
+    #[serde(default)]
+    pub name: String,
     #[serde(default)]
     pub last_sync: u64,
     /// "ok", "privado", "error: …", "sincronizando".
@@ -243,6 +249,22 @@ fn save(user: &str, p: &Prog) {
         }
     }
     RANK.lock().unwrap().take();
+}
+
+/// ¿Otra cuenta (no `me`) cumple esto? → (usuario, lo que devuelva `f`).
+fn owner<T>(me: &str, f: impl Fn(&Prog) -> Option<T>) -> Option<(String, T)> {
+    let rd = std::fs::read_dir(dir()).ok()?;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some(u) = name.strip_suffix(".json") else { continue };
+        if u == me {
+            continue;
+        }
+        if let Some(t) = f(&load(u)) {
+            return Some((u.to_string(), t));
+        }
+    }
+    None
 }
 
 /// Lee, cambia y guarda con el cerrojo puesto.
@@ -510,23 +532,59 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
                 }
             }
         }
-        "steam_link" => match steam_id {
-            Some(Ok(id)) => {
-                p.steam = Some(Steam { id, status: "sincronizando".into(), ..Default::default() });
-                out.sync = true;
-                out.msg = Some((false, "Steam conectado: leyendo tus juegos y logros…".into()));
-            }
-            Some(Err(e)) => out.msg = Some((true, format!("No se pudo conectar Steam: {e}"))),
-            None => {}
-        },
-        "ra_link" => {
-            let user: String = ev.pc.trim().chars().take(40).collect();
-            let key: String = ev.detail.trim().chars().take(64).collect();
-            if user.is_empty() || key.is_empty() {
-                out.msg = Some((true, "Falta el usuario o la clave de RetroAchievements".into()));
+        "steam_link" | "steam_local" => {
+            // steam_link: comprobada con Steam; steam_local: la cuenta con la que está el PC
+            let (id, verified) = match (ev.kind.as_str(), steam_id) {
+                ("steam_link", Some(Ok(id))) => (id, true),
+                ("steam_link", Some(Err(e))) => {
+                    out.msg = Some((true, format!("No se pudo conectar Steam: {e}")));
+                    return;
+                }
+                ("steam_local", _) if ev.pc.len() == 17 && ev.pc.bytes().all(|b| b.is_ascii_digit()) => (ev.pc.clone(), false),
+                _ => return,
+            };
+            if p.steam.as_ref().is_some_and(|s| s.id == id && (s.verified || !verified)) {
                 return;
             }
-            p.ra = Some(Ra { user, key, status: "sincronizando".into(), ..Default::default() });
+            // una cuenta de Steam = una cuenta de Puente (la comprobada gana a la no comprobada)
+            if let Some((other, other_verified)) = owner(user, |o| o.steam.as_ref().filter(|s| s.id == id).map(|s| s.verified)) {
+                if other_verified || !verified {
+                    out.msg = Some((true, format!("Esa cuenta de Steam ya está en otra cuenta de Puente ({other})")));
+                    return;
+                }
+                let mut o = load(&other);
+                o.steam = None;
+                save(&other, &o);
+            }
+            let name: String = ev.detail.chars().take(60).collect();
+            let keep = p.steam.take().filter(|s| s.id == id);
+            p.steam = Some(match keep {
+                Some(mut s) => {
+                    s.verified |= verified;
+                    s
+                }
+                None => Steam { id, verified, name, status: "sincronizando".into(), ..Default::default() },
+            });
+            out.sync = true;
+            out.msg = Some((false, "Steam conectado: leyendo tus juegos y logros…".into()));
+        }
+        "ra_link" => {
+            let ra_user: String = ev.pc.trim().chars().take(40).collect();
+            // (sin clave propia: la del servidor)
+            let key: String = ev.detail.trim().chars().take(64).collect();
+            if ra_user.is_empty() {
+                return;
+            }
+            if key.is_empty() && std::env::var("RA_API_KEY").map(|k| k.is_empty()).unwrap_or(true) {
+                out.msg = Some((true, "RetroAchievements aún no está disponible en el servidor".into()));
+                return;
+            }
+            let low = ra_user.to_lowercase();
+            if let Some((other, _)) = owner(user, |o| o.ra.as_ref().filter(|r| r.user.to_lowercase() == low).map(|_| true)) {
+                out.msg = Some((true, format!("Esa cuenta de RetroAchievements ya está en otra cuenta de Puente ({other})")));
+                return;
+            }
+            p.ra = Some(Ra { user: ra_user, key, status: "sincronizando".into(), ..Default::default() });
             out.sync = true;
             out.msg = Some((false, "RetroAchievements conectado: leyendo tus logros…".into()));
         }
@@ -795,7 +853,7 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
     });
     if mine || !p.hide_platforms {
         out["platforms"] = serde_json::json!({
-            "steam": p.steam.as_ref().map(|s| serde_json::json!({ "status": s.status, "last_sync": s.last_sync, "games": s.games.len(),
+            "steam": p.steam.as_ref().map(|s| serde_json::json!({ "status": s.status, "name": s.name, "verified": s.verified, "last_sync": s.last_sync, "games": s.games.len(),
                 "hours": steam_mins(p) / 60, "ach": s.games.values().map(|g| g.ach.len()).sum::<usize>() })),
             "ra": p.ra.as_ref().map(|r| serde_json::json!({ "user": r.user, "status": r.status, "last_sync": r.last_sync, "games": r.games.len(),
                 "ach": r.games.values().map(|g| g.ach.len()).sum::<usize>(), "hard": r.games.values().map(|g| g.hard.len()).sum::<usize>() })),
@@ -927,6 +985,17 @@ mod tests {
         let (_, _) = apply("yo", Event { id: "h".into(), kind: "privacidad".into(), detail: "rank".into(), full: true, ..Default::default() }, &acc, &account, &no_steam);
         let r = ranking("global", "ana", &BTreeSet::new());
         assert_eq!(r["rows"].as_array().unwrap().len(), 1);
+        // Steam: una cuenta de Steam = una cuenta de Puente; la comprobada gana
+        let sid = "76561197960287930";
+        let local = |id: &str, u: &str| Event { id: id.into(), kind: "steam_local".into(), pc: sid.into(), detail: u.into(), ..Default::default() };
+        let (p, _) = apply("yo", local("s1", "Yo"), &acc, &account, &no_steam);
+        assert_eq!(p.steam.as_ref().unwrap().id, sid);
+        let (p, out) = apply("ana", local("s2", "Ana"), &acc, &account, &no_steam);
+        assert!(p.steam.is_none() && out.msg.as_ref().is_some_and(|m| m.0), "{:?}", out.msg);
+        let ok = |_: &str| -> Result<String, String> { Ok("76561197960287930".into()) };
+        let (p, _) = apply("ana", Event { id: "s3".into(), kind: "steam_link".into(), ..Default::default() }, &acc, &account, &ok);
+        assert!(p.steam.as_ref().unwrap().verified);
+        assert!(load("yo").steam.is_none());
         let _ = std::fs::remove_dir_all(d);
     }
 }
