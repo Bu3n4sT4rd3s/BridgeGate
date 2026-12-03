@@ -138,6 +138,7 @@ struct App {
     p5_cuentas: Option<Box<p5::cuentas::Cuentas>>,
     /// Se ha pasado por la bienvenida en esta ejecución (tras crear la cuenta: tus cuentas).
     p5_onboarding: bool,
+    p5_tickets_admin: bool,
     p5_intro: Option<Box<p5::intro::Intro>>,
     /// Toca la intro en cuanto acaben la bienvenida y «tus cuentas».
     p5_intro_pending: bool,
@@ -646,6 +647,7 @@ impl App {
             p5_primera: None,
             p5_cuentas: None,
             p5_onboarding: false,
+            p5_tickets_admin: false,
             p5_intro: None,
             p5_intro_pending: std::env::var_os("PUENTE_P5_INTRO").is_some(),
             p5_muestra_hecha: false,

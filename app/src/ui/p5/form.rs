@@ -14,6 +14,8 @@ pub enum Row {
     Button { title: String, help: String, label: String },
     Switch { title: String, help: String, on: bool },
     Chips { title: String, help: String, opts: Vec<String>, cur: usize },
+    /// Texto con explicación (se puede elegir para leer la ayuda), sin acción.
+    Note { title: String, help: String },
     /// Solo texto (p. ej. un dato), sin interacción.
     Info { title: String, value: String },
 }
@@ -23,7 +25,7 @@ impl Row {
     pub fn texts(&self) -> (&str, &str) {
         match self {
             Row::Group(t) => (t, ""),
-            Row::Text { title, help, .. } | Row::Password { title, help, .. } | Row::Button { title, help, .. } | Row::Switch { title, help, .. } | Row::Chips { title, help, .. } => (title, help),
+            Row::Text { title, help, .. } | Row::Password { title, help, .. } | Row::Button { title, help, .. } | Row::Switch { title, help, .. } | Row::Chips { title, help, .. } | Row::Note { title, help } => (title, help),
             Row::Info { title, .. } => (title, ""),
         }
     }
@@ -34,7 +36,7 @@ impl Row {
     fn height(&self) -> f32 {
         match self {
             Row::Group(_) => 46.0,
-            Row::Text { help, .. } | Row::Password { help, .. } | Row::Button { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } if !help.is_empty() => 62.0,
+            Row::Text { help, .. } | Row::Password { help, .. } | Row::Button { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } | Row::Note { help, .. } if !help.is_empty() => 62.0,
             _ => 46.0,
         }
     }
@@ -156,8 +158,15 @@ impl Form {
                     num += 1;
                     group_header(&p, l, x, ry + 10.0, w, &format!("{num:02}"), label);
                 }
+                Row::Note { title, help } => {
+                    if setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid).clicked() {
+                        self.sel = i;
+                    }
+                }
                 Row::Info { title, value } => {
                     let g = galley(&p, l, title, bc(), 21.0, 0.0, G5);
+                    let vw = galley(&p, l, value, mono(), 16.0, 2.0, B).size().x / l.scale;
+                    let p = p.with_clip_rect(l.r(x, ry, w - vw - 40.0, rh).intersect(p.clip_rect()));
                     p.galley(l.p(x + 18.0, ry + rh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, G5);
                     text(&p, l, x + w - 18.0, ry + rh / 2.0, Align2::RIGHT_CENTER, value, mono(), 16.0, 2.0, B);
                 }
