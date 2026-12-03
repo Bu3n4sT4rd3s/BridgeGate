@@ -302,6 +302,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     // cierra esta ventana, también.
     vdisplay::restore_pending();
     win::library::warm_up();
+    if !win::desktop::is_agent() {
+        crate::xp::start_tracker();
+    }
     // Vigila el juego abierto (también los abiertos aquí mismo, sin nadie conectado): tiempo jugado.
     std::thread::Builder::new().name("juegos".into()).spawn(|| loop {
         let _ = win::library::tick();

@@ -30,6 +30,7 @@ use futures_util::{SinkExt, StreamExt};
 use hmac::{KeyInit, Mac};
 mod accounts;
 mod tickets;
+mod plataformas;
 mod xp;
 use puente_proto::*;
 use tokio::sync::mpsc;
@@ -143,6 +144,24 @@ async fn main() {
                     st.acc_rate.retain(|_, q| !q.is_empty());
                 }
                 a.save();
+            }
+        });
+    }
+
+    // XP: sincronizar Steam/RetroAchievements cada 6 h (se mira cada 10 min, en otro hilo).
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                let st2 = st.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let users: Vec<String> = st2.acc.lock().unwrap().store.accounts.keys().cloned().collect();
+                    for u in users.iter().filter(|u| plataformas::due(u)) {
+                        xp_sync(&st2, u);
+                    }
+                })
+                .await;
             }
         });
     }
@@ -719,15 +738,27 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
             let Some(user) = a.account_of(me).cloned() else { return vec![] };
             let Ok(ev) = serde_json::from_str::<xp::Event>(&json) else { return err("xp", "hecho no válido".into()) };
             let data = a.xp_data(&user);
-            let (mut p, news) = xp::apply(&user, ev, &data, &|n| a.resolve_user(n));
-            if news.is_empty() {
+            if ev.kind == "steam_link" {
+                // (comprobarlo con Steam tarda: en otro hilo, sin el cerrojo de las cuentas)
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    let (_, after) = xp::apply(&user, ev, &data, &|_| None, &plataformas::steam_check);
+                    xp_after(&st, &user, after);
+                });
                 return vec![];
             }
-            let json = xp::view(&user, &mut p, &data, true).to_string();
-            vec![(None, AccResp::Xp { user, json, news })]
+            let (_, after) = xp::apply(&user, ev, &data, &|n| a.resolve_user(n), &|_| Err(String::new()));
+            drop(a);
+            xp_after(st, &user, after);
+            vec![]
         }
         AccReq::GetXp { user } => {
             let mine = a.account_of(me).cloned().unwrap_or_default();
+            if let Some(kind) = user.strip_prefix('@') {
+                let friends = a.store.accounts.get(&mine).map(|x| x.friends.clone()).unwrap_or_default();
+                let json = xp::ranking(kind, &mine, &friends).to_string();
+                return vec![(None, AccResp::Xp { user, json, news: vec![] })];
+            }
             let user = if user.is_empty() { mine.clone() } else { user.to_ascii_lowercase() };
             if user.is_empty() || !a.store.accounts.contains_key(&user) {
                 return err("xp", "no existe ese usuario".into());
@@ -927,6 +958,55 @@ fn notify(st: &Shared, devices: &[String], except: &str) {
     for d in devices.iter().filter(|d| d.as_str() != except) {
         send_to_device(st, d, ServerMsg::Acc { resp: AccResp::Refresh });
     }
+}
+
+/// Tras un hecho de XP: avisar a todos los PCs del usuario (novedades, mensajes) y, si hace
+/// falta, sincronizar Steam/RetroAchievements en otro hilo.
+fn xp_after(st: &Shared, user: &str, after: xp::After) {
+    if let Some((is_err, msg)) = &after.msg {
+        let resp = if *is_err { AccResp::Err { what: "xp".into(), msg: msg.clone() } } else { AccResp::Ok { what: format!("xp:{msg}") } };
+        push_user(st, user, resp);
+    }
+    if !after.news.is_empty() || after.msg.is_some() || after.changed {
+        push_xp(st, user, after.news);
+    }
+    if after.sync {
+        let (st, user) = (st.clone(), user.to_string());
+        std::thread::spawn(move || xp_sync(&st, &user));
+    }
+}
+
+fn push_user(st: &Shared, user: &str, resp: AccResp) {
+    let devs = st.acc.lock().unwrap().devices_of(user);
+    for d in devs {
+        send_to_device(st, &d, ServerMsg::Acc { resp: resp.clone() });
+    }
+}
+
+/// Mi XP actualizada a todos mis PCs conectados.
+fn push_xp(st: &Shared, user: &str, news: Vec<String>) {
+    let data = st.acc.lock().unwrap().xp_data(user);
+    let mut p = xp::load(user);
+    let json = xp::view(user, &mut p, &data, true).to_string();
+    push_user(st, user, AccResp::Xp { user: user.to_string(), json, news });
+}
+
+static XP_SYNCING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Sincroniza Steam/RetroAchievements de un usuario (bloqueante; uno a la vez por usuario).
+fn xp_sync(st: &Shared, user: &str) {
+    {
+        let mut g = XP_SYNCING.lock().unwrap();
+        if g.iter().any(|u| u == user) {
+            return;
+        }
+        g.push(user.to_string());
+    }
+    let data = st.acc.lock().unwrap().xp_data(user);
+    let news = plataformas::sync(user, &data);
+    XP_SYNCING.lock().unwrap().retain(|u| u != user);
+    info!("xp: sincronizadas las plataformas de «{user}»");
+    push_xp(st, user, news);
 }
 
 fn send_to_device(st: &Shared, device: &str, msg: ServerMsg) {

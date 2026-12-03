@@ -120,3 +120,14 @@ Semanales: 3 h jugando juntos · 5 juegos distintos · 1 clip y compartirlo · 1
 - Clave de API de Steam: la tiene que crear el usuario.
 - Nombres de los rangos e insignias: diseño.
 - ¿Las medallas se pueden perder? (propuesta: no).
+
+## 11. Estado (2026-12-03)
+- **X1-X5 hechas** (v282 = X1; X2-X5 en la siguiente). Servidor: `crates/signal/src/xp.rs` (libro, tareas, medallas, ranking) y `plataformas.rs` (Steam, RetroAchievements). App: `app/src/xp.rs` (hechos, vigilante de horas, inicio de sesión de Steam) y `ui/perfil.rs` (nivel, medallas, tareas, plataformas, privacidad, ranking).
+- Decisiones técnicas:
+  - **Steam**: OpenID oficial; Steam vuelve a `http://127.0.0.1:<puerto>/steam` (la app escucha un momento) y el servidor comprueba la respuesta con Steam (`check_authentication`) → SteamID verificado. Así no hace falta una web pública con certificado. Clave de la Web API en `servidor/.env` (`STEAM_API_KEY`). Sincroniza al conectar y cada 6 h; % global de logros guardado 7 días en `datos/xp/steam-global/`.
+  - **RetroAchievements**: usuario + clave de su web; el servidor no puede comprobar que la cuenta es suya (cualquiera podría poner otro usuario).
+  - **GOG**: no se lee su base de datos (horas/logros); sus juegos cuentan para Coleccionista/Multitienda y sus horas por la detección local, como Epic.
+  - **Horas locales**: hilo `xp-tiempo` cada 30 s; juego = proceso dentro de la carpeta de un juego de la biblioteca; actividad = `GetLastInputInfo` o cambios en mandos XInput en 10 min; no cuenta si el PC está prestado (`BUSY_HOST`). Se envía al cerrar el juego o cada 30 min.
+  - Tareas: día = UTC+1; 3 diarias (75 XP) y 3 semanales (400 XP) elegidas por hash(usuario, periodo); racha +10 % cada 7 días.
+  - Medallas aún sin medir: Sin cables, Señal débil, Charlatán, Espectador, Votación democrática (no están en la lista); Sala llena existe pero la app aún no manda `full`.
+- **X6 (para la sesión de diseño P3R)**: los datos salen de `crate::xp::get(usuario)` (`""` = yo) → JSON `{xp, level, from, to, hours, week_xp, badges:[{id,name,desc,tier,tiers,value,next,ts}], platforms:{steam,ra,stores}, ledger, tasks:{daily,weekly,streak,bonus}, hide_rank, hide_platforms}` y rankings con `get("@global" | "@semanal" | "@amigos")` → `{rows:[{pos,user,xp,level,me,hidden}], total}`. Avisos: `xp::take_news()`. La UI actual (`xp_ui` en `ui/perfil.rs`) es provisional; los iconos de medallas/rangos los decide el diseño.

@@ -1068,6 +1068,37 @@ fn processes() -> Vec<(u32, String)> {
     out
 }
 
+/// (XP) Juegos de la biblioteca que están abiertos ahora mismo, se hayan abierto desde Puente o no.
+pub fn running_games() -> Vec<Game> {
+    let procs: Vec<String> = processes().into_iter().map(|(_, p)| p.to_lowercase()).collect();
+    let mut out: Vec<Game> = Vec::new();
+    for e in entries().1 {
+        let Some(dir) = e.dir.as_ref() else { continue };
+        let mut prefix = dir.to_string_lossy().to_lowercase();
+        // (carpetas demasiado generales darían falsos positivos)
+        if prefix.matches('\\').count() < 2 {
+            continue;
+        }
+        if !prefix.ends_with('\\') {
+            prefix.push('\\');
+        }
+        if procs.iter().any(|p| p.starts_with(&prefix)) && !out.iter().any(|g| g.id == e.game.id) {
+            out.push(e.game);
+        }
+    }
+    out
+}
+
+/// (XP) Cuántos juegos hay de cada tienda.
+pub fn store_counts() -> std::collections::BTreeMap<String, u64> {
+    let mut m = std::collections::BTreeMap::new();
+    for e in entries().1 {
+        let src = if e.game.id.starts_with("emu:") { "Emulador".to_string() } else { e.game.source.clone() };
+        *m.entry(src).or_insert(0) += 1;
+    }
+    m
+}
+
 fn pids_in(dir: &Path) -> Vec<u32> {
     let mut prefix = dir.to_string_lossy().to_lowercase();
     if !prefix.ends_with('\\') {

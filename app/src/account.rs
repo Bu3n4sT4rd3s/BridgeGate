@@ -193,6 +193,7 @@ pub fn on_resp(resp: AccResp) {
             crate::xp::funcion("encendido");
             set_message(&if n > 0 { format!("Encendiendo… (además, {n} PC(s) de su red ayudan a despertarlo)") } else { "Encendiendo… (tarda 1-2 min)".to_string() }, false);
         }
+        AccResp::Ok { what } if what.starts_with("xp:") => set_message(&what[3..], false),
         AccResp::Ok { what } => {
             let m = match what.as_str() {
                 "register" => "Usuario creado",

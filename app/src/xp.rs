@@ -64,6 +64,84 @@ pub fn partida(kind: &str, start: u64, end: u64, others: &[String], pc: &str, fu
     }
 }
 
+/// Ajustes de XP (privacidad, desconectar una plataforma, RetroAchievements).
+pub fn command(kind: &str, pc: &str, detail: &str, full: bool) {
+    send(serde_json::json!({ "id": format!("c-{kind}-{}", rid()), "kind": kind, "pc": pc, "detail": detail, "full": full }));
+    with(|c| c.data.clear());
+}
+
+/// Conectar Steam: inicio de sesión oficial de Steam en el navegador; Steam vuelve a un puerto
+/// local de este PC y la respuesta se pasa al servidor, que la comprueba con Steam.
+pub fn connect_steam() {
+    std::thread::spawn(|| {
+        if let Err(e) = steam_login() {
+            crate::account::set_message(&format!("Steam: {e}"), true);
+        }
+    });
+}
+
+fn steam_login() -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = l.local_addr()?.port();
+    let back = format!("http://127.0.0.1:{port}/steam");
+    let enc = |s: &str| -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() };
+    let sel = "http://specs.openid.net/auth/2.0/identifier_select";
+    let url = format!(
+        "https://steamcommunity.com/openid/login?openid.ns={}&openid.mode=checkid_setup&openid.return_to={}&openid.realm={}&openid.identity={}&openid.claimed_id={}",
+        enc("http://specs.openid.net/auth/2.0"),
+        enc(&back),
+        enc(&format!("http://127.0.0.1:{port}")),
+        enc(sel),
+        enc(sel)
+    );
+    open_url(&url);
+    crate::account::set_message("Steam: inicia sesión en la página que se ha abierto…", false);
+    l.set_nonblocking(true)?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        if Instant::now() > deadline {
+            anyhow::bail!("no llegó la respuesta de Steam (5 min)");
+        }
+        match l.accept() {
+            Ok((mut c, _)) => {
+                c.set_nonblocking(false)?;
+                c.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut buf = vec![0u8; 16384];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let Some(q) = path.strip_prefix("/steam?") else {
+                    let _ = c.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                    continue;
+                };
+                let ok = q.contains("openid.mode=id_res");
+                let html = if ok { "<h2>Listo: vuelve a Puente</h2><p>Ya puedes cerrar esta pestaña.</p>" } else { "<h2>No se conectó Steam</h2><p>Puedes cerrar esta pestaña e intentarlo otra vez.</p>" };
+                let body = format!("<!doctype html><meta charset=utf-8><title>Puente</title><body style='font-family:sans-serif;text-align:center;margin-top:15vh'>{html}</body>");
+                let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                if !ok {
+                    anyhow::bail!("se canceló el inicio de sesión");
+                }
+                command("steam_link", "", q, false);
+                crate::account::set_message("Steam: comprobando…", false);
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Abre una página en el navegador.
+pub fn open_url(url: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 // ------------------------------------------------------------------ respuestas
 
 struct Cache {
@@ -110,6 +188,7 @@ pub fn take_news() -> Vec<String> {
             let mut it = n.split(':');
             match (it.next(), it.next(), it.next()) {
                 (Some("nivel"), Some(l), _) => Some(format!("⭐ ¡Nivel {l}!")),
+                (Some("tarea"), Some(_), _) => Some(format!("✅ Tarea hecha: {}", &n[6..])),
                 (Some("medalla"), Some(id), Some(t)) => {
                     let b = me.as_ref().and_then(|m| m["badges"].as_array().and_then(|b| b.iter().find(|x| x["id"] == id).cloned()));
                     let name = b.as_ref().and_then(|x| x["name"].as_str().map(String::from)).unwrap_or_else(|| id.to_string());
@@ -132,5 +211,124 @@ pub fn tier_name(tier: u8, tiers: u8) -> &'static str {
         2 => " (plata)",
         3 => " (oro)",
         _ => "",
+    }
+}
+
+// ------------------------------------------------------------------ X2: horas fuera de Puente
+
+/// (Windows) Cada 30 s mira qué juegos de la biblioteca están abiertos y, si hay actividad
+/// (teclado/ratón/mando en los últimos 10 min) y este PC no está prestado a nadie, cuenta el rato.
+/// Se envía al cerrarse el juego o cada 30 min. Además, una vez al día, cuántos juegos hay por tienda.
+#[cfg(windows)]
+pub fn start_tracker() {
+    std::thread::Builder::new()
+        .name("xp-tiempo".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(20));
+            let mut t = Tracker::default();
+            loop {
+                t.tick();
+                std::thread::sleep(Duration::from_secs(TICK));
+            }
+        })
+        .ok();
+}
+
+#[cfg(not(windows))]
+pub fn start_tracker() {}
+
+#[cfg(windows)]
+const TICK: u64 = 30;
+
+#[cfg(windows)]
+#[derive(Default)]
+struct Seg {
+    name: String,
+    source: String,
+    /// Inicio del trozo que aún no se ha enviado.
+    start: u64,
+    /// Segundos con actividad del trozo sin enviar.
+    secs: u64,
+    /// Segundos con actividad desde que se abrió (para «Maratón»).
+    run: u64,
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct Tracker {
+    open: HashMap<String, Seg>,
+    pads: [u32; 4],
+    pad_at: Option<Instant>,
+    lib_day: u64,
+}
+
+#[cfg(windows)]
+impl Tracker {
+    fn active(&mut self) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+        for i in 0..4u32 {
+            let mut st = XINPUT_STATE::default();
+            if unsafe { XInputGetState(i, &mut st) } == 0 && st.dwPacketNumber != self.pads[i as usize] {
+                if self.pads[i as usize] != 0 {
+                    self.pad_at = Some(Instant::now());
+                }
+                self.pads[i as usize] = st.dwPacketNumber;
+            }
+        }
+        let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        let idle_ms = if unsafe { GetLastInputInfo(&mut li) }.as_bool() {
+            let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+            now.wrapping_sub(li.dwTime) as u64
+        } else {
+            0
+        };
+        idle_ms < 600_000 || self.pad_at.is_some_and(|t| t.elapsed() < Duration::from_secs(600))
+    }
+
+    fn flush(id: &str, s: &mut Seg, closed: bool) {
+        if s.secs >= 60 {
+            send(serde_json::json!({
+                "id": format!("l-{id}-{}-{}", s.start, rand::random::<u32>()), "kind": "local",
+                "start": s.start, "secs": s.secs, "detail": s.name, "pc": id, "source": s.source,
+                "run": s.run, "hour": ((s.start as i64 + utc_offset()).rem_euclid(86400) / 3600) as i8,
+            }));
+            s.start = crate::store::now_secs();
+            s.secs = 0;
+        } else if closed {
+            s.secs = 0;
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = crate::store::now_secs();
+        if crate::account::my_name().is_none() {
+            return;
+        }
+        // una vez al día: cuántos juegos por tienda (Coleccionista, Multitienda)
+        if now / 86400 != self.lib_day {
+            self.lib_day = now / 86400;
+            let counts = crate::win::library::store_counts();
+            send(serde_json::json!({ "id": format!("b-{}-{}", self.lib_day, rand::random::<u16>()), "kind": "biblioteca", "stores": counts }));
+        }
+        let busy = crate::update::BUSY_HOST.load(std::sync::atomic::Ordering::Relaxed);
+        let active = self.active() && !busy;
+        let running = crate::win::library::running_games();
+        for g in &running {
+            let s = self.open.entry(g.id.clone()).or_insert_with(|| Seg { name: g.name.clone(), source: g.source.clone(), start: now, ..Default::default() });
+            if active {
+                s.secs += TICK;
+                s.run += TICK;
+            }
+            if now.saturating_sub(s.start) >= 1800 {
+                Self::flush(&g.id, s, false);
+            }
+        }
+        let gone: Vec<String> = self.open.keys().filter(|k| !running.iter().any(|g| &g.id == *k)).cloned().collect();
+        for id in gone {
+            if let Some(mut s) = self.open.remove(&id) {
+                Self::flush(&id, &mut s, true);
+            }
+        }
     }
 }

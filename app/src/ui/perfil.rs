@@ -771,6 +771,9 @@ fn xp_ui(ui: &mut egui::Ui, user: &str, mine: bool) {
             }
         });
         if mine {
+            xp_tasks_ui(ui, &x["tasks"]);
+            xp_platforms_ui(ui, &x);
+            xp_ranking_ui(ui);
             if let Some(l) = x["ledger"].as_array().filter(|l| !l.is_empty()) {
                 egui::CollapsingHeader::new(tx!("De dónde sale tu XP", "Where your XP comes from")).id_salt("xp_ledger").show(ui, |ui| {
                     for e in l.iter().take(40) {
@@ -779,6 +782,143 @@ fn xp_ui(ui: &mut egui::Ui, user: &str, mine: bool) {
                 });
             }
         }
+    });
+}
+
+/// Tareas de hoy y de la semana, con la racha.
+fn xp_tasks_ui(ui: &mut egui::Ui, t: &serde_json::Value) {
+    if t.is_null() {
+        return;
+    }
+    ui.add_space(6.0);
+    let streak = t["streak"].as_u64().unwrap_or(0);
+    let bonus = t["bonus"].as_u64().unwrap_or(0);
+    let mut head = tx!("🎯 Tareas", "🎯 Tasks");
+    if streak > 0 {
+        head += &tx!(" · 🔥 racha de {streak} días", " · 🔥 {streak}-day streak");
+    }
+    if bonus > 0 {
+        head += &format!(" (+{bonus} %)");
+    }
+    ui.label(RichText::new(head).strong());
+    for (title, key) in [(tx!("Hoy", "Today"), "daily"), (tx!("Esta semana", "This week"), "weekly")] {
+        ui.label(RichText::new(title).small().weak());
+        for task in t[key].as_array().into_iter().flatten() {
+            let done = task["done"].as_bool().unwrap_or(false);
+            let (pr, tg) = (task["progress"].as_u64().unwrap_or(0), task["target"].as_u64().unwrap_or(1));
+            let unit = if task["min"].as_bool().unwrap_or(false) { " min" } else { "" };
+            ui.horizontal(|ui| {
+                ui.label(if done { "✅" } else { "⬜" });
+                ui.label(task["text"].as_str().unwrap_or(""));
+                if !done {
+                    ui.add(egui::ProgressBar::new(pr as f32 / tg.max(1) as f32).desired_width(90.0).text(format!("{pr}/{tg}{unit}")));
+                }
+                ui.label(RichText::new(format!("+{} XP", task["xp"].as_u64().unwrap_or(0))).small().weak());
+            });
+        }
+    }
+}
+
+/// Steam, RetroAchievements y privacidad.
+fn xp_platforms_ui(ui: &mut egui::Ui, x: &serde_json::Value) {
+    egui::CollapsingHeader::new(tx!("🔗 Plataformas y privacidad", "🔗 Platforms and privacy")).id_salt("xp_plat").show(ui, |ui| {
+        let pl = &x["platforms"];
+        let ago = |t: u64| if t == 0 { tx!("aún no", "not yet") } else { profile::ago(t) };
+        // Steam
+        let st = &pl["steam"];
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Steam").strong());
+            if st.is_null() {
+                if ui.button(tx!("Conectar Steam", "Connect Steam")).on_hover_text(tx!("Se abre la página oficial de Steam para iniciar sesión. Tu perfil y los detalles de juegos tienen que ser públicos.", "Steam's official sign-in page opens. Your profile and game details must be public.")).clicked() {
+                    crate::xp::connect_steam();
+                }
+            } else {
+                let status = st["status"].as_str().unwrap_or("");
+                let text = match status {
+                    "ok" => tx!("{} juegos · {} h · {} logros · actualizado {}", "{} games · {} h · {} achievements · updated {}", st["games"], st["hours"], st["ach"], ago(st["last_sync"].as_u64().unwrap_or(0))),
+                    "privado" => tx!("⚠ tu perfil de Steam es privado: en Steam › Perfil › Editar perfil › Privacidad, pon «Perfil» y «Detalles de juegos» en Público", "⚠ your Steam profile is private: in Steam › Profile › Edit profile › Privacy, set «Profile» and «Game details» to Public"),
+                    "sincronizando" => tx!("leyendo tus juegos y logros… (la primera vez puede tardar unos minutos)", "reading your games and achievements… (the first time can take a few minutes)"),
+                    e => e.to_string(),
+                };
+                ui.label(RichText::new(text).small());
+                if ui.small_button(tx!("Desconectar", "Disconnect")).clicked() {
+                    crate::xp::command("unlink", "", "steam", false);
+                }
+            }
+        });
+        // RetroAchievements
+        let ra = &pl["ra"];
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("RetroAchievements").strong());
+            if ra.is_null() {
+                let id = egui::Id::new("xp_ra_fields");
+                let (mut u, mut k): (String, String) = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+                ui.add(egui::TextEdit::singleline(&mut u).hint_text(tx!("usuario", "username")).desired_width(110.0));
+                ui.add(egui::TextEdit::singleline(&mut k).hint_text(tx!("clave de la web (Ajustes › Keys)", "web API key (Settings › Keys)")).password(true).desired_width(170.0));
+                if ui.add_enabled(!u.trim().is_empty() && !k.trim().is_empty(), egui::Button::new(tx!("Conectar", "Connect"))).clicked() {
+                    crate::xp::command("ra_link", u.trim(), k.trim(), false);
+                    u.clear();
+                    k.clear();
+                }
+                ui.data_mut(|d| d.insert_temp(id, (u, k)));
+            } else {
+                let text = match ra["status"].as_str().unwrap_or("") {
+                    "ok" => tx!("{} · {} juegos · {} logros ({} hardcore) · actualizado {}", "{} · {} games · {} achievements ({} hardcore) · updated {}", ra["user"].as_str().unwrap_or(""), ra["games"], ra["ach"], ra["hard"], ago(ra["last_sync"].as_u64().unwrap_or(0))),
+                    "sincronizando" => tx!("leyendo tus logros…", "reading your achievements…"),
+                    e => e.to_string(),
+                };
+                ui.label(RichText::new(text).small());
+                if ui.small_button(tx!("Desconectar", "Disconnect")).clicked() {
+                    crate::xp::command("unlink", "", "ra", false);
+                }
+            }
+        });
+        // Tiendas (lo que ve este PC)
+        if let Some(m) = pl["stores"].as_object().filter(|m| !m.is_empty()) {
+            let list: Vec<String> = m.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+            ui.label(RichText::new(tx!("Juegos por tienda: {}", "Games per store: {}", list.join(" · "))).small().weak());
+        }
+        ui.label(RichText::new(tx!("Las horas de cualquier juego de tu biblioteca cuentan aunque no lo abras desde Puente (solo mientras usas teclado, ratón o mando).", "Hours in any game of your library count even if not opened from Puente (only while you use keyboard, mouse or controller).")).small().weak());
+        ui.separator();
+        let mut hide_rank = x["hide_rank"].as_bool().unwrap_or(false);
+        if ui.checkbox(&mut hide_rank, tx!("Ocultarme del ranking", "Hide me from the ranking")).on_hover_text(tx!("Tu nivel y tus medallas siguen saliendo en tu perfil.", "Your level and badges still show on your profile.")).changed() {
+            crate::xp::command("privacidad", "", "rank", hide_rank);
+        }
+        let mut hide_pl = x["hide_platforms"].as_bool().unwrap_or(false);
+        if ui.checkbox(&mut hide_pl, tx!("Ocultar mis plataformas y tiendas a los demás", "Hide my platforms and stores from others")).changed() {
+            crate::xp::command("privacidad", "", "plataformas", hide_pl);
+        }
+    });
+}
+
+/// Ranking global, semanal y entre amigos.
+fn xp_ranking_ui(ui: &mut egui::Ui) {
+    egui::CollapsingHeader::new(tx!("🏆 Ranking", "🏆 Ranking")).id_salt("xp_rank").show(ui, |ui| {
+        let id = egui::Id::new("xp_rank_tab");
+        let mut tab: u8 = ui.data_mut(|d| d.get_temp(id).unwrap_or(0));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut tab, 0, tx!("Global", "Global"));
+            ui.selectable_value(&mut tab, 1, tx!("Esta semana", "This week"));
+            ui.selectable_value(&mut tab, 2, tx!("Amigos", "Friends"));
+        });
+        ui.data_mut(|d| d.insert_temp(id, tab));
+        let kind = ["@global", "@semanal", "@amigos"][tab as usize];
+        let Some(r) = crate::xp::get(kind) else {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+            ui.label(RichText::new(tx!("Cargando…", "Loading…")).weak());
+            return;
+        };
+        egui::Grid::new("xp_rank_grid").striped(true).num_columns(4).spacing([14.0, 3.0]).show(ui, |ui| {
+            for row in r["rows"].as_array().into_iter().flatten().take(101) {
+                let me = row["me"].as_bool().unwrap_or(false);
+                let t = |s: String| if me { RichText::new(s).strong() } else { RichText::new(s) };
+                ui.label(t(format!("#{}", row["pos"])));
+                ui.label(t(format!("{}{}", row["user"].as_str().unwrap_or(""), if row["hidden"].as_bool().unwrap_or(false) { tx!(" (oculto)", " (hidden)") } else { String::new() })));
+                ui.label(t(tx!("nv {}", "lv {}", row["level"])));
+                ui.label(t(format!("{} XP", row["xp"])));
+                ui.end_row();
+            }
+        });
     });
 }
 

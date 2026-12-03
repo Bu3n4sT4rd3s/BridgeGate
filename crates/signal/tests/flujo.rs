@@ -25,6 +25,7 @@ async fn server() -> Server {
         .env("PUENTE_BIND", format!("127.0.0.1:{port}"))
         .env("PUENTE_PUBLIC_IP", "203.0.113.1")
         .env("TURN_SECRET", "secreto-de-prueba")
+        .env("PUENTE_XP_DIR", std::env::temp_dir().join(format!("puente-xp-{port}")))
         .env_remove("PUENTE_CERT")
         .env_remove("PUENTE_KEY")
         .stdout(Stdio::null())
@@ -252,4 +253,72 @@ async fn usuarios_y_amigos() {
     assert!(matches!(acc(&mut a, AccReq::RegisterCode { code: "PRUEBA1".into(), ttl_secs: 600, json: "{}".into() }).await, AccResp::Ok { .. }));
     assert!(matches!(acc(&mut b, AccReq::ResolveCode { code: "prueba1".into() }).await, AccResp::Code { host_id: Some(h), .. } if h == a_id));
     let _ = b_id;
+}
+
+/// Espera la siguiente XP que llegue (saltándose lo demás).
+async fn next_xp(ws: &mut Ws) -> (String, serde_json::Value, Vec<String>) {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), recv(ws)).await.expect("no llegó la XP") {
+            ServerMsg::Acc { resp: AccResp::Xp { user, json, news } } => return (user, serde_json::from_str(&json).unwrap(), news),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn xp_niveles_medallas_tareas_y_ranking() {
+    let srv = server().await;
+    let (mut a, _) = host(&srv.url, &key()).await;
+    let (mut b, _) = host(&srv.url, &key()).await;
+    assert!(matches!(acc(&mut a, AccReq::Register { name: "zzprueba-xa".into(), label: "PC".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
+    assert!(matches!(acc(&mut b, AccReq::Register { name: "zzprueba-xb".into(), label: "PC".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
+    acc(&mut b, AccReq::FriendAdd { name: "zzprueba-xa".into() }).await;
+    acc(&mut a, AccReq::FriendAdd { name: "zzprueba-xb".into() }).await;
+    // a juega 2 h en el PC de b, con b
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let ev = serde_json::json!({ "id": "p1", "kind": "jugar", "start": now - 7200, "secs": 7200, "hour": 6, "others": ["zzprueba-xb"], "pc": "zzprueba-xb" });
+    send(&mut a, &PeerMsg::Acc { req: AccReq::Xp { json: ev.to_string() } }).await;
+    let (user, v, news) = next_xp(&mut a).await;
+    assert_eq!(user, "zzprueba-xa");
+    assert!(v["xp"].as_u64().unwrap() >= 230, "{v}");
+    for m in ["medalla:primer_puente:1", "medalla:invitado:1", "medalla:madrugador:1", "medalla:embajador:1"] {
+        assert!(news.iter().any(|n| n == m), "falta {m}: {news:?}");
+    }
+    assert!(v["tasks"]["daily"].as_array().unwrap().len() == 3);
+    assert!(v["ledger"].as_array().unwrap().len() >= 3);
+    // reenviar el mismo hecho no suma
+    let xp1 = v["xp"].as_u64().unwrap();
+    send(&mut a, &PeerMsg::Acc { req: AccReq::Xp { json: ev.to_string() } }).await;
+    // b hace su primera captura (+50) y ve el perfil de a (sin historial ni tareas)
+    send(&mut b, &PeerMsg::Acc { req: AccReq::Xp { json: r#"{"id":"c1","kind":"funcion","detail":"captura"}"#.into() } }).await;
+    let (_, vb, _) = next_xp(&mut b).await;
+    assert!(vb["xp"].as_u64().unwrap() >= 50, "{vb}"); // (+75 si «Haz una captura» es tarea de hoy)
+    send(&mut b, &PeerMsg::Acc { req: AccReq::GetXp { user: "zzprueba-xa".into() } }).await;
+    let (_, va, _) = next_xp(&mut b).await;
+    assert_eq!(va["xp"].as_u64().unwrap(), xp1);
+    assert!(va.get("ledger").is_none() && va.get("tasks").is_none());
+    // ranking
+    send(&mut b, &PeerMsg::Acc { req: AccReq::GetXp { user: "@amigos".into() } }).await;
+    let (u, r, _) = next_xp(&mut b).await;
+    assert_eq!(u, "@amigos");
+    assert_eq!(r["rows"][0]["user"], "zzprueba-xa");
+    assert_eq!(r["rows"][1]["user"], "zzprueba-xb");
+    // a se oculta del ranking
+    send(&mut a, &PeerMsg::Acc { req: AccReq::Xp { json: r#"{"id":"h1","kind":"privacidad","detail":"rank","full":true}"#.into() } }).await;
+    let (_, v, _) = next_xp(&mut a).await;
+    assert_eq!(v["hide_rank"], true);
+    send(&mut b, &PeerMsg::Acc { req: AccReq::GetXp { user: "@global".into() } }).await;
+    let (_, r, _) = next_xp(&mut b).await;
+    assert!(r["rows"].as_array().unwrap().iter().all(|x| x["user"] != "zzprueba-xa"), "{r}");
+    // Steam con una respuesta falsa: error, sin conectar
+    send(&mut a, &PeerMsg::Acc { req: AccReq::Xp { json: r#"{"id":"s1","kind":"steam_link","detail":"openid.mode=id_res"}"#.into() } }).await;
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), recv(&mut a)).await.unwrap() {
+            ServerMsg::Acc { resp: AccResp::Err { what, msg } } if what == "xp" => {
+                assert!(msg.contains("Steam"), "{msg}");
+                break;
+            }
+            _ => {}
+        }
+    }
 }
