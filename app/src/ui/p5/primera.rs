@@ -153,28 +153,28 @@ impl Primera {
                     (tx("ESPERANDO A QUE LO ACEPTES", "WAITING FOR YOU TO ACCEPT IT"), tx(&format!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (Conectar › Añadir un PC)."), &format!("You asked for this PC to join the account «{acc}». Accept it from one of its PCs (Connect › Add a PC).")), false)
                 }
             };
-            app.rect_filled(app_rect(&l).shrink(l.s(6.0)), l.s(30.0), Color32::from_rgb(0x0B, 0x0B, 0x0C));
-            text(&app, &l, 410.0, 466.0, Align2::LEFT_CENTER, &h, bcb(), 60.0, 0.0, B);
-            let job = egui::text::LayoutJob::simple(body, l.font(inter(), 20.0), G5, l.s(1100.0));
-            app.galley(l.p(410.0, 510.0), app.layout_job(job), G5);
+            if let Some(lg) = &self.logo {
+                app.image(lg.id(), l.r(890.0, 255.0, 140.0, 140.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            text(&app, &l, 960.0, 466.0, Align2::CENTER_CENTER, &h, bcb(), 60.0, 0.0, B);
+            let mut job = egui::text::LayoutJob::simple(body, l.font(inter(), 20.0), G5, l.s(1000.0));
+            job.halign = egui::Align::Center;
+            app.galley(l.p(960.0, 505.0), app.layout_job(job), G5);
             if ok {
-                let r = l.r(410.0, 580.0, 200.0, 90.0);
+                let r = l.r(860.0, 580.0, 200.0, 90.0);
                 let c = r.center();
                 let rot = |v: Pos2, a: f32| c + egui::emath::Rot2::from_angle(a) * (v - c);
                 let q: Vec<Pos2> = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().map(|v| rot(*v, -0.1)).collect();
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(12.0, 12.0)).collect(), G3, Stroke::NONE));
                 app.add(Shape::convex_polygon(q, B, Stroke::NONE));
-                text(&app, &l, 510.0, 625.0, Align2::CENTER_CENTER, &tx("LISTO", "DONE"), bcb(), 64.0, 0.0, N);
+                text(&app, &l, 960.0, 625.0, Align2::CENTER_CENTER, &tx("LISTO", "DONE"), bcb(), 64.0, 0.0, N);
             } else {
                 for i in 0..3 {
                     let ph = ((el * 1.0 / 1.2 - i as f32 * 0.2 / 1.2).fract() * std::f32::consts::TAU).cos() * 0.5 + 0.5;
                     let s = 13.0 * (0.4 + 0.6 * ph);
-                    let cx = 423.0 + i as f32 * 40.0;
+                    let cx = 920.0 + i as f32 * 40.0;
                     let q = [l.p(cx, 600.0 - s), l.p(cx + s, 600.0), l.p(cx, 600.0 + s), l.p(cx - s, 600.0)];
                     app.add(Shape::convex_polygon(q.to_vec(), Color32::from_white_alpha((80.0 + 175.0 * ph) as u8), Stroke::NONE));
-                }
-                if back_button(ui, &app, &l, 410.0, 680.0, &tx("[<] VOLVER", "[<] BACK")) {
-                    self.step = 2;
                 }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(33));

@@ -1888,7 +1888,7 @@ impl App {
 }
 
 /// Nombre corto del ajuste de calidad de un PC.
-fn pc_preset_name(p: u8) -> String {
+pub(super) fn pc_preset_name(p: u8) -> String {
     match p {
         1 => "Wi-Fi".into(),
         2 => tx!("Cable", "Cable"),

@@ -6,6 +6,14 @@ use super::*;
 use p5::form::{Ev, Row};
 use puente_proto::AccReq;
 
+const Q_RES: &[u32] = &[0, 1440, 1080, 900, 720, 540];
+const Q_FPS: &[u32] = &[30, 45, 60, 90, 120, 144];
+const Q_MBPS: &[u32] = &[5, 10, 15, 20, 30, 40, 50, 60, 80];
+const SV_RES: &[u32] = &[540, 720, 900, 0];
+const SV_FPS: &[u32] = &[30, 45, 60];
+const SV_MBPS: &[u32] = &[2, 4, 6, 8, 10, 15, 20];
+const RR_SPEC: &[u8] = &[0, 1, 2, 4, 6, 8, 12, 16];
+
 impl App {
     pub(super) fn ajustes_p5_screen(&mut self, ui: &mut egui::Ui, tab: u8) {
         let ctx = ui.ctx().clone();
@@ -21,7 +29,6 @@ impl App {
             keys.push(k.to_string());
             rows.push(r);
         };
-        let more = |es: &str, en: &str| Row::Button { title: t(es, en), help: t("Se abre la vista completa de esta sección.", "Opens the full view of this section."), label: t("ABRIR…", "OPEN…") };
         let info = crate::account::info();
         let user = info.as_ref().and_then(|i| i.name.clone()).or_else(|| std::env::var_os("PUENTE_P5_MUESTRA").map(|_| "JUGADOR".to_string())).unwrap_or_default();
         let mut extra = String::new();
@@ -49,12 +56,43 @@ impl App {
                 if self.prof.connect_countdown > 0 {
                     add("cd_end", Row::Chips { title: t("Si se acaba el tiempo", "When time runs out"), help: String::new(), opts: vec![t("CONECTAR", "CONNECT"), t("CANCELAR", "CANCEL")], cur: (!self.prof.countdown_connect) as usize });
                 }
-                add("", Row::Group(t("CALIDAD", "QUALITY")));
-                if self.prof.manual_quality.is_none() {
+                add("", Row::Group(t("CALIDAD DEL VÍDEO", "VIDEO QUALITY")));
+                let near = |opts: &[u32], v: u32| opts.iter().enumerate().min_by_key(|(_, o)| (**o as i64 - v as i64).abs()).map(|(i, _)| i).unwrap_or(0);
+                add("q_mode", Row::Chips { title: t("Calidad", "Quality"), help: t("Vale para todos tus PCs y juegos. Un PC con su propia calidad (abajo) manda sobre esto.", "Applies to all your PCs and games. A PC with its own quality (below) takes priority."), opts: vec![t("AUTOMÁTICA", "AUTOMATIC"), t("A MANO", "MANUAL")], cur: self.prof.manual_quality.is_some() as usize });
+                if let Some(m) = self.prof.manual_quality {
+                    add("q_res", Row::Chips { title: t("Resolución", "Resolution"), help: String::new(), opts: Q_RES.iter().map(|h| if *h == 0 { t("LA MÁXIMA", "HIGHEST") } else { format!("{h}P") }).collect(), cur: Q_RES.iter().position(|h| *h == m.height).unwrap_or(0) });
+                    add("q_fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: String::new(), opts: Q_FPS.iter().map(|f| format!("{f} FPS")).collect(), cur: near(Q_FPS, m.fps) });
+                    add("q_mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: t("Más Mbps = imagen más nítida (Wi-Fi: 10-20, cable: 30-50). Si la red va justa, baja un poco por debajo de esto.", "More Mbps = sharper picture (Wi-Fi: 10-20, cable: 30-50). If the network struggles, it goes a bit below this."), opts: Q_MBPS.iter().map(|f| format!("{f} MBPS")).collect(), cur: near(Q_MBPS, m.mbps) });
+                } else {
                     add("auto_q", Row::Switch { title: t("Ajustar la calidad según el juego", "Adjust quality to the game"), help: t("Competitivos: más fps y menos retraso. Tranquilos: mejor imagen.", "Competitive: more fps, less delay. Calm: better picture."), on: self.prof.auto_quality });
+                    if self.prof.auto_quality && !self.prof.game_quality.is_empty() {
+                        let mut names: Vec<String> = self.prof.game_quality.keys().cloned().collect();
+                        names.sort();
+                        add("", Row::Group(t("JUEGOS CON SU PROPIA CALIDAD", "GAMES WITH THEIR OWN QUALITY")));
+                        for n in names {
+                            use crate::calidad::Kind;
+                            let auto = match crate::calidad::classify(&n) { Kind::Competitive => t("COMPETITIVO", "COMPETITIVE"), Kind::Calm => t("TRANQUILO", "CALM"), _ => t("NORMAL", "NORMAL") };
+                            let cur = match self.prof.game_quality.get(&n).copied().unwrap_or_default() { Kind::Competitive => 1, Kind::Normal => 2, Kind::Calm => 3, _ => 0 };
+                            add(&format!("gq:{n}"), Row::Chips { title: n.clone(), help: String::new(), opts: vec![format!("AUTO ({auto})"), t("COMPETITIVO", "COMPETITIVE"), "NORMAL".into(), t("TRANQUILO", "CALM")], cur });
+                        }
+                    }
                 }
-                add("battery", Row::Switch { title: t("Ahorro con batería", "Battery saver"), help: t("Si el portátil está desenchufado, baja la calidad para que la batería dure más.", "When the laptop is unplugged, quality drops so the battery lasts longer."), on: self.prof.battery_saver });
-                add("more", more("Calidad manual, ahorro y PCs con su calidad", "Manual quality, saver and PCs with their own quality"));
+                add("battery", Row::Switch { title: t("Ahorro con batería", "Battery saver"), help: t("Si el portátil está desenchufado, baja la calidad para que la batería dure más. Al enchufarlo vuelve sola.", "When the laptop is unplugged, quality drops so the battery lasts longer. It goes back when plugged in."), on: self.prof.battery_saver });
+                if self.prof.battery_saver {
+                    let sv = self.prof.saver;
+                    add("sv_res", Row::Chips { title: t("Con batería, resolución máxima", "On battery, max resolution"), help: String::new(), opts: SV_RES.iter().map(|h| if *h == 0 { t("NORMAL", "NORMAL") } else { format!("{h}P") }).collect(), cur: SV_RES.iter().position(|h| *h == sv.height).unwrap_or(1) });
+                    add("sv_fps", Row::Chips { title: t("Con batería, fotogramas", "On battery, frame rate"), help: String::new(), opts: SV_FPS.iter().map(|f| format!("{f} FPS")).collect(), cur: near(SV_FPS, sv.fps) });
+                    add("sv_mbps", Row::Chips { title: t("Con batería, Mbps", "On battery, Mbps"), help: String::new(), opts: SV_MBPS.iter().map(|f| format!("{f} MBPS")).collect(), cur: near(SV_MBPS, sv.mbps) });
+                }
+                let pcs: Vec<_> = crate::account::my_pcs().into_iter().filter(|p| profile::pc_quality(&self.prof, &p.id).preset != 0).collect();
+                if !pcs.is_empty() {
+                    add("", Row::Group(t("PCS CON SU PROPIA CALIDAD", "PCS WITH THEIR OWN QUALITY")));
+                    for pc in &pcs {
+                        let q = profile::pc_quality(&self.prof, &pc.id);
+                        add(&format!("pcq:{}", pc.id), Row::Button { title: pc.label.clone(), help: super::pantallas::pc_preset_name(q.preset), label: t("CAMBIAR", "CHANGE") });
+                        add(&format!("pcr:{}", pc.id), Row::Button { title: t("Volver a la calidad de Ajustes", "Back to the Settings quality"), help: String::new(), label: t("COMO EN AJUSTES", "LIKE SETTINGS") });
+                    }
+                }
                 add("", Row::Group(t("SOBRE EL VÍDEO", "OVER THE VIDEO")));
                 add("stats", Row::Switch { title: t("Estadísticas encima del vídeo", "Stats over the video"), help: t("Retraso, fps, Mbps y pérdida en una esquina.", "Delay, fps, Mbps and loss in a corner."), on: backend::stats_overlay_saved(&self.prof) });
                 add("chat", Row::Switch { title: t("Chat de la partida sobre el vídeo", "Game chat over the video"), help: t("Los mensajes aparecen unos segundos sin abrir el menú.", "Messages show up for a few seconds without opening the menu."), on: self.prof.chat_overlay });
@@ -72,7 +110,51 @@ impl App {
                 add("privacy", Row::Switch { title: t("Pantalla de privacidad", "Privacy screen"), help: t("Los monitores de este PC se ven en negro; quien juega sigue viendo el juego.", "This PC's monitors go black; the player still sees the game."), on: self.prof.privacy_screen });
                 add("mute", Row::Switch { title: t("Silenciar mis altavoces", "Mute my speakers"), help: t("No se oye aquí. Si en el otro PC deja de oírse, desactívalo.", "No sound here. If the other PC loses sound, turn it off."), on: self.prof.mute_remote });
                 add("access", Row::Button { title: t("Quién puede entrar", "Who can come in"), help: t("Permisos por nivel: mis PCs, amigos y con código.", "Permissions by level: my PCs, friends and with a code."), label: t("ACCESOS", "ACCESS") });
-                add("more", more("Reglas de la sala, PIN de Windows y encendido a distancia", "Room rules, Windows PIN and remote power-on"));
+                if backend::service_enabled() {
+                    add("", Row::Group(t("DESBLOQUEAR ESTE PC", "UNLOCK THIS PC")));
+                    if backend::has_unlock_pin() {
+                        add("pin_del", Row::Button { title: t("PIN de Windows guardado", "Windows PIN saved"), help: t("Al abrir un juego desde otro PC, este se desbloquea solo (y se vuelve a bloquear al salir).", "Opening a game from another PC unlocks this one (and it locks again afterwards)."), label: t("BORRAR PIN", "DELETE PIN") });
+                    } else {
+                        add("pin", Row::Password { title: t("PIN o contraseña de Windows", "Windows PIN or password"), help: t("Para desbloquearlo solo. Se guarda cifrado en este PC. Enter para guardar.", "To unlock it by itself. Stored encrypted on this PC. Enter to save."), value: self.pin_input.clone() });
+                    }
+                }
+                add("", Row::Group(t("REGLAS DE LA PARTIDA (POR DEFECTO)", "GAME RULES (DEFAULT)")));
+                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("El admin puede cambiarlas durante la partida.", "The admin can change them during the game."), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(1, 8) - 1) as usize });
+                add("rr_appr", Row::Chips { title: t("Quién deja entrar a una partida en curso", "Who lets people into a game in progress"), help: String::new(), opts: vec![t("EL ADMIN", "THE ADMIN"), t("YO", "ME"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match self.prof.room_approval { 2 => 1, 0 => 2, _ => 0 } });
+                add("rr_own", Row::Switch { title: t("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking"), help: String::new(), on: self.prof.own_pcs_direct });
+                add("rr_spec", Row::Chips { title: t("Espectadores como máximo", "Max spectators"), help: String::new(), opts: RR_SPEC.iter().map(|n| n.to_string()).collect(), cur: RR_SPEC.iter().position(|n| *n >= self.prof.room_spectators).unwrap_or(RR_SPEC.len() - 1) });
+                add("rr_launch", Row::Switch { title: t("Los demás pueden abrir y cambiar de juego", "Others can open and change games"), help: String::new(), on: self.prof.room_guests_launch });
+                add("rr_inv", Row::Switch { title: t("Los demás pueden invitar", "Others can invite"), help: t("Si no, solo invita el admin.", "Otherwise only the admin invites."), on: self.prof.room_others_invite });
+                let w = backend::wake_state();
+                add("", Row::Group(t("ENCENDIDO A DISTANCIA", "REMOTE POWER-ON")));
+                if w.shutdown_pending {
+                    add("wk_cancel", Row::Button { title: t("Este PC se apagará en menos de 1 minuto", "This PC will shut down in under a minute"), help: t("Se encendió a distancia y ya no hay nadie.", "It was turned on remotely and nobody is using it."), label: t("CANCELAR APAGADO", "CANCEL SHUTDOWN") });
+                }
+                match w.test {
+                    Some(true) => add("", Row::Info { title: t("Prueba de encendido", "Power-on test"), value: t("HA FUNCIONADO", "IT WORKED") }),
+                    Some(false) => add("", Row::Info { title: t("Prueba de encendido", "Power-on test"), value: t("NO SE ENCENDIÓ", "IT DIDN'T TURN ON") }),
+                    None => {}
+                }
+                add("wk_on", Row::Switch { title: t("Permitir encender este PC a distancia", "Allow turning this PC on remotely"), help: t("Desde tus PCs, aunque esté apagado. Si se enciende así, se apaga solo al acabar.", "From your PCs, even when it's off. If it's turned on that way, it shuts down by itself afterwards."), on: self.prof.wake_on });
+                if self.prof.wake_on {
+                    add("wk_fr", Row::Switch { title: t("Mis amigos también pueden encenderlo", "My friends can turn it on too"), help: String::new(), on: self.prof.wake_friends });
+                    if !always {
+                        add("", Row::Info { title: t("Activa «Estar siempre disponible»", "Turn on «Always available»"), value: t("SIN ÉL NO HABRÁ PUENTE AL ENCENDER", "WITHOUT IT THERE'S NO PUENTE AFTER BOOT") });
+                    }
+                    if w.analyzing {
+                        add("", Row::Info { title: t("Analizando la placa, la red y el router…", "Analyzing the motherboard, network and router…"), value: String::new() });
+                        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                    }
+                    if let Some(r) = &w.report {
+                        for (ok, line) in backend::wake_verdict(r) {
+                            add("", Row::Info { title: line, value: match ok { Some(true) => "OK".into(), Some(false) => t("FALLO", "FAIL"), None => "—".into() } });
+                        }
+                        add("wk_copy", Row::Button { title: t("Copiar el análisis", "Copy the analysis"), help: String::new(), label: t("COPIAR", "COPY") });
+                    }
+                    add("wk_prep", Row::Button { title: t("Preparar este PC", "Set up this PC"), help: t("Pide permiso de administrador: activa el encendido por red en la tarjeta (la red se corta un segundo).", "Asks for admin permission: enables wake-on-LAN on the network card (the network drops for a second)."), label: t("PREPARAR", "SET UP") });
+                    add("wk_ref", Row::Button { title: t("Analizar de nuevo", "Analyze again"), help: String::new(), label: t("ANALIZAR", "ANALYZE") });
+                    add("wk_test", Row::Button { title: t("Probar el encendido", "Test power-on"), help: t("Apaga este PC ahora y el servidor intenta encenderlo a los 90 s. Guarda lo que tengas abierto.", "Shuts this PC down now and the server tries to turn it on after 90 s. Save your work."), label: if self.wake_test_armed { t("SÍ, APAGAR Y PROBAR", "YES, SHUT DOWN AND TEST") } else { t("PROBAR", "TEST") } });
+                }
             }
             4 => {
                 use crate::atajos::{ACTIONS, GROUPS};
@@ -98,10 +180,51 @@ impl App {
             }
             _ => {
                 add("tickets", Row::Button { title: t("Mis tickets", "My tickets"), help: t("Cuéntanos un problema; te respondemos aquí y con un aviso.", "Tell us about a problem; we answer here and with a notice."), label: t("ABRIR", "OPEN") });
-                add("more", more("Comprobar que todo va bien, preguntas frecuentes y conceptos", "Check everything works, FAQ and concepts"));
+                add("diag", Row::Button { title: t("Comprobar que todo va bien", "Check that everything works"), help: t("Revisa pantalla, gráfica, sonido, red y servidor. El resultado también llega al soporte.", "Checks screen, graphics, sound, network and server. The result also reaches support."), label: t("COMPROBAR", "CHECK") });
+                if let Some(out) = self.diag_out.lock().unwrap().clone() {
+                    for line in out.lines().filter(|l| !l.trim().is_empty()) {
+                        let (v, txt) = if let Some(r) = line.strip_prefix("FALLO") { (t("FALLO", "FAIL"), r) } else if let Some(r) = line.strip_prefix("OK") { ("OK".to_string(), r) } else { (String::new(), line) };
+                        add("", Row::Info { title: txt.trim_start_matches([':', ' ', '-']).to_string(), value: v });
+                    }
+                }
+                add("", Row::Group(t("SI ALGO VA MAL", "IF SOMETHING GOES WRONG")));
+                for (a, b) in [
+                    (t("No se ve nada", "Nothing is shown"), t("Si estás viendo el escritorio, puede que ese PC no te haya dado permiso. Abre un juego desde la lista.", "If you're viewing the desktop, that PC may not have given you permission. Open a game from the list.")),
+                    (t("Va a tirones", "It stutters"), t("Abre las estadísticas (Ctrl+Mayús+I). Si la pérdida está alta, acércate al router o usa cable; en la ficha del PC puedes bajar la calidad.", "Open the stats (Ctrl+Shift+I). If loss is high, get closer to the router or use a cable; you can lower the quality in the PC's page.")),
+                    (t("No se oye", "No sound"), t("En ese PC, desactiva «Silenciar mis altavoces» (Ajustes › Compartir).", "On that PC, turn off «Mute my speakers» (Settings › Share).")),
+                    (t("No encuentra mi juego", "My game isn't found"), t("Biblioteca › «+ Añadir juego» y elige su .exe.", "Library › «+ Add game» and pick its .exe.")),
+                ] {
+                    add("", Row::Note { title: a, help: b });
+                }
+                add("", Row::Group(t("CONCEPTOS", "CONCEPTS")));
+                for (a, b) in [
+                    (t("Jugar en otro PC", "Play on another PC"), t("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
+                    (t("Compartir este PC", "Share this PC"), t("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
+                    (t("J1, J2, J3, J4", "P1, P2, P3, P4"), t("El número de jugador dentro del juego. J1 es el dueño del PC; los que se unen son J2, J3…", "The player number inside the game. P1 is the PC's owner; those who join are P2, P3…")),
+                    (t("Admin", "Admin"), t("Quien manda en la partida: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the game: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
+                    (t("Tener el teclado", "Having the keyboard"), t("Solo una persona controla el teclado y el ratón a la vez; los demás juegan con mando (su teclado hace de mando).", "Only one person controls the keyboard and mouse at a time; the others play with a controller (their keyboard acts as one).")),
+                    (t("Espectador", "Spectator"), t("Ve la partida pero no juega.", "Watches the game but doesn't play.")),
+                    (t("Solo el juego / escritorio", "Game only / desktop"), t("Normalmente solo se ve el juego. Ver el escritorio completo necesita permiso del dueño.", "Normally only the game is shown. Seeing the full desktop needs the owner's permission.")),
+                    (t("Pantalla virtual", "Virtual display"), t("Una pantalla invisible con la resolución del PC desde el que juegas: el juego se ve bien aunque los monitores sean distintos o estén apagados.", "An invisible screen with the resolution of the PC you play from: the game looks right even if the monitors differ or are off.")),
+                ] {
+                    add("", Row::Note { title: a, help: b });
+                }
+                add("", Row::Group(t("VERSIÓN", "VERSION")));
                 add("", Row::Info { title: t("Versión", "Version"), value: crate::update::version_text() });
+                if backend::offer_install() {
+                    add("install", Row::Button { title: t("Instalar Bridge;Gate en este PC", "Install Bridge;Gate on this PC"), help: t("Menú Inicio, escritorio y actualizaciones automáticas.", "Start menu, desktop and automatic updates."), label: t("INSTALAR", "INSTALL") });
+                } else {
+                    add("uninstall", Row::Button { title: t("Desinstalar Bridge;Gate", "Uninstall Bridge;Gate"), help: t("Se actualiza solo; esto lo quita de este PC.", "It updates by itself; this removes it from this PC."), label: t("DESINSTALAR…", "UNINSTALL…") });
+                }
                 if crate::account::is_admin() {
-                    add("more", more("Soporte (admin) y pruebas", "Support (admin) and tests"));
+                    add("", Row::Group(t("SOLO ADMIN", "ADMIN ONLY")));
+                    add("adm_tk", Row::Button { title: t("Soporte: los tickets de todos", "Support: everyone's tickets"), help: t("Responder, cerrar o enviar a Claude.", "Answer, close or send to Claude."), label: t("ABRIR", "OPEN") });
+                    add("adm_diag", Row::Switch { title: t("Modo diagnóstico", "Diagnostic mode"), help: t("Graba medio segundo de pantalla al abrir y cerrar el overlay; va con los registros.", "Records half a second of screen when opening and closing the overlay; goes with the logs."), on: !self.prof.diag_off });
+                    let st = backend::overlay_test_state();
+                    add("adm_ov", Row::Button { title: t("Probar el overlay en este PC", "Test the overlay on this PC"), help: if st.is_empty() { t("1-2 minutos: abre un juego de prueba y el overlay varias veces. No toques nada mientras.", "1-2 minutes: opens a test game and the overlay several times. Don't touch anything meanwhile.") } else { st.clone() }, label: if st.starts_with("probando") { t("PROBANDO…", "TESTING…") } else { t("PROBAR", "TEST") } });
+                    if st.starts_with("probando") {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                    }
                 }
             }
         }
@@ -157,6 +280,56 @@ impl App {
                     self.prof.auto_quality = *on;
                     save = true;
                 }
+                (Row::Chips { cur, .. }, "q_mode") => {
+                    self.prof.manual_quality = (*cur == 1).then(profile::ManualQuality::default);
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "q_res") => {
+                    if let Some(m) = self.prof.manual_quality.as_mut() {
+                        m.height = Q_RES[*cur];
+                    }
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "q_fps") => {
+                    if let Some(m) = self.prof.manual_quality.as_mut() {
+                        m.fps = Q_FPS[*cur];
+                    }
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "q_mbps") => {
+                    if let Some(m) = self.prof.manual_quality.as_mut() {
+                        m.mbps = Q_MBPS[*cur];
+                    }
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, k) if k.starts_with("gq:") => {
+                    use crate::calidad::Kind;
+                    let n = k[3..].to_string();
+                    match *cur {
+                        1 => self.prof.game_quality.insert(n, Kind::Competitive),
+                        2 => self.prof.game_quality.insert(n, Kind::Normal),
+                        3 => self.prof.game_quality.insert(n, Kind::Calm),
+                        _ => self.prof.game_quality.insert(n, Kind::Auto),
+                    };
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "sv_res") => {
+                    self.prof.saver.height = SV_RES[*cur];
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "sv_fps") => {
+                    self.prof.saver.fps = SV_FPS[*cur];
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "sv_mbps") => {
+                    self.prof.saver.mbps = SV_MBPS[*cur];
+                    save = true;
+                }
+                (_, k) if k.starts_with("pcq:") => self.screen = Screen::PcCfg(k[4..].to_string()),
+                (_, k) if k.starts_with("pcr:") => {
+                    self.prof.pc_quality.remove(&k[4..]);
+                    save = true;
+                }
                 (Row::Switch { on, .. }, "battery") => {
                     self.prof.battery_saver = *on;
                     save = true;
@@ -197,6 +370,98 @@ impl App {
                 (Row::Switch { on, .. }, "mute") => {
                     self.prof.mute_remote = *on;
                     save = true;
+                }
+                (Row::Password { value, .. }, "pin") => {
+                    self.pin_input = value.clone();
+                    if e == Ev::Pressed && !self.pin_input.is_empty() {
+                        backend::set_unlock_pin(Some(&self.pin_input));
+                        self.pin_input.clear();
+                    }
+                }
+                (_, "pin_del") => backend::set_unlock_pin(None),
+                (Row::Chips { cur, .. }, "rr_max") => {
+                    self.prof.room_max = *cur as u8 + 1;
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "rr_appr") => {
+                    self.prof.room_approval = [1, 2, 0][*cur];
+                    save = true;
+                }
+                (Row::Switch { on, .. }, "rr_own") => {
+                    self.prof.own_pcs_direct = *on;
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "rr_spec") => {
+                    self.prof.room_spectators = RR_SPEC[*cur];
+                    save = true;
+                }
+                (Row::Switch { on, .. }, "rr_launch") => {
+                    self.prof.room_guests_launch = *on;
+                    save = true;
+                }
+                (Row::Switch { on, .. }, "rr_inv") => {
+                    self.prof.room_others_invite = *on;
+                    save = true;
+                }
+                (_, "wk_cancel") => backend::wake_cancel_shutdown(),
+                (Row::Switch { on, .. }, "wk_on") => {
+                    self.prof.wake_on = *on;
+                    save = true;
+                    let _ = profile::save_profile(&self.prof);
+                    backend::wake_refresh();
+                }
+                (Row::Switch { on, .. }, "wk_fr") => {
+                    self.prof.wake_friends = *on;
+                    let _ = profile::save_profile(&self.prof);
+                    backend::wake_refresh();
+                }
+                (_, "wk_copy") => {
+                    if let Some(r) = &backend::wake_state().report {
+                        let lines: Vec<String> = backend::wake_verdict(r).iter().map(|(ok, l)| format!("{} {l}", match ok { Some(true) => "OK", Some(false) => "FALLO", None => "-" })).collect();
+                        ctx.copy_text(lines.join("\n"));
+                    }
+                }
+                (_, "wk_prep") => backend::wake_prepare(),
+                (_, "wk_ref") => backend::wake_refresh(),
+                (_, "wk_test") => {
+                    if self.wake_test_armed {
+                        backend::wake_test();
+                    }
+                    self.wake_test_armed = !self.wake_test_armed;
+                }
+                (_, "diag") => {
+                    let out = self.diag_out.clone();
+                    *out.lock().unwrap() = Some(t("Comprobando…", "Checking…"));
+                    std::thread::spawn(move || {
+                        #[cfg(windows)]
+                        let r = crate::win::diag::run();
+                        #[cfg(not(windows))]
+                        let r = String::from("solo en Windows");
+                        *out.lock().unwrap() = Some(r);
+                    });
+                }
+                (_, "install") => match backend::install() {
+                    Ok(()) => std::process::exit(0),
+                    Err(e) => self.msg = t(&format!("No se pudo instalar: {e:#}"), &format!("Couldn't install: {e:#}")),
+                },
+                (_, "uninstall") => {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--desinstalar").spawn();
+                    }
+                }
+                (_, "adm_tk") => {
+                    self.p5_tickets_open = true;
+                    self.p5_tickets_admin = true;
+                    crate::account::ticket_admin("list", "", "");
+                }
+                (Row::Switch { on, .. }, "adm_diag") => {
+                    self.prof.diag_off = !on;
+                    save = true;
+                }
+                (_, "adm_ov") => {
+                    if !backend::overlay_test_state().starts_with("probando") {
+                        backend::overlay_test_start();
+                    }
                 }
                 (_, "access") => self.screen = Screen::Access,
                 (_, "more") => self.p5_classic = true,
@@ -261,7 +526,8 @@ impl App {
         use p5::tickets::{Action, Msg, Ticket};
         let ctx = ui.ctx().clone();
         let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
-        let mut raw = crate::account::tickets(Duration::from_secs(30)).unwrap_or_default();
+        let admin = self.p5_tickets_admin;
+        let mut raw = if admin { crate::account::admin_tickets(Duration::from_secs(20)).unwrap_or_default() } else { crate::account::tickets(Duration::from_secs(30)).unwrap_or_default() };
         if raw.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
             let now = crate::store::now_secs();
             raw = vec![
@@ -274,10 +540,10 @@ impl App {
         }
         let list: Vec<Ticket> = raw.iter().map(|t| Ticket {
             id: t["id"].as_str().unwrap_or("").to_string(),
-            subject: t["category"].as_str().unwrap_or("").to_string(),
+            subject: if admin { format!("{} · {}", t["user"].as_str().unwrap_or(""), t["category"].as_str().unwrap_or("")) } else { t["category"].as_str().unwrap_or("").to_string() },
             status: t["status"].as_str().unwrap_or("abierto").to_string(),
             when: profile::ago(t["messages"].as_array().and_then(|m| m.last()).and_then(|m| m["ts"].as_u64()).unwrap_or(t["created"].as_u64().unwrap_or(0))),
-            msgs: t["messages"].as_array().cloned().unwrap_or_default().iter().map(|m| Msg { mine: m["from"] != "soporte", when: profile::ago(m["ts"].as_u64().unwrap_or(0)), text: m["text"].as_str().unwrap_or("").to_string() }).collect(),
+            msgs: t["messages"].as_array().cloned().unwrap_or_default().iter().map(|m| Msg { mine: (m["from"] == "soporte") == admin, when: profile::ago(m["ts"].as_u64().unwrap_or(0)), text: m["text"].as_str().unwrap_or("").to_string() }).collect(),
         }).collect();
         let supports: Vec<(String, usize)> = raw.iter().map(|t| (t["id"].as_str().unwrap_or("").to_string(), t["messages"].as_array().map(|m| m.iter().filter(|x| x["from"] == "soporte").count()).unwrap_or(0))).collect();
         let mut reply = self.t_reply.remove("_p5").unwrap_or_default();
@@ -287,14 +553,25 @@ impl App {
         let notices = self.notice_count();
         let sending = self.t_sending.load(Ordering::SeqCst);
         let scr = self.p5_tickets.get_or_insert_with(|| Box::new(p5::tickets::Tickets::new(&ctx)));
-        let act = scr.ui(ui, p5::tickets::Data { list, notices, msg: crate::account::message(), sending, reply: &mut reply, subject: &mut subject, body: &mut body, diag: &mut diag }, input);
+        let act = scr.ui(ui, p5::tickets::Data { list, notices, msg: crate::account::message(), sending, reply: &mut reply, subject: &mut subject, body: &mut body, diag: &mut diag, admin }, input);
         self.t_diag = diag;
         match act {
             None => {}
             Some(Action::Back) => {
                 self.p5_tickets_open = false;
+                self.p5_tickets_admin = false;
                 self.p5_tickets = None;
             }
+            Some(Action::Claude(id)) => {
+                crate::account::ticket_admin("claude", &id, reply.trim());
+                reply.clear();
+            }
+            Some(Action::Reply(id)) if admin => {
+                crate::account::ticket_admin("reply", &id, reply.trim());
+                reply.clear();
+            }
+            Some(Action::Close(id)) if admin => crate::account::ticket_admin("close", &id, ""),
+            Some(Action::Seen(_)) | Some(Action::New) if admin => {}
             Some(Action::Seen(id)) => {
                 let n = supports.iter().find(|s| s.0 == id).map(|s| s.1).unwrap_or(0);
                 if self.prof.tickets_seen.get(&id).copied().unwrap_or(0) != n {
