@@ -2,9 +2,12 @@
 //! Fuente de verdad: `diseno/spec-egui.md` y los prototipos de `diseno/menu/p5/*.html`.
 //! Todas las medidas van en px del lienzo de diseño (1920×1080); `Lienzo` las pasa a la pantalla.
 
+pub mod accesos;
+pub mod amigos;
 pub mod anadir;
 pub mod biblioteca;
 pub mod bit;
+pub mod compartir;
 pub mod conectar;
 pub mod demo;
 pub mod form;
@@ -683,6 +686,12 @@ mod tests {
 /// Letras recortadas de un título de sección (como `recorte()` de los prototipos, sin cinta).
 /// Devuelve el ancho en px del lienzo. `y` = línea de abajo de las letras.
 pub fn cut_title(p: &Painter, l: &Lienzo, x: f32, y: f32, t: &str, base: f32, seed: u64) -> f32 {
+    cut_title_ink(p, l, x, y, t, base, seed, B, N)
+}
+
+/// Como `cut_title` con tinta y papel a elegir (sobre fondo blanco: tinta negra).
+#[allow(clippy::too_many_arguments)]
+pub fn cut_title_ink(p: &Painter, l: &Lienzo, x: f32, y: f32, t: &str, base: f32, seed: u64, ink: Color32, paper: Color32) -> f32 {
     let mut s = seed;
     let mut r = || {
         s = (s * 9301 + 49297) % 233280;
@@ -697,7 +706,7 @@ pub fn cut_title(p: &Painter, l: &Lienzo, x: f32, y: f32, t: &str, base: f32, se
         let size = (base * if i == 0 { 1.1 } else { 0.82 + r() * 0.3 }).round();
         let inv = r() < 0.22;
         let rot = (r() - 0.5) * 8.0;
-        let (fg, bg) = if inv { (N, Some(B)) } else { (B, None) };
+        let (fg, bg) = if inv { (paper, Some(ink)) } else { (ink, None) };
         let g = galley(p, l, &ch, fams[fi].clone(), size, 0.0, fg);
         let w = g.size().x / l.scale + if inv { 8.0 } else { 4.0 };
         let h = size * 0.95;

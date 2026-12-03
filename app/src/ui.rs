@@ -111,6 +111,10 @@ struct App {
     p5_con: Option<Box<p5::conectar::Conectar>>,
     p5_pc: Option<Box<p5::pc::PcScreen>>,
     p5_anadir: Option<Box<p5::anadir::Anadir>>,
+    p5_comp: Option<Box<p5::compartir::Compartir>>,
+    p5_acc: Option<Box<p5::accesos::Accesos>>,
+    p5_acc_games: Option<usize>,
+    p5_amigos: Option<Box<p5::amigos::Amigos>>,
     /// Ver la ficha de PC con el aspecto antiguo (sus ajustes a distancia aún no tienen versión nueva).
     p5_classic: bool,
     p5_sweep: Option<(p5::Anim, bool)>,
@@ -576,6 +580,10 @@ impl App {
             p5_con: None,
             p5_pc: None,
             p5_anadir: None,
+            p5_comp: None,
+            p5_acc: None,
+            p5_acc_games: None,
+            p5_amigos: None,
             p5_classic: false,
             p5_sweep: None,
             p5_pending: None,
@@ -2889,9 +2897,7 @@ impl App {
     /// barrido; al volver al Inicio, el mismo barrido al revés.
     fn p5_transitions(&mut self, ctx: &egui::Context) {
         if self.screen != self.p5_prev {
-            if !matches!(self.screen, Screen::PcCfg(_)) {
-                self.p5_classic = false;
-            }
+            self.p5_classic = false;
             if self.screen == Screen::Menu {
                 p5::sfx::play("barrido_vuelta");
                 if !p5::reduce_motion() {
@@ -3258,7 +3264,7 @@ impl App {
         }
         // (el menú de inicio no tiene barra: el puntito de avisos va en «Mi perfil»)
         let p5_on = crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some();
-        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc) || matches!(self.screen, Screen::PcCfg(_)) && !self.p5_classic)) {
+        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients) && !self.p5_classic)) {
             egui::Panel::top("cabecera").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.header(ui);
@@ -3285,6 +3291,12 @@ impl App {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.biblioteca_screen(ui));
         } else if let (true, false, Screen::PcCfg(id)) = (p5_on, self.p5_classic, self.screen.clone()) {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.pc_screen(ui, &id));
+        } else if p5_on && !self.p5_classic && self.screen == Screen::Clients {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.compartir_screen(ui));
+        } else if p5_on && self.screen == Screen::Friends {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.amigos_screen(ui));
+        } else if p5_on && self.screen == Screen::Access {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.accesos_p5_screen(ui));
         } else if p5_on && self.screen == Screen::AddPc {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.anadir_screen(ui));
         } else if p5_on && self.screen == Screen::Hosts {
