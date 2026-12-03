@@ -82,6 +82,7 @@ mod pantallas;
 mod perfil;
 mod perfil_p5;
 mod ajustes_p5;
+mod sala_p5;
 mod prueba;
 
 enum Conn {
@@ -130,6 +131,14 @@ struct App {
     p5_avisos: bool,
     p5_dlg: p5::dialogos::State,
     p5_shutdown_hidden: bool,
+    p5_sala: Option<Box<p5::sala::Sala>>,
+    p5_sala_disc: bool,
+    p5_muestra_hecha: bool,
+    p5_sala_invite: bool,
+    /// sesión en curso: (inicio, inicio Unix, PC, con quién, última línea de estadísticas)
+    p5_sess: Option<(std::time::Instant, u64, String, Vec<String>, String)>,
+    p5_end: Option<sala_p5::SessionEnd>,
+    p5_end_scr: Option<Box<p5::sesion::Sesion>>,
     p5_avisos_scr: Option<Box<p5::avisos::Avisos>>,
     p5_tickets: Option<Box<p5::tickets::Tickets>>,
     /// Ver la ficha de PC con el aspecto antiguo (sus ajustes a distancia aún no tienen versión nueva).
@@ -619,6 +628,13 @@ impl App {
             p5_avisos: false,
             p5_dlg: Default::default(),
             p5_shutdown_hidden: false,
+            p5_sala: None,
+            p5_sala_disc: false,
+            p5_muestra_hecha: false,
+            p5_sala_invite: false,
+            p5_sess: None,
+            p5_end: None,
+            p5_end_scr: None,
             p5_avisos_scr: None,
             p5_tickets: None,
             p5_classic: false,
@@ -1302,6 +1318,14 @@ impl App {
             let g = s.lock().unwrap();
             (g.games.clone(), g.status.clone())
         }).unwrap_or_default();
+        if p5_style() {
+            let esc = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
+            self.sala_p5(ctx, &games, &status, close_keys && !esc);
+            self.overlay_reveal_step(ctx);
+            self.overlay_cover(ctx);
+            ctx.request_repaint_after(Duration::from_millis(33));
+            return;
+        }
         // (los paneles del overlay son siempre oscuros: también sus botones, aunque el tema sea claro)
         let saved_visuals = ctx.global_style().visuals.clone();
         ctx.set_visuals(egui::Visuals::dark());
@@ -2893,6 +2917,12 @@ impl App {
         let sample = std::env::var("PUENTE_P5_DIALOGO").ok();
         if !backend::wake_state().shutdown_pending && sample.as_deref() != Some("apagado") {
             self.p5_shutdown_hidden = false;
+            if sample.as_deref() == Some("cuenta") {
+                let b = [tx!("ACEPTAR", "ACCEPT"), tx!("CANCELAR", "CANCEL")];
+                let left = 7u64.saturating_sub(self.overlay_since.elapsed().as_secs() % 8);
+                let _ = p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "cuenta", tag: &tx!("CUENTA ATRÁS", "COUNTDOWN"), title: &tx!("Te conectas a «PC-ESTUDIO»", "Connecting you to «PC-ESTUDIO»"), code: None, big: Some(format!("0:{left:02}")), bar: Some(left as f32 / 10.0), body: &tx!("Se conecta sola al acabar la cuenta atrás.", "It connects by itself when the countdown ends."), buttons: &b });
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
             if let Some(v) = sample.as_deref().filter(|v| *v == "huella") {
                 let b = [tx!("ACEPTAR", "ACCEPT"), tx!("RECHAZAR", "REJECT")];
                 let _ = (v, p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: "«PC-ESTUDIO» quiere conectarse a este PC.", code: Some("7C2E-9A41"), big: None, bar: None, body: &tx!("Comprueba que coincide con la que muestra ese PC.", "Check that it matches the one shown on that PC."), buttons: &b }));
@@ -3393,10 +3423,14 @@ impl App {
                 });
             });
         }
+        self.track_session();
         // (antes que las pantallas: los diálogos se quedan las teclas)
         self.approval_dialog(&ctx);
         self.shutdown_dialog(&ctx);
-        if p5_on && self.p5_avisos {
+        if self.sala_muestra(&ctx) {
+        } else if p5_on && self.p5_end.is_some() {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.sesion_p5(ui));
+        } else if p5_on && self.p5_avisos {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.avisos_p5_screen(ui));
         } else if p5_on && self.screen == Screen::Menu {
             // Inicio del rediseño: ocupa toda la ventana

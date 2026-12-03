@@ -21,6 +21,8 @@ pub mod pc;
 pub mod perfil;
 pub mod plataformas;
 pub mod ranking;
+pub mod sala;
+pub mod sesion;
 pub mod tareas;
 pub mod tickets;
 pub mod geom;

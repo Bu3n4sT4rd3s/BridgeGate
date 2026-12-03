@@ -1,0 +1,136 @@
+//! zp_sesion · fin de sesión: a la izquierda (blanco) tiempo, con quién y la imagen; a la derecha
+//! (negro) la experiencia ganada línea a línea y el total. Enter salta las animaciones y vuelve.
+
+use super::*;
+use eframe::egui;
+use egui::{Align2, Key};
+
+pub struct Data {
+    pub pc: String,
+    pub secs: u64,
+    pub people: Vec<String>,
+    pub image: String,
+    pub xp: Vec<(String, i64)>,
+}
+
+pub struct Sesion {
+    enter: Anim,
+    skipped: bool,
+    logo: Option<egui::TextureHandle>,
+}
+
+fn tx(es: &str, en_: &str) -> String {
+    if en() { en_.to_string() } else { es.to_string() }
+}
+
+fn dur(secs: u64) -> String {
+    let (h, m) = (secs / 3600, (secs % 3600) / 60);
+    if h > 0 { format!("{h} H {m} MIN") } else { format!("{} MIN", m.max(1)) }
+}
+
+impl Sesion {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        sfx::play("barrido");
+        Self { enter: Anim::new(0.5), skipped: false, logo }
+    }
+
+    /// true = volver al inicio.
+    pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data) -> bool {
+        let ctx = ui.ctx().clone();
+        let screen = ui.max_rect();
+        let l = Lienzo::fit(screen);
+        let p = ui.painter_at(screen);
+        let el = self.enter.start.elapsed().as_secs_f32();
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape) || i.key_pressed(Key::Space));
+        let total_t = 1.2 + d.xp.len() as f32 * 0.35;
+        let mut back = false;
+        if enter && el > 0.3 {
+            if self.skipped || el > total_t {
+                back = true;
+            } else {
+                self.skipped = true;
+            }
+        }
+        let tt = if self.skipped || reduce_motion() { 99.0 } else { el };
+        frame(&p, &l, screen);
+        let app = p.with_clip_rect(app_rect(&l));
+        let k = ease((tt / 0.5).clamp(0.0, 1.0));
+        let white = [l.p(60.0, 50.0), l.p(750.0 - 500.0 * (1.0 - k), 50.0), l.p(500.0 - 500.0 * (1.0 - k), 1040.0), l.p(60.0, 1040.0)];
+        geom::fill(&app, &white, B);
+        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &format!("{} :: {}", tx("sesión terminada", "session over"), d.pc.to_lowercase()), notices: 0, sfx_on: sfx::on() });
+        if clicks.sfx {
+            sfx::set_on(!sfx::on());
+        }
+        // izquierda
+        let rows: Vec<(String, String, String)> = {
+            let mut v = vec![(tx("TIEMPO", "TIME"), dur(d.secs), String::new())];
+            if !d.people.is_empty() {
+                let names: Vec<String> = d.people.iter().take(3).map(|n| n.to_uppercase()).collect();
+                let more = if d.people.len() > 3 { format!(" +{}", d.people.len() - 3) } else { String::new() };
+                v.push((tx("CON", "WITH"), names.join(", ") + &more, String::new()));
+            } else {
+                v.push((tx("CON", "WITH"), tx("SOLO", "ALONE"), String::new()));
+            }
+            if !d.image.is_empty() {
+                let parts: Vec<&str> = d.image.split(" · ").collect();
+                v.push((tx("IMAGEN", "PICTURE"), parts.iter().take(2).copied().collect::<Vec<_>>().join(" · ").to_uppercase(), parts.get(2).map(|s| s.to_uppercase()).unwrap_or_default()));
+            }
+            v.push((tx("EN", "ON"), d.pc.to_uppercase(), String::new()));
+            v
+        };
+        for (i, (k_, v, extra)) in rows.iter().enumerate() {
+            let a = ((tt - 0.3 - i as f32 * 0.12) / 0.3).clamp(0.0, 1.0);
+            let x = 160.0 - 80.0 * (1.0 - ease(a));
+            let y = 500.0 + i as f32 * 60.0;
+            let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
+            text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4);
+            let clip = app.with_clip_rect(l.r(360.0, y - 30.0, 380.0, 60.0));
+            let r = text(&clip, &l, x + 208.0, y, Align2::LEFT_CENTER, v, bcb(), 38.0, 0.0, col);
+            if !extra.is_empty() {
+                text(&clip, &l, l.inv(r.right_center()).x + 10.0, y + 8.0, Align2::LEFT_CENTER, extra, mono(), 12.0, 3.0, G4);
+            }
+            app.line_segment([l.p(160.0, y + 28.0), l.p(600.0 - (y - 500.0) * 0.44, y + 28.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
+        }
+        // derecha: experiencia
+        text(&app, &l, 1174.0, 212.0, Align2::LEFT_CENTER, &tx("EXPERIENCIA", "EXPERIENCE"), mono(), 14.0, 6.0, G4);
+        let mut total = 0i64;
+        let mut shown = 0usize;
+        for (i, (t_, xp)) in d.xp.iter().take(8).enumerate() {
+            let a = ((tt - 0.8 - i as f32 * 0.35) / 0.25).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                break;
+            }
+            shown += 1;
+            total += xp;
+            let y = 254.0 + i as f32 * 61.0;
+            let col = Color32::from_white_alpha((240.0 * a) as u8);
+            let clip = app.with_clip_rect(l.r(1170.0, y - 30.0, 500.0, 60.0));
+            text(&clip, &l, 1174.0 + 30.0 * (1.0 - a), y, Align2::LEFT_CENTER, t_, bcb(), 30.0, 0.0, col);
+            text(&app, &l, 1814.0, y, Align2::RIGHT_CENTER, &format!("{}{xp}", if *xp >= 0 { "+" } else { "" }), bcb(), 34.0, 0.0, col);
+            app.line_segment([l.p(1174.0, y + 28.0), l.p(1814.0, y + 28.0)], l.stroke(1.5, G3));
+        }
+        if d.xp.is_empty() {
+            let job = egui::text::LayoutJob::simple(tx("La experiencia de esta sesión se suma en unos minutos: la verás en tu perfil.", "This session's experience is added in a few minutes: you'll see it in your profile."), l.font(inter(), 20.0), G5, l.s(620.0));
+            app.galley(l.p(1174.0, 250.0), app.layout_job(job), G5);
+        } else {
+            let y = 254.0 + shown.max(1) as f32 * 61.0 + 40.0;
+            text(&app, &l, 1174.0, y + 30.0, Align2::LEFT_CENTER, &tx("TOTAL", "TOTAL"), mono(), 14.0, 6.0, G4);
+            text(&app, &l, 1816.0, y, Align2::RIGHT_CENTER, &format!("+{} XP", super::thousands(total.max(0) as u64)), bcb(), 92.0, -2.0, B);
+        }
+        text(&app, &l, 1794.0, 950.0, Align2::RIGHT_CENTER, &if self.skipped || tt > total_t { tx("ENTER · VOLVER AL INICIO", "ENTER · BACK TO HOME") } else { tx("ENTER · SALTAR ANIMACIONES", "ENTER · SKIP ANIMATIONS") }, mono(), 13.0, 5.0, G4);
+        if back_button(ui, &app, &l, 1180.0, 1000.0, &tx("[ENTER] VOLVER AL INICIO", "[ENTER] BACK TO HOME")) && el > 0.3 {
+            back = true;
+        }
+        if tt < total_t + 0.5 {
+            ctx.request_repaint();
+        }
+        if back {
+            sfx::play("confirmar");
+        }
+        back
+    }
+}
