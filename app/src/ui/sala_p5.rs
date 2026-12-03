@@ -164,31 +164,11 @@ impl App {
         });
         self.chat_input = chat_input;
         self.search = search;
-        // pestañas que aún son clásicas: dentro de la zona de la pestaña
-        let l = p5::Lienzo::fit(screen);
-        let cr = p5::sala::content_rect(&l);
+        // pestañas con formulario e Invitar
         if self.p5_sala_invite {
             self.sala_tab_p5(ctx, 6, status, input, admin, false);
-        } else if (2..=3).contains(&tab) {
+        } else if (2..=4).contains(&tab) {
             self.sala_tab_p5(ctx, tab, status, input, admin, false);
-        }
-        if tab == 4 && !self.p5_sala_invite {
-            let saved = ctx.global_style().visuals.clone();
-            ctx.set_visuals(egui::Visuals::dark());
-            egui::Area::new(egui::Id::new("p5_sala_cls")).order(egui::Order::Foreground).fixed_pos(cr.min).show(ctx, |ui| {
-                ui.set_width(cr.width());
-                ui.set_max_width(cr.width());
-                egui::Frame::new().fill(Color32::from_rgb(0x0B, 0x0B, 0x0D)).inner_margin(12.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt(("sala_cls", tab, self.p5_sala_invite)).max_height(cr.height() - 24.0).show(ui, |ui| {
-                        if self.screen != Screen::Menu {
-                            self.header(ui);
-                            ui.separator();
-                        }
-                        self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
-                    });
-                });
-            });
-            ctx.set_visuals(saved);
         }
         // desconectar (con juego abierto, se confirma)
         let mut quit = false;
@@ -217,9 +197,6 @@ impl App {
             }
             Some(Action::Tab(i)) => {
                 self.p5_sala_invite = false;
-                if i == 4 && self.ov_tab != 4 {
-                    self.screen = Screen::Menu;
-                }
                 self.ov_tab = i as u8;
             }
             Some(Action::Disconnect) => {
@@ -452,29 +429,11 @@ impl App {
         });
         self.chat_input = chat_input;
         self.search = search;
-        // la app (pestaña BRIDGE;GATE) e Invitar, aún clásicas, dentro de la zona de la pestaña
-        let l = p5::Lienzo::fit(screen);
-        let cr = p5::sala::content_rect(&l);
+        // pestañas con formulario (BRIDGE;GATE) e Invitar
         if self.p5_sala_invite {
             self.sala_tab_p5(ctx, 6, status, input, true, true);
-        }
-        if tab == 4 && !self.p5_sala_invite {
-            let saved = ctx.global_style().visuals.clone();
-            ctx.set_visuals(egui::Visuals::dark());
-            egui::Area::new(egui::Id::new("p5_sala_cls")).order(egui::Order::Foreground).fixed_pos(cr.min).show(ctx, |ui| {
-                ui.set_width(cr.width());
-                ui.set_max_width(cr.width());
-                egui::Frame::new().fill(Color32::from_rgb(0x0B, 0x0B, 0x0D)).inner_margin(12.0).show(ui, |ui| {
-                    egui::ScrollArea::vertical().id_salt(("sala_lcls", tab, self.p5_sala_invite)).max_height(cr.height() - 24.0).show(ui, |ui| {
-                        if self.screen != Screen::Menu {
-                            self.header(ui);
-                            ui.separator();
-                        }
-                        self.overlay_app(ui, cr.width() - 24.0, cr.height() - 40.0);
-                    });
-                });
-            });
-            ctx.set_visuals(saved);
+        } else if tab == 4 {
+            self.sala_tab_p5(ctx, 4, status, input, true, true);
         }
         // terminar la sesión (se confirma)
         let mut end = false;
@@ -503,9 +462,6 @@ impl App {
             }
             Some(Action::Tab(i)) => {
                 self.p5_sala_invite = false;
-                if i == 4 && self.ov_tab != 4 {
-                    self.screen = Screen::Menu;
-                }
                 self.ov_tab = i as u8;
             }
             Some(Action::Disconnect) => self.p5_sala_disc = true,

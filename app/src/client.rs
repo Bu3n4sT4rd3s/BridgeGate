@@ -160,6 +160,13 @@ static ROOM_LAST: Mutex<Option<crate::room::RoomView>> = Mutex::new(None);
 pub fn room_labels() -> Vec<String> {
     ROOM_LAST.lock().unwrap().as_ref().map(|r| r.members.iter().filter(|m| m.id != r.you).map(|m| m.label()).collect()).unwrap_or_default()
 }
+/// Pausa de entrada desde la sala (como el atajo).
+pub fn input_paused() -> bool {
+    INPUT_PAUSED.load(Ordering::SeqCst)
+}
+pub fn set_input_paused(on: bool) {
+    INPUT_PAUSED.store(on, Ordering::SeqCst);
+}
 /// Pedir una imagen completa nueva («arreglar la imagen»).
 static FIX_IMAGE: AtomicBool = AtomicBool::new(false);
 /// Cambiar entre solo el juego y el escritorio (lo aplica el hilo de red).

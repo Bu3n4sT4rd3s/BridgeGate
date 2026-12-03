@@ -12,6 +12,8 @@ pub enum Row {
     /// Como `Text` pero con puntos (contraseñas).
     Password { title: String, help: String, value: String },
     Button { title: String, help: String, label: String },
+    /// Botón de peligro (placa rellena inclinada): desconectar, borrar…
+    Danger { title: String, help: String, label: String },
     Switch { title: String, help: String, on: bool },
     Chips { title: String, help: String, opts: Vec<String>, cur: usize },
     /// Texto con explicación (se puede elegir para leer la ayuda), sin acción.
@@ -25,7 +27,7 @@ impl Row {
     pub fn texts(&self) -> (&str, &str) {
         match self {
             Row::Group(t) => (t, ""),
-            Row::Text { title, help, .. } | Row::Password { title, help, .. } | Row::Button { title, help, .. } | Row::Switch { title, help, .. } | Row::Chips { title, help, .. } | Row::Note { title, help } => (title, help),
+            Row::Text { title, help, .. } | Row::Password { title, help, .. } | Row::Button { title, help, .. } | Row::Danger { title, help, .. } | Row::Switch { title, help, .. } | Row::Chips { title, help, .. } | Row::Note { title, help } => (title, help),
             Row::Info { title, .. } => (title, ""),
         }
     }
@@ -36,7 +38,7 @@ impl Row {
     fn height(&self) -> f32 {
         match self {
             Row::Group(_) => 46.0,
-            Row::Text { help, .. } | Row::Password { help, .. } | Row::Button { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } | Row::Note { help, .. } if !help.is_empty() => 62.0,
+            Row::Text { help, .. } | Row::Password { help, .. } | Row::Button { help, .. } | Row::Danger { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } | Row::Note { help, .. } if !help.is_empty() => 62.0,
             _ => 46.0,
         }
     }
@@ -101,7 +103,7 @@ impl Form {
                     sfx::play("interruptor");
                     out = Some((self.sel, Ev::Changed));
                 }
-                Row::Button { .. } if enter => {
+                Row::Button { .. } | Row::Danger { .. } if enter => {
                     sfx::play("confirmar");
                     out = Some((self.sel, Ev::Pressed));
                 }
@@ -229,6 +231,22 @@ impl Form {
                     let br = l.r(x + w - bw - 18.0, ry + rh / 2.0 - 15.0, bw, 30.0);
                     p.rect_stroke(br, 0.0, l.stroke(2.0, if on { N } else { B }), egui::StrokeKind::Inside);
                     p.galley(br.center() - g.size() / 2.0, g, B);
+                    if resp.clicked() {
+                        self.sel = i;
+                        sfx::play("confirmar");
+                        out = Some((i, Ev::Pressed));
+                    }
+                }
+                Row::Danger { title, help, label } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
+                    let (bg, fg) = if on { (N, B) } else { (B, N) };
+                    let g = galley(&p, l, label, bcb(), 20.0, 0.0, fg);
+                    let bw = g.size().x / l.scale + 40.0;
+                    let br = l.r(x + w - bw - 22.0, ry + rh / 2.0 - 17.0, bw, 34.0);
+                    let q = skew_quad(br, -10.0).to_vec();
+                    p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
+                    p.add(Shape::convex_polygon(q, bg, Stroke::NONE));
+                    p.galley(br.center() - g.size() / 2.0, g, fg);
                     if resp.clicked() {
                         self.sel = i;
                         sfx::play("confirmar");

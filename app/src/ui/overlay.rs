@@ -270,6 +270,15 @@ impl App {
                 let (a, b) = part.split_once(':').map(|(a, b)| (a.trim().to_string(), b.trim().to_uppercase())).unwrap_or((String::new(), part.trim().to_uppercase()));
                 add("", Row::Info { title: a, value: b });
             }
+        } else if tab == 4 {
+            add("back", Row::Button { title: t("Volver a Bridge;Gate", "Back to Bridge;Gate"), help: t("El vídeo se minimiza. Para volver aquí: «Volver a la partida».", "The video is minimized. To come back: «Back to the game»."), label: t("VOLVER", "GO") });
+            if matches!(status.state.as_str(), "abriendo" | "jugando") {
+                add("ctl", Row::Button { title: t("Abrir mis controles del juego", "Open my game controls"), help: status.name.clone(), label: t("ABRIR", "OPEN") });
+            }
+            if !host {
+                add("pause", Row::Switch { title: t("Pausa de entrada", "Input pause"), help: t("El juego no recibe nada de tu teclado, ratón ni mando.", "The game gets nothing from your keyboard, mouse or controller."), on: backend::input_paused() });
+            }
+            add("disc", Row::Danger { title: if host { t("Terminar sesión", "End session") } else { t("Desconectar", "Disconnect") }, help: if host { t("Los que se hayan unido saldrán.", "Everyone who joined will leave.") } else { String::new() }, label: if host { t("TERMINAR", "END") } else { t("DESCONECTAR", "DISCONNECT") } });
         } else if tab == 6 {
             let friends: Vec<String> = crate::account::info().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).map(|f| f.name.clone()).collect()).unwrap_or_default();
             let friends = if friends.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() { vec!["ANA".to_string(), "KAI".to_string()] } else { friends };
@@ -330,7 +339,7 @@ impl App {
         egui::Area::new(egui::Id::new("p5_sala_tab")).order(egui::Order::Foreground).fixed_pos(cr.min).show(ctx, |ui| {
             ui.set_min_size(cr.size());
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(cr));
-            let title = match tab { 2 => t("IMAGEN Y SONIDO", "PICTURE AND SOUND"), 6 => t("INVITAR", "INVITE"), _ => t("ESE PC", "THAT PC") };
+            let title = match tab { 2 => t("IMAGEN Y SONIDO", "PICTURE AND SOUND"), 4 => "BRIDGE;GATE".to_string(), 6 => t("INVITAR", "INVITE"), _ => t("ESE PC", "THAT PC") };
             p5::heavy(ui.painter(), &l, 964.0, 172.0, egui::Align2::LEFT_CENTER, &title, 40.0, p5::B);
             ev = form.ui(&mut ui, &l, 964.0, 216.0, 850.0, 770.0, &mut rows, input && !dialog);
         });
@@ -409,6 +418,16 @@ impl App {
                         self.send(Cmd::SendFile(f));
                     }
                 }
+                (_, "back") if e == Ev::Pressed => {
+                    self.p5_ov_local = Some(host);
+                    self.p5_sala = None;
+                    self.p5_sala_invite = false;
+                    self.overlay_to_window(ctx);
+                    self.screen = Screen::Menu;
+                }
+                (_, "ctl") if e == Ev::Pressed => self.open_controls(&status.name),
+                (Row::Switch { on, .. }, "pause") => backend::set_input_paused(*on),
+                (_, "disc") if e == Ev::Pressed => self.p5_sala_disc = true,
                 (Row::Switch { on, .. }, "spec") => self.invite_spec = *on,
                 (Row::Chips { cur, .. }, "c_min") => self.c_min = MINS[*cur],
                 (Row::Chips { cur, .. }, "c_uses") => self.c_uses = *cur as u32 + 1,
@@ -470,6 +489,69 @@ impl App {
                 Some(_) => self.power_confirm = None,
                 None => {}
             }
+        }
+    }
+}
+
+impl App {
+    /// De la app a la sala otra vez (placa «Volver a la partida», Esc o R en el Inicio).
+    pub(super) fn back_to_sala(&mut self, ctx: &egui::Context) {
+        let local = self.p5_ov_local.take().unwrap_or(false);
+        self.ov_tab = 0;
+        self.p5_sala = None;
+        if local {
+            backend::focus_local_game();
+        } else {
+            backend::focus_video_now();
+        }
+        self.overlay_local = local;
+        self.set_overlay(ctx, true);
+    }
+
+    /// Placa fija «◀ VOLVER A LA PARTIDA» arriba a la izquierda mientras se usa la app con la partida abierta.
+    pub(super) fn volver_partida_placa(&mut self, ctx: &egui::Context) {
+        let muestra = std::env::var_os("PUENTE_P5_PLACA").is_some();
+        if self.overlay || !p5_style() {
+            return;
+        }
+        let local = self.host.as_ref().is_some_and(|h| h.local_id().is_some());
+        let playing = matches!(self.conn, Conn::Playing);
+        if !muestra && (self.p5_ov_local.is_none() || !(playing || local)) {
+            if !(playing || local) {
+                self.p5_ov_local = None;
+            }
+            return;
+        }
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let screen = ctx.content_rect();
+        let l = p5::Lienzo::fit(screen);
+        let label = t("◀ VOLVER A LA PARTIDA", "◀ BACK TO THE GAME");
+        let keys = "CTRL + MAYÚS + O";
+        let mut go = false;
+        egui::Area::new(egui::Id::new("p5_volver_partida")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+            let p = ui.painter().clone();
+            let g = p5::galley(&p, &l, &label, p5::bcb(), 20.0, 0.0, p5::N);
+            let k = p5::galley(&p, &l, keys, p5::mono(), 11.0, 2.0, p5::N);
+            let w = (g.size().x + k.size().x) / l.scale + 58.0;
+            let r = l.r(92.0, 10.0, w, 34.0);
+            let q = p5::skew_quad(r, -10.0).to_vec();
+            p.add(egui::Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), p5::G3, egui::Stroke::NONE));
+            p.add(egui::Shape::convex_polygon(q, p5::B, egui::Stroke::NONE));
+            p.galley(l.p(112.0, 27.0) - egui::vec2(0.0, g.size().y / 2.0), g.clone(), p5::N);
+            p.galley(l.p(112.0, 27.0) + egui::vec2(g.size().x + l.s(16.0), -k.size().y / 2.0), k, p5::N);
+            let resp = ui.interact(r, egui::Id::new("p5_volver_partida_btn"), egui::Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            go = resp.clicked();
+        });
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::O)) {
+            go = true;
+        }
+        if go && !muestra {
+            p5::sfx::play("abrir");
+            self.p5_ov_local.get_or_insert(local && !playing);
+            self.back_to_sala(ctx);
         }
     }
 }
