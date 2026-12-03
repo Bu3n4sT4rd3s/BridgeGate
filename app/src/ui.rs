@@ -769,6 +769,7 @@ impl App {
             return;
         }
         if on {
+            crate::xp::funcion("overlay");
             // (encima del vídeo: justo su zona de imagen; en la sesión local: la zona de dentro del juego)
             let rect = if self.overlay_local { backend::local_overlay_rect() } else { backend::video_window_rect().and(backend::video_client_rect()) };
             let Some((x, y, w, h)) = rect else {
@@ -4386,6 +4387,9 @@ impl App {
                     let mut v = backend::voice_on();
                     if ui.checkbox(&mut v, tx!("🎤 Hablar con los demás", "🎤 Talk to the others")).changed() {
                         backend::set_voice(v);
+                        if v {
+                            crate::xp::funcion("voz");
+                        }
                     }
                 });
             }

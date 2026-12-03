@@ -83,6 +83,7 @@ pub fn run(c: Ctx) -> Result<()> {
             move |st| {
                 let mut b = Vec::with_capacity(64);
                 tx.lock().unwrap().seal(kind::PAD, &st.encode(), &mut b);
+                crate::xp::funcion("mando");
                 sock.send(&b);
             },
             rumble_rx,
@@ -232,6 +233,7 @@ pub fn run(c: Ctx) -> Result<()> {
             if let Some(t) = clip_board.changed() {
                 for p in crate::library::split_blob("c", t.as_bytes()) {
                     out.send(kind::CLIPBOARD, &p);
+                    crate::xp::funcion("portapapeles");
                 }
             }
         }
@@ -550,6 +552,7 @@ fn video_loop(rx: mpsc::Receiver<VideoMsg>, running: Arc<AtomicBool>) {
                                 Some(Ok(())) => {
                                     info!("captura guardada: {}", path.display());
                                     crate::clip::set_result(path.display().to_string(), true);
+                                    crate::xp::funcion("captura");
                                 }
                                 other => crate::clip::set_result(format!("no se pudo guardar la captura: {other:?}"), false),
                             });

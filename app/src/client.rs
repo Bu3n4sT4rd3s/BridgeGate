@@ -752,6 +752,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                 move |st| {
                     let mut out = Vec::with_capacity(64);
                     tx.lock().unwrap().seal(kind::PAD, &st.encode(), &mut out);
+                    crate::xp::funcion("mando");
                     let _ = sock.send(&out);
                 },
                 rumble_rx,
@@ -1017,6 +1018,7 @@ fn net_loop(
                     if let Some(t) = win::clipboard::get_text().filter(|t| *t != clip_last && t.len() <= 100_000) {
                         for p in crate::library::split_blob("c", t.as_bytes()) {
                             tx.lock().unwrap().seal(kind::CLIPBOARD, &p, &mut out);
+                            crate::xp::funcion("portapapeles");
                             let _ = sock.send(&out);
                         }
                         clip_last = t;
@@ -2424,6 +2426,7 @@ pub fn save_clip() -> std::path::PathBuf {
         Ok(secs) => {
             info!("clip guardado ({secs:.0} s): {}", p.display());
             crate::win::clip::set_result(format!("{} ({secs:.0} s)", p.display()), true);
+            crate::xp::funcion("clip");
         }
         Err(e) => {
             warn!("clip: {e:#}");

@@ -137,6 +137,10 @@ pub enum AccReq {
         #[serde(default)]
         delay_secs: u32,
     },
+    /// Un hecho que da XP (JSON de `xp::Event` en el servidor: partida, primera captura…).
+    Xp { json: String },
+    /// La XP, el nivel y las medallas de un usuario (vacío = yo).
+    GetXp { user: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -220,6 +224,8 @@ pub enum AccResp {
     Tickets { json: String },
     /// (solo al admin) todos los tickets para el panel de soporte.
     TicketsAdmin { json: String },
+    /// XP, nivel y medallas (`news`: «nivel:N» y «medalla:id:nivel» recién conseguidos).
+    Xp { user: String, json: String, news: Vec<String> },
 }
 
 /// Mensajes que envía el servidor a un peer.

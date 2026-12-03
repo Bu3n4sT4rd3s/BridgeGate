@@ -528,6 +528,7 @@ impl App {
         let banner = profile::banner().and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
         let palette = self.palette_of(format!("mi_foto:{}", self.banner_rev), profile::avatar());
         card_ui(ui, &CardData { name: self.prof.name.clone(), json, avatar, banner, palette });
+        xp_ui(ui, "", true);
         help(ui, tx!("Así te ve cualquiera con quien coincidas en Puente (amigos, gente de tus partidas).", "That's how anyone you meet on Puente sees you (friends, people in your games)."));
         ui.add_space(8.0);
         ui.heading(tx!("Editar perfil", "Edit profile"));
@@ -671,6 +672,7 @@ impl App {
         };
         let name = json["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!("{n} ({user})")).unwrap_or_else(|| user.to_string());
         card_ui(ui, &CardData { name, json, avatar, banner, palette });
+        xp_ui(ui, user, false);
         ui.add_space(8.0);
         let info = crate::account::info();
         let friend = info.as_ref().and_then(|i| i.friends.iter().find(|f| f.name.eq_ignore_ascii_case(user)).cloned());
@@ -726,6 +728,58 @@ impl App {
             ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { GREEN }));
         }
     }
+}
+
+/// Nivel, barra de XP, medallas y (en el mío) de dónde sale la XP.
+fn xp_ui(ui: &mut egui::Ui, user: &str, mine: bool) {
+    let Some(x) = crate::xp::get(user) else {
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        return;
+    };
+    let (xp, lvl, from, to) = (x["xp"].as_u64().unwrap_or(0), x["level"].as_u64().unwrap_or(1), x["from"].as_u64().unwrap_or(0), x["to"].as_u64().unwrap_or(1));
+    ui.add_space(6.0);
+    egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
+        ui.set_width(ui.available_width().min(560.0));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tx!("Nivel {lvl}", "Level {lvl}")).size(20.0).strong());
+            let frac = if to > from { (xp.saturating_sub(from)) as f32 / (to - from) as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).desired_width(220.0).text(format!("{xp} / {to} XP")));
+        });
+        let badges: Vec<serde_json::Value> = x["badges"].as_array().cloned().unwrap_or_default();
+        let got: Vec<&serde_json::Value> = badges.iter().filter(|b| b["tier"].as_u64().unwrap_or(0) > 0).collect();
+        ui.label(RichText::new(tx!("🏅 Medallas: {} de {}", "🏅 Badges: {} of {}", got.len(), badges.len())).strong());
+        ui.horizontal_wrapped(|ui| {
+            for b in &badges {
+                let (tier, tiers) = (b["tier"].as_u64().unwrap_or(0) as u8, b["tiers"].as_u64().unwrap_or(1) as u8);
+                if tier == 0 && !mine {
+                    continue;
+                }
+                let name = b["name"].as_str().unwrap_or("");
+                let color = match (tier, tiers) {
+                    (0, _) => Color32::from_gray(110),
+                    (_, 1) => Color32::from_rgb(230, 190, 60),
+                    (1, _) => Color32::from_rgb(205, 127, 50),
+                    (2, _) => Color32::from_rgb(192, 192, 200),
+                    _ => Color32::from_rgb(230, 190, 60),
+                };
+                let mut tip = b["desc"].as_str().unwrap_or("").to_string();
+                if let Some(next) = b["next"].as_u64() {
+                    tip.push_str(&format!("\n{} / {next}", b["value"].as_u64().unwrap_or(0)));
+                }
+                let text = format!("{}{name}{}", if tier == 0 { "🔒 " } else { "🏅 " }, crate::xp::tier_name(tier, tiers));
+                ui.label(RichText::new(text).small().color(color)).on_hover_text(tip);
+            }
+        });
+        if mine {
+            if let Some(l) = x["ledger"].as_array().filter(|l| !l.is_empty()) {
+                egui::CollapsingHeader::new(tx!("De dónde sale tu XP", "Where your XP comes from")).id_salt("xp_ledger").show(ui, |ui| {
+                    for e in l.iter().take(40) {
+                        ui.label(RichText::new(format!("+{} · {} · {}", e["xp"].as_u64().unwrap_or(0), e["text"].as_str().unwrap_or(""), profile::ago(e["ts"].as_u64().unwrap_or(0)))).small());
+                    }
+                });
+            }
+        }
+    });
 }
 
 /// «1 h 20 min», «35 min».

@@ -100,14 +100,14 @@ pub fn file_name(game: &str, ext: &str) -> String {
 }
 
 #[cfg(windows)]
-fn chrono_like() -> String {
+pub(crate) fn chrono_like() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let st = unsafe { GetLocalTime() };
     format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond)
 }
 
 #[cfg(not(windows))]
-fn chrono_like() -> String {
+pub(crate) fn chrono_like() -> String {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as libc::time_t).unwrap_or(0);
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&t, &mut tm) };
@@ -315,6 +315,7 @@ pub fn save_bgra_png(path: PathBuf, w: u32, h: u32, pitch: usize, data: Vec<u8>)
             Some(Ok(())) => {
                 tracing::info!("captura guardada: {}", path.display());
                 set_result(path.display().to_string(), true);
+                crate::xp::funcion("captura");
             }
             other => set_result(format!("no se pudo guardar la captura: {other:?}"), false),
         }

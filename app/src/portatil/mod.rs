@@ -95,6 +95,7 @@ pub fn save_clip() -> std::path::PathBuf {
         Ok(secs) => {
             info!("clip guardado: {} ({secs:.0} s)", p.display());
             crate::clip::set_result(format!("{} ({secs:.0} s)", p.display()), true);
+            crate::xp::funcion("clip");
         }
         Err(e) => crate::clip::set_result(format!("no se pudo guardar el clip: {e:#}"), false),
     });

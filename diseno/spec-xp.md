@@ -1,0 +1,122 @@
+# Spec XP · niveles · medallas (2026-12-03) — APROBADA 2026-12-03
+
+Respuestas del usuario: XP por **uso de Puente + horas fuera + logros de plataformas + tareas diarias/semanales**;
+**cuenta todo el historial** al conectar una plataforma; nivel y medallas **visibles para todos + ranking**, con opción
+de **ocultarse del ranking**; la lista de medallas la propone Claude (abajo) y el usuario elige.
+
+## 1. Principios
+- La XP la **calcula y guarda el servidor** (`crates/signal`), nunca el PC. El PC envía *hechos* («jugué 42 min a X»), el servidor decide la XP.
+- Registro de movimientos (libro de XP) por cuenta: cada entrada `{id, fecha, fuente, detalle, xp}`; `id` único → reenviar no duplica. Se puede recalcular todo si cambian los valores.
+- Datos fiables (servidor los comprueba: Steam, RetroAchievements, sesiones de Puente) pesan más que los datos que solo dice el PC (horas locales, GOG).
+- **Sin topes** (decisión del usuario), salvo: primera vez de cada función (una vez) y tareas (3 diarias, 3 semanales). Sí se mantiene que las horas locales solo cuentan con actividad (teclado/ratón/mando en los últimos 10 min).
+
+## 2. Niveles
+- XP total para llegar al nivel L: `50 · L²` → nv 10 = 5 000 · nv 25 = 31 250 · nv 50 = 125 000 · nv 100 = 500 000. Sin nivel máximo.
+- Cada 10 niveles un **rango** (nombre e insignia los decide el diseño P3R): 1-9, 10-19, 20-29… 
+- Ejemplo con historial: 2 000 h en Steam + 500 logros normales ≈ 17 500 XP → nivel ~18. Un usuario nuevo llega a nv 5-8 en su primera semana.
+
+## 3. Fuentes de XP (valores iniciales, ajustables)
+| Fuente | XP | Topes / condiciones | Fiable |
+|---|---|---|---|
+| Hora en sesión de Puente (jugando en otro PC o recibiendo) | 60/h | los dos PCs lo informan, cuenta el menor | sí |
+| Hora jugando con otra cuenta (jugar juntos/sala) | +30/h extra | — | sí |
+| Primera vez de cada función (mando, voz, clip, archivo, overlay…) | 50 c/u | una vez | sí |
+| Hora de juego detectada fuera de Puente (cualquier tienda) | 20/h | deja de contar si no hay teclado/ratón/mando en 10 min | no |
+| Hora de historial de Steam (al conectar y en cada sincronización) | 5/h | sin tope (se pidió todo el historial) | sí |
+| Logro de Steam / RetroAchievements según % de jugadores que lo tienen | >50 %: 5 · 20-50 %: 10 · 5-20 %: 25 · 1-5 %: 50 · <1 %: 100 | — | sí |
+| Logro de GOG (leído del PC) | mitad que Steam | — | no |
+| Juego completado al 100 % de logros | 200 | — | según plataforma |
+| Tarea diaria | 50-100 | 3 al día | sí |
+| Tarea semanal | 300-500 | 3 a la semana | sí |
+| Racha: días seguidos con alguna tarea hecha | +10 % a las tareas por cada 7 días | — | sí |
+
+Horas locales vs Steam: si un juego de Steam está conectado, sus horas salen de Steam (fiables) y la detección local de ese juego no suma, para no contar dos veces.
+
+## 4. Plataformas
+| Plataforma | Cómo se conecta | Qué da | Cada cuánto |
+|---|---|---|---|
+| **Steam** | Botón «Conectar Steam» → login oficial de Steam (OpenID) en el navegador → el servidor recibe el SteamID comprobado | horas por juego, logros + rareza, nº de juegos | al conectar y cada 6 h |
+| **RetroAchievements** | usuario + su clave de API (de su web) | logros (normales y hardcore) | cada 6 h |
+| **GOG Galaxy** | automático si está instalado: el PC lee `C:\ProgramData\GOG.com\Galaxy\storage\galaxy-2.0.db` | horas y logros | al abrir Puente y cada hora |
+| **Epic** | automático: lista de instalados (manifiestos del launcher) | solo qué juegos tienes (para medallas de colección); horas por detección local | al abrir Puente |
+| **Cualquier juego** | detección del proceso (ya existe en la biblioteca) | horas | continuo |
+| Xbox / PlayStation | **más adelante**: solo hay APIs no oficiales que se rompen | — | — |
+
+- Steam necesita que el perfil y los «detalles de juegos» sean **públicos**; si no, Puente avisa y explica cómo cambiarlo.
+- Steam necesita una **clave de API de Steam** para el servidor (gratis, steamcommunity.com/dev/apikey, con cualquier cuenta de Steam). → la tiene que crear el usuario.
+- Mac: Steam/RA igual (son del servidor); GOG y detección local se hacen más tarde.
+
+## 5. Ranking y privacidad
+- Rankings: **global**, **semanal** (XP ganada esta semana) y **entre amigos**.
+- Por defecto todo visible. En Perfil › Privacidad: «Ocultarme del ranking» (el nivel y las medallas siguen saliendo en tu perfil) y «Ocultar mis juegos y horas de plataformas» (se ve el nivel, no de dónde sale).
+- Las cuentas que se ocultan desaparecen del ranking enseguida (el servidor lo filtra, no el PC).
+
+## 6. Medallas propuestas (36) — marcar las que se quedan
+Varias tienen niveles **bronce / plata / oro**.
+
+**Puente**
+1. **Primer puente** — primera sesión en otro PC.
+2. **Kilómetros** — horas en sesión: 10 / 100 / 500 h.
+3. **Sin cables** — jugar a 60 fps+ durante 1 h por internet (no LAN).
+4. **Señal débil** — terminar 1 h de sesión con red mala (la adaptación de calidad entró en juego).
+5. **Madrugador / Noctámbulo** — sesión empezada entre 5-8 h / 2-5 h.
+6. **Encendido a distancia** — despertar un PC apagado desde fuera.
+7. **Multiplataforma** — jugar desde un Mac.
+8. **Políglota del teclado** — sesión con distribuciones de teclado distintas en cada PC.
+9. **Director** — guardar 10 / 50 / 200 clips.
+10. **Fotógrafo** — 25 / 100 / 500 capturas.
+11. **Mensajero** — enviar 10 archivos.
+12. **Explorador** — usar cada función de Puente al menos una vez.
+
+**Social**
+13. **Anfitrión** — otra cuenta juega en tu PC: 1 / 10 / 50 veces.
+14. **Invitado** — jugar en el PC de otra cuenta.
+15. **Cooperativo** — horas jugando juntos: 5 / 50 / 200 h.
+16. **Sala llena** — sala con el máximo de jugadores.
+17. **Charlatán** — 10 h con chat de voz.
+18. **Espectador** — ver 5 sesiones ajenas.
+19. **Embajador** — 1 / 5 / 15 amigos añadidos.
+20. **Votación democrática** — ganar 10 votaciones de grupo.
+
+**Juego (cualquier plataforma)**
+21. **Coleccionista** — juegos entre todas las tiendas: 50 / 200 / 500.
+22. **Veterano** — horas totales jugadas: 100 / 1 000 / 5 000 h.
+23. **Monotemático** — 500 h en un mismo juego.
+24. **Variado** — 10 juegos distintos en una semana.
+25. **Retro** — 10 h en emuladores.
+26. **Maratón** — 6 h seguidas en un juego (con actividad).
+27. **Cazador de logros** — logros totales: 100 / 1 000 / 5 000.
+28. **Rareza** — un logro que tiene menos del 1 % de jugadores.
+29. **Perfeccionista** — 1 / 10 / 50 juegos al 100 %.
+30. **Hardcore** — logro hardcore en RetroAchievements.
+31. **Multitienda** — juegos en 3 tiendas distintas.
+
+**Constancia**
+32. **Racha** — 7 / 30 / 100 días seguidos con tarea hecha.
+33. **Semana completa** — todas las tareas semanales de una semana.
+34. **Aniversario** — 1 año con cuenta en Puente.
+35. **Fundador** — cuenta creada antes de la versión pública (solo los primeros).
+36. **Probador** — haber enviado un ticket de soporte que llevó a un arreglo (la da el admin a mano).
+
+## 7. Tareas diarias/semanales (ejemplos; el servidor elige al azar de la lista)
+Diarias: jugar 30 min · hacer una captura · jugar a un juego que no tocabas desde hace 7 días · 20 min en sesión de Puente · conseguir un logro.
+Semanales: 3 h jugando juntos · 5 juegos distintos · 1 clip y compartirlo · 10 logros · conectarse desde otro PC 3 días.
+
+## 8. Dónde se ve
+- Perfil: nivel, barra de XP, rango, medallas (fijar hasta 3 destacadas), plataformas conectadas.
+- Aviso al subir de nivel / conseguir medalla (también en el overlay, sin cortar el juego).
+- Pestaña Ranking. Historial de XP («+60 sesión en PC2»).
+- Aspecto visual: lo define el rediseño P3R (otra sesión); aquí solo los datos y pantallas.
+
+## 9. Fases
+- **X1** servidor: libro de XP, niveles, eventos de Puente (sesiones, funciones), medallas de Puente, API para leer el perfil. Perfil básico en la app.
+- **X2** horas locales (detección con actividad, topes) + Epic/GOG locales.
+- **X3** Steam (OpenID + sincronización) + RetroAchievements.
+- **X4** tareas diarias/semanales + rachas.
+- **X5** rankings + privacidad + avisos en el overlay.
+- **X6** integrar con el diseño P3R.
+
+## 10. Dudas abiertas
+- Clave de API de Steam: la tiene que crear el usuario.
+- Nombres de los rangos e insignias: diseño.
+- ¿Las medallas se pueden perder? (propuesta: no).
