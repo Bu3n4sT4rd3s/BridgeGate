@@ -55,12 +55,14 @@ pub enum Ev {
 pub struct Form {
     pub sel: usize,
     scroll: f32,
+    /// Para quien reutiliza el formulario en varias pestañas.
+    pub tab: usize,
     id: String,
 }
 
 impl Form {
     pub fn new(id: &str) -> Self {
-        Self { sel: 0, scroll: 0.0, id: id.to_string() }
+        Self { sel: 0, scroll: 0.0, tab: 0, id: id.to_string() }
     }
 
     /// Dibuja las filas en el área (x, y, w, h) del lienzo. Devuelve (fila, evento).

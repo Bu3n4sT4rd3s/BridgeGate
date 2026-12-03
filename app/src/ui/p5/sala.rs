@@ -37,6 +37,8 @@ pub struct GameCard {
 pub struct Data<'a> {
     /// Sesión en este PC (el dueño juega aquí): sin Imagen y sonido ni PC; «Terminar sesión».
     pub local: bool,
+    /// Encima va otra pantalla (Invitar): no se pinta la pestaña.
+    pub covered: bool,
     pub game: String,
     pub pc: String,
     pub time: String,
@@ -214,7 +216,7 @@ impl Sala {
             if esc {
                 act = Some(Action::Close);
             }
-            if self.tab == 0 {
+            if self.tab == 0 && !d.covered {
                 let n = order.len();
                 let mv = k(Key::ArrowRight) - k(Key::ArrowLeft) + 2 * (k(Key::ArrowDown) - k(Key::ArrowUp));
                 if mv != 0 && n > 0 {
@@ -310,13 +312,13 @@ impl Sala {
         text(&p, &l, 790.0, 212.0, Align2::CENTER_CENTER, "Q · E", mono(), 12.0, 4.0, G4);
         let mut row = 0;
         for (i, (es, en_)) in TABS.iter().enumerate() {
-            // (en «Partida» el chat ocupa ese hueco: se desconecta con D)
-            if i == 5 && self.tab == 0 || d.local && (i == 2 || i == 3) {
+            if d.local && (i == 2 || i == 3) {
                 continue;
             }
             let (es, en_) = if d.local && i == 5 { (&"TERMINAR SESIÓN", &"END SESSION") } else { (es, en_) };
             let on = i == self.tab;
-            let y = 256.0 + row as f32 * 86.0;
+            // (con las 6 pestañas, más juntas: «Desconectar» no debe tocar el chat de «Partida»)
+            let y = 256.0 + row as f32 * if d.local { 86.0 } else { 66.0 };
             row += 1;
             let x = 712.0 - (y - 256.0) * 0.2 + 300.0 * (1.0 - t);
             let label = if en() { *en_ } else { *es };
@@ -350,11 +352,11 @@ impl Sala {
                 }
             }
         }
-        if k(Key::D) > 0 && self.tab == 0 && self.ficha.is_none() && self.options.is_none() {
+        if k(Key::D) > 0 && self.tab == 0 && !d.covered && self.ficha.is_none() && self.options.is_none() {
             act = Some(Action::Disconnect);
         }
         let cx = 964.0 + 300.0 * (1.0 - t);
-        match self.tab {
+        match if d.covered { usize::MAX } else { self.tab } {
             0 => self.partida(ui, &p, &l, cx, &mut d, &order, input, &mut act),
             1 => self.juegos(ui, &p, &l, cx, &mut d, input, typing, &mut act),
             _ => {}

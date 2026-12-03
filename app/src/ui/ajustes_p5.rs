@@ -6,9 +6,9 @@ use super::*;
 use p5::form::{Ev, Row};
 use puente_proto::AccReq;
 
-const Q_RES: &[u32] = &[0, 1440, 1080, 900, 720, 540];
-const Q_FPS: &[u32] = &[30, 45, 60, 90, 120, 144];
-const Q_MBPS: &[u32] = &[5, 10, 15, 20, 30, 40, 50, 60, 80];
+pub(super) const Q_RES: &[u32] = &[0, 1440, 1080, 900, 720, 540];
+pub(super) const Q_FPS: &[u32] = &[30, 45, 60, 90, 120, 144];
+pub(super) const Q_MBPS: &[u32] = &[5, 10, 15, 20, 30, 40, 50, 60, 80];
 const SV_RES: &[u32] = &[540, 720, 900, 0];
 const SV_FPS: &[u32] = &[30, 45, 60];
 const SV_MBPS: &[u32] = &[2, 4, 6, 8, 10, 15, 20];
