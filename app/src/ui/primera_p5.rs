@@ -6,11 +6,13 @@ use puente_proto::AccReq;
 impl App {
     /// Sin cuenta: la bienvenida nueva. true = la ha pintado.
     pub(super) fn primera_p5(&mut self, ui: &mut egui::Ui) -> bool {
-        let info = match crate::account::info() {
-            Some(i) if i.name.is_none() => i,
-            _ if std::env::var_os("PUENTE_P5_PRIMERA").is_some() => Default::default(),
-            _ => return false,
-        };
+        let info = crate::account::info().unwrap_or_default();
+        let muestra = std::env::var_os("PUENTE_P5_PRIMERA").is_some();
+        let done = if muestra { std::env::var("PUENTE_P5_PRIMERA").ok().filter(|v| v.starts_with("listo")).map(|_| "JUGADOR".to_string()) } else { info.name.clone() };
+        let pending = if muestra && std::env::var("PUENTE_P5_PRIMERA").is_ok_and(|v| v == "espera") { Some("JUGADOR".to_string()) } else { info.pending_link.clone() };
+        if done.is_some() && self.p5_primera.is_none() {
+            return false;
+        }
         let ctx = ui.ctx().clone();
         self.p5_onboarding = true;
         let mut name = std::mem::take(&mut self.f_name);
@@ -19,7 +21,14 @@ impl App {
         let mut link = std::mem::take(&mut self.f_link);
         let mut code = std::mem::take(&mut self.f_code);
         let scr = self.p5_primera.get_or_insert_with(|| Box::new(p5::primera::Primera::new(&ctx)));
-        let act = scr.ui(ui, p5::primera::Data { msg: crate::account::message(), pending: info.pending_link.clone(), name: &mut name, pw: &mut pw, pw2: &mut pw2, link: &mut link, code: &mut code });
+        if done.is_some() {
+            let t = *scr.done_at.get_or_insert_with(std::time::Instant::now);
+            if t.elapsed() > Duration::from_millis(2200) && !muestra {
+                self.p5_primera = None;
+                return false;
+            }
+        }
+        let act = scr.ui(ui, p5::primera::Data { msg: crate::account::message(), pending, done, name: &mut name, pw: &mut pw, pw2: &mut pw2, link: &mut link, code: &mut code });
         match act {
             Some(p5::primera::Action::Register) => {
                 crate::account::send(AccReq::Register { name: name.trim().to_string(), label: self.prof.name.clone(), password: pw.clone() });
@@ -43,7 +52,7 @@ impl App {
 
     /// Contraseña al abrir (pantalla nueva).
     pub(super) fn lock_p5(&mut self, ui: &mut egui::Ui) {
-        let user = crate::account::my_account().map(|a| a.0).unwrap_or_default();
+        let user = crate::account::my_account().map(|a| a.0).filter(|u| !u.is_empty()).unwrap_or_else(|| if std::env::var_os("PUENTE_P5_BLOQUEO").is_some() { "JUGADOR".into() } else { String::new() });
         let waiting = self.lock_wait.is_some();
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             if p5::primera::lock(ui, &user, &mut self.lock_pw, crate::account::message(), waiting) {
