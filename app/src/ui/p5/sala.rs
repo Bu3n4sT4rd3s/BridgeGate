@@ -1,0 +1,761 @@
+//! P-90 · Sala / overlay de la partida (prototipo `r_sala.html`): a la izquierda el juego que corre
+//! detrás con un velo (nombre, tiempo, mi papel, estadísticas y «VOLVER AL JUEGO»); en medio las
+//! pestañas (Q/E); a la derecha la pestaña: jugadores J1-J4, espectadores, peticiones y el chat.
+
+use super::*;
+use crate::room::RoomCmd;
+use eframe::egui;
+use egui::{Align2, Key};
+
+pub struct Player {
+    pub id: u32,
+    pub name: String,
+    pub sub: String,
+    pub user: String,
+    pub slot: u8,
+    pub admin: bool,
+    pub keyboard: bool,
+    pub spectator: bool,
+    pub muted: bool,
+    pub me: bool,
+    pub queued: u8,
+    pub avatar: Option<egui::TextureHandle>,
+}
+
+pub struct Req {
+    pub text: String,
+    pub yes: RoomCmd,
+    pub no: RoomCmd,
+}
+
+pub struct GameCard {
+    pub name: String,
+    pub tex: Option<egui::TextureHandle>,
+    pub playing: bool,
+}
+
+pub struct Data<'a> {
+    pub game: String,
+    pub pc: String,
+    pub time: String,
+    pub role: String,
+    pub stats: Vec<String>,
+    pub status: String,
+    pub closed: bool,
+    pub max: u8,
+    pub max_spec: u8,
+    pub pads_locked: bool,
+    pub guests_launch: bool,
+    pub others_invite: bool,
+    pub players: Vec<Player>,
+    pub reserved: Vec<(u8, String, u16)>,
+    pub admin: bool,
+    pub can_invite: bool,
+    pub reqs: Vec<Req>,
+    /// (texto, puedo votar, mi voto)
+    pub vote: Option<(String, bool, Option<bool>)>,
+    pub chat: Vec<(String, String)>,
+    pub me_label: String,
+    pub chat_input: &'a mut String,
+    pub notice: Option<String>,
+    pub games: Vec<GameCard>,
+    pub search: &'a mut String,
+    pub in_game: bool,
+    pub notices: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Close,
+    Tab(usize),
+    Disconnect,
+    Room(RoomCmd),
+    Profile(String),
+    Chat(String),
+    Invite,
+    Launch(String),
+    Controls,
+    CloseGame,
+}
+
+pub const TABS: [(&str, &str); 6] = [("PARTIDA", "GAME"), ("JUEGOS", "GAMES"), ("IMAGEN Y SONIDO", "PICTURE AND SOUND"), ("PC", "PC"), ("BRIDGE;GATE", "BRIDGE;GATE"), ("DESCONECTAR", "DISCONNECT")];
+
+pub struct Sala {
+    enter: Anim,
+    pub tab: usize,
+    sel: usize,
+    /// ficha de un jugador: (id, opción elegida, opción armada para confirmar)
+    ficha: Option<(u32, usize, Option<usize>)>,
+    options: Option<usize>,
+    gsel: usize,
+    close_armed: bool,
+    logo: Option<egui::TextureHandle>,
+}
+
+fn tx(es: &str, en_: &str) -> String {
+    if en() { en_.to_string() } else { es.to_string() }
+}
+
+/// Zona de la pestaña (para pintar dentro lo que aún es clásico).
+pub fn content_rect(l: &Lienzo) -> Rect {
+    l.r(964.0, 150.0, 870.0, 860.0)
+}
+
+impl Sala {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo }
+    }
+
+    /// Opciones de la ficha de un jugador: (texto, orden, pide confirmar).
+    fn ficha_items(d: &Data, p: &Player) -> Vec<(String, Option<RoomCmd>, bool)> {
+        let mut v: Vec<(String, Option<RoomCmd>, bool)> = vec![(tx("VER PERFIL", "VIEW PROFILE"), None, false)];
+        if p.me {
+            if p.spectator {
+                if !d.admin {
+                    v.push((tx("QUIERO JUGAR", "I WANT TO PLAY"), Some(RoomCmd::WantPlay), false));
+                }
+            } else if !p.keyboard {
+                if d.admin {
+                    v.push((tx("RECUPERAR EL TECLADO", "TAKE THE KEYBOARD BACK"), Some(RoomCmd::Keyboard { id: p.id }), false));
+                } else {
+                    v.push((tx("PEDIR EL TECLADO", "ASK FOR THE KEYBOARD"), Some(RoomCmd::RequestKeyboard), false));
+                }
+            }
+        } else if d.admin {
+            if !p.spectator && !p.keyboard {
+                v.push((tx("DARLE EL TECLADO", "GIVE THE KEYBOARD"), Some(RoomCmd::Keyboard { id: p.id }), false));
+            }
+            if !p.admin {
+                v.push((tx("HACERLE ADMIN", "MAKE ADMIN"), Some(RoomCmd::Admin { id: p.id }), true));
+            }
+            v.push((if p.spectator { tx("PASAR A JUGADOR", "MAKE PLAYER") } else { tx("PASAR A ESPECTADOR", "MAKE SPECTATOR") }, Some(RoomCmd::Role { id: p.id, spectator: !p.spectator }), false));
+            v.push((if p.muted { tx("QUITAR SILENCIO", "UNMUTE") } else { tx("SILENCIAR", "MUTE") }, Some(RoomCmd::Mute { id: p.id, on: !p.muted }), false));
+            v.push((tx("EXPULSAR", "KICK"), Some(RoomCmd::Kick { id: p.id }), true));
+            v.push((tx("BLOQUEAR", "BLOCK"), Some(RoomCmd::Ban { id: p.id }), true));
+        }
+        v
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut d: Data, input: bool) -> Option<Action> {
+        let ctx = ui.ctx().clone();
+        let screen = ui.max_rect();
+        let l = Lienzo::fit(screen);
+        let p = ui.painter_at(screen);
+        let mut act = None;
+        sfx::keys(&ctx);
+        let typing = ctx.text_edit_focused();
+        let k = |key: Key| if input && !typing { ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, modifiers, .. } if *kk == key && !modifiers.ctrl)).count()) as isize } else { 0 };
+        // orden de los jugadores en pantalla: J1..Jmax, luego espectadores
+        let slots = d.max.clamp(1, 4);
+        let mut order: Vec<usize> = Vec::new();
+        for n in 1..=slots {
+            if let Some(i) = d.players.iter().position(|pl| pl.slot == n && !pl.spectator) {
+                order.push(i);
+            }
+        }
+        for (i, pl) in d.players.iter().enumerate() {
+            if !order.contains(&i) {
+                order.push(i);
+            }
+        }
+        let esc = k(Key::Escape) + k(Key::Backspace) > 0;
+        // ---- teclado
+        if let Some((id, mut s, armed)) = self.ficha {
+            let items = d.players.iter().find(|pl| pl.id == id).map(|pl| Self::ficha_items(&d, pl)).unwrap_or_default();
+            let mv = k(Key::ArrowDown) - k(Key::ArrowUp);
+            if mv != 0 && !items.is_empty() {
+                s = (s as isize + mv).clamp(0, items.len() as isize - 1) as usize;
+                sfx::nav("mover");
+                self.ficha = Some((id, s, None));
+            }
+            if k(Key::Enter) > 0 {
+                if let Some((_, c, confirm)) = items.get(s) {
+                    match c {
+                        None => {
+                            act = d.players.iter().find(|pl| pl.id == id).map(|pl| Action::Profile(pl.user.clone()));
+                            self.ficha = None;
+                        }
+                        Some(c) if !confirm || armed == Some(s) => {
+                            act = Some(Action::Room(c.clone()));
+                            sfx::play("confirmar");
+                            self.ficha = None;
+                        }
+                        Some(_) => self.ficha = Some((id, s, Some(s))),
+                    }
+                }
+            }
+            if esc {
+                self.ficha = None;
+                sfx::play("cerrar");
+            }
+        } else if self.options.is_some() {
+            if esc {
+                self.options = None;
+                sfx::play("cerrar");
+            }
+        } else if input && !typing {
+            let t = k(Key::E) - k(Key::Q);
+            if t != 0 {
+                let n = (self.tab as isize + t).rem_euclid(5) as usize;
+                self.tab = n;
+                sfx::nav("pestana");
+                act = Some(Action::Tab(n));
+            }
+            if esc {
+                act = Some(Action::Close);
+            }
+            if self.tab == 0 {
+                let n = order.len();
+                let mv = k(Key::ArrowRight) - k(Key::ArrowLeft) + 2 * (k(Key::ArrowDown) - k(Key::ArrowUp));
+                if mv != 0 && n > 0 {
+                    self.sel = (self.sel as isize + mv).clamp(0, n as isize - 1) as usize;
+                    sfx::nav("mover");
+                }
+                if k(Key::Enter) > 0 {
+                    if let Some(&i) = order.get(self.sel) {
+                        self.ficha = Some((d.players[i].id, 0, None));
+                        sfx::play("abrir");
+                    }
+                }
+                if let Some(r) = d.reqs.first() {
+                    if k(Key::Y) > 0 {
+                        act = Some(Action::Room(r.yes.clone()));
+                    }
+                    if k(Key::N) > 0 {
+                        act = Some(Action::Room(r.no.clone()));
+                    }
+                } else if let Some((_, true, _)) = &d.vote {
+                    if k(Key::Y) > 0 {
+                        act = Some(Action::Room(RoomCmd::Cast { yes: true }));
+                    }
+                    if k(Key::N) > 0 {
+                        act = Some(Action::Room(RoomCmd::Cast { yes: false }));
+                    }
+                }
+                if k(Key::A) > 0 && d.admin {
+                    self.options = Some(0);
+                    sfx::play("abrir");
+                }
+                if k(Key::I) > 0 && d.can_invite {
+                    act = Some(Action::Invite);
+                }
+                if k(Key::T) > 0 {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "sala_chat"))));
+                }
+            }
+        }
+        if input && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::T)) {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "sala_chat"))));
+        }
+        let el = self.enter.start.elapsed().as_secs_f32();
+        let t = if reduce_motion() { 1.0 } else { ease((el / 0.35).clamp(0.0, 1.0)) };
+        // ---- fondo: el juego (lo pinta quien llama) con velo; mitad derecha opaca
+        let dark = [l.p(700.0 + 300.0 * (1.0 - t), 50.0), l.p(1870.0, 50.0), l.p(1870.0, 1040.0), l.p(500.0 + 300.0 * (1.0 - t), 1040.0)];
+        p.rect_filled(screen, 0.0, Color32::from_black_alpha(110));
+        geom::fill(&p, &dark, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, 246));
+        p.line_segment([dark[0], dark[3]], l.stroke(4.0, B));
+        p.line_segment([dark[0] + l.v(26.0, 0.0), dark[3] + l.v(26.0, 0.0)], l.stroke(1.5, G3));
+        let status = format!("{} :: {} · {} {} {}", tx("PARTIDA", "GAME"), if en() { TABS[self.tab].1 } else { TABS[self.tab].0 }.to_lowercase(), d.game.to_lowercase(), tx("en", "on"), d.pc.to_lowercase());
+        let clicks = hud(ui, &p, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
+        if clicks.sfx {
+            sfx::set_on(!sfx::on());
+        }
+        // ---- izquierda
+        let lx = 104.0 - 200.0 * (1.0 - t);
+        text(&p, &l, lx, 160.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("JUGANDO EN", "PLAYING ON"), d.pc.to_uppercase()), mono(), 14.0, 5.0, G5);
+        let clip_l = p.with_clip_rect(l.r(60.0, 170.0, 560.0, 80.0));
+        text(&clip_l, &l, lx - 2.0, 204.0, Align2::LEFT_CENTER, &if d.game.is_empty() { tx("CONECTADO", "CONNECTED") } else { d.game.to_uppercase() }, inter(), 60.0, -3.0, B);
+        text(&p, &l, lx, 244.0, Align2::LEFT_CENTER, &d.time.to_uppercase(), mono(), 14.0, 4.0, G5);
+        if !d.role.is_empty() {
+            let g = galley(&p, &l, &d.role, bcb(), 22.0, 0.0, N);
+            let r = l.r(lx, 304.0, g.size().x / l.scale + 30.0, 34.0);
+            p.add(Shape::convex_polygon(skew_quad(r, -8.0).to_vec(), B, Stroke::NONE));
+            p.galley(r.center() - g.size() / 2.0, g, N);
+        }
+        if let Some(n) = &d.notice {
+            text(&p, &l, lx, 372.0, Align2::LEFT_CENTER, n, inter(), 17.0, 0.0, B);
+        }
+        if !d.stats.is_empty() {
+            let h = 20.0 + d.stats.len() as f32 * 24.0;
+            let r = l.r(lx, 940.0 - 120.0 - h, 360.0, h);
+            p.rect_filled(r, 0.0, Color32::from_black_alpha(200));
+            for (i, s) in d.stats.iter().enumerate() {
+                text(&p, &l, lx + 14.0, 940.0 - 120.0 - h + 22.0 + i as f32 * 24.0, Align2::LEFT_CENTER, s, mono(), 13.0, 2.0, B);
+            }
+        }
+        let back = l.r(lx, 920.0, 300.0, 56.0);
+        p.add(Shape::convex_polygon(skew_quad(back, -8.0).iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
+        p.add(Shape::convex_polygon(skew_quad(back, -8.0).to_vec(), B, Stroke::NONE));
+        text(&p, &l, lx + 150.0, 948.0, Align2::CENTER_CENTER, &tx("▶ VOLVER AL JUEGO", "▶ BACK TO THE GAME"), bcb(), 32.0, 0.0, N);
+        text(&p, &l, lx, 990.0, Align2::LEFT_CENTER, "CTRL + MAYÚS + O · ESC", mono(), 12.0, 4.0, G5);
+        let rb = ui.interact(back, ui.id().with("sala_back"), egui::Sense::click());
+        if rb.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if rb.clicked() && input {
+            act = Some(Action::Close);
+        }
+        // ---- pestañas
+        text(&p, &l, 790.0, 212.0, Align2::CENTER_CENTER, "Q · E", mono(), 12.0, 4.0, G4);
+        for (i, (es, en_)) in TABS.iter().enumerate() {
+            // (en «Partida» el chat ocupa ese hueco: se desconecta con D)
+            if i == 5 && self.tab == 0 {
+                continue;
+            }
+            let on = i == self.tab;
+            let y = 256.0 + i as f32 * 86.0;
+            let x = 712.0 - (y - 256.0) * 0.2 + 300.0 * (1.0 - t);
+            let label = if en() { *en_ } else { *es };
+            let g = galley(&p, &l, label, bcb(), 26.0, 0.0, if on { N } else { B });
+            let w = g.size().x / l.scale + 44.0;
+            let r = l.r(x, y, w, 46.0);
+            let q = skew_quad(r, -8.0).to_vec();
+            if on {
+                p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
+                p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else {
+                p.add(Shape::closed_line(q, l.stroke(2.0, if i == 5 { G4 } else { G3 })));
+            }
+            p.galley(r.center() - g.size() / 2.0, g, N);
+            if i == 0 && !on && d.chat.len() > 0 {
+                // (nada: el contador de no leídos lo pone quien llama en el título)
+            }
+            let resp = ui.interact(r, ui.id().with(("sala_tab", i)), egui::Sense::click());
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() && input {
+                if i == 5 {
+                    act = Some(Action::Disconnect);
+                } else if i != self.tab {
+                    self.tab = i;
+                    self.ficha = None;
+                    self.options = None;
+                    sfx::nav("pestana");
+                    act = Some(Action::Tab(i));
+                }
+            }
+        }
+        if k(Key::D) > 0 && self.tab == 0 && self.ficha.is_none() && self.options.is_none() {
+            act = Some(Action::Disconnect);
+        }
+        let cx = 964.0 + 300.0 * (1.0 - t);
+        match self.tab {
+            0 => self.partida(ui, &p, &l, cx, &mut d, &order, input, &mut act),
+            1 => self.juegos(ui, &p, &l, cx, &mut d, input, typing, &mut act),
+            _ => {}
+        }
+        if !self.enter.done() {
+            ctx.request_repaint();
+        }
+        act
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn partida(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, order: &[usize], input: bool, act: &mut Option<Action>) {
+        let ctx = ui.ctx().clone();
+        let players = d.players.iter().filter(|pl| !pl.spectator).count();
+        let tw = text(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("PARTIDA", "GAME"), inter(), 40.0, -2.0, B);
+        let mut x = l.inv(tw.right_center()).x + 18.0;
+        let st = match d.status.as_str() {
+            "menu" => tx("EN EL MENÚ", "IN THE MENU"),
+            "jugando" => tx("▶ JUGANDO", "▶ PLAYING"),
+            _ => tx("ESPERANDO", "WAITING"),
+        };
+        let g = galley(p, l, &st, bcb(), 18.0, 0.0, N);
+        let r = l.r(x, 160.0, g.size().x / l.scale + 26.0, 26.0);
+        p.add(Shape::convex_polygon(skew_quad(r, -10.0).to_vec(), B, Stroke::NONE));
+        let gw = g.size().x;
+        p.galley(r.center() - g.size() / 2.0, g, N);
+        x += gw / l.scale + 44.0;
+        let extra = format!("{}{}", if d.closed { tx("CERRADA", "CLOSED") } else { tx("ABIERTA", "OPEN") }, if d.pads_locked { tx(" · MANDOS BLOQUEADOS", " · CONTROLLERS LOCKED") } else { String::new() });
+        text(p, l, x, 176.0, Align2::LEFT_CENTER, &extra, mono(), 13.0, 4.0, G5);
+        text(p, l, cx, 218.0, Align2::LEFT_CENTER, &format!("{} {players} / {}", tx("JUGADORES", "PLAYERS"), d.max), mono(), 13.0, 5.0, G5);
+        p.line_segment([l.p(cx + 200.0, 218.0), l.p(1824.0, 218.0)], l.stroke(1.0, G3));
+        // plazas
+        let slots = d.max.clamp(1, 4);
+        for n in 1..=slots {
+            let i = (n - 1) as usize;
+            let (x, y) = (cx + (i % 2) as f32 * 446.0, 238.0 + (i / 2) as f32 * 132.0);
+            let r = l.r(x, y, 420.0, 116.0);
+            let pl = d.players.iter().enumerate().find(|(_, pl)| pl.slot == n && !pl.spectator);
+            let on = pl.is_some_and(|(pi, _)| order.get(self.sel) == Some(&pi));
+            p.text(l.p(x + 404.0, y + 34.0), Align2::RIGHT_CENTER, format!("J{n}"), l.font(bcb(), 46.0), G3);
+            match pl {
+                Some((pi, pl)) => {
+                    p.rect_filled(r, 0.0, Color32::from_rgb(0x16, 0x16, 0x19));
+                    p.rect_stroke(r, 0.0, l.stroke(if on { 4.0 } else { 2.0 }, if on { B } else { G3 }), egui::StrokeKind::Inside);
+                    self.member(ui, p, l, x, y, pl, true);
+                    if ui.interact(r, ui.id().with(("sala_pl", n)), egui::Sense::click()).clicked() && input {
+                        self.sel = order.iter().position(|o| *o == pi).unwrap_or(0);
+                        self.ficha = Some((pl.id, 0, None));
+                    }
+                }
+                None => {
+                    if let Some((_, name, secs)) = d.reserved.iter().find(|r| r.0 == n) {
+                        p.rect_filled(r, 0.0, Color32::from_rgb(0x12, 0x12, 0x14));
+                        text(p, l, x + 104.0, y + 38.0, Align2::LEFT_CENTER, &name.to_uppercase(), inter(), 30.0, -1.0, G5);
+                        text(p, l, x + 104.0, y + 90.0, Align2::LEFT_CENTER, &format!("{} · {} {}:{:02}", tx("RECONECTANDO", "RECONNECTING"), tx("SE GUARDA", "KEPT"), secs / 60, secs % 60), mono(), 12.0, 3.0, G4);
+                    } else {
+                        let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+                        for k in 0..4 {
+                            p.extend(Shape::dashed_line(&[pts[k], pts[(k + 1) % 4]], l.stroke(2.0, G3), l.s(8.0), l.s(6.0)));
+                        }
+                        text(p, l, x + 28.0, y + 56.0, Align2::LEFT_CENTER, &tx("LIBRE", "FREE"), inter(), 30.0, -1.0, G3);
+                    }
+                }
+            }
+        }
+        // espectadores
+        let mut y = 238.0 + ((slots as f32) / 2.0).ceil() * 132.0 + 18.0;
+        let specs: Vec<(usize, &Player)> = d.players.iter().enumerate().filter(|(_, pl)| pl.spectator).collect();
+        text(p, l, cx, y, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 13.0, 5.0, G5);
+        let mut sx = cx + 210.0;
+        for (pi, pl) in &specs {
+            let on = order.get(self.sel) == Some(pi);
+            let label = format!("{}{}{}", pl.name.to_uppercase(), if pl.queued > 0 { format!(" · {} {}", tx("COLA", "QUEUE"), pl.queued) } else { tx(" · SOLO MIRA", " · WATCHING") }, if pl.me { tx(" (TÚ)", " (YOU)") } else { String::new() });
+            let g = galley(p, l, &label, bcb(), 18.0, 0.0, if on { N } else { B });
+            let r = l.r(sx, y - 16.0, g.size().x / l.scale + 30.0, 32.0);
+            let q = skew_quad(r, -8.0).to_vec();
+            if on {
+                p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else {
+                p.add(Shape::closed_line(q, l.stroke(1.5, G4)));
+            }
+            let gw = g.size().x;
+            p.galley(r.center() - g.size() / 2.0 + l.v(4.0, 0.0), g, N);
+            if ui.interact(r, ui.id().with(("sala_sp", *pi)), egui::Sense::click()).clicked() && input {
+                self.sel = order.iter().position(|o| o == pi).unwrap_or(0);
+                self.ficha = Some((pl.id, 0, None));
+            }
+            sx += gw / l.scale + 44.0;
+        }
+        y += 38.0;
+        // peticiones / votación
+        let banner = if let Some(r) = d.reqs.first() {
+            Some((r.text.clone(), tx("[Y] SÍ · [N] NO", "[Y] YES · [N] NO")))
+        } else {
+            d.vote.as_ref().map(|(t, can, mine)| (t.clone(), if *can { match mine { Some(true) => tx("HAS VOTADO SÍ · [N] CAMBIAR", "YOU VOTED YES · [N] CHANGE"), Some(false) => tx("HAS VOTADO NO · [Y] CAMBIAR", "YOU VOTED NO · [Y] CHANGE"), None => tx("[Y] SÍ · [N] NO", "[Y] YES · [N] NO") } } else { String::new() }))
+        };
+        if let Some((t, keys)) = banner {
+            let r = l.r(cx, y - 4.0, 866.0, 40.0);
+            p.rect_filled(r, 0.0, B);
+            let clip = p.with_clip_rect(l.r(cx, y - 4.0, 600.0, 40.0));
+            text(&clip, l, cx + 16.0, y + 16.0, Align2::LEFT_CENTER, &t, bcb(), 20.0, 0.0, N);
+            text(p, l, cx + 850.0, y + 16.0, Align2::RIGHT_CENTER, &keys, mono(), 13.0, 3.0, N);
+            y += 52.0;
+        }
+        // atajos de la sala
+        let mut hints = vec![tx("ENTER FICHA", "ENTER PROFILE")];
+        if d.admin {
+            hints.push(tx("A OPCIONES", "A OPTIONS"));
+        }
+        if d.can_invite {
+            hints.push(tx("I INVITAR", "I INVITE"));
+        }
+        hints.push(tx("D DESCONECTAR", "D DISCONNECT"));
+        let mut hx = cx;
+        for h in &hints {
+            let (key, rest) = h.split_once(' ').unwrap_or((h, ""));
+            let g = galley(p, l, key, mono(), 12.0, 0.0, N);
+            let kr = l.r(hx, y + 2.0, g.size().x / l.scale + 12.0, 20.0);
+            p.rect_filled(kr, 0.0, B);
+            p.galley(kr.center() - g.size() / 2.0, g, N);
+            let tr = text(p, l, hx + kr.width() / l.scale + 8.0, y + 12.0, Align2::LEFT_CENTER, rest, mono(), 12.0, 3.0, G5);
+            let full = kr.union(tr);
+            let resp = ui.interact(full, ui.id().with(("sala_h", h.as_str())), egui::Sense::click());
+            if resp.clicked() && input {
+                match key {
+                    "A" => self.options = Some(0),
+                    "I" => *act = Some(Action::Invite),
+                    "D" => *act = Some(Action::Disconnect),
+                    _ => {}
+                }
+            }
+            hx = l.inv(tr.right_center()).x + 26.0;
+        }
+        // chat
+        let top = (y + 40.0).max(640.0);
+        let box_ = [l.p(cx - 340.0, top + 14.0), l.p(1830.0, top), l.p(1836.0, 952.0), l.p(cx - 334.0, 958.0)];
+        geom::fill(p, &box_.map(|v| v + l.v(10.0, 10.0)), G3);
+        geom::fill(p, &box_, Color32::from_rgb(0x13, 0x13, 0x16));
+        geom::line(p, &box_, true, l.stroke(4.0, B));
+        text(p, l, cx - 306.0, top + 40.0, Align2::LEFT_CENTER, &tx("CHAT DE LA SESIÓN", "SESSION CHAT"), mono(), 13.0, 5.0, G4);
+        let clip = p.with_clip_rect(l.r(cx - 330.0, top + 56.0, 1160.0, 952.0 - top - 66.0));
+        let mut yy = 936.0;
+        for (from, msg) in d.chat.iter().rev() {
+            let mine = *from == d.me_label;
+            let sys = from.is_empty();
+            if sys {
+                yy -= 30.0;
+                text(&clip, l, (cx - 330.0 + 1830.0) / 2.0, yy + 12.0, Align2::CENTER_CENTER, &format!("— {} —", msg.to_uppercase()), mono(), 12.0, 3.0, G4);
+            } else {
+                let job = egui::text::LayoutJob::simple(msg.clone(), l.font(inter(), 17.0), if mine { N } else { B }, l.s(600.0));
+                let g = clip.layout_job(job);
+                let (w, h) = (g.size().x / l.scale + 36.0, g.size().y / l.scale + 18.0);
+                yy -= h + 30.0;
+                let bx = if mine { 1800.0 - w } else { cx - 236.0 };
+                let r = l.r(bx, yy + 18.0, w, h);
+                if mine {
+                    clip.rect_filled(r, 0.0, B);
+                } else {
+                    clip.rect_filled(r, 0.0, N);
+                    clip.rect_stroke(r, 0.0, l.stroke(2.5, B), egui::StrokeKind::Inside);
+                }
+                clip.galley(r.min + l.v(18.0, 9.0), g, B);
+                let who = if mine { tx("TÚ", "YOU") } else { from.to_uppercase() };
+                text(&clip, l, if mine { 1800.0 } else { bx }, yy + 8.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, mono(), 11.0, 3.0, G4);
+                if !mine {
+                    let ar = l.r(cx - 300.0, yy + 18.0, 48.0, 40.0);
+                    clip.rect_filled(ar, 0.0, G3);
+                    clip.rect_stroke(ar, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
+                    let letter: String = from.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    text(&clip, l, cx - 276.0, yy + 38.0, Align2::CENTER_CENTER, &letter, bcb(), 24.0, 0.0, B);
+                }
+            }
+            if yy < top + 60.0 {
+                break;
+            }
+        }
+        if d.chat.is_empty() {
+            text(p, l, cx - 306.0, top + 90.0, Align2::LEFT_CENTER, &tx("Aún no hay mensajes.", "No messages yet."), inter(), 18.0, 0.0, G4);
+        }
+        // escribir
+        let fr = l.r(cx - 330.0, 970.0, 1190.0, 40.0);
+        p.add(Shape::convex_polygon(skew_quad(fr, -3.0).to_vec(), Color32::from_rgb(0x10, 0x10, 0x12), l.stroke(1.5, G3)));
+        let te = egui::TextEdit::singleline(d.chat_input)
+            .id(egui::Id::new(("p5tf", "sala_chat")))
+            .frame(egui::Frame::NONE)
+            .font(l.font(mono(), 15.0))
+            .text_color(B)
+            .char_limit(300)
+            .hint_text(egui::RichText::new(tx("ESCRIBE UN MENSAJE… (T)", "WRITE A MESSAGE… (T)")).color(G4).font(l.font(mono(), 15.0)))
+            .desired_width(fr.width() - l.s(260.0));
+        let resp = ui.put(l.r(cx - 310.0, 978.0, 900.0, 26.0), te);
+        text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, "CTRL + MAYÚS + T", bcb(), 15.0, 0.0, G4);
+        if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
+            *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
+            resp.request_focus();
+        }
+
+        // ficha de un jugador
+        if let Some((id, s, armed)) = self.ficha {
+            if let Some(pl) = d.players.iter().find(|pl| pl.id == id) {
+                let items = Self::ficha_items(&*d, pl);
+                let h = 176.0 + items.len() as f32 * 50.0;
+                let r = l.r(cx + 160.0, 230.0, 540.0, h);
+                p.rect_filled(screen_of(l), 0.0, Color32::from_black_alpha(150));
+                p.add(Shape::convex_polygon(skew_quad(r.translate(l.v(12.0, 12.0)), -2.0).to_vec(), G3, Stroke::NONE));
+                p.add(Shape::convex_polygon(skew_quad(r, -2.0).to_vec(), B, Stroke::NONE));
+                let o = l.inv(r.min);
+                text(p, l, o.x + 30.0, o.y + 34.0, Align2::LEFT_CENTER, &tx("FICHA", "PROFILE"), mono(), 13.0, 5.0, G3);
+                text(p, l, o.x + 30.0, o.y + 76.0, Align2::LEFT_CENTER, &pl.name.to_uppercase(), inter(), 38.0, -2.0, N);
+                text(p, l, o.x + 30.0, o.y + 112.0, Align2::LEFT_CENTER, &pl.sub, mono(), 12.0, 3.0, G3);
+                for (i, (label, _, confirm)) in items.iter().enumerate() {
+                    let on = i == s;
+                    let ir = l.r(o.x + 20.0, o.y + 136.0 + i as f32 * 50.0, 500.0, 42.0);
+                    if on {
+                        p.add(Shape::convex_polygon(skew_quad(ir, -6.0).to_vec(), N, Stroke::NONE));
+                    }
+                    let lab = if armed == Some(i) { tx("PULSA OTRA VEZ PARA CONFIRMAR", "PRESS AGAIN TO CONFIRM") } else { label.clone() };
+                    text(p, l, o.x + 44.0, o.y + 157.0 + i as f32 * 50.0, Align2::LEFT_CENTER, &lab, bcb(), 22.0, 0.0, if on { B } else if *confirm { G3 } else { N });
+                    let resp = ui.interact(ir, ui.id().with(("ficha", i)), egui::Sense::click());
+                    if resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                        self.ficha = Some((id, i, armed.filter(|a| *a == i)));
+                    }
+                    if resp.clicked() && input {
+                        match &items[i].1 {
+                            None => {
+                                *act = Some(Action::Profile(pl.user.clone()));
+                                self.ficha = None;
+                            }
+                            Some(c) if !confirm || armed == Some(i) => {
+                                *act = Some(Action::Room(c.clone()));
+                                self.ficha = None;
+                            }
+                            Some(_) => self.ficha = Some((id, i, Some(i))),
+                        }
+                    }
+                }
+                text(p, l, o.x + 30.0, o.y + h - 18.0, Align2::LEFT_CENTER, &tx("↑↓ · ENTER · ESC CERRAR", "↑↓ · ENTER · ESC CLOSE"), mono(), 11.0, 3.0, G3);
+            } else {
+                self.ficha = None;
+            }
+        }
+        // opciones de la sala (admin)
+        if self.options.is_some() {
+            let r = l.r(cx + 60.0, 220.0, 760.0, 470.0);
+            p.rect_filled(screen_of(l), 0.0, Color32::from_black_alpha(150));
+            p.add(Shape::convex_polygon(skew_quad(r.translate(l.v(12.0, 12.0)), -2.0).to_vec(), G3, Stroke::NONE));
+            p.add(Shape::convex_polygon(skew_quad(r, -2.0).to_vec(), B, Stroke::NONE));
+            let o = l.inv(r.min);
+            text(p, l, o.x + 30.0, o.y + 40.0, Align2::LEFT_CENTER, &tx("OPCIONES DE LA SALA", "ROOM OPTIONS"), bcb(), 30.0, 0.0, N);
+            text(p, l, o.x + 730.0, o.y + 40.0, Align2::RIGHT_CENTER, &tx("ESC CERRAR", "ESC CLOSE"), mono(), 12.0, 3.0, G3);
+            let switches: [(String, bool, RoomCmd); 4] = [
+                (tx("Bloquear los mandos de los demás", "Lock the others' controllers"), d.pads_locked, RoomCmd::LockPads { on: !d.pads_locked }),
+                (tx("Cerrar la partida (no entra nadie más)", "Close the game (nobody else joins)"), d.closed, RoomCmd::Close { closed: !d.closed }),
+                (tx("Los demás pueden cambiar de juego", "Others can change the game"), d.guests_launch, RoomCmd::GuestsLaunch { on: !d.guests_launch }),
+                (tx("Los demás pueden invitar", "Others can invite"), d.others_invite, RoomCmd::OthersInvite { on: !d.others_invite }),
+            ];
+            for (i, (t, on, c)) in switches.into_iter().enumerate() {
+                let y = o.y + 86.0 + i as f32 * 56.0;
+                p.rect_filled(l.r(o.x + 26.0, y + 4.0, 82.0, 42.0), 0.0, N);
+                if switch(ui, p, l, o.x + 34.0, y + 10.0, on, ("sala_op", i)) && input {
+                    *act = Some(Action::Room(c));
+                }
+                text(p, l, o.x + 128.0, y + 25.0, Align2::LEFT_CENTER, &t, bcb(), 22.0, 0.0, N);
+            }
+            let chips = |p: &Painter, ui: &egui::Ui, y: f32, title: &str, opts: &[u8], cur: u8, id: &str| -> Option<u8> {
+                text(p, l, o.x + 30.0, y + 18.0, Align2::LEFT_CENTER, title, bcb(), 22.0, 0.0, N);
+                let mut x = o.x + 300.0;
+                let mut out = None;
+                for v in opts {
+                    let on = *v == cur;
+                    let r = l.r(x, y, 46.0, 36.0);
+                    p.add(Shape::convex_polygon(skew_quad(r, -8.0).to_vec(), if on { N } else { Color32::TRANSPARENT }, l.stroke(2.0, N)));
+                    text(p, l, x + 23.0, y + 18.0, Align2::CENTER_CENTER, &v.to_string(), bcb(), 20.0, 0.0, if on { B } else { N });
+                    if ui.interact(r, ui.id().with((id, *v)), egui::Sense::click()).clicked() {
+                        out = Some(*v);
+                    }
+                    x += 54.0;
+                }
+                out
+            };
+            if let Some(v) = chips(p, ui, o.y + 320.0, &tx("Jugadores máx.", "Max players"), &[1, 2, 3, 4, 5, 6, 7, 8], d.max, "sala_max") {
+                *act = Some(Action::Room(RoomCmd::Max { max: v }));
+            }
+            if let Some(v) = chips(p, ui, o.y + 380.0, &tx("Espectadores máx.", "Max spectators"), &[0, 1, 2, 4, 8, 16], d.max_spec, "sala_spec") {
+                *act = Some(Action::Room(RoomCmd::MaxSpectators { max: v }));
+            }
+        }
+    }
+
+    fn member(&self, _ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, pl: &Player, _big: bool) {
+        let c = l.p(x + 54.0, y + 58.0);
+        p.circle_filled(c, l.s(36.0), B);
+        if let Some(t) = &pl.avatar {
+            let r = Rect::from_center_size(c, l.v(66.0, 66.0));
+            p.add(egui::epaint::RectShape::filled(r, l.s(33.0), Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+        } else {
+            let letter: String = pl.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            p.text(c, Align2::CENTER_CENTER, letter, l.font(inter(), 34.0), N);
+        }
+        let name = if pl.me { tx("TÚ", "YOU") } else { pl.name.to_uppercase() };
+        text(p, l, x + 104.0, y + 30.0, Align2::LEFT_CENTER, &name, inter(), 30.0, -1.0, B);
+        let mut tags: Vec<(String, bool)> = Vec::new();
+        if pl.admin {
+            tags.push((tx("◆ ADMIN", "◆ ADMIN"), true));
+        }
+        tags.push((if pl.keyboard { tx("TECLADO", "KEYBOARD") } else { tx("MANDO", "CONTROLLER") }, pl.keyboard));
+        if pl.muted {
+            tags.push((tx("SILENCIADO", "MUTED"), false));
+        }
+        let mut tx_ = x + 104.0;
+        for (t, filled) in tags {
+            let g = galley(p, l, &t, bcb(), 14.0, 0.0, if filled { N } else { B });
+            let r = l.r(tx_, y + 52.0, g.size().x / l.scale + 18.0, 22.0);
+            let q = skew_quad(r, -10.0).to_vec();
+            if filled {
+                p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else {
+                p.add(Shape::closed_line(q, l.stroke(1.5, B)));
+            }
+            let gw = g.size().x;
+            p.galley(r.center() - g.size() / 2.0, g, N);
+            tx_ += gw / l.scale + 26.0;
+        }
+        let clip = p.with_clip_rect(l.r(x + 100.0, y + 78.0, 310.0, 30.0));
+        text(&clip, l, x + 104.0, y + 92.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 12.0, 3.0, G4);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn juegos(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, input: bool, typing: bool, act: &mut Option<Action>) {
+        let ctx = ui.ctx().clone();
+        text(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("JUEGOS", "GAMES"), inter(), 40.0, -2.0, B);
+        let mut bx = cx + 220.0;
+        if d.in_game {
+            let (r1, w1) = button(ui, p, l, bx, 156.0, &tx("MIS CONTROLES [C]", "MY CONTROLS [C]"), false, 18.0, "sala_ctl");
+            bx += w1 + 14.0;
+            let (r2, _) = button(ui, p, l, bx, 156.0, &if self.close_armed { tx("PULSA OTRA VEZ: CERRAR", "PRESS AGAIN: CLOSE") } else { tx("CERRAR JUEGO [X]", "CLOSE GAME [X]") }, false, 18.0, "sala_cerrar");
+            if r1.clicked() && input {
+                *act = Some(Action::Controls);
+            }
+            if r2.clicked() && input {
+                if self.close_armed {
+                    *act = Some(Action::CloseGame);
+                    self.close_armed = false;
+                } else {
+                    self.close_armed = true;
+                }
+            }
+        }
+        let resp = text_field(ui, l, cx, 214.0, 860.0, &tx("BUSCAR", "SEARCH"), d.search, &tx("nombre del juego… [/]", "game name… [/]"), "sala_buscar");
+        let _ = resp;
+        let filter = d.search.to_lowercase();
+        let list: Vec<&GameCard> = d.games.iter().filter(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter)).collect();
+        let n = list.len();
+        if self.gsel >= n {
+            self.gsel = n.saturating_sub(1);
+        }
+        let cols = 6;
+        if input && !typing && self.ficha.is_none() {
+            let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, modifiers, .. } if *kk == key && !modifiers.ctrl)).count()) as isize;
+            let mv = k(Key::ArrowRight) - k(Key::ArrowLeft) + cols as isize * (k(Key::ArrowDown) - k(Key::ArrowUp)) + cols as isize * scroll_steps(&ctx, "sala_juegos") as isize;
+            if mv != 0 && n > 0 {
+                self.gsel = (self.gsel as isize + mv).clamp(0, n as isize - 1) as usize;
+                sfx::nav("mover");
+            }
+            if k(Key::Enter) > 0 {
+                if let Some(g) = list.get(self.gsel) {
+                    *act = Some(Action::Launch(g.name.clone()));
+                }
+            }
+            if k(Key::Slash) > 0 {
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "sala_buscar"))));
+            }
+            if d.in_game && k(Key::C) > 0 {
+                *act = Some(Action::Controls);
+            }
+            if d.in_game && k(Key::X) > 0 {
+                if self.close_armed {
+                    *act = Some(Action::CloseGame);
+                    self.close_armed = false;
+                } else {
+                    self.close_armed = true;
+                }
+            }
+        }
+        let row0 = (self.gsel / cols).saturating_sub(1);
+        for (i, g) in list.iter().enumerate().skip(row0 * cols).take(cols * 3) {
+            let (c, r) = (i % cols, i / cols - row0);
+            let center = l.p(cx + 70.0 + c as f32 * 146.0, 400.0 + r as f32 * 236.0);
+            let on = i == self.gsel;
+            let cc = l.inv(center);
+            cover(p, l, cc, if on { 128.0 } else { 116.0 }, if on { 192.0 } else { 174.0 }, if on { -0.03 } else { 0.0 }, if on { 5.0 } else { 3.0 }, on, g.tex.as_ref(), &g.name, if on { 0.0 } else { 0.25 });
+            if g.playing {
+                text(p, l, cc.x, cc.y - 104.0, Align2::CENTER_CENTER, &tx("▶ AHORA", "▶ NOW"), bcb(), 15.0, 0.0, B);
+            }
+            let rr = Rect::from_center_size(center, l.v(120.0, 180.0));
+            let resp = ui.interact(rr, ui.id().with(("sala_g", i)), egui::Sense::click());
+            if resp.clicked() && input {
+                if self.gsel == i {
+                    *act = Some(Action::Launch(g.name.clone()));
+                } else {
+                    self.gsel = i;
+                }
+            }
+        }
+        if n == 0 {
+            text(p, l, cx, 340.0, Align2::LEFT_CENTER, &tx("No hay juegos.", "No games."), inter(), 20.0, 0.0, G4);
+        }
+        text(p, l, cx, 1000.0, Align2::LEFT_CENTER, &tx("← → ↑↓ ELEGIR · ENTER ABRIR (O PROPONER A VOTACIÓN) · / BUSCAR", "← → ↑↓ PICK · ENTER OPEN (OR PROPOSE A VOTE) · / SEARCH"), mono(), 12.0, 3.0, G4);
+    }
+}
+
+fn screen_of(l: &Lienzo) -> Rect {
+    l.r(0.0, 0.0, 1920.0, 1080.0)
+}
