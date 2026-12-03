@@ -249,28 +249,39 @@ pub fn update<T>(user: &str, f: impl FnOnce(&mut Prog) -> T) -> (Prog, T) {
     (p, r)
 }
 
-/// Nivel para una XP: hace falta 50·L² para llegar al nivel L (mínimo 1).
+/// XP por nivel²: hace falta 36·L² para llegar al nivel L (nivel 100 = 360 000 XP ≈ 2 años).
+const K: u64 = 36;
+
+/// Nivel para una XP (mínimo 1).
 pub fn level(xp: u64) -> u32 {
-    (((xp as f64) / 50.0).sqrt().floor() as u32).max(1)
+    let mut l = ((xp as f64 / K as f64).sqrt().floor() as u32).max(1);
+    // (por si el redondeo de la raíz se pasa o se queda corto)
+    while l > 1 && xp_for(l) > xp {
+        l -= 1;
+    }
+    while xp_for(l + 1) <= xp {
+        l += 1;
+    }
+    l
 }
 
 pub fn xp_for(level: u32) -> u64 {
-    if level <= 1 { 0 } else { 50 * (level as u64) * (level as u64) }
+    if level <= 1 { 0 } else { K * (level as u64) * (level as u64) }
 }
 
 /// Rangos: (nivel desde el que se tiene, nombre provisional; el diseño pone los definitivos).
-/// Cada vez más separados; el último (nivel 85, 361 250 XP) cuesta unos 2 años a ~500 XP/día.
+/// Números redondos, cada vez más separados; el último (nivel 100, 360 000 XP) cuesta unos 2 años a ~500 XP/día.
 pub const RANGOS: &[(u32, &str)] = &[
     (1, "Novato"),
-    (3, "Iniciado"),
-    (6, "Aprendiz"),
-    (10, "Aventurero"),
-    (15, "Curtido"),
-    (22, "Experto"),
-    (32, "Maestro"),
-    (45, "Élite"),
-    (62, "Campeón"),
-    (85, "Leyenda"),
+    (5, "Iniciado"),
+    (10, "Aprendiz"),
+    (20, "Aventurero"),
+    (30, "Curtido"),
+    (40, "Experto"),
+    (50, "Maestro"),
+    (65, "Élite"),
+    (80, "Campeón"),
+    (100, "Leyenda"),
 ];
 
 /// Rango (1..=10) de un nivel.
@@ -807,18 +818,18 @@ mod tests {
     #[test]
     fn niveles() {
         assert_eq!(level(0), 1);
-        assert_eq!(level(5000), 10);
-        assert_eq!(level(4999), 9);
-        assert_eq!(level(125_000), 50);
-        assert_eq!(xp_for(10), 5000);
+        assert_eq!(level(3600), 10);
+        assert_eq!(level(3599), 9);
+        assert_eq!(level(360_000), 100);
+        assert_eq!(xp_for(10), 3600);
         assert_eq!(rank(1), 1);
-        assert_eq!(rank(2), 1);
-        assert_eq!(rank(3), 2);
-        assert_eq!(rank(84), 9);
-        assert_eq!(rank(85), 10);
+        assert_eq!(rank(4), 1);
+        assert_eq!(rank(5), 2);
+        assert_eq!(rank(99), 9);
+        assert_eq!(rank(100), 10);
         assert_eq!(rank(300), 10);
         // el último rango: unos 2 años a 500 XP/día
-        let days = xp_for(85) / 500;
+        let days = xp_for(100) / 500;
         assert!((700..=760).contains(&days), "{days}");
     }
 

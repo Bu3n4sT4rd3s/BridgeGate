@@ -11,22 +11,22 @@ de **ocultarse del ranking**; la lista de medallas la propone Claude (abajo) y e
 - **Sin topes** (decisión del usuario), salvo: primera vez de cada función (una vez) y tareas (3 diarias, 3 semanales). Sí se mantiene que las horas locales solo cuentan con actividad (teclado/ratón/mando en los últimos 10 min).
 
 ## 2. Niveles
-- XP total para llegar al nivel L: `50 · L²` → nv 10 = 5 000 · nv 25 = 31 250 · nv 50 = 125 000 · nv 100 = 500 000. Sin nivel máximo.
-- **10 rangos cada vez más separados** (decisión del usuario 2026-12-03: el tope, a unos 2 años de juego activo). Nombres provisionales; nombre e insignia definitivos los decide el diseño P3R:
+- XP total para llegar al nivel L: `36 · L²` → nv 10 = 3 600 · nv 25 = 22 500 · nv 50 = 90 000 · nv 100 = 360 000. Sin nivel máximo.
+- **10 rangos en números redondos, cada vez más separados, el último en el nivel 100** (decisión del usuario 2026-12-03: tope a unos 2 años de juego activo). Nombres provisionales; nombre e insignia definitivos los decide el diseño P3R:
   | Rango | Desde nivel | XP | A ~500 XP/día |
   |---|---|---|---|
   | 1 Novato | 1 | 0 | al empezar |
-  | 2 Iniciado | 3 | 450 | 1 día |
-  | 3 Aprendiz | 6 | 1 800 | 4 días |
-  | 4 Aventurero | 10 | 5 000 | 10 días |
-  | 5 Curtido | 15 | 11 250 | ~3 semanas |
-  | 6 Experto | 22 | 24 200 | ~1,5 meses |
-  | 7 Maestro | 32 | 51 200 | ~3,5 meses |
-  | 8 Élite | 45 | 101 250 | ~7 meses |
-  | 9 Campeón | 62 | 192 200 | ~1 año |
-  | 10 Leyenda | 85 | 361 250 | ~2 años (muy activo ~15 meses; casual ~6,5 años) |
-  Los niveles siguen subiendo después del 85. Vista: `rank`, `rank_name`, `rank_from`, `rank_next`, `ranks`; aviso `rango:N:nombre`.
-- Ejemplo con historial: 2 000 h en Steam + 500 logros normales ≈ 17 500 XP → nivel ~18. Un usuario nuevo llega a nv 5-8 en su primera semana.
+  | 2 Iniciado | 5 | 900 | 2 días |
+  | 3 Aprendiz | 10 | 3 600 | 1 semana |
+  | 4 Aventurero | 20 | 14 400 | ~1 mes |
+  | 5 Curtido | 30 | 32 400 | ~2 meses |
+  | 6 Experto | 40 | 57 600 | ~4 meses |
+  | 7 Maestro | 50 | 90 000 | ~6 meses |
+  | 8 Élite | 65 | 152 100 | ~10 meses |
+  | 9 Campeón | 80 | 230 400 | ~15 meses |
+  | 10 Leyenda | 100 | 360 000 | ~2 años (muy activo ~15 meses; casual ~6,5 años) |
+  Los niveles siguen subiendo después del 100. Vista: `rank`, `rank_name`, `rank_from`, `rank_next`, `ranks`; aviso `rango:N:nombre`.
+- Ejemplo con historial: 2 000 h en Steam + 500 logros normales ≈ 17 500 XP → nivel ~22 (rango 4). Un usuario nuevo llega a nv 5-8 en su primera semana.
 
 ## 3. Fuentes de XP (valores iniciales, ajustables)
 | Fuente | XP | Topes / condiciones | Fiable |
