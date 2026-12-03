@@ -563,6 +563,13 @@ fn app_icon() -> Arc<egui::IconData> {
     Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icono.png")).unwrap_or_default())
 }
 
+/// Muestras (PUENTE_P5_*): con PUENTE_P5_ESPERA=<s> no salen hasta pasados esos segundos (para grabarlas).
+pub(crate) fn muestra_lista() -> bool {
+    static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t0 = *T0.get_or_init(std::time::Instant::now);
+    std::env::var("PUENTE_P5_ESPERA").ok().and_then(|v| v.parse::<f32>().ok()).is_none_or(|w| t0.elapsed().as_secs_f32() >= w)
+}
+
 fn p5_style() -> bool {
     crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()
 }
@@ -2959,7 +2966,7 @@ impl App {
 
     /// Apagado automático tras encenderse a distancia (también sale como aviso de Windows).
     fn shutdown_dialog(&mut self, ctx: &egui::Context) {
-        let sample = std::env::var("PUENTE_P5_DIALOGO").ok();
+        let sample = std::env::var("PUENTE_P5_DIALOGO").ok().filter(|_| muestra_lista());
         if !backend::wake_state().shutdown_pending && sample.as_deref() != Some("apagado") {
             self.p5_shutdown_hidden = false;
             if sample.as_deref() == Some("cuenta") {

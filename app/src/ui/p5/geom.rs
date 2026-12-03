@@ -322,6 +322,12 @@ pub fn fill(p: &Painter, pts: &[Pos2], color: Color32) {
     m.vertices = pts.iter().map(|&pos| Vertex { pos, uv: WHITE_UV, color }).collect();
     m.indices = triangulate(pts);
     p.add(Shape::mesh(m));
+    // (la malla no tiene antialiasing: los bordes inclinados salían en escalera; un contorno fino
+    // del mismo color, que egui sí suaviza, los alisa)
+    if color.a() == 255 {
+        let w = 1.0 / p.pixels_per_point();
+        p.add(Shape::closed_line(pts.to_vec(), Stroke::new(w, color)));
+    }
 }
 
 /// Contorno (cerrado o abierto).
