@@ -188,6 +188,7 @@ pub fn take_news() -> Vec<String> {
             let mut it = n.split(':');
             match (it.next(), it.next(), it.next()) {
                 (Some("nivel"), Some(l), _) => Some(format!("⭐ ¡Nivel {l}!")),
+                (Some("rango"), Some(r), Some(name)) => Some(format!("👑 ¡Nuevo rango {r}: {name}!")),
                 (Some("tarea"), Some(_), _) => Some(format!("✅ Tarea hecha: {}", &n[6..])),
                 (Some("medalla"), Some(id), Some(t)) => {
                     let b = me.as_ref().and_then(|m| m["badges"].as_array().and_then(|b| b.iter().find(|x| x["id"] == id).cloned()));
