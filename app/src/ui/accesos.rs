@@ -409,7 +409,7 @@ impl App {
             let denied = &levels[c].denied;
             (c, self.local_all.iter().filter(|(_, gc)| !gc.hidden).map(|(g, gc)| (g.id.clone(), gc.name.clone().unwrap_or_else(|| g.name.clone()), !denied.contains(&g.id))).collect())
         });
-        let data = super::p5::accesos::Data { pc: crate::account::my_label(), summary, rows, people, notices: self.notice_count(), games };
+        let data = super::p5::accesos::Data { pc: if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "PC-Salón".into() } else { crate::account::my_label() }, summary, rows, people, notices: self.notice_count(), games };
         let input = self.p5_prev == Screen::Access && self.p5_sweep.is_none();
         let scr = self.p5_acc.get_or_insert_with(|| Box::new(super::p5::accesos::Accesos::new(&ctx)));
         let act = scr.ui(ui, &data, input || self.p5_acc_games.is_some());
