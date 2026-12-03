@@ -293,6 +293,18 @@ pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spa
 
 /// Escribe un texto con la esquina `anchor` en (x, y) del lienzo. Devuelve su caja en pantalla.
 #[allow(clippy::too_many_arguments)]
+/// Título grueso y apretado (como «font:900» del prototipo): Inter pintada varias veces desplazada.
+#[allow(clippy::too_many_arguments)]
+pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &str, px: f32, color: Color32) -> Rect {
+    let g = galley(p, l, s, inter(), px, -px * 0.07, color);
+    let r = anchor.anchor_size(l.p(x, y), g.size());
+    let n = (px / 10.0).round().max(2.0) as i32;
+    for k in 0..=n {
+        p.galley(r.min + l.v(0.45 * k as f32, 0.0), g.clone(), color);
+    }
+    r.expand2(l.v(0.45 * n as f32, 0.0) * 0.5).translate(l.v(0.225 * n as f32, 0.0))
+}
+
 pub fn text(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Rect {
     let g = galley(p, l, text, fam, px, spacing, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());

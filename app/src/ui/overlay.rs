@@ -331,7 +331,7 @@ impl App {
             ui.set_min_size(cr.size());
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(cr));
             let title = match tab { 2 => t("IMAGEN Y SONIDO", "PICTURE AND SOUND"), 6 => t("INVITAR", "INVITE"), _ => t("ESE PC", "THAT PC") };
-            p5::text(ui.painter(), &l, 964.0, 172.0, egui::Align2::LEFT_CENTER, &title, p5::inter(), 40.0, -2.0, p5::B);
+            p5::heavy(ui.painter(), &l, 964.0, 172.0, egui::Align2::LEFT_CENTER, &title, 40.0, p5::B);
             ev = form.ui(&mut ui, &l, 964.0, 216.0, 850.0, 770.0, &mut rows, input && !dialog);
         });
         if let Some((i, e)) = ev {

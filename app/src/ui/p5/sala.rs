@@ -371,7 +371,7 @@ impl Sala {
     fn partida(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, order: &[usize], input: bool, act: &mut Option<Action>) {
         let ctx = ui.ctx().clone();
         let players = d.players.iter().filter(|pl| !pl.spectator).count();
-        let tw = text(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("PARTIDA", "GAME"), inter(), 40.0, -2.0, B);
+        let tw = heavy(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("PARTIDA", "GAME"), 40.0, B);
         let mut x = l.inv(tw.right_center()).x + 18.0;
         let st = match d.status.as_str() {
             "menu" => tx("EN EL MENÚ", "IN THE MENU"),
@@ -696,7 +696,7 @@ impl Sala {
     #[allow(clippy::too_many_arguments)]
     fn juegos(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, input: bool, typing: bool, act: &mut Option<Action>) {
         let ctx = ui.ctx().clone();
-        text(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("JUEGOS", "GAMES"), inter(), 40.0, -2.0, B);
+        heavy(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("JUEGOS", "GAMES"), 40.0, B);
         let mut bx = cx + 220.0;
         if d.in_game {
             let (r1, w1) = button(ui, p, l, bx, 156.0, &tx("MIS CONTROLES [C]", "MY CONTROLS [C]"), false, 18.0, "sala_ctl");
