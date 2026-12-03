@@ -6,6 +6,7 @@ use crate::room::RoomCmd;
 /// Resumen de la sesión que acaba de terminar (pantalla zp_sesion).
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionEnd {
+    pub game: String,
     pub pc: String,
     pub secs: u64,
     pub people: Vec<String>,
@@ -40,7 +41,7 @@ impl App {
             (Some(_), false) => {
                 let (t0, since, pc, people, image) = self.p5_sess.take().unwrap();
                 if self.user_quit && t0.elapsed().as_secs() >= 20 && p5_style() {
-                    self.p5_end = Some(SessionEnd { pc, secs: t0.elapsed().as_secs(), people, image, since });
+                    self.p5_end = Some(SessionEnd { game: self.play_started.as_ref().map(|p| p.0.clone()).unwrap_or_default(), pc, secs: t0.elapsed().as_secs(), people, image, since });
                     self.p5_end_scr = None;
                 }
             }
@@ -280,7 +281,12 @@ impl App {
             lines = vec![("Tiempo jugado".into(), 134), ("Con amigos".into(), 34), ("Racha de 5 días".into(), 20), ("Medallas nuevas".into(), 50)];
         }
         let scr = self.p5_end_scr.get_or_insert_with(|| Box::new(p5::sesion::Sesion::new(&ctx)));
-        let d = p5::sesion::Data { pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), image: end.image.clone(), xp: lines };
+        let mut level = (xp["level"].as_u64(), xp["xp"].as_u64(), xp["from"].as_u64(), xp["to"].as_u64());
+        if level.0.is_none() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+            level = (Some(12), Some(5450), Some(5184), Some(6084));
+        }
+        let level = match level { (Some(a), Some(b), Some(c), Some(e)) => Some((a as u32, b, c, e)), _ => None };
+        let d = p5::sesion::Data { game: end.game.clone(), level, pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), image: end.image.clone(), xp: lines };
         if scr.ui(ui, &d) {
             self.p5_end = None;
             self.p5_end_scr = None;
@@ -294,7 +300,7 @@ impl App {
     pub(super) fn sala_muestra(&mut self, ctx: &egui::Context) -> bool {
         if std::env::var_os("PUENTE_P5_SESION").is_some() && self.p5_sess.is_none() && self.p5_end.is_none() && !self.p5_muestra_hecha {
             self.p5_muestra_hecha = true;
-            self.p5_end = Some(SessionEnd { pc: "PC-SALÓN".into(), secs: 8040, people: vec!["LUCÍA".into(), "ANA".into()], image: "1080p · 60 fps · 14 ms".into(), since: crate::store::now_secs() });
+            self.p5_end = Some(SessionEnd { game: "Iron Tide".into(), pc: "PC-SALÓN".into(), secs: 8040, people: vec!["LUCÍA".into(), "ANA".into()], image: "1080p · 60 fps · 14 ms".into(), since: crate::store::now_secs() });
         }
         if std::env::var_os("PUENTE_P5_SALA").is_none() {
             return false;

@@ -100,7 +100,7 @@ impl Tickets {
                 }
             }
             if k(Key::Enter) > 0 && d.list.get(self.sel).is_some_and(|t| t.status != "cerrado") {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "tk_reply"))));
+                focus_field(&ctx, "tk_reply");
             }
             if k(Key::Escape) + k(Key::Backspace) > 0 {
                 act = Some(Action::Back);
@@ -246,7 +246,7 @@ impl Tickets {
                 text(&fg, &l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("TICKET NUEVO", "NEW TICKET"), bc(), 40.0, 0.0, N);
                 text(&fg, &l, o.x + 40.0, o.y + 94.0, Align2::LEFT_CENTER, &tx("Cuéntanos qué pasa; te respondemos aquí y con un aviso.", "Tell us what happens; we answer here and with a notice."), inter(), 18.0, 0.0, G3);
                 if !fresh && a.start.elapsed().as_secs_f32() < 0.3 && !ctx.text_edit_focused() {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "tk_asunto"))));
+                    focus_field(&ctx, "tk_asunto");
                 }
                 text_field(ui, &l, o.x + 40.0, o.y + 130.0, 920.0, &tx("ASUNTO", "SUBJECT"), d.subject, "", "tk_asunto");
                 let br = l.r(o.x + 40.0, o.y + 210.0, 920.0, 200.0);

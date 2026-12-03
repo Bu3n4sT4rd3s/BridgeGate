@@ -665,7 +665,7 @@ impl App {
     /// «Estas son tus cuentas»: lo que Puente encuentra en el PC (Steam, RetroArch, tiendas), para
     /// conectarlo todo de una vez. Se enseña una vez; luego está en Mi perfil › Plataformas.
     pub(super) fn accounts_window(&mut self, ctx: &egui::Context) {
-        if self.prof.xp_cuentas || matches!(self.conn, Conn::Playing) || crate::account::my_name().is_none() {
+        if self.prof.xp_cuentas || matches!(self.conn, Conn::Playing) || crate::account::my_name().is_none() || super::p5_style() {
             return;
         }
         let Some(x) = crate::xp::get("") else { return };

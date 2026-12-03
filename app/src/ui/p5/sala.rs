@@ -244,12 +244,12 @@ impl Sala {
                     act = Some(Action::Invite);
                 }
                 if k(Key::T) > 0 {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "sala_chat"))));
+                    focus_field(&ctx, "sala_chat");
                 }
             }
         }
         if input && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::T)) {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "sala_chat"))));
+            focus_field(&ctx, "sala_chat");
         }
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.35).clamp(0.0, 1.0)) };
@@ -715,7 +715,7 @@ impl Sala {
                 }
             }
             if k(Key::Slash) > 0 {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "sala_buscar"))));
+                focus_field(&ctx, "sala_buscar");
             }
             if d.in_game && k(Key::C) > 0 {
                 *act = Some(Action::Controls);

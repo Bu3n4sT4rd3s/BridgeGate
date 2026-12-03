@@ -499,7 +499,7 @@ impl Conectar {
             text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &tx("Para entrar en la partida de alguien: te lo da quien te invita.", "To join someone's game: the person inviting you gives it to you."), inter(), 18.0, 0.0, G3);
             // (el foco, un fotograma después: la tecla C que lo abrió no se escribe en el campo)
             if !fresh && !ctx.text_edit_focused() && code.is_empty() && pw.is_empty() && a.start.elapsed().as_secs_f32() < 0.3 {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "con_codigo"))));
+                focus_field(&ctx, "con_codigo");
             }
             let r1 = text_field(ui, l, o.x + 40.0, o.y + 140.0, 720.0, &tx("CÓDIGO", "CODE"), code, "ABC123", "con_codigo");
             let r2 = text_field(ui, l, o.x + 40.0, o.y + 196.0, 720.0, &tx("CLAVE", "PASSWORD"), pw, &tx("si tiene", "if any"), "con_clave");

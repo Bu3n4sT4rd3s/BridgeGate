@@ -139,7 +139,7 @@ impl Biblioteca {
                 sfx::play("interruptor");
             }
             if k(Key::Slash) > 0 {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "bib_buscar"))));
+                focus_field(&ctx, "bib_buscar");
             }
             if let Some(g) = d.items.get(self.sel) {
                 if k(Key::Enter) > 0 {

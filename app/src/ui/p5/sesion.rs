@@ -6,6 +6,9 @@ use eframe::egui;
 use egui::{Align2, Key};
 
 pub struct Data {
+    pub game: String,
+    /// (nivel, xp total, xp al empezar el nivel, xp del siguiente)
+    pub level: Option<(u32, u64, u64, u64)>,
     pub pc: String,
     pub secs: u64,
     pub people: Vec<String>,
@@ -46,7 +49,7 @@ impl Sesion {
         let p = ui.painter_at(screen);
         let el = self.enter.start.elapsed().as_secs_f32();
         let enter = ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape) || i.key_pressed(Key::Space));
-        let total_t = 1.2 + d.xp.len() as f32 * 0.35;
+        let total_t = 2.0 + d.xp.len() as f32 * 0.35;
         let mut back = false;
         if enter && el > 0.3 {
             if self.skipped || el > total_t {
@@ -65,6 +68,16 @@ impl Sesion {
         if clicks.sfx {
             sfx::set_on(!sfx::on());
         }
+        // (sobre el blanco, el nombre del logo va en negro)
+        text(&app, &l, 134.0, 92.0, Align2::LEFT_CENTER, "bridge;gate", bc(), 26.0, 0.0, N);
+        // título
+        let a0 = ((tt - 0.2) / 0.4).clamp(0.0, 1.0);
+        let tx0 = 150.0 - 120.0 * (1.0 - ease(a0));
+        if !d.game.is_empty() {
+            text(&app, &l, tx0 + 4.0, 176.0, Align2::LEFT_CENTER, &d.game.to_uppercase(), mono(), 16.0, 6.0, G4);
+        }
+        text(&app, &l, tx0, 252.0, Align2::LEFT_CENTER, &tx("SESIÓN", "SESSION"), bcb(), 120.0, -2.0, N);
+        text(&app, &l, tx0, 360.0, Align2::LEFT_CENTER, &tx("TERMINADA", "OVER"), bcb(), 120.0, -2.0, N);
         // izquierda
         let rows: Vec<(String, String, String)> = {
             let mut v = vec![(tx("TIEMPO", "TIME"), dur(d.secs), String::new())];
@@ -85,15 +98,16 @@ impl Sesion {
         for (i, (k_, v, extra)) in rows.iter().enumerate() {
             let a = ((tt - 0.3 - i as f32 * 0.12) / 0.3).clamp(0.0, 1.0);
             let x = 160.0 - 80.0 * (1.0 - ease(a));
-            let y = 500.0 + i as f32 * 60.0;
+            let y = 500.0 + i as f32 * 66.0;
             let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
             text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4);
             let clip = app.with_clip_rect(l.r(360.0, y - 30.0, 380.0, 60.0));
             let r = text(&clip, &l, x + 208.0, y, Align2::LEFT_CENTER, v, bcb(), 38.0, 0.0, col);
+            let _ = r;
             if !extra.is_empty() {
-                text(&clip, &l, l.inv(r.right_center()).x + 10.0, y + 8.0, Align2::LEFT_CENTER, extra, mono(), 12.0, 3.0, G4);
+                text(&app, &l, x + 208.0, y + 22.0, Align2::LEFT_CENTER, &format!("{extra} {}", tx("DE MEDIA", "AVERAGE")), mono(), 11.0, 3.0, G4);
             }
-            app.line_segment([l.p(160.0, y + 28.0), l.p(600.0 - (y - 500.0) * 0.44, y + 28.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
+            app.line_segment([l.p(160.0, y + 36.0), l.p(600.0 - (y - 500.0) * 0.44, y + 36.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
         }
         // derecha: experiencia
         text(&app, &l, 1174.0, 212.0, Align2::LEFT_CENTER, &tx("EXPERIENCIA", "EXPERIENCE"), mono(), 14.0, 6.0, G4);
@@ -120,8 +134,26 @@ impl Sesion {
             let y = 254.0 + shown.max(1) as f32 * 61.0 + 40.0;
             text(&app, &l, 1174.0, y + 30.0, Align2::LEFT_CENTER, &tx("TOTAL", "TOTAL"), mono(), 14.0, 6.0, G4);
             text(&app, &l, 1816.0, y, Align2::RIGHT_CENTER, &format!("+{} XP", super::thousands(total.max(0) as u64)), bcb(), 92.0, -2.0, B);
+            // barra de nivel: lo que había y lo ganado, que se va rellenando
+            if let Some((lv, xp, from, to)) = d.level {
+                let by = y + 90.0;
+                let span = (to.saturating_sub(from)).max(1) as f32;
+                let before = (xp.saturating_sub(total.max(0) as u64).max(from) - from) as f32 / span;
+                let after = (xp.saturating_sub(from)) as f32 / span;
+                let a = ((tt - 0.9 - shown as f32 * 0.35) / 0.8).clamp(0.0, 1.0);
+                let f = before + (after - before) * ease(a);
+                text(&app, &l, 1174.0, by, Align2::LEFT_CENTER, &format!("NV {lv}"), bcb(), 28.0, 0.0, B);
+                text(&app, &l, 1814.0, by, Align2::RIGHT_CENTER, &format!("NV {}", lv + 1), bcb(), 28.0, 0.0, G4);
+                let bar = l.r(1174.0, by + 24.0, 640.0, 14.0);
+                app.rect_filled(bar, 0.0, G3);
+                app.rect_filled(l.r(1174.0, by + 24.0, 640.0 * before.clamp(0.0, 1.0), 14.0), 0.0, G5);
+                app.rect_filled(l.r(1174.0 + 640.0 * before.clamp(0.0, 1.0), by + 24.0, 640.0 * (f - before).clamp(0.0, 1.0), 14.0), 0.0, B);
+                text(&app, &l, 1814.0, by + 56.0, Align2::RIGHT_CENTER, &format!("{} / {} XP", super::thousands(xp), super::thousands(to)), mono(), 12.0, 3.0, G5);
+            }
         }
-        text(&app, &l, 1794.0, 950.0, Align2::RIGHT_CENTER, &if self.skipped || tt > total_t { tx("ENTER · VOLVER AL INICIO", "ENTER · BACK TO HOME") } else { tx("ENTER · SALTAR ANIMACIONES", "ENTER · SKIP ANIMATIONS") }, mono(), 13.0, 5.0, G4);
+        if !(self.skipped || tt > total_t) {
+            text(&app, &l, 1794.0, 950.0, Align2::RIGHT_CENTER, &tx("ENTER · SALTAR ANIMACIONES", "ENTER · SKIP ANIMATIONS"), mono(), 13.0, 5.0, G4);
+        }
         if back_button(ui, &app, &l, 1180.0, 1000.0, &tx("[ENTER] VOLVER AL INICIO", "[ENTER] BACK TO HOME")) && el > 0.3 {
             back = true;
         }

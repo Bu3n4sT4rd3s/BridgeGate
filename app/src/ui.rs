@@ -83,6 +83,7 @@ mod perfil;
 mod perfil_p5;
 mod ajustes_p5;
 mod sala_p5;
+mod primera_p5;
 mod prueba;
 
 enum Conn {
@@ -133,6 +134,10 @@ struct App {
     p5_shutdown_hidden: bool,
     p5_sala: Option<Box<p5::sala::Sala>>,
     p5_sala_disc: bool,
+    p5_primera: Option<Box<p5::primera::Primera>>,
+    p5_cuentas: Option<Box<p5::cuentas::Cuentas>>,
+    /// Se ha pasado por la bienvenida en esta ejecución (tras crear la cuenta: tus cuentas).
+    p5_onboarding: bool,
     p5_muestra_hecha: bool,
     p5_sala_invite: bool,
     /// sesión en curso: (inicio, inicio Unix, PC, con quién, última línea de estadísticas)
@@ -539,6 +544,11 @@ pub fn wake_ui() {
     }
 }
 
+/// Sin cuenta todavía (y el servidor ya ha contestado): bienvenida.
+fn primera_due() -> bool {
+    std::env::var_os("PUENTE_P5_PRIMERA").is_some() || crate::account::info().is_some_and(|i| i.name.is_none())
+}
+
 /// Diálogos con el estilo nuevo (con cuenta, o forzado para las pruebas).
 fn p5_style() -> bool {
     crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()
@@ -630,6 +640,9 @@ impl App {
             p5_shutdown_hidden: false,
             p5_sala: None,
             p5_sala_disc: false,
+            p5_primera: None,
+            p5_cuentas: None,
+            p5_onboarding: false,
             p5_muestra_hecha: false,
             p5_sala_invite: false,
             p5_sess: None,
@@ -3394,7 +3407,11 @@ impl App {
         }
         self.controls_window(&ctx);
         if self.locked {
-            self.lock_screen(ui);
+            if p5_style() {
+                self.lock_p5(ui);
+            } else {
+                self.lock_screen(ui);
+            }
             return;
         }
         // (el menú de inicio no tiene barra: el puntito de avisos va en «Mi perfil»)
@@ -3427,7 +3444,14 @@ impl App {
         // (antes que las pantallas: los diálogos se quedan las teclas)
         self.approval_dialog(&ctx);
         self.shutdown_dialog(&ctx);
-        if self.sala_muestra(&ctx) {
+        let first = (self.screen == Screen::Menu || matches!(self.screen, Screen::Settings(_))) && primera_due();
+        if first {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                self.primera_p5(ui);
+            });
+        } else if p5_on && self.cuentas_due() {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.cuentas_p5(ui));
+        } else if self.sala_muestra(&ctx) {
         } else if p5_on && self.p5_end.is_some() {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.sesion_p5(ui));
         } else if p5_on && self.p5_avisos {

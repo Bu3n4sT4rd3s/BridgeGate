@@ -255,7 +255,7 @@ impl Plataformas {
                 text(&fg, &l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, "RETROACHIEVEMENTS", bc(), 40.0, 0.0, N);
                 text(&fg, &l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &tx("Tu usuario y la clave de la web (en la web: Ajustes › Keys).", "Your username and the web API key (on the site: Settings › Keys)."), inter(), 18.0, 0.0, G3);
                 if a.start.elapsed().as_secs_f32() < 0.3 && !ctx.text_edit_focused() && !fresh {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", "ra_u"))));
+                    focus_field(&ctx, "ra_u");
                 }
                 text_field(ui, &l, o.x + 40.0, o.y + 140.0, 720.0, &tx("USUARIO", "USERNAME"), &mut u, "", "ra_u");
                 text_field(ui, &l, o.x + 40.0, o.y + 220.0, 720.0, &tx("CLAVE", "KEY"), &mut kk, "", "ra_k");
