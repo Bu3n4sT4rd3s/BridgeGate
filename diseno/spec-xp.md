@@ -58,6 +58,11 @@ Horas locales vs Steam: si un juego de Steam está conectado, sus horas salen de
 - Steam necesita una **clave de API de Steam** para el servidor (gratis, steamcommunity.com/dev/apikey, con cualquier cuenta de Steam). → la tiene que crear el usuario.
 - Mac: Steam/RA igual (son del servidor); GOG y detección local se hacen más tarde.
 
+### 4b. «Estas son tus cuentas» (pedido el 2026-12-03)
+- Al tener cuenta (o al abrir la versión nueva), una ventana enseña lo que Puente encuentra en el PC: la cuenta de Steam con la que se entra (`config/loginusers.vdf`, la más reciente), el usuario de RetroAchievements de RetroArch (`cheevos_username` en `retroarch.cfg`) y los juegos de cada tienda. «Conectar» lo enlaza todo; también en Mi perfil › Plataformas.
+- **Una cuenta de cada plataforma solo puede estar en una cuenta de Puente** (lo comprueba el servidor). La de Steam vista en el PC queda «sin comprobar»; si otra cuenta de Puente la conecta con el inicio de sesión de Steam (comprobada), se queda con ella.
+- RetroAchievements sin clave propia usa la del servidor (`RA_API_KEY` en `servidor/.env`; pendiente de que el usuario la cree).
+
 ## 5. Ranking y privacidad
 - Rankings: **global**, **semanal** (XP ganada esta semana) y **entre amigos**.
 - Por defecto todo visible. En Perfil › Privacidad: «Ocultarme del ranking» (el nivel y las medallas siguen saliendo en tu perfil) y «Ocultar mis juegos y horas de plataformas» (se ve el nivel, no de dónde sale).

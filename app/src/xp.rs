@@ -132,6 +132,67 @@ fn steam_login() -> anyhow::Result<()> {
     }
 }
 
+/// Cuentas encontradas en este PC (para «Estas son tus cuentas»).
+#[derive(Clone, Default)]
+pub struct Detected {
+    /// (SteamID64, nombre en Steam)
+    pub steam: Option<(String, String)>,
+    /// Usuario de RetroAchievements (de RetroArch).
+    pub ra: Option<String>,
+    /// Juegos por tienda.
+    pub stores: Vec<(String, u64)>,
+}
+
+static DETECTED: Mutex<Option<(Detected, Instant)>> = Mutex::new(None);
+
+/// Lo que se ve en el PC (se mira como mucho cada 5 min, en otro hilo).
+pub fn detected() -> Option<Detected> {
+    let mut g = DETECTED.lock().unwrap();
+    let stale = g.as_ref().is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(300));
+    if stale {
+        let old = g.as_ref().map(|d| d.0.clone());
+        // (marca para no lanzar otro hilo mientras tanto)
+        *g = Some((old.clone().unwrap_or_default(), Instant::now()));
+        std::thread::spawn(|| {
+            let d = detect_now();
+            *DETECTED.lock().unwrap() = Some((d, Instant::now()));
+        });
+        return old;
+    }
+    g.as_ref().map(|d| d.0.clone())
+}
+
+#[cfg(windows)]
+fn detect_now() -> Detected {
+    let (steam, ra) = crate::win::library::detected_accounts();
+    let stores: Vec<(String, u64)> = crate::win::library::store_counts().into_iter().collect();
+    tracing::info!("xp: en este PC hay Steam: {} · RetroAchievements: {} · tiendas: {stores:?}", steam.is_some(), ra.is_some());
+    Detected { steam, ra, stores }
+}
+
+#[cfg(not(windows))]
+fn detect_now() -> Detected {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let steam = ["Library/Application Support/Steam/config/loginusers.vdf", ".steam/steam/config/loginusers.vdf", ".local/share/Steam/config/loginusers.vdf"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(std::path::Path::new(&home).join(p)).ok())
+        .and_then(|t| {
+            let u = crate::library::steam_login_users(&t);
+            u.iter().find(|x| x.2).or(u.first()).map(|x| (x.0.clone(), x.1.clone()))
+        });
+    Detected { steam, ..Default::default() }
+}
+
+/// Enlaza a mi cuenta lo encontrado en el PC (el servidor comprueba que no lo tenga otra cuenta).
+pub fn link_detected(d: &Detected, linked_steam: bool, linked_ra: bool) {
+    if let (Some((id, name)), false) = (&d.steam, linked_steam) {
+        command("steam_local", id, name, false);
+    }
+    if let (Some(u), false) = (&d.ra, linked_ra) {
+        command("ra_link", u, "", false);
+    }
+}
+
 /// Abre una página en el navegador.
 pub fn open_url(url: &str) {
     #[cfg(windows)]
