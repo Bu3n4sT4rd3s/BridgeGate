@@ -153,7 +153,9 @@ impl Sesion {
             let all: i64 = d.xp.iter().take(8).map(|x| x.1).sum();
             let tc = ease(((tt - 0.8 - d.xp.len().min(8) as f32 * 0.35) / 0.9).clamp(0.0, 1.0));
             let shown_total = if tc >= 1.0 { total } else { (all.max(0) as f32 * tc) as i64 };
-            text(&app, &l, 1816.0, y, Align2::RIGHT_CENTER, &format!("+{} XP", super::thousands(shown_total.max(0) as u64)), bcb(), 92.0, -2.0, B);
+            if tc > 0.0 {
+                text(&app, &l, 1816.0, y, Align2::RIGHT_CENTER, &format!("+{} XP", super::thousands(shown_total.max(0) as u64)), bcb(), 92.0, -2.0, B);
+            }
             // barra de nivel: lo que había y lo ganado, que se va rellenando
             if let Some((lv, xp, from, to)) = d.level {
                 let by = y + 90.0;
