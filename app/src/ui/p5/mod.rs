@@ -206,11 +206,12 @@ pub struct Anim {
 }
 
 impl Anim {
+    /// (si se crea mientras una transición destapa la pantalla, empieza cuando acaba)
     pub fn new(dur: f32) -> Self {
-        Self { start: Instant::now(), delay: 0.0, dur }
+        Self { start: Instant::now() + trans::reveal_left(), delay: 0.0, dur }
     }
     pub fn delayed(dur: f32, delay: f32) -> Self {
-        Self { start: Instant::now(), delay, dur }
+        Self { start: Instant::now() + trans::reveal_left(), delay, dur }
     }
     /// Progreso lineal 0..1.
     pub fn lin(&self) -> f32 {

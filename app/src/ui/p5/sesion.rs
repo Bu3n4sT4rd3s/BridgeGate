@@ -20,6 +20,7 @@ pub struct Sesion {
     enter: Anim,
     skipped: bool,
     snd: bool,
+    lv_snd: bool,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -39,7 +40,7 @@ impl Sesion {
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
         sfx::play("barrido");
-        Self { enter: Anim::new(0.5), skipped: false, logo, snd: false }
+        Self { enter: Anim::new(0.5), skipped: false, logo, snd: false, lv_snd: false }
     }
 
     /// true = volver al inicio.
@@ -50,7 +51,7 @@ impl Sesion {
         let p = ui.painter_at(screen);
         let el = self.enter.start.elapsed().as_secs_f32();
         let enter = ctx.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Escape) || i.key_pressed(Key::Space));
-        let total_t = 2.0 + d.xp.len() as f32 * 0.35;
+        let total_t = 2.0 + d.xp.len() as f32 * 0.35 + if d.level.is_some() { 2.0 } else { 0.0 };
         let mut back = false;
         if enter && el > 0.3 {
             if self.skipped || el > total_t {
@@ -148,7 +149,11 @@ impl Sesion {
         } else {
             let y = 254.0 + shown.max(1) as f32 * 61.0 + 40.0;
             text(&app, &l, 1174.0, y + 30.0, Align2::LEFT_CENTER, &tx("TOTAL", "TOTAL"), mono(), 14.0, 6.0, G4);
-            text(&app, &l, 1816.0, y, Align2::RIGHT_CENTER, &format!("+{} XP", super::thousands(total.max(0) as u64)), bcb(), 92.0, -2.0, B);
+            // el total cuenta hacia arriba (900 ms) cuando ya han salido todas las líneas
+            let all: i64 = d.xp.iter().take(8).map(|x| x.1).sum();
+            let tc = ease(((tt - 0.8 - d.xp.len().min(8) as f32 * 0.35) / 0.9).clamp(0.0, 1.0));
+            let shown_total = if tc >= 1.0 { total } else { (all.max(0) as f32 * tc) as i64 };
+            text(&app, &l, 1816.0, y, Align2::RIGHT_CENTER, &format!("+{} XP", super::thousands(shown_total.max(0) as u64)), bcb(), 92.0, -2.0, B);
             // barra de nivel: lo que había y lo ganado, que se va rellenando
             if let Some((lv, xp, from, to)) = d.level {
                 let by = y + 90.0;
@@ -164,6 +169,40 @@ impl Sesion {
                 app.rect_filled(l.r(1174.0, by + 24.0, 640.0 * before.clamp(0.0, 1.0), 14.0), 0.0, G5);
                 app.rect_filled(l.r(1174.0 + 640.0 * before.clamp(0.0, 1.0), by + 24.0, 640.0 * (f - before).clamp(0.0, 1.0), 14.0), 0.0, B);
                 text(&app, &l, 1814.0, by + 56.0, Align2::RIGHT_CENTER, &format!("{} / {} XP", super::thousands(xp), super::thousands(to)), mono(), 12.0, 3.0, G5);
+                // subida de nivel en esta sesión: rayos que giran y «NIVEL N» que cae (zp_sesion)
+                let crossed = xp.saturating_sub(total.max(0) as u64) < from && total > 0;
+                let t_lv = 0.9 + shown as f32 * 0.35 + 0.8;
+                let k = tt - t_lv;
+                if crossed && (0.0..1.8).contains(&k) && !self.skipped {
+                    if !self.lv_snd {
+                        self.lv_snd = true;
+                        sfx::play("nivel");
+                    }
+                    let fade = if k < 0.2 { k / 0.2 } else if k > 1.5 { (1.8 - k) / 0.3 } else { 1.0 };
+                    let full = super::app_rect(&l);
+                    p.rect_filled(full, 0.0, N.gamma_multiply(fade));
+                    let c = l.p(960.0, 480.0);
+                    let rot = k * std::f32::consts::TAU / 40.0;
+                    let pp = p.with_clip_rect(full);
+                    for i in 0..24 {
+                        let a0 = rot + i as f32 * std::f32::consts::TAU / 24.0;
+                        let a1 = a0 + 6f32.to_radians();
+                        let rr = l.s(1700.0);
+                        pp.add(Shape::convex_polygon(vec![c, c + vec2(a0.cos(), a0.sin()) * rr, c + vec2(a1.cos(), a1.sin()) * rr], Color32::from_rgb(0x1B, 0x1B, 0x1E).gamma_multiply(fade), Stroke::NONE));
+                    }
+                    // franja (scaleX 0 → 1, 450 ms) y texto (2,4 → 0,94 → 1, 600 ms tras 200 ms)
+                    let kb = ease((k / 0.45).clamp(0.0, 1.0));
+                    let fr = l.r(960.0 - 520.0 * kb, 430.0, 1040.0 * kb, 120.0);
+                    let rq = egui::emath::Rot2::from_angle((-6f32).to_radians());
+                    pp.add(Shape::convex_polygon([fr.left_top(), fr.right_top(), fr.right_bottom(), fr.left_bottom()].iter().map(|v| fr.center() + rq * (*v - fr.center())).collect(), B.gamma_multiply(fade), Stroke::NONE));
+                    let kt = ((k - 0.2) / 0.6).clamp(0.0, 1.0);
+                    if kt > 0.0 {
+                        let sc = if kt < 0.7 { 2.4 - 1.46 * ease(kt / 0.7) } else { 0.94 + 0.06 * ease((kt - 0.7) / 0.3) };
+                        let g = galley(&pp, &l, &tx(&format!("NIVEL {lv}"), &format!("LEVEL {lv}")), bcb(), 96.0 * sc, 0.0, N);
+                        text_rot(&pp, fr.center(), g, -6.0, N.gamma_multiply(fade * kt.min(0.7) / 0.7));
+                    }
+                    text(&pp, &l, 960.0, 700.0, Align2::CENTER_CENTER, &tx("SUBES DE NIVEL", "LEVEL UP"), mono(), 18.0, 8.0, G4.gamma_multiply(fade));
+                }
             }
         }
         if !(self.skipped || tt > total_t) {

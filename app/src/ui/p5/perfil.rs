@@ -196,6 +196,11 @@ impl Perfil {
 
         // ---- cartel de arriba: rayas (o el fondo del perfil, apagado) con el borde de abajo en diagonal
         let top = [l.p(60.0, 50.0), l.p(1900.0, 50.0), l.p(1900.0, 440.0), l.p(60.0, 500.0)];
+        // p_perfil: el cartel entra con una cortina de izquierda a derecha (900 ms)
+        let anim = |delay: f32, dur: f32| if reduce_motion() { 1.0 } else { ((el - delay) / dur).clamp(0.0, 1.0) };
+        let wipe = ease(anim(0.0, 0.9));
+        let full_app = app.clone();
+        let app = app.with_clip_rect(Rect::from_min_max(l.p(60.0, 50.0), l.p(60.0 + 1840.0 * wipe, 520.0)).intersect(app.clip_rect()));
         geom::fill(&app, &top, Color32::from_rgb(0x15, 0x15, 0x18));
         if let Some(b) = d.banner {
             let r = Rect::from_points(&top);
@@ -216,6 +221,10 @@ impl Perfil {
         } else {
             stripes_poly(&app, &l, &top, Color32::from_rgb(0x22, 0x22, 0x26), 64.0);
         }
+        let app = full_app;
+        if el < 2.0 {
+            ctx.request_repaint();
+        }
         let lvl = d.xp.as_ref().map(|x| x.level).unwrap_or(1);
         let status = if d.mine { tx(&format!("perfil :: {} · nivel {lvl}", d.user.to_lowercase()), &format!("profile :: {} · level {lvl}", d.user.to_lowercase())) } else { tx(&format!("perfil :: {}", d.user.to_lowercase()), &format!("profile :: {}", d.user.to_lowercase())) };
         let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
@@ -224,12 +233,19 @@ impl Perfil {
         }
 
         // ---- tarjeta de rango
-        let rx = 1310.0 + 200.0 * (1.0 - t);
-        let card = [l.p(rx + 20.0, 170.0), l.p(rx + 520.0, 170.0), l.p(rx + 494.0, 345.0), l.p(rx - 8.0, 345.0)];
-        geom::fill(&app, &card.map(|v| v + l.v(10.0, 10.0)), Color32::from_rgb(0x2E, 0x2E, 0x33));
-        geom::fill(&app, &card, N);
-        app.add(Shape::closed_line(card.to_vec(), l.stroke(3.0, B)));
-        if let Some(x) = &d.xp {
+        // (pop: 0,6 → 1 girando −12°, 700 ms tras 0,5 s)
+        let kr = ease(anim(0.5, 0.7));
+        let rx = 1310.0;
+        let cc = l.p(rx + 256.0, 258.0);
+        let prot = egui::emath::Rot2::from_angle((-12.0 * (1.0 - kr)).to_radians());
+        let pop = |v: Pos2| cc + prot * ((v - cc) * (0.6 + 0.4 * kr));
+        let card = [l.p(rx + 20.0, 170.0), l.p(rx + 520.0, 170.0), l.p(rx + 494.0, 345.0), l.p(rx - 8.0, 345.0)].map(pop);
+        if kr > 0.0 {
+            geom::fill(&app, &card.map(|v| v + l.v(10.0, 10.0)), Color32::from_rgba_unmultiplied(0x2E, 0x2E, 0x33, (255.0 * kr) as u8));
+            geom::fill(&app, &card, N.gamma_multiply(kr));
+            app.add(Shape::closed_line(card.to_vec(), l.stroke(3.0, B.gamma_multiply(kr))));
+        }
+        if let Some(x) = d.xp.as_ref().filter(|_| kr >= 0.85) {
             atlas.rank(&app, &l, l.p(rx + 90.0, 262.0), 190.0, x.rank, false);
             text(&app, &l, rx + 180.0, 200.0, Align2::LEFT_CENTER, &tx(&format!("RANGO {} DE {}", x.rank, x.ranks), &format!("RANK {} OF {}", x.rank, x.ranks)), mono(), 13.0, 4.0, G4);
             text(&app, &l, rx + 178.0, 234.0, Align2::LEFT_CENTER, &x.rank_name.to_uppercase(), bc(), 40.0, 0.0, B);
@@ -258,18 +274,24 @@ impl Perfil {
                 }
                 cx += w + 6.0;
             }
-        } else {
+        } else if d.xp.is_none() {
             text(&app, &l, rx + 250.0, 258.0, Align2::CENTER_CENTER, &tx("Cargando el nivel…", "Loading the level…"), inter(), 18.0, 0.0, G4);
             ctx.request_repaint_after(std::time::Duration::from_millis(400));
         }
 
         // ---- avatar con anillo de XP y etiqueta de nivel
-        let ax = 265.0 - 260.0 * (1.0 - t);
+        // (pop: 0,6 → 1, 700 ms tras 0,35 s)
+        let ka = ease(anim(0.35, 0.7));
+        let sa = 0.6 + 0.4 * ka;
+        let ax = 265.0;
         let c = l.p(ax, 420.0);
-        app.circle_filled(c + l.v(8.0, 8.0), l.s(112.0), Color32::from_rgb(0x2E, 0x2E, 0x33));
-        app.circle_filled(c, l.s(112.0), N);
-        app.circle_stroke(c, l.s(104.0), l.stroke(10.0, G3));
-        if let Some(x) = &d.xp {
+        let avp = if ka > 0.0 { app.clone() } else { app.with_clip_rect(Rect::NOTHING) };
+        let app_saved = app.clone();
+        let app = avp;
+        app.circle_filled(c + l.v(8.0, 8.0) * sa, l.s(112.0 * sa), Color32::from_rgb(0x2E, 0x2E, 0x33));
+        app.circle_filled(c, l.s(112.0 * sa), N);
+        app.circle_stroke(c, l.s(104.0 * sa), l.stroke(10.0 * sa, G3));
+        if let Some(x) = d.xp.as_ref().filter(|_| ka >= 1.0) {
             let frac = if x.to > x.from { (x.xp.saturating_sub(x.from)) as f32 / (x.to - x.from) as f32 } else { 0.0 } * t;
             let n = 64;
             let pts: Vec<Pos2> = (0..=n).map(|i| {
@@ -281,7 +303,7 @@ impl Perfil {
             }
         }
         if let Some(a) = d.avatar {
-            let r = Rect::from_center_size(c, vec2(l.s(176.0), l.s(176.0)));
+            let r = Rect::from_center_size(c, vec2(l.s(176.0 * sa), l.s(176.0 * sa)));
             let n = 64;
             let mut mesh = egui::Mesh::with_texture(a.id());
             mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
@@ -295,20 +317,26 @@ impl Perfil {
             }
             app.add(Shape::mesh(mesh));
         } else {
-            app.circle_filled(c, l.s(88.0), B);
+            app.circle_filled(c, l.s(88.0 * sa), B);
             let letter: String = if d.name.trim().is_empty() { &d.user } else { &d.name }.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            text(&app, &l, ax, 424.0, Align2::CENTER_CENTER, &letter, inter(), 96.0, 0.0, N);
+            text(&app, &l, ax, 424.0, Align2::CENTER_CENTER, &letter, inter(), 96.0 * sa, 0.0, N);
         }
         let lr = l.r(ax + 36.0, 480.0, 76.0, 34.0);
         let lq = skew_quad(lr, -10.0).map(|v| egui::emath::Rot2::from_angle(-0.08) * (v - lr.center()) + lr.center().to_vec2()).map(|v| v.to_pos2());
         app.add(Shape::convex_polygon(lq.to_vec(), N, l.stroke(2.5, B)));
         text(&app, &l, ax + 74.0, 497.0, Align2::CENTER_CENTER, &format!("NV {lvl}"), bc(), 24.0, 0.0, B);
+        let app = app_saved;
 
         // ---- nombre, usuario, estado y frase
-        let nx = 415.0 - 200.0 * (1.0 - t);
+        let nx = 415.0;
         let shown = if d.name.trim().is_empty() { d.user.clone() } else { d.name.clone() };
         let size = if shown.chars().count() > 12 { 64.0 } else { 86.0 };
-        cut_title(&app, &l, nx, 462.0, &shown, size, hash(shown.len() as u64 + 11));
+        // letras que caen una a una (500 ms cada una, 0,4 s + 50 ms por letra): se descubre en orden
+        let nl = shown.chars().count().max(1) as f32;
+        let kn = anim(0.4, 0.05 * nl + 0.5);
+        let ny = -30.0 * (1.0 - ease((kn * (0.05 * nl + 0.5) / 0.5).min(1.0)));
+        let nclip = app.with_clip_rect(Rect::from_min_max(l.p(nx - 20.0, 360.0), l.p(nx - 20.0 + (size * 0.62 * nl + 60.0) * ease(kn), 500.0)).intersect(app.clip_rect()));
+        cut_title(&nclip, &l, nx, 462.0 + ny * (1.0 - kn), &shown, size, hash(shown.len() as u64 + 11));
         let ur = text(&app, &l, nx + 2.0, 506.0, Align2::LEFT_CENTER, &format!("@{}", d.user.to_uppercase()), mono(), 15.0, 4.0, G5);
         let sx = l.inv(ur.right_center()).x + 20.0;
         let gs = galley(&app, &l, &d.status.to_uppercase(), bcb(), 15.0, 2.0, B);
@@ -458,7 +486,7 @@ impl Perfil {
             let today = chrono_now_weekday();
             for (i, h) in d.week.iter().enumerate() {
                 let x = 708.0 + i as f32 * 68.0;
-                let bh = 4.0 + 62.0 * (h / mx) * t;
+                let bh = 4.0 + 62.0 * (h / mx) * ease(anim(0.6 + i as f32 * 0.05, 0.8));
                 let r = l.r(x, 896.0 - bh, 58.0, bh);
                 app.add(Shape::convex_polygon(skew_quad(r, -10.0).to_vec(), if i == today { B } else { G3 }, Stroke::NONE));
                 text(&app, &l, x + 26.0, 910.0, Align2::CENTER_CENTER, days[i], mono(), 11.0, 0.0, G4);
