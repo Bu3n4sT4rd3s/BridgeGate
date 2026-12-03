@@ -33,7 +33,7 @@ pub fn funcion(name: &str) {
 }
 
 /// Segundos que hay que sumar a la hora UTC para tener la local.
-fn utc_offset() -> i64 {
+pub fn utc_offset() -> i64 {
     let s = crate::clip::chrono_like(); // «AAAA-MM-DD hh.mm.ss»
     let hm = s.get(11..16).unwrap_or("");
     let (h, m) = (hm.get(0..2).and_then(|x| x.parse::<i64>().ok()), hm.get(3..5).and_then(|x| x.parse::<i64>().ok()));
