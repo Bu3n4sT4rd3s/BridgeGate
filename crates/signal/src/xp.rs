@@ -46,6 +46,9 @@ pub struct Event {
     /// Juegos por tienda (para «biblioteca»).
     #[serde(default)]
     pub stores: BTreeMap<String, u64>,
+    /// Juegos instalados (id, nombre) (para «biblioteca»: medallas de género y saga).
+    #[serde(default)]
+    pub games: Vec<(String, String)>,
 }
 
 fn no_hour() -> i8 {
@@ -155,6 +158,9 @@ pub struct Prog {
     /// Juegos por tienda (lo que dice el PC).
     #[serde(default)]
     pub lib: BTreeMap<String, u64>,
+    /// Juegos instalados en los PCs de la cuenta (id → nombre).
+    #[serde(default)]
+    pub libgames: BTreeMap<String, String>,
     #[serde(default)]
     pub steam: Option<Steam>,
     #[serde(default)]
@@ -497,6 +503,12 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
         }
         "biblioteca" => {
             p.lib = ev.stores.iter().take(20).map(|(k, v)| (k.chars().take(30).collect(), (*v).min(100_000))).collect();
+            // (se suman los de todos los PCs de la cuenta; hasta 5000)
+            for (id, name) in ev.games.iter().take(3000) {
+                if p.libgames.len() < 5000 || p.libgames.contains_key(id) {
+                    p.libgames.insert(id.chars().take(120).collect(), name.chars().take(100).collect());
+                }
+            }
         }
         "steam_link" => match steam_id {
             Some(Ok(id)) => {
@@ -725,6 +737,16 @@ pub fn badges(p: &mut Prog, acc: &AccData) -> Vec<String> {
             news.push(format!("medalla:{}:{tier}", d.id));
         }
     }
+    let st = crate::categorias::stats(p);
+    for c in crate::categorias::CATS {
+        let (games, hours) = st.get(c.id).copied().unwrap_or((0, 0));
+        let tier = crate::categorias::tier(c, games, hours);
+        let old = p.badges.get(c.id).map(|b| b.tier).unwrap_or(0);
+        if tier > old {
+            p.badges.insert(c.id.to_string(), Badge { tier, ts: now() });
+            news.push(format!("medalla:{}:{tier}", c.id));
+        }
+    }
     news
 }
 
@@ -745,6 +767,26 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
             })
         })
         .collect();
+    let mut list = list;
+    let st = crate::categorias::stats(p);
+    for c in crate::categorias::CATS {
+        let (games, hours) = st.get(c.id).copied().unwrap_or((0, 0));
+        let b = p.badges.get(c.id).cloned().unwrap_or_default();
+        let (value, next, unit) = if c.saga {
+            (games, crate::categorias::JUEGOS_SAGA.get(b.tier as usize).copied(), "juegos")
+        } else {
+            (hours, crate::categorias::HORAS_GENERO.get(b.tier as usize).copied(), "h")
+        };
+        let desc = if c.saga {
+            format!("{} (3 / 5 / 8 juegos distintos) · tienes {games}", c.desc)
+        } else {
+            format!("{}: 50 / 250 / 1000 h o 3 / 6 / 10 juegos distintos · llevas {hours} h en {games} juegos", c.desc)
+        };
+        list.push(serde_json::json!({
+            "id": c.id, "name": c.name, "desc": desc, "tier": b.tier, "tiers": 3, "ts": b.ts, "value": value, "next": next,
+            "unit": unit, "group": if c.saga { "saga" } else { "genero" },
+        }));
+    }
     let mut out = serde_json::json!({
         "user": user, "xp": p.xp, "level": lvl, "from": xp_for(lvl), "to": xp_for(lvl + 1), "badges": list,
         "hours": total_hours(p), "week_xp": p.week.c.get("xp").copied().unwrap_or(0),

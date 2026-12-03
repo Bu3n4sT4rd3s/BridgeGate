@@ -756,7 +756,8 @@ fn xp_ui(ui: &mut egui::Ui, user: &str, mine: bool) {
         ui.horizontal_wrapped(|ui| {
             for b in &badges {
                 let (tier, tiers) = (b["tier"].as_u64().unwrap_or(0) as u8, b["tiers"].as_u64().unwrap_or(1) as u8);
-                if tier == 0 && !mine {
+                // (las de género/saga bloqueadas solo si ya hay algo de progreso: son muchas)
+                if tier == 0 && (!mine || (!b["group"].is_null() && b["value"].as_u64().unwrap_or(0) == 0)) {
                     continue;
                 }
                 let name = b["name"].as_str().unwrap_or("");
