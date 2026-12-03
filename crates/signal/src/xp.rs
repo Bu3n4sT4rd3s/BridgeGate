@@ -270,21 +270,20 @@ pub fn xp_for(level: u32) -> u64 {
 }
 
 /// Rangos: (nivel desde el que se tiene, nombre provisional; el diseño pone los definitivos).
-/// Números redondos, cada vez más separados; el último (nivel 100, 360 000 XP) cuesta unos 2 años a ~500 XP/día.
+/// Regla: cada salto se repite dos veces y luego crece 5 niveles (5, 5, 10, 10, 15, 15, 20, 20); el último (nivel 100, 360 000 XP) cuesta unos 2 años a ~500 XP/día.
 pub const RANGOS: &[(u32, &str)] = &[
     (1, "Novato"),
     (5, "Iniciado"),
     (10, "Aprendiz"),
     (20, "Aventurero"),
     (30, "Curtido"),
-    (40, "Experto"),
-    (50, "Maestro"),
-    (65, "Élite"),
+    (45, "Experto"),
+    (60, "Maestro"),
     (80, "Campeón"),
     (100, "Leyenda"),
 ];
 
-/// Rango (1..=10) de un nivel.
+/// Rango (1..=9) de un nivel.
 pub fn rank(level: u32) -> usize {
     RANGOS.iter().filter(|(l, _)| level >= *l).count().max(1)
 }
@@ -825,9 +824,11 @@ mod tests {
         assert_eq!(rank(1), 1);
         assert_eq!(rank(4), 1);
         assert_eq!(rank(5), 2);
-        assert_eq!(rank(99), 9);
-        assert_eq!(rank(100), 10);
-        assert_eq!(rank(300), 10);
+        assert_eq!(rank(99), 8);
+        assert_eq!(rank(100), 9);
+        assert_eq!(rank(300), 9);
+        assert_eq!(rank(45), 6);
+        assert_eq!(rank(44), 5);
         // el último rango: unos 2 años a 500 XP/día
         let days = xp_for(100) / 500;
         assert!((700..=760).contains(&days), "{days}");
