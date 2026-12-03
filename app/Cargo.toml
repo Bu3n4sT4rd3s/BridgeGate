@@ -38,9 +38,10 @@ tungstenite = "0.30.0"
 ffmpeg-sys-next = { version = "9.1.1", default-features = false, features = ["avcodec", "avformat", "swscale"] }
 
 libloading = "0.8"
+# (también en Windows: sonidos de la interfaz, ui/p5/sfx.rs)
+cpal = "0.18.2"
 
 [target."cfg(not(windows))".dependencies]
-cpal = "0.18.2"
 libc = "0.2"
 arboard = { version = "3", default-features = false }
 

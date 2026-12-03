@@ -77,6 +77,7 @@ mod accesos;
 mod avisos;
 mod lobby;
 mod overlay;
+pub mod p5;
 mod pantallas;
 mod perfil;
 mod prueba;
@@ -101,6 +102,8 @@ pub struct TrayFlags {
 
 struct App {
     screen: Screen,
+    /// Muestra del rediseño (fase 1, Ctrl+Mayús+D).
+    p5demo: Option<Box<p5::demo::Demo>>,
     store: Option<Store>,
     hosts: Vec<PairedHost>,
     clients: Vec<PairedClient>,
@@ -555,6 +558,7 @@ impl App {
         let store = Store::open().ok();
         let mut a = Self {
             screen: Screen::Menu,
+            p5demo: std::env::var_os("PUENTE_P5_DEMO").map(|_| Box::new(p5::demo::Demo::new(ctx))),
             hosts: store.as_ref().and_then(|s| s.hosts().ok()).unwrap_or_default(),
             clients: store.as_ref().and_then(|s| s.clients().ok()).unwrap_or_default(),
             store,
@@ -2821,6 +2825,17 @@ impl eframe::App for App {
         if crate::portatil::ui_hook(ui) {
             return;
         }
+        // muestra del rediseño Bridge;Gate (fase 1)
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::D)) {
+            self.p5demo = if self.p5demo.is_some() { None } else { Some(Box::new(p5::demo::Demo::new(&ctx))) };
+        }
+        if let Some(d) = self.p5demo.as_mut() {
+            if !d.ui(ui) {
+                self.p5demo = None;
+                p5::sfx::play("barrido_vuelta");
+            }
+            return;
+        }
         self.ui_main(ui, frame);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)
@@ -3208,6 +3223,8 @@ fn setup_fonts(ctx: &egui::Context) {
             }
         }
     }
+    // (después de los símbolos de Windows, para que también les sirvan de respaldo)
+    p5::add_fonts(&mut fonts);
     ctx.set_fonts(fonts);
 }
 

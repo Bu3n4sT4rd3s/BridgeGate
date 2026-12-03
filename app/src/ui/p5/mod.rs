@@ -1,0 +1,578 @@
+//! Rediseño Bridge;Gate (estilo P5R monocromo): piezas comunes dibujadas con `Painter`.
+//! Fuente de verdad: `diseno/spec-egui.md` y los prototipos de `diseno/menu/p5/*.html`.
+//! Todas las medidas van en px del lienzo de diseño (1920×1080); `Lienzo` las pasa a la pantalla.
+
+pub mod demo;
+pub mod sfx;
+
+use eframe::egui;
+use egui::epaint::{PathShape, TextShape};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use std::sync::Arc;
+use std::time::Instant;
+
+// ------------------------------------------------------------------ tokens (§2.1)
+pub const N: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
+pub const NEGRO: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
+pub const G3: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x40);
+pub const G4: Color32 = Color32::from_rgb(0x77, 0x77, 0x7F);
+pub const G5: Color32 = Color32::from_rgb(0xB4, 0xB4, 0xBA);
+pub const B: Color32 = Color32::from_rgb(0xF1, 0xF0, 0xEC);
+pub const FILA: Color32 = Color32::from_rgb(0x15, 0x15, 0x17);
+pub const LINEA: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x20);
+pub const VELO: Color32 = Color32::from_rgba_premultiplied(0x02, 0x02, 0x02, 0x22);
+
+// ------------------------------------------------------------------ fuentes (§2.2)
+pub fn bc() -> FontFamily {
+    FontFamily::Name("bc".into())
+}
+pub fn bcb() -> FontFamily {
+    FontFamily::Name("bcb".into())
+}
+pub fn mono() -> FontFamily {
+    FontFamily::Name("mono".into())
+}
+pub fn inter() -> FontFamily {
+    FontFamily::Name("inter".into())
+}
+pub fn cormorant() -> FontFamily {
+    FontFamily::Name("cormorant".into())
+}
+
+/// Añade las fuentes del diseño (todas OFL) a las de egui, con las de siempre de respaldo
+/// para símbolos que no traigan.
+pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
+    let list: [(&str, &'static [u8]); 5] = [
+        ("bc", include_bytes!("../../../assets/p5/BarlowCondensed-ExtraBoldItalic.ttf")),
+        ("bcb", include_bytes!("../../../assets/p5/BarlowCondensed-BoldItalic.ttf")),
+        ("mono", include_bytes!("../../../assets/p5/ShareTechMono-Regular.ttf")),
+        ("inter", include_bytes!("../../../assets/p5/Inter.ttf")),
+        ("cormorant", include_bytes!("../../../assets/p5/CormorantGaramond.ttf")),
+    ];
+    let fallback: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (name, data) in list {
+        fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_static(data)));
+        let mut fam = vec![name.to_string()];
+        fam.extend(fallback.iter().cloned());
+        fonts.families.insert(FontFamily::Name(name.into()), fam);
+    }
+}
+
+// ------------------------------------------------------------------ movimiento (§2.3)
+/// Curva única: cubic-bezier(.25,.8,.25,1), resuelta con Newton.
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let (x1, y1, x2, y2) = (0.25f32, 0.8f32, 0.25f32, 1.0f32);
+    let bez = |s: f32, a: f32, b: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
+    let dbez = |s: f32, a: f32, b: f32| 3.0 * (1.0 - s) * (1.0 - s) * a + 6.0 * (1.0 - s) * s * (b - a) + 3.0 * s * s * (1.0 - b);
+    let mut s = t;
+    for _ in 0..8 {
+        let d = dbez(s, x1, x2);
+        if d.abs() < 1e-5 {
+            break;
+        }
+        s = (s - (bez(s, x1, x2) - t) / d).clamp(0.0, 1.0);
+    }
+    bez(s, y1, y2)
+}
+
+/// «Reducir movimiento» (§0.9): sin barridos, sacudidas ni glitches.
+pub static REDUCE_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Una animación: empieza en `start` y dura `dur` segundos (con retraso opcional).
+#[derive(Clone, Copy, Debug)]
+pub struct Anim {
+    pub start: Instant,
+    pub delay: f32,
+    pub dur: f32,
+}
+
+impl Anim {
+    pub fn new(dur: f32) -> Self {
+        Self { start: Instant::now(), delay: 0.0, dur }
+    }
+    pub fn delayed(dur: f32, delay: f32) -> Self {
+        Self { start: Instant::now(), delay, dur }
+    }
+    /// Progreso lineal 0..1.
+    pub fn lin(&self) -> f32 {
+        let dur = if reduce_motion() { 0.12f32.min(self.dur) } else { self.dur };
+        if dur <= 0.0 {
+            return 1.0;
+        }
+        ((self.start.elapsed().as_secs_f32() - self.delay) / dur).clamp(0.0, 1.0)
+    }
+    /// Progreso con la curva del diseño.
+    pub fn t(&self) -> f32 {
+        ease(self.lin())
+    }
+    pub fn done(&self) -> bool {
+        self.lin() >= 1.0
+    }
+    /// Pide repintar si sigue en marcha (§0.8: sin animaciones, sin repintado).
+    pub fn tick(&self, ctx: &egui::Context) -> f32 {
+        if !self.done() {
+            ctx.request_repaint();
+        }
+        self.t()
+    }
+}
+
+/// Sacudida de ±6 px en 260 ms (errores, rango arriba, golpe).
+pub fn shake(a: &Anim) -> f32 {
+    if reduce_motion() || a.done() {
+        return 0.0;
+    }
+    let l = a.lin();
+    (l * 40.0).sin() * 6.0 * (1.0 - l)
+}
+
+// ------------------------------------------------------------------ lienzo (§1)
+/// El lienzo de 1920×1080 px escalado y centrado en la ventana.
+#[derive(Clone, Copy)]
+pub struct Lienzo {
+    pub origin: Pos2,
+    pub scale: f32,
+}
+
+impl Lienzo {
+    pub fn fit(screen: Rect) -> Self {
+        let scale = (screen.width() / 1920.0).min(screen.height() / 1080.0);
+        let size = vec2(1920.0, 1080.0) * scale;
+        Self { origin: screen.center() - size / 2.0, scale }
+    }
+    /// Punto del lienzo → pantalla.
+    pub fn p(&self, x: f32, y: f32) -> Pos2 {
+        self.origin + vec2(x, y) * self.scale
+    }
+    pub fn v(&self, x: f32, y: f32) -> Vec2 {
+        vec2(x, y) * self.scale
+    }
+    pub fn r(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+        Rect::from_min_size(self.p(x, y), self.v(w, h))
+    }
+    pub fn s(&self, px: f32) -> f32 {
+        px * self.scale
+    }
+    /// Pantalla → lienzo.
+    pub fn inv(&self, p: Pos2) -> Pos2 {
+        pos2((p.x - self.origin.x) / self.scale, (p.y - self.origin.y) / self.scale)
+    }
+    pub fn font(&self, fam: FontFamily, px: f32) -> FontId {
+        FontId::new((px * self.scale).max(1.0), fam)
+    }
+    pub fn stroke(&self, px: f32, c: Color32) -> Stroke {
+        Stroke::new((px * self.scale).max(1.0), c)
+    }
+}
+
+// ------------------------------------------------------------------ texto
+/// Texto con espaciado entre letras (Mono «// PREVIEW», subtítulos…).
+pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::default();
+    job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
+    p.layout_job(job)
+}
+
+/// Escribe un texto con la esquina `anchor` en (x, y) del lienzo. Devuelve su caja en pantalla.
+#[allow(clippy::too_many_arguments)]
+pub fn text(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Rect {
+    let g = galley(p, l, text, fam, px, spacing, color);
+    let r = anchor.anchor_size(l.p(x, y), g.size());
+    p.galley(r.min, g, color);
+    r
+}
+
+/// Texto girado `deg` grados alrededor de su centro.
+pub fn text_rot(p: &Painter, center: Pos2, g: Arc<egui::Galley>, deg: f32, color: Color32) {
+    let size = g.size();
+    let a = deg.to_radians();
+    // TextShape gira alrededor de `pos` (esquina): se compensa para girar sobre el centro
+    let half = size / 2.0;
+    let rot = vec2(half.x * a.cos() - half.y * a.sin(), half.x * a.sin() + half.y * a.cos());
+    p.add(TextShape::new(center - rot, g, color).with_angle(a));
+}
+
+/// Número con punto de miles («22.942»), sin depender del idioma del sistema.
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Contador que sube de 0 a `value` con la curva del diseño (600-1200 ms).
+pub fn counter(a: &Anim, value: u64) -> String {
+    thousands((value as f64 * a.t() as f64).round() as u64)
+}
+
+/// Texto que se desencripta: símbolos al azar que se fijan letra a letra.
+pub fn decrypt(a: &Anim, text: &str, seed: u64) -> String {
+    const SYM: &[u8] = b"#$%&@<>/\\=+*";
+    let n = text.chars().count().max(1);
+    let t = a.lin();
+    let frame = (a.start.elapsed().as_millis() / 50) as u64;
+    text.chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if c == ' ' || t >= (i + 1) as f32 / n as f32 {
+                c
+            } else {
+                let h = hash(seed ^ (i as u64) << 20 ^ frame);
+                SYM[(h % SYM.len() as u64) as usize] as char
+            }
+        })
+        .collect()
+}
+
+/// Hash pequeño y fijo (FNV-1a) para el «azar» con semilla.
+pub fn hash(x: u64) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in x.to_le_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+// ------------------------------------------------------------------ piezas (§3)
+/// Fondo exterior con rejilla de 48 px y el marco redondeado de la app (1800×980 en (60, 50)).
+pub fn frame(p: &Painter, l: &Lienzo, screen: Rect) {
+    p.rect_filled(screen, 0.0, NEGRO);
+    let grid = Color32::from_rgba_unmultiplied(255, 255, 255, 8);
+    let step = l.s(48.0);
+    if step > 4.0 {
+        let mut x = l.origin.x.rem_euclid(step) + screen.left();
+        while x < screen.right() {
+            p.line_segment([pos2(x, screen.top()), pos2(x, screen.bottom())], Stroke::new(1.0, grid));
+            x += step;
+        }
+        let mut y = l.origin.y.rem_euclid(step) + screen.top();
+        while y < screen.bottom() {
+            p.line_segment([pos2(screen.left(), y), pos2(screen.right(), y)], Stroke::new(1.0, grid));
+            y += step;
+        }
+    }
+    p.rect(app_rect(l), l.s(34.0), N, l.stroke(4.0, B), egui::StrokeKind::Middle);
+}
+
+/// Caja de la app (dentro del marco).
+pub fn app_rect(l: &Lienzo) -> Rect {
+    l.r(60.0, 50.0, 1800.0, 980.0)
+}
+
+/// Lo que enseña el HUD de arriba.
+pub struct Hud<'a> {
+    pub logo: Option<&'a egui::TextureHandle>,
+    pub status: &'a str,
+    pub notices: usize,
+    pub sfx_on: bool,
+}
+
+/// Lo que se ha pulsado en el HUD.
+#[derive(Default)]
+pub struct HudClicks {
+    pub sfx: bool,
+    pub notices: bool,
+}
+
+/// HUD fijo de arriba: logo + «bridge;gate» · estado · fecha · avisos · SFX · reloj.
+pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
+    let mut out = HudClicks::default();
+    // (en coordenadas de la app: x = 60 + 30, y = 50 + 20, alto 44)
+    let (x0, y0, x1, hgt) = (90.0, 70.0, 1830.0, 44.0);
+    let cy = y0 + hgt / 2.0;
+    let mut x = x0;
+    if let Some(t) = h.logo {
+        p.image(t.id(), l.r(x, cy - 17.0, 34.0, 34.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        x += 44.0;
+    }
+    let r = text(p, l, x, cy, egui::Align2::LEFT_CENTER, "bridge;gate", bc(), 26.0, 0.0, B);
+    x = l.inv(r.right_top()).x + 20.0;
+    // de derecha a izquierda: reloj, SFX, avisos, fecha
+    let now = chrono_now();
+    let r = text(p, l, x1, cy, egui::Align2::RIGHT_CENTER, &format!("{:02}:{:02}", now.3, now.4), mono(), 15.0, 1.0, G5);
+    let mut right = l.inv(r.left_top()).x - 20.0;
+    let chip_sfx = chip(ui, p, l, right, cy, if h.sfx_on { "SFX ON" } else { "SFX OFF" }, false, "hud_sfx");
+    out.sfx = chip_sfx.1;
+    right = chip_sfx.0 - 20.0;
+    if h.notices > 0 {
+        let c = chip(ui, p, l, right, cy, &format!("AVISOS · {}", h.notices), true, "hud_avs");
+        out.notices = c.1;
+        right = c.0 - 20.0;
+    }
+    let r = text(p, l, right, cy, egui::Align2::RIGHT_CENTER, &format!("( {} / {:02} / {:02} )", now.0, now.1, now.2), mono(), 15.0, 1.0, G5);
+    right = l.inv(r.left_top()).x - 20.0;
+    // caja de estado (lo que queda en medio)
+    if right - x > 60.0 {
+        let b = l.r(x, cy - 17.0, right - x, 34.0);
+        p.rect_stroke(b, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
+        let g = galley(p, l, h.status, mono(), 15.0, 1.0, G5);
+        let clip = p.with_clip_rect(b.shrink(l.s(4.0)));
+        clip.galley(pos2(b.left() + l.s(14.0), b.center().y - g.size().y / 2.0), g, G5);
+    }
+    out
+}
+
+/// Chip con contorno blanco, sombra dura y giro de −2°; su borde derecho en `right`.
+/// Devuelve (borde izquierdo en el lienzo, ¿pulsado?).
+#[allow(clippy::too_many_arguments)]
+pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: &str, filled: bool, id: &str) -> (f32, bool) {
+    let (fg, bg) = if filled { (N, B) } else { (B, N) };
+    let g = galley(p, l, label, bc(), 20.0, 0.0, fg);
+    let w = g.size().x / l.scale + 24.0;
+    let r = l.r(right - w, cy - 16.0, w, 32.0);
+    let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
+    let sh = l.v(3.0, 3.0);
+    p.rect_filled(r.translate(sh), 0.0, G3);
+    p.rect(r, 0.0, bg, l.stroke(2.0, B), egui::StrokeKind::Inside);
+    p.galley(r.center() - g.size() / 2.0, g, fg);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (right - w, resp.clicked())
+}
+
+/// (año, mes, día, hora, minuto) en hora local.
+pub fn chrono_now() -> (i32, u32, u32, u32, u32) {
+    let off = crate::xp::utc_offset();
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + off as i64;
+    let days = t.div_euclid(86400);
+    let secs = t.rem_euclid(86400);
+    // días desde 1970 → fecha civil (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    ((if m <= 2 { y + 1 } else { y }) as i32, m, d, (secs / 3600) as u32, (secs % 3600 / 60) as u32)
+}
+
+/// Cuadrilátero inclinado: caja `r` con `skew` grados (negativo = arriba hacia la derecha, como skewX(-n)).
+pub fn skew_quad(r: Rect, skew_deg: f32) -> [Pos2; 4] {
+    let dx = r.height() * (skew_deg.abs().to_radians()).tan() / 2.0;
+    let s = if skew_deg < 0.0 { 1.0 } else { -1.0 };
+    [
+        pos2(r.left() + dx * s, r.top()),
+        pos2(r.right() + dx * s, r.top()),
+        pos2(r.right() - dx * s, r.bottom()),
+        pos2(r.left() - dx * s, r.bottom()),
+    ]
+}
+
+/// Placa inclinada: en reposo #151517 con contorno G3; elegida, blanca.
+pub fn plate(p: &Painter, l: &Lienzo, r: Rect, skew_deg: f32, selected: bool) {
+    let q = skew_quad(r, skew_deg).to_vec();
+    if selected {
+        p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+    } else {
+        p.add(Shape::convex_polygon(q, FILA, l.stroke(2.0, G3)));
+    }
+}
+
+/// Fila de lista en escalera (§3): placa + texto BC 25 + dato Mono a la derecha.
+/// Devuelve la respuesta (para ratón y foco).
+#[allow(clippy::too_many_arguments)]
+pub fn row(ui: &egui::Ui, p: &Painter, l: &Lienzo, r: Rect, label: &str, data: &str, selected: bool, id: egui::Id) -> egui::Response {
+    let resp = ui.interact(r, id, egui::Sense::click());
+    plate(p, l, r, -12.0, selected);
+    let (fg, dim) = if selected { (N, N) } else { (B, G4) };
+    let g = galley(p, l, label, bc(), 25.0, 0.0, fg);
+    p.galley(pos2(r.left() + l.s(26.0), r.center().y - g.size().y / 2.0), g, fg);
+    if !data.is_empty() {
+        let g = galley(p, l, data, mono(), 15.0, 1.0, dim);
+        p.galley(pos2(r.right() - l.s(26.0) - g.size().x, r.center().y - g.size().y / 2.0), g, dim);
+    }
+    if selected {
+        let g = galley(p, l, "[>]", mono(), 15.0, 0.0, N);
+        p.galley(pos2(r.left() + l.s(4.0), r.center().y - g.size().y / 2.0), g, N);
+    }
+    resp
+}
+
+/// Pestañas Q/E: etiquetas BC, la activa en placa blanca, chip «Q · E» al lado.
+/// Devuelve la pestaña pulsada con el ratón.
+pub fn tabs(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labels: &[&str], active: usize) -> Option<usize> {
+    let mut clicked = None;
+    let mut cx = x;
+    let g = galley(p, l, "Q", mono(), 13.0, 0.0, G4);
+    p.galley(l.p(cx, y + 9.0), g, G4);
+    cx += 26.0;
+    for (i, lab) in labels.iter().enumerate() {
+        let on = i == active;
+        let g = galley(p, l, lab, bc(), 24.0, 0.0, if on { N } else { G5 });
+        let w = g.size().x / l.scale + 28.0;
+        let r = l.r(cx, y, w, 38.0);
+        if on {
+            p.add(Shape::convex_polygon(skew_quad(r, -12.0).to_vec(), B, Stroke::NONE));
+        }
+        p.galley(r.center() - g.size() / 2.0, g, if on { N } else { G5 });
+        if ui.interact(r, ui.id().with(("tab", i, lab)), egui::Sense::click()).clicked() {
+            clicked = Some(i);
+        }
+        cx += w + 8.0;
+    }
+    let g = galley(p, l, "E", mono(), 13.0, 0.0, G4);
+    p.galley(l.p(cx + 4.0, y + 9.0), g, G4);
+    clicked
+}
+
+/// Sello: caja blanca con borde negro de 3 px, rotada −8°, sombra dura y entrada 2→1.
+pub fn stamp(p: &Painter, l: &Lienzo, center: Pos2, label: &str, a: &Anim) {
+    let t = a.t();
+    let scale = 2.0 - t;
+    let g = galley(p, l, label, bc(), 34.0 * scale, 0.0, N);
+    let pad = l.v(18.0, 6.0) * scale;
+    let half = g.size() / 2.0 + pad;
+    let ang = (-8.0f32).to_radians();
+    let corners = |off: Vec2| -> Vec<Pos2> {
+        [vec2(-half.x, -half.y), vec2(half.x, -half.y), vec2(half.x, half.y), vec2(-half.x, half.y)]
+            .iter()
+            .map(|v| center + off + vec2(v.x * ang.cos() - v.y * ang.sin(), v.x * ang.sin() + v.y * ang.cos()))
+            .collect()
+    };
+    let alpha = (t * 4.0).min(1.0);
+    let fade = |c: Color32| c.gamma_multiply(alpha);
+    p.add(Shape::convex_polygon(corners(l.v(4.0, 4.0)), fade(G3), Stroke::NONE));
+    p.add(Shape::convex_polygon(corners(Vec2::ZERO), fade(B), Stroke::new(l.s(3.0) * scale, fade(N))));
+    text_rot(p, center, g, -8.0, fade(N));
+}
+
+/// Barra de progreso inclinada −20°: vacía en G3 (o velo sobre placa blanca), llena en B.
+pub fn progress(p: &Painter, r: Rect, frac: f32, on_white: bool) {
+    let frac = frac.clamp(0.0, 1.0);
+    p.add(Shape::convex_polygon(skew_quad(r, -20.0).to_vec(), if on_white { VELO } else { G3 }, Stroke::NONE));
+    if frac > 0.0 {
+        let f = Rect::from_min_size(r.min, vec2(r.width() * frac, r.height()));
+        p.add(Shape::convex_polygon(skew_quad(f, -20.0).to_vec(), if on_white { N } else { B }, Stroke::NONE));
+    }
+}
+
+/// Ayuda de teclas abajo a la derecha: chips pequeños con contorno («[tecla] acción»).
+pub fn keys_help(p: &Painter, l: &Lienzo, keys: &[(&str, &str)]) {
+    let (mut right, y) = (1820.0, 1000.0);
+    for (k, what) in keys.iter().rev() {
+        let gk = galley(p, l, k, mono(), 13.0, 0.0, N);
+        let gw = galley(p, l, what, mono(), 13.0, 1.0, G4);
+        let w = (gk.size().x + gw.size().x) / l.scale + 34.0;
+        let r = l.r(right - w, y - 14.0, w, 28.0);
+        p.add(Shape::convex_polygon(skew_quad(r, -10.0).to_vec(), Color32::TRANSPARENT, l.stroke(1.5, G3)));
+        let kr = Rect::from_min_size(pos2(r.left() + l.s(10.0), r.center().y - gk.size().y / 2.0), gk.size() + l.v(8.0, 0.0));
+        p.rect_filled(kr, 0.0, G5);
+        p.galley(kr.min + l.v(4.0, 0.0), gk, N);
+        p.galley(pos2(kr.right() + l.s(8.0), r.center().y - gw.size().y / 2.0), gw, G4);
+        right -= w + 12.0;
+    }
+}
+
+/// Número de sección gigante con contorno, como marca de agua.
+pub fn big_number(p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, px: f32) {
+    let g = galley(p, l, label, bc(), px, 0.0, G3);
+    let pos = l.p(x, y);
+    for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (-1.5, 1.5), (1.5, -1.5)] {
+        p.galley(pos + l.v(dx, dy), g.clone(), G3);
+    }
+    let g = galley(p, l, label, bc(), px, 0.0, N);
+    p.galley(pos, g, N);
+}
+
+/// Título de pantalla (64 BC) que entra desde la izquierda con una máscara que se abre (500 ms),
+/// y su subtítulo Mono 13 con espaciado 5.
+pub fn title(p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, sub: &str, a: &Anim) {
+    let t = a.t();
+    let g = galley(p, l, label, bc(), 64.0, 0.0, B);
+    let w = g.size().x;
+    let pos = l.p(x - 60.0 * (1.0 - t), y);
+    let clip = Rect::from_min_size(pos - vec2(l.s(10.0), 0.0), vec2((w + l.s(30.0)) * t, g.size().y + l.s(8.0)));
+    p.with_clip_rect(clip.intersect(p.clip_rect())).galley(pos, g.clone(), B);
+    if !sub.is_empty() {
+        let gs = galley(p, l, sub, mono(), 13.0, 5.0, G4);
+        p.with_clip_rect(Rect::from_min_size(pos2(pos.x, pos.y + g.size().y), vec2(gs.size().x * t + 1.0, gs.size().y + 4.0)))
+            .galley(pos2(l.p(x, 0.0).x, pos.y + g.size().y), gs, G4);
+    }
+}
+
+/// Aviso (toast, §6): placa negra inclinada que entra desde la derecha, con barra de tiempo.
+/// `a` es la vida del aviso (5 s).
+pub fn toast(p: &Painter, l: &Lienzo, idx: usize, head: &str, body: &str, a: &Anim) {
+    let total = a.dur.max(0.1);
+    let el = a.start.elapsed().as_secs_f32();
+    let enter = ease((el / 0.45).min(1.0));
+    let leave = ease(((el - total + 0.35) / 0.35).clamp(0.0, 1.0));
+    let off = (1.0 - enter) * 520.0 + leave * 520.0;
+    let r = l.r(1300.0 + off, 130.0 + idx as f32 * 104.0, 500.0, 88.0);
+    let q = skew_quad(r, -8.0).to_vec();
+    p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
+    p.add(Shape::convex_polygon(q, NEGRO, l.stroke(2.0, B)));
+    let g = galley(p, l, head, bc(), 26.0, 0.0, B);
+    p.galley(r.min + l.v(26.0, 10.0), g, B);
+    let g = galley(p, l, body, mono(), 14.0, 1.0, G5);
+    p.galley(r.min + l.v(26.0, 46.0), g, G5);
+    let left = 1.0 - (el / total).clamp(0.0, 1.0);
+    let bar = Rect::from_min_size(r.left_bottom() + l.v(20.0, -10.0), l.v(440.0, 4.0));
+    progress(p, bar, left, false);
+}
+
+/// Diálogo (§3): velo negro al 70 % y placa blanca con doble contorno y esquinas en pico.
+pub fn dialog_box(p: &Painter, l: &Lienzo, screen: Rect, r: Rect, a: &Anim) {
+    let t = a.t();
+    p.rect_filled(screen, 0.0, Color32::from_black_alpha((180.0 * t) as u8));
+    let r = r.translate(vec2(0.0, l.s(40.0) * (1.0 - t)));
+    let cut = l.s(22.0);
+    let pts = |r: Rect| vec![
+        pos2(r.left() + cut, r.top()),
+        r.right_top(),
+        pos2(r.right(), r.bottom() - cut),
+        pos2(r.right() - cut, r.bottom()),
+        r.left_bottom(),
+        pos2(r.left(), r.top() + cut),
+    ];
+    p.add(Shape::convex_polygon(pts(r.expand(l.s(7.0))), B, Stroke::NONE));
+    p.add(Shape::convex_polygon(pts(r.expand(l.s(4.0))), N, Stroke::NONE));
+    p.add(Shape::convex_polygon(pts(r), B, Stroke::NONE));
+}
+
+/// Línea quebrada (cintas rasgadas, picos).
+pub fn polyline(p: &Painter, pts: Vec<Pos2>, fill: Color32) {
+    p.add(Shape::Path(PathShape::convex_polygon(pts, fill, Stroke::NONE)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curva() {
+        assert!(ease(0.0).abs() < 1e-3 && (ease(1.0) - 1.0).abs() < 1e-3);
+        // ease-out: va por delante de la lineal
+        assert!(ease(0.25) > 0.5 && ease(0.5) > 0.8);
+        let mut prev = 0.0;
+        for i in 0..=64 {
+            let v = ease(i as f32 / 64.0);
+            assert!(v + 1e-4 >= prev);
+            prev = v;
+        }
+    }
+
+    #[test]
+    fn miles() {
+        assert_eq!(thousands(22942), "22.942");
+        assert_eq!(thousands(1234567), "1.234.567");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(0), "0");
+    }
+}
