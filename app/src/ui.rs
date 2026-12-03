@@ -785,7 +785,7 @@ impl App {
             f_pw2: String::new(),
             pc_label: String::new(),
             own_target: None,
-            locked: profile::profile().lock_on_open && !capture_mode(),
+            locked: (profile::profile().lock_on_open && !capture_mode()) || std::env::var_os("PUENTE_P5_BLOQUEO").is_some(),
             lock_pw: String::new(),
             lock_wait: None,
             invite_spec: false,
@@ -3444,7 +3444,7 @@ impl App {
         // (antes que las pantallas: los diálogos se quedan las teclas)
         self.approval_dialog(&ctx);
         self.shutdown_dialog(&ctx);
-        let first = (self.screen == Screen::Menu || matches!(self.screen, Screen::Settings(_))) && primera_due();
+        let first = (self.screen == Screen::Menu || matches!(self.screen, Screen::Settings(_))) && (primera_due() || self.p5_primera.is_some());
         if first {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                 self.primera_p5(ui);
