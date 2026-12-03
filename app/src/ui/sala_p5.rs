@@ -275,6 +275,26 @@ impl App {
             self.p5_muestra_hecha = true;
             self.p5_end = Some(SessionEnd { game: "Iron Tide".into(), pc: "PC-SALÓN".into(), secs: 8040, people: vec!["LUCÍA".into(), "ANA".into()], image: "1080p · 60 fps · 14 ms".into(), since: crate::store::now_secs() });
         }
+        // Muestra (solo con PUENTE_P5_MUESTRA): abrir una pantalla directamente para grabarla.
+        if std::env::var_os("PUENTE_P5_MUESTRA").is_some() && !self.p5_muestra_ir && super::muestra_lista() {
+            if let Ok(v) = std::env::var("PUENTE_P5_IR") {
+                self.p5_muestra_ir = true;
+                let to = match v.as_str() {
+                    "accesos" => Screen::Access,
+                    "anadir" => Screen::AddPc,
+                    "ajustes" => Screen::Settings(0),
+                    "perfil" => Screen::Profile,
+                    _ => Screen::Home,
+                };
+                // como una navegación normal: la pantalla nueva se crea a mitad de la transición
+                self.p5_pending = Some(to);
+                let secs = super::p5::trans::start(ctx);
+                self.p5_sweep = Some((super::p5::Anim::new(secs), false));
+                if self.local.is_empty() {
+                    self.local = ["Iron Tide", "Neon Drift", "Hollow Peaks", "Grid Zero", "Ashfall", "Paper Moon"].iter().enumerate().map(|(i, n)| Game { id: format!("custom:{i}"), name: n.to_string(), source: "Steam".into(), ..Default::default() }).collect();
+                }
+            }
+        }
         if std::env::var_os("PUENTE_P5_SALA").is_none() || !super::muestra_lista() {
             return false;
         }

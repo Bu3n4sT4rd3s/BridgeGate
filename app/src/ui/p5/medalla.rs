@@ -1,6 +1,6 @@
 //! Medallas y emblemas de rango (de `diseno/menu/p5/lib/medallas.js`). La forma, el relleno por
 //! nivel y los rombos se dibujan aquí; los iconos y los emblemas salen de `assets/p5/medallas.png`
-//! (iconos blancos de 128 px que se tiñen; emblemas de 256 px en versión oscura y clara).
+//! (iconos blancos de 128 px que se tiñen; emblemas de 256 px en versión oscura y clara; la imagen está al doble de resolución y las coordenadas siguen en la escala 1024×2304).
 
 use super::*;
 use eframe::egui;
@@ -48,7 +48,7 @@ impl Atlas {
     pub fn new(ctx: &egui::Context) -> Self {
         let tex = image::load_from_memory(include_bytes!("../../../assets/p5/medallas.png")).ok().map(|i| {
             let i = i.to_rgba8();
-            ctx.load_texture("p5_medallas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+            ctx.load_texture("p5_medallas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR })
         });
         Self { tex }
     }

@@ -57,6 +57,8 @@ pub struct Accesos {
     gsel: usize,
     gopen: Option<Anim>,
     logo: Option<egui::TextureHandle>,
+    /// Valor de cada celda el fotograma anterior y cuándo cambió (sello, 450 ms).
+    cells: std::collections::HashMap<(usize, usize), (String, Option<bool>, Option<std::time::Instant>)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -69,7 +71,7 @@ impl Accesos {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.45), row: 0, col: 1, zone: 0, person: 0, gsel: 0, gopen: None, logo }
+        Self { enter: Anim::new(0.45), row: 0, col: 1, zone: 0, person: 0, gsel: 0, gopen: None, logo, cells: Default::default() }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, input: bool) -> Option<Action> {
@@ -152,8 +154,10 @@ impl Accesos {
         let levels = [(tx("MIS PCS", "MY PCS"), tx("Tus otros PCs (tu cuenta).", "Your other PCs (your account).")), (tx("AMIGOS", "FRIENDS"), tx("Tus amigos, cuando entran a tus partidas.", "Your friends, when they join your games.")), (tx("CON CÓDIGO", "WITH A CODE"), tx("Quien entra con un código sin ser tu amigo.", "Whoever comes in with a code without being your friend."))];
         let colx = |c: usize| 500.0 + c as f32 * 230.0;
         for (c, (name, help)) in levels.iter().enumerate() {
-            let x = colx(c) + 300.0 * (1.0 - t) * (c as f32 + 1.0) / 3.0;
-            let r = l.r(x, 216.0, 226.0, 114.0);
+            // (s_accesos «baja»: caen escalonadas, 600 ms)
+            let kb = if reduce_motion() { 1.0 } else { ease(((el - c as f32 * 0.08) / 0.6).clamp(0.0, 1.0)) };
+            let x = colx(c);
+            let r = l.r(x, 216.0 - 40.0 * (1.0 - kb), 226.0, 114.0);
             let on = c == self.col && self.zone == 0;
             let q = skew_quad(r, -6.0).to_vec();
             app.add(Shape::convex_polygon(q, if on { B } else { FILA }, l.stroke(2.0, if on { B } else { G3 })));
@@ -177,7 +181,10 @@ impl Accesos {
                 y += 30.0;
             }
             let sel = i == self.row && self.zone == 0;
-            let r = l.r(104.0, y, 1330.0, 38.0);
+            // (s_accesos «aparece»: desde la izquierda, escalonadas)
+            let ka = if reduce_motion() { 1.0 } else { ease(((el - 0.2 - i as f32 * 0.04) / 0.5).clamp(0.0, 1.0)) };
+            let y_row = y;
+            let r = l.r(104.0 - 30.0 * (1.0 - ka), y, 1330.0, 38.0);
             app.add(Shape::convex_polygon(skew_quad(r, -3.0).to_vec(), if sel { Color32::from_rgb(0x22, 0x22, 0x27) } else { FILA }, Stroke::NONE));
             if sel {
                 app.rect_filled(l.r(104.0, y, 4.0, 38.0), 0.0, B);
@@ -188,7 +195,19 @@ impl Accesos {
                 let g = galley(&app, &l, &cell.text, bc(), 17.0, 0.0, N);
                 let w = (g.size().x / l.scale + 30.0).max(88.0);
                 let cr = l.r(cx - w / 2.0, y + 6.0, w, 26.0);
-                let cq = skew_quad(cr, -10.0).to_vec();
+                // sello al cambiar el valor (1,7 → 1 girando −8°)
+                let now = std::time::Instant::now();
+                let e = self.cells.entry((i, c)).or_insert((cell.text.clone(), cell.on, None));
+                if e.0 != cell.text || e.1 != cell.on {
+                    *e = (cell.text.clone(), cell.on, Some(now));
+                }
+                let kp = e.2.map(|t0| (t0.elapsed().as_secs_f32() / 0.45).clamp(0.0, 1.0)).unwrap_or(1.0);
+                if kp < 1.0 {
+                    ctx.request_repaint();
+                }
+                let ps = 1.0 + 0.7 * (1.0 - ease(kp));
+                let prot = egui::emath::Rot2::from_angle((-8.0 * (1.0 - ease(kp))).to_radians());
+                let cq: Vec<Pos2> = skew_quad(cr, -10.0).iter().map(|v| cr.center() + prot * ((*v - cr.center()) * ps)).collect();
                 if cell.na {
                     text(&app, &l, cx, y + 19.0, Align2::CENTER_CENTER, "—", bc(), 18.0, 0.0, G3);
                 } else {
@@ -229,6 +248,10 @@ impl Accesos {
                         act = Some(Action::Toggle(i, c));
                     }
                 }
+            }
+            if ka < 1.0 {
+                app.rect_filled(l.r(90.0, y_row - 2.0, 1360.0, 42.0), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (255.0 * (1.0 - ka)) as u8));
+                ctx.request_repaint();
             }
             y += 45.0;
         }

@@ -32,6 +32,8 @@ pub struct Tareas {
     /// Tareas ya hechas al verlas (None = aún no se ha dibujado) y cuándo se completó cada una aquí.
     seen: Option<std::collections::HashSet<String>>,
     stamped: std::collections::HashMap<String, std::time::Instant>,
+    /// Entradas del historial el fotograma anterior y cuándo llegó la última (zr_tareas «hin»).
+    ledger_n: Option<(usize, Instant)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -53,7 +55,7 @@ impl Tareas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), scroll: 0, logo, seen: None, stamped: Default::default() }
+        Self { enter: Anim::new(0.5), scroll: 0, logo, seen: None, stamped: Default::default(), ledger_n: None }
     }
 
     /// Devuelve true para volver.
@@ -192,7 +194,15 @@ impl Tareas {
         text(&app, &l, l.inv(g.right_center()).x + 14.0, 520.0, Align2::LEFT_CENTER, &tx(&format!("ESTA SEMANA · {} XP", thousands(d.week_xp)), &format!("THIS WEEK · {} XP", thousands(d.week_xp))), mono(), 12.0, 4.0, G4);
         let mut y = 552.0;
         let mut last_day = String::new();
-        for (day, xp, what, at) in d.ledger.iter().skip(self.scroll).take(VIS) {
+        let n = d.ledger.len();
+        match self.ledger_n {
+            Some((m, _)) if m < n => self.ledger_n = Some((n, Instant::now())),
+            Some((m, t0)) if m > n => self.ledger_n = Some((n, t0)),
+            None => self.ledger_n = Some((n, Instant::now() - std::time::Duration::from_secs(5))),
+            _ => {}
+        }
+        let new_el = self.ledger_n.map(|x| x.1.elapsed().as_secs_f32()).unwrap_or(9.0);
+        for (row, (day, xp, what, at)) in d.ledger.iter().skip(self.scroll).take(VIS).enumerate() {
             if *day != last_day {
                 text(&app, &l, hx + 4.0, y, Align2::LEFT_CENTER, &day.to_uppercase(), mono(), 12.0, 4.0, G4);
                 y += 28.0;
@@ -201,11 +211,23 @@ impl Tareas {
             if y > 960.0 {
                 break;
             }
+            // entra desde la derecha (400 ms, escalonadas 40 ms; la que acaba de llegar, otra vez)
+            let ke = if reduce_motion() { 1.0 } else {
+                let a = ease(((el - 0.3 - row as f32 * 0.04) / 0.4).clamp(0.0, 1.0));
+                if row == 0 && self.scroll == 0 { a.min(ease((new_el / 0.4).clamp(0.0, 1.0))) } else { a }
+            };
+            if ke < 1.0 {
+                ctx.request_repaint();
+            }
+            let hx = hx + 40.0 * (1.0 - ke);
             text(&app, &l, hx + 84.0, y + 6.0, Align2::RIGHT_CENTER, &format!("+{xp}"), bc(), 24.0, 0.0, B);
             let clip = app.with_clip_rect(l.r(hx + 96.0, y - 14.0, 390.0, 40.0).intersect(app.clip_rect()));
             text(&clip, &l, hx + 98.0, y + 6.0, Align2::LEFT_CENTER, what, bcb(), 21.0, 0.0, G5);
             text(&app, &l, hx + 536.0, y + 10.0, Align2::RIGHT_CENTER, at, mono(), 11.0, 2.0, G4);
             app.line_segment([l.p(hx, y + 28.0), l.p(hx + 540.0, y + 28.0)], l.stroke(1.0, G3));
+            if ke < 1.0 {
+                app.rect_filled(l.r(hx - 4.0, y - 18.0, 560.0, 48.0), 0.0, N.gamma_multiply(1.0 - ke));
+            }
             y += 49.0;
         }
         if d.ledger.is_empty() {

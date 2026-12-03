@@ -26,6 +26,12 @@ pub struct Anadir {
     side: usize,
     req: usize,
     logo: Option<egui::TextureHandle>,
+    /// Código que se enseña y desde cuándo (sus letras caen, v_anadir «cae»).
+    code_at: Option<(String, std::time::Instant)>,
+    /// Peticiones: cuándo llegó cada una y las que se acaban de ir («llega» / «sale», 600 ms).
+    req_in: std::collections::HashMap<String, std::time::Instant>,
+    req_last: Vec<(String, String, f32)>,
+    req_out: Vec<((String, String, f32), std::time::Instant)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -47,7 +53,7 @@ impl Anadir {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), side: 0, req: 0, logo }
+        Self { enter: Anim::new(0.5), side: 0, req: 0, logo, code_at: None, req_in: Default::default(), req_last: Vec::new(), req_out: Vec::new() }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, input: bool) -> Option<Action> {
@@ -131,11 +137,30 @@ impl Anadir {
         let (link, rest) = (tx("«Vincular este PC a una cuenta que ya tienes»", "«Link this PC to an account you already have»"), tx(" → escribe el código. Caduca en 5 minutos.", " → type the code. Expires in 5 minutes."));
         para(&app, &l, 108.0, 393.0, 700.0, &[(&tx("En el otro PC, al abrir Bridge;Gate: ", "On the other PC, when opening Bridge;Gate: "), false), (&link, true), (&rest, false)], c1(G5), c1(B), N);
         if let Some(code) = &d.code {
+            if self.code_at.as_ref().map(|c| c.0.as_str()) != Some(code.as_str()) {
+                self.code_at = Some((code.clone(), std::time::Instant::now()));
+            }
+            let ce = if reduce_motion() { 99.0 } else { self.code_at.as_ref().map(|c| c.1.elapsed().as_secs_f32()).unwrap_or(99.0) };
             let g = galley(&app, &l, code, bc(), 96.0, 8.0, B);
             let r = l.r(108.0, 470.0, g.size().x / l.scale + 50.0, 120.0);
             app.add(Shape::convex_polygon(skew_quad(r, -8.0).iter().map(|v| *v + l.v(8.0, 8.0)).collect(), G3, Stroke::NONE));
             app.add(Shape::convex_polygon(skew_quad(r, -8.0).to_vec(), N, l.stroke(4.0, B)));
-            app.galley(r.center() - g.size() / 2.0, g, B);
+            // cada letra cae girando (500 ms, escalonadas 60 ms)
+            let mut cx = r.center().x - g.size().x / 2.0;
+            let top = r.center().y - g.size().y / 2.0;
+            for (k, ch) in code.chars().enumerate() {
+                let gc = galley(&app, &l, &ch.to_string(), bc(), 96.0, 0.0, B);
+                let kk = ease(((ce - k as f32 * 0.06) / 0.5).clamp(0.0, 1.0));
+                let w = gc.size().x + l.s(8.0);
+                if kk > 0.0 {
+                    let c = pos2(cx + gc.size().x / 2.0, top + gc.size().y / 2.0 - l.s(50.0) * (1.0 - kk));
+                    text_rot(&app, c, gc, -10.0 * (1.0 - kk), B.gamma_multiply(kk));
+                }
+                cx += w;
+            }
+            if ce < 2.0 {
+                ctx.request_repaint();
+            }
             text(&app, &l, 108.0, 620.0, Align2::LEFT_CENTER, &tx("ENTER = CREAR OTRO", "ENTER = CREATE ANOTHER"), mono(), 14.0, 3.0, G4);
         } else {
             let (r, _) = button(ui, &app, &l, 108.0, 465.0, &tx("+ CREAR CÓDIGO [ENTER]", "+ CREATE CODE [ENTER]"), self.side == 0, 30.0, "anadir_codigo");
@@ -166,9 +191,31 @@ impl Anadir {
             app.rect_filled(l.r(x2, 586.0, 10.0, 10.0), 0.0, c2(Color32::from_gray(190)));
             text(&app, &l, x2 + 20.0, 591.0, Align2::LEFT_CENTER, &tx("SIN PETICIONES AHORA MISMO.", "NO REQUESTS RIGHT NOW."), mono(), 15.0, 3.0, c2(Color32::from_gray(170)));
         }
+        let now = std::time::Instant::now();
+        // las que se van (aceptadas o rechazadas): a la izquierda girando (600 ms), debajo de las que quedan
+        self.req_out.retain(|(_, t0)| t0.elapsed().as_secs_f32() < 0.6);
+        for ((_, name, y), t0) in &self.req_out {
+            let k = ease(t0.elapsed().as_secs_f32() / 0.6);
+            let r = l.r(x2 - 160.0 * k, *y, 640.0, 58.0);
+            let rot = egui::emath::Rot2::from_angle((-8.0 * k).to_radians());
+            let q: Vec<Pos2> = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().map(|v| r.center() + rot * (*v - r.center())).collect();
+            app.add(Shape::convex_polygon(q, N.gamma_multiply(1.0 - k), Stroke::NONE));
+            text_rot(&app, r.center(), galley(&app, &l, &tx(&format!("«{name}» pide pasar a tu cuenta"), &format!("«{name}» asks to join your account")), inter(), 19.0, 0.0, B), -8.0 * k, B.gamma_multiply(1.0 - k));
+            ctx.request_repaint();
+        }
+        let first = self.req_in.is_empty() && self.req_last.is_empty();
+        let mut drawn = Vec::new();
         for (i, (id, name)) in d.requests.iter().enumerate().take(5) {
             let y = 580.0 + i as f32 * 70.0;
             let on = self.side == 1 && i == self.req;
+            // llega desde la derecha girando (600 ms)
+            let t0 = *self.req_in.entry(id.clone()).or_insert(if first { now - std::time::Duration::from_secs(1) } else { now });
+            let kl = if reduce_motion() { 1.0 } else { ease((now.duration_since(t0).as_secs_f32() / 0.6).clamp(0.0, 1.0)) };
+            if kl < 1.0 {
+                ctx.request_repaint();
+            }
+            drawn.push((id.clone(), name.clone(), y));
+            let x2 = x2 + 120.0 * (1.0 - kl);
             let r = l.r(x2, y, 640.0, 58.0);
             if on {
                 app.rect_filled(r, 0.0, N);
@@ -186,6 +233,13 @@ impl Anadir {
                 act = Some(Action::Answer(id.clone(), false));
             }
         }
+        // las que se van (aceptadas o rechazadas): a la izquierda girando (600 ms)
+        for old in std::mem::take(&mut self.req_last) {
+            if !drawn.iter().any(|d| d.0 == old.0) {
+                self.req_out.push((old, now));
+            }
+        }
+        self.req_last = drawn;
         if let Some((m, err)) = &d.server_msg {
             text(&app, &l, 108.0, 880.0, Align2::LEFT_CENTER, m, inter(), 17.0, 0.0, if *err { B } else { G5 });
         }

@@ -461,17 +461,34 @@ impl App {
     /// P-22 · Añadir un PC del rediseño.
     pub(super) fn anadir_screen(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // Muestra (solo con PUENTE_P5_MUESTRA): código al pulsar ENTER y peticiones que llegan y se contestan.
+        static MUESTRA_AN: std::sync::Mutex<(Option<std::time::Instant>, Vec<String>)> = std::sync::Mutex::new((None, Vec::new()));
+        let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
+        let (m_code, m_reqs) = if muestra {
+            let g = MUESTRA_AN.lock().unwrap();
+            let code = g.0.map(|_| "7K4-P9Q".to_string());
+            let e = g.0.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+            let reqs: Vec<(String, String)> = [("a", "PC-SALÓN", 1.0), ("b", "PORTÁTIL-ANA", 1.8)].iter().filter(|r| e > r.2 && !g.1.iter().any(|x| x == r.0)).map(|r| (r.0.to_string(), r.1.to_string())).collect();
+            (code, reqs)
+        } else {
+            (None, Vec::new())
+        };
         let data = p5::anadir::Data {
             user: crate::account::my_name().unwrap_or_else(|| "JUGADOR".into()),
-            code: crate::account::link_code(),
-            requests: crate::account::info().map(|i| i.link_requests.iter().map(|r| (r.id.clone(), r.label.clone())).collect()).unwrap_or_default(),
+            code: if muestra { m_code } else { crate::account::link_code() },
+            requests: if muestra { m_reqs } else { crate::account::info().map(|i| i.link_requests.iter().map(|r| (r.id.clone(), r.label.clone())).collect()).unwrap_or_default() },
             notices: self.notice_count(),
             server_msg: crate::account::message(),
         };
+        if muestra {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let input = self.p5_prev == Screen::AddPc && self.p5_sweep.is_none();
         let scr = self.p5_anadir.get_or_insert_with(|| Box::new(p5::anadir::Anadir::new(&ctx)));
         match scr.ui(ui, &data, input) {
             Some(p5::anadir::Action::Back) => self.screen = Screen::Hosts,
+            Some(p5::anadir::Action::CreateCode) if muestra => MUESTRA_AN.lock().unwrap().0 = Some(std::time::Instant::now()),
+            Some(p5::anadir::Action::Answer(id, _)) if muestra => MUESTRA_AN.lock().unwrap().1.push(id),
             Some(p5::anadir::Action::CreateCode) => crate::account::send(AccReq::LinkCode),
             Some(p5::anadir::Action::Answer(id, ok)) => crate::account::send(AccReq::LinkAnswer { device: id, ok }),
             None => {}

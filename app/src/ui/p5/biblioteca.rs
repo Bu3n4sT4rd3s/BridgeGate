@@ -63,7 +63,7 @@ impl Biblioteca {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), tab: 0, sel: 0, sel_at: Anim::new(0.3), scroll: 0.0, list: false, menu: None, logo, last_id: None }
+        Self { enter: Anim::new(0.5), tab: 0, sel: 0, sel_at: Anim::new(0.5), scroll: 0.0, list: false, menu: None, logo, last_id: None }
     }
 
     pub fn reenter(&mut self) {
@@ -77,7 +77,7 @@ impl Biblioteca {
         let i = i.min(n - 1);
         if i != self.sel {
             self.sel = i;
-            self.sel_at = Anim::new(0.3);
+            self.sel_at = Anim::new(0.5);
             sfx::nav("mover");
         }
     }
@@ -274,9 +274,12 @@ impl Biblioteca {
         } else {
             // ---- carátula grande con su etiqueta y número
             let st = self.sel_at.tick(&ctx);
-            let hero_rot = 4.0 + if reduce_motion() { 0.0 } else { (1.0 - st) * 6.0 };
-            let hc = pos2(60.0 + 1800.0 - 170.0 - 170.0, 50.0 + 225.0 + 210.0);
-            cover(&app, &l, hc, 340.0, 420.0, hero_rot, 8.0, true, g.tex.as_ref(), &g.name, 1.0);
+            // cambio de juego (l2_biblioteca «coloca», 500 ms): entra girando desde la derecha
+            let k = if reduce_motion() { 1.0 } else { st };
+            let hero_rot = 4.0 + (1.0 - k) * 4.0;
+            let hc = pos2(60.0 + 1800.0 - 170.0 - 170.0 + 60.0 * (1.0 - k), 50.0 + 225.0 + 210.0);
+            let hs = 0.96 + 0.04 * k;
+            cover(&app, &l, hc, 340.0 * hs, 420.0 * hs, hero_rot, 8.0, true, g.tex.as_ref(), &g.name, 0.2 + 0.8 * k);
             tag(&app, &l, hc.x + 70.0, hc.y - 150.0, &g.source.to_uppercase(), bc(), 26.0, -8.0, true, 4.0);
             let num = format!("{:02}", self.sel + 1);
             big_number(&app, &l, hc.x - 260.0, hc.y - 250.0, &num, 120.0);

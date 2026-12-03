@@ -52,6 +52,9 @@ pub struct Plataformas {
     sel_at: Anim,
     ra: Option<(Anim, String, String)>,
     logo: Option<egui::TextureHandle>,
+    /// Conectada o no cada plataforma el fotograma anterior; sello al cambiar (zs_plataformas «sl»).
+    prev: std::collections::HashMap<String, bool>,
+    sello: Option<(String, String, Anim)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -64,7 +67,7 @@ impl Plataformas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), sel: 0, sel_at: Anim::new(0.3), ra: None, logo }
+        Self { enter: Anim::new(0.5), sel: 0, sel_at: Anim::new(0.3), ra: None, logo, prev: Default::default(), sello: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, input: bool) -> Option<Action> {
@@ -183,6 +186,15 @@ impl Plataformas {
         let g = text(&app, &l, 206.0, 961.0, Align2::LEFT_CENTER, &tx("OCULTAR MIS JUEGOS Y HORAS DE PLATAFORMAS", "HIDE MY PLATFORM GAMES AND HOURS"), bcb(), 19.0, 0.0, B);
         text(&app, &l, l.inv(g.right_center()).x + 14.0, 961.0, Align2::LEFT_CENTER, &tx("[O] · SE VE TU NIVEL, NO DE DÓNDE SALE", "[O] · YOUR LEVEL SHOWS, NOT WHERE IT COMES FROM"), mono(), 12.0, 3.0, G4);
 
+        for it in &d.items {
+            let c = it.state == State::Connected;
+            if let Some(was) = self.prev.insert(it.name.clone(), c) {
+                if was != c {
+                    self.sello = Some((it.name.clone(), if c { tx("CONECTADA", "CONNECTED") } else { tx("DESCONECTADA", "DISCONNECTED") }, Anim::new(0.45)));
+                    sfx::play("sello");
+                }
+            }
+        }
         // ficha
         if let Some(it) = d.items.get(self.sel) {
             let a = self.sel_at.t();
@@ -225,6 +237,12 @@ impl Plataformas {
                     pressed_btn = Some(j);
                 }
                 bx += w + 18.0;
+            }
+            if let Some((name, lab, a)) = &self.sello {
+                if *name == it.name {
+                    stamp(&app, &l, l.p(sx + 560.0, 300.0), lab, a);
+                    a.tick(&ctx);
+                }
             }
             if let Some(j) = pressed_btn {
                 if let Some((_, id)) = it.buttons.get(j) {
