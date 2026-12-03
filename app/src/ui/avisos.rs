@@ -16,7 +16,7 @@ pub(super) fn kinds() -> Vec<(&'static str, String, String)> {
         ("apagado", tx!("Este PC se va a apagar solo", "This PC is about to shut down by itself"), tx!("Tras encenderse a distancia, con botón para cancelar.", "After a remote power-on, with a button to cancel.")),
         ("bateria", tx!("Mando con poca batería", "Controller with low battery"), String::new()),
         ("actualizacion", tx!("Puente se ha actualizado", "Puente has been updated"), String::new()),
-        ("xp", tx!("Subes de nivel o ganas una medalla", "Level up or new badge"), String::new()),
+        ("xp", tx!("Subes de nivel o de rango, o completas una tarea", "Level or rank up, or task done"), tx!("Las medallas nuevas no avisan: se ven en Mi perfil.", "New badges don't notify: see them in My profile.")),
     ]
 }
 
@@ -99,8 +99,11 @@ impl App {
         self.accounts_window(ctx);
         // ---- nivel y medallas (también encima del juego, sin cortarlo)
         for n in crate::xp::take_news() {
-            let key = format!("xp:{n}");
-            self.toast_once("xp", key, "Puente".into(), n.clone(), &[]);
+            // (las medallas no salen como aviso de Windows: con el historial llegan muchas a la vez)
+            if !n.starts_with("🏅") {
+                let key = format!("xp:{n}");
+                self.toast_once("xp", key, "Puente".into(), n.clone(), &[]);
+            }
             if matches!(self.conn, Conn::Playing) {
                 backend::show_flash(n);
             }
