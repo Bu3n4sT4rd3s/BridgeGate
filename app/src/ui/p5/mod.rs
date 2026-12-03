@@ -2,7 +2,10 @@
 //! Fuente de verdad: `diseno/spec-egui.md` y los prototipos de `diseno/menu/p5/*.html`.
 //! Todas las medidas van en px del lienzo de diseño (1920×1080); `Lienzo` las pasa a la pantalla.
 
+pub mod bit;
 pub mod demo;
+pub mod geom;
+pub mod inicio;
 pub mod sfx;
 
 use eframe::egui;
@@ -11,6 +14,87 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// ¿Interfaz en inglés? (la misma que el resto del programa)
+pub fn en() -> bool {
+    super::en()
+}
+
+/// Pasos de la rueda del ratón de este fotograma (+1 = abajo), acumulando el desplazamiento suave.
+pub fn scroll_steps(ctx: &egui::Context, key: &str) -> i32 {
+    let dy: f32 = ctx.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                    egui::MouseWheelUnit::Point => delta.y,
+                    egui::MouseWheelUnit::Line => delta.y * 40.0,
+                    egui::MouseWheelUnit::Page => delta.y * 400.0,
+                },
+                _ => 0.0,
+            })
+            .sum()
+    });
+    let id = egui::Id::new(("p5_scroll", key));
+    let mut acc: f32 = ctx.data(|d| d.get_temp(id).unwrap_or(0.0));
+    acc += dy;
+    let mut steps = 0;
+    while acc <= -40.0 {
+        steps += 1;
+        acc += 40.0;
+    }
+    while acc >= 40.0 {
+        steps -= 1;
+        acc -= 40.0;
+    }
+    if dy == 0.0 {
+        acc *= 0.9;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, acc));
+    if dy != 0.0 {
+        tracing::debug!("p5: rueda {dy} → {steps} pasos");
+    }
+    steps
+}
+
+/// Barrido entre pantallas (k_inicio `#zz`): disco de cuñas blanco/negro que crece girando, tapa
+/// la pantalla y se recoge. `back` = al volver (gira al revés).
+pub fn sweep(p: &Painter, screen: Rect, a: &Anim, back: bool) {
+    let t = a.lin();
+    if t >= 1.0 {
+        return;
+    }
+    let ez = |u: f32| {
+        // cubic-bezier(.65,0,.35,1) ≈ ease-in-out
+        if u < 0.5 { 4.0 * u * u * u } else { 1.0 - (-2.0 * u + 2.0).powi(3) / 2.0 }
+    };
+    let (sc, rot) = if t < 0.4 {
+        let u = ez(t / 0.4);
+        (1.5 * u, 120.0 * u)
+    } else if t < 0.6 {
+        (1.5, 120.0 + 30.0 * (t - 0.4) / 0.2)
+    } else {
+        let u = ez((t - 0.6) / 0.4);
+        (1.5 * (1.0 - u), 150.0 + 150.0 * u)
+    };
+    let rot = if back { -rot } else { rot };
+    let c = screen.center();
+    let r = screen.size().length() * 0.5 * sc;
+    if r < 1.0 {
+        return;
+    }
+    for k in 0..24 {
+        let a0 = (rot + k as f32 * 15.0).to_radians();
+        let a1 = (rot + (k + 1) as f32 * 15.0).to_radians();
+        let col = if k % 2 == 0 { B } else { N };
+        let mut pts = vec![c];
+        for s in 0..=3 {
+            let a = a0 + (a1 - a0) * s as f32 / 3.0;
+            pts.push(c + vec2(a.cos(), a.sin()) * r);
+        }
+        p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+    }
+}
 
 // ------------------------------------------------------------------ tokens (§2.1)
 pub const N: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
@@ -310,7 +394,7 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     out.sfx = chip_sfx.1;
     right = chip_sfx.0 - 20.0;
     if h.notices > 0 {
-        let c = chip(ui, p, l, right, cy, &format!("AVISOS · {}", h.notices), true, "hud_avs");
+        let c = chip(ui, p, l, right, cy, &if en() { format!("NOTICES · {} [V]", h.notices) } else { format!("AVISOS · {} [V]", h.notices) }, true, "hud_avs");
         out.notices = c.1;
         right = c.0 - 20.0;
     }

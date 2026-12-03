@@ -343,6 +343,151 @@ impl App {
         }
     }
 
+    /// P-00 · Inicio del rediseño Bridge;Gate (`ui/p5/inicio.rs`) con los datos reales.
+    pub(super) fn inicio_screen(&mut self, ui: &mut egui::Ui) {
+        let pcs = crate::account::my_pcs();
+        let on = pcs.iter().filter(|p| p.online).count();
+        let info = crate::account::info();
+        let online: Vec<&puente_proto::FriendInfo> = info.as_ref().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).collect()).unwrap_or_default();
+        let playing: Vec<(String, String)> = online
+            .iter()
+            .flat_map(|f| {
+                f.devices.iter().filter(|d| d.online).filter_map(move |d| {
+                    let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
+                    let g = v["game"].as_str().unwrap_or("").to_string();
+                    (!g.is_empty()).then(|| (f.name.clone(), g))
+                })
+            })
+            .collect();
+        let invites = crate::account::invites().len();
+        let labels: [String; 6] = [
+            tx!("BIBLIOTECA", "LIBRARY"),
+            tx!("CONECTAR", "CONNECT"),
+            tx!("COMPARTIR", "SHARE"),
+            tx!("AMIGOS", "FRIENDS"),
+            tx!("PERFIL", "PROFILE"),
+            tx!("AJUSTES", "SETTINGS"),
+        ];
+        let share = match (&self.host, self.prof.sharing) {
+            (_, false) => tx!("Ahora no se comparte. Deja que tus amigos jueguen en este PC, con los permisos que tú decidas.", "Not shared right now. Let your friends play on this PC, with the permissions you choose."),
+            (Some(h), true) => match h.playing() {
+                Some((k, _)) if k == crate::room::LOCAL_KEY => tx!("Estás jugando aquí con amigos: jugadores, papeles y chat.", "You're playing here with friends: players, roles and chat."),
+                Some((_, n)) => tx!("«{n}» está jugando en este PC.", "«{n}» is playing on this PC."),
+                None => tx!("Compartiendo, nadie conectado. Tus amigos pueden jugar en este PC con los permisos que tú decidas.", "Sharing, nobody connected. Your friends can play on this PC with the permissions you choose."),
+            },
+            _ => tx!("Deja que tus amigos o tus otros PCs jueguen en este.", "Let your friends or your other PCs play on this one."),
+        };
+        let level = crate::xp::get("").map(|x| (x["level"].as_u64().unwrap_or(1), x["rank_name"].as_str().unwrap_or("").to_string()));
+        let ops: [(String, String, String); 6] = [
+            (labels[0].clone(), tx!("La Biblioteca", "The Library"), tx!("{} juegos en este PC. Elige uno y juega aquí.", "{} games on this PC. Pick one and play here.", self.local.len())),
+            (
+                labels[1].clone(),
+                tx!("Conectar", "Connect"),
+                if pcs.is_empty() { tx!("Juega en otro de tus PCs desde aquí.", "Play on another of your PCs from here.") } else { tx!("Juega en otro PC. {on} de {} equipos encendidos.", "Play on another PC. {on} of {} computers on.", pcs.len()) },
+            ),
+            (labels[2].clone(), tx!("Compartir", "Share"), share),
+            (
+                labels[3].clone(),
+                tx!("Los Amigos", "Friends"),
+                {
+                    let mut t = tx!("{} en línea, {} jugando ahora. Mira sus fichas e invítalos.", "{} online, {} playing now. See their cards and invite them.", online.len(), playing.len());
+                    if invites > 0 {
+                        t += &tx!(" Tienes {invites} invitación(es).", " You have {invites} invite(s).");
+                    }
+                    t
+                },
+            ),
+            (
+                labels[4].clone(),
+                tx!("Tu Perfil", "Your Profile"),
+                match &level {
+                    Some((n, r)) => tx!("Nivel {n} · {r}. Tu tarjeta, tus medallas y tus partidas.", "Level {n} · {r}. Your card, badges and sessions."),
+                    None => tx!("Tu tarjeta, tus medallas y tus partidas.", "Your card, badges and sessions."),
+                },
+            ),
+            (labels[5].clone(), tx!("Ajustes", "Settings"), tx!("Calidad, mandos, idioma y tema. También la ayuda.", "Quality, controllers, language and theme. Help too.")),
+        ];
+        // abajo a la izquierda: sala propia o amigos conectados
+        let room = self.host.as_ref().and_then(|h| h.local_id()).is_some();
+        let friends = if room {
+            let g = self.host.as_ref().and_then(|h| h.playing()).map(|(_, n)| n).unwrap_or_default();
+            (vec![], tx!("Jugando aquí con amigos", "Playing here with friends"), tx!("{} · EN ESTE PC", "{} · ON THIS PC", g.to_uppercase()), true)
+        } else {
+            let letters = online.iter().take(3).map(|f| f.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()).collect();
+            let sub = match playing.first() {
+                Some((who, g)) => tx!("{} JUEGA A {}", "{} IS PLAYING {}", who.to_uppercase(), g.to_uppercase()),
+                None if online.is_empty() => tx!("NADIE EN LÍNEA", "NOBODY ONLINE"),
+                None => tx!("NADIE JUGANDO AHORA", "NOBODY PLAYING NOW"),
+            };
+            (letters, tx!("{} conectados", "{} online", online.len()), sub, false)
+        };
+        let back = matches!(self.conn, Conn::Playing).then(|| {
+            let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
+            let to = self.connected_to.clone().unwrap_or_default();
+            let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { format!(" · {}", st.name.to_uppercase()) } else { String::new() };
+            (tx!("VOLVER A {}", "BACK TO {}", to.to_uppercase()), tx!("SIGUES CONECTADO{game}", "STILL CONNECTED{game}"))
+        });
+        // (muestra para capturas de prueba: amigos y «Volver a…» con datos de ejemplo)
+        let (friends, back) = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+            (
+                (vec!["A".into(), "M".into(), "K".into()], "3 conectados".into(), "ANA JUEGA A IRON TIDE".into(), false),
+                Some(("VOLVER A PC-SALÓN".into(), "SIGUES CONECTADO · IRON TIDE · 1:24:07".into())),
+            )
+        } else {
+            (friends, back)
+        };
+        let data = p5::inicio::Data {
+            ops,
+            status: tx!("INICIO :: {on} PCs en línea · {} amigos conectados", "HOME :: {on} PCs online · {} friends online", online.len()),
+            notices: self.notice_count(),
+            friends,
+            back,
+            sharing: self.host.is_some() && self.prof.sharing,
+        };
+        // (el fotograma en que se vuelve al Inicio, la tecla que trajo aquí no cuenta)
+        let input = self.p5_prev == Screen::Menu && self.p5_sweep.is_none();
+        let ctx = ui.ctx().clone();
+        let ini = self.p5_inicio.get_or_insert_with(|| Box::new(p5::inicio::Inicio::new(&ctx, &labels)));
+        ini.relabel(&labels);
+        let Some(act) = ini.ui(ui, &data, input) else { return };
+        use p5::inicio::Action;
+        let target = match act {
+            Action::Open(0) => Some(Screen::Home),
+            Action::Open(1) => {
+                crate::account::send(AccReq::Get);
+                Some(if matches!(self.conn, Conn::Playing) { Screen::Remote } else { Screen::Hosts })
+            }
+            Action::Open(2) | Action::Room => {
+                self.reload_peers();
+                Some(Screen::Clients)
+            }
+            Action::Open(3) => {
+                crate::account::send(AccReq::Get);
+                Some(Screen::Friends)
+            }
+            Action::Open(4) | Action::Notices => Some(Screen::Profile),
+            Action::Open(_) => Some(Screen::Settings(0)),
+            Action::Back => Some(Screen::Remote),
+            Action::Hide => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                None
+            }
+            Action::Quit => {
+                self.tray.exit.store(true, Ordering::SeqCst);
+                None
+            }
+        };
+        if let Some(t) = target {
+            p5::sfx::play("barrido");
+            if p5::reduce_motion() {
+                self.screen = t;
+            } else {
+                self.p5_pending = Some(t);
+                self.p5_sweep = Some((p5::Anim::new(0.8), false));
+            }
+        }
+    }
+
     /// Avisos pendientes con su acción (invitaciones, peticiones de amistad y de vincular PC).
     pub(super) fn notices_panel(&mut self, ui: &mut egui::Ui) {
         let info = crate::account::info();

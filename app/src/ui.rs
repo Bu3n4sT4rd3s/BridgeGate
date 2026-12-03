@@ -104,6 +104,11 @@ struct App {
     screen: Screen,
     /// Muestra del rediseño (fase 1, Ctrl+Mayús+D).
     p5demo: Option<Box<p5::demo::Demo>>,
+    /// Inicio del rediseño (P-00) y el barrido entre pantallas (con la pantalla a la que se va).
+    p5_inicio: Option<Box<p5::inicio::Inicio>>,
+    p5_sweep: Option<(p5::Anim, bool)>,
+    p5_pending: Option<Screen>,
+    p5_prev: Screen,
     store: Option<Store>,
     hosts: Vec<PairedHost>,
     clients: Vec<PairedClient>,
@@ -558,6 +563,10 @@ impl App {
         let store = Store::open().ok();
         let mut a = Self {
             screen: Screen::Menu,
+            p5_inicio: None,
+            p5_sweep: None,
+            p5_pending: None,
+            p5_prev: Screen::Menu,
             p5demo: std::env::var_os("PUENTE_P5_DEMO").map(|_| Box::new(p5::demo::Demo::new(ctx))),
             hosts: store.as_ref().and_then(|s| s.hosts().ok()).unwrap_or_default(),
             clients: store.as_ref().and_then(|s| s.clients().ok()).unwrap_or_default(),
@@ -2837,6 +2846,7 @@ impl eframe::App for App {
             return;
         }
         self.ui_main(ui, frame);
+        self.p5_transitions(&ctx);
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)
         if self.ov_alive {
@@ -2851,6 +2861,42 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Barrido entre pantallas del rediseño: al salir del Inicio cambia de pantalla a mitad del
+    /// barrido; al volver al Inicio, el mismo barrido al revés.
+    fn p5_transitions(&mut self, ctx: &egui::Context) {
+        if self.screen != self.p5_prev {
+            if self.screen == Screen::Menu {
+                p5::sfx::play("barrido_vuelta");
+                if !p5::reduce_motion() {
+                    self.p5_sweep = Some((p5::Anim::new(0.8), true));
+                }
+                if let Some(i) = self.p5_inicio.as_mut() {
+                    i.reenter();
+                }
+            }
+            self.p5_prev = self.screen.clone();
+        }
+        let Some((a, back)) = self.p5_sweep else {
+            if let Some(s) = self.p5_pending.take() {
+                self.screen = s;
+            }
+            return;
+        };
+        if a.lin() >= 0.5 {
+            if let Some(s) = self.p5_pending.take() {
+                self.screen = s.clone();
+                self.p5_prev = s;
+            }
+        }
+        if a.done() {
+            self.p5_sweep = None;
+            return;
+        }
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("p5_barrido")));
+        p5::sweep(&p, ctx.content_rect(), &a, back);
+        ctx.request_repaint();
+    }
+
     fn ui_main(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.capture.is_some() {
@@ -3204,7 +3250,12 @@ impl App {
                 });
             });
         }
-        egui::CentralPanel::default_margins().show(ui, |ui| self.screen_content(ui));
+        if self.screen == Screen::Menu && (crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()) {
+            // Inicio del rediseño: ocupa toda la ventana
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.inicio_screen(ui));
+        } else {
+            egui::CentralPanel::default_margins().show(ui, |ui| self.screen_content(ui));
+        }
         self.approval_dialog(&ctx);
         ctx.request_repaint_after(Duration::from_millis(if matches!(self.conn, Conn::Idle) { 1000 } else { 250 }));
     }
