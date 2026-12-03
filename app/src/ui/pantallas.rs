@@ -344,6 +344,406 @@ impl App {
     }
 
     /// P-00 · Inicio del rediseño Bridge;Gate (`ui/p5/inicio.rs`) con los datos reales.
+    /// P-22 · Añadir un PC del rediseño.
+    pub(super) fn anadir_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let data = p5::anadir::Data {
+            user: crate::account::my_name().unwrap_or_else(|| "JUGADOR".into()),
+            code: crate::account::link_code(),
+            requests: crate::account::info().map(|i| i.link_requests.iter().map(|r| (r.id.clone(), r.label.clone())).collect()).unwrap_or_default(),
+            notices: self.notice_count(),
+            server_msg: crate::account::message(),
+        };
+        let input = self.p5_prev == Screen::AddPc && self.p5_sweep.is_none();
+        let scr = self.p5_anadir.get_or_insert_with(|| Box::new(p5::anadir::Anadir::new(&ctx)));
+        match scr.ui(ui, &data, input) {
+            Some(p5::anadir::Action::Back) => self.screen = Screen::Hosts,
+            Some(p5::anadir::Action::CreateCode) => crate::account::send(AccReq::LinkCode),
+            Some(p5::anadir::Action::Answer(id, ok)) => crate::account::send(AccReq::LinkAnswer { device: id, ok }),
+            None => {}
+        }
+    }
+
+    /// P-21 · Ficha de un PC del rediseño.
+    pub(super) fn pc_screen(&mut self, ui: &mut egui::Ui, id: &str) {
+        use p5::form::{Ev, Row};
+        #[derive(Clone, Copy, PartialEq)]
+        enum Tag {
+            None,
+            Preset,
+            Mbps,
+            Fps,
+            Res,
+            Codec,
+            Sens,
+            Mon,
+            Name,
+            Remote,
+            Unlink,
+        }
+        let ctx = ui.ctx().clone();
+        let found = crate::account::my_pcs().into_iter().find(|p| p.id == id).or_else(|| {
+            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| crate::account::MyPc { id: id.into(), label: "PC-Salón".into(), online: true, join: None, game: "Iron Tide".into(), players: 1, macs: vec![], local: false, away: false, wake: true, closed: false })
+        });
+        let Some(pc) = found else {
+            self.screen = Screen::Hosts;
+            return;
+        };
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let q = profile::pc_quality(&self.prof, id);
+        let sens = pc_sensitivity(id);
+        let mon = pc_monitor(id).unwrap_or(crate::net::VIEW_DEFAULT);
+        let mons: Vec<u8> = vec![crate::net::VIEW_DEFAULT, 0, 1, 2, 3, crate::net::VIEW_ALL];
+        let mon_name = |m: u8| match m {
+            crate::net::VIEW_DEFAULT => t("AUTOMÁTICA", "AUTOMATIC"),
+            crate::net::VIEW_ALL => t("TODAS", "ALL"),
+            i => format!("{} {}", t("PANTALLA", "SCREEN"), i + 1),
+        };
+        let sens_opts = [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+        let sens_cur = sens_opts.iter().enumerate().min_by(|a, b| (a.1 - sens).abs().total_cmp(&(b.1 - sens).abs())).map(|x| x.0).unwrap_or(2);
+        let mbps_opts = [5u32, 10, 15, 20, 30, 50, 80];
+        let fps_opts = [30u32, 60, 120, 144];
+        let res_opts: [Option<(u32, u32)>; 4] = [None, Some((1920, 1080)), Some((1600, 900)), Some((1280, 720))];
+        let codecs = ["auto", "hevc", "h264", "av1"];
+        let preset_help = match q.preset {
+            1 => t("Para cuando vas por Wi-Fi: 60 fps y hasta 15 Mbps.", "For Wi-Fi: 60 fps and up to 15 Mbps."),
+            2 => t("Con cable de red: la mejor imagen, hasta 30 Mbps.", "With a network cable: the best picture, up to 30 Mbps."),
+            3 => t("Para conexiones lentas o con datos: 720p, 30 fps y 6 Mbps.", "For slow connections or mobile data: 720p, 30 fps and 6 Mbps."),
+            4 => t("Eliges tú cada valor. Se aplica la próxima vez que te conectes.", "You choose each value. Applies the next time you connect."),
+            _ => t("La de Ajustes › Jugar en otro PC. Cualquier otra manda solo para este PC.", "The one in Settings › Play on another PC. Any other overrides it for this PC only."),
+        };
+        let mut rows: Vec<Row> = Vec::new();
+        let mut tags: Vec<Tag> = Vec::new();
+        let mut push = |r: Row, tg: Tag| {
+            rows.push(r);
+            tags.push(tg);
+        };
+        push(Row::Group(t("CALIDAD PARA ESTE PC", "QUALITY FOR THIS PC")), Tag::None);
+        push(Row::Chips { title: t("Calidad", "Quality"), help: preset_help, opts: vec![t("COMO EN AJUSTES", "LIKE SETTINGS"), "WI-FI".into(), t("CABLE", "CABLE"), t("DATOS", "MOBILE"), t("A MANO", "MANUAL")], cur: q.preset as usize }, Tag::Preset);
+        if q.preset == 4 {
+            push(Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: String::new(), opts: mbps_opts.iter().map(|m| m.to_string()).collect(), cur: mbps_opts.iter().position(|m| *m >= q.mbps).unwrap_or(3) }, Tag::Mbps);
+            push(Row::Chips { title: t("Fotogramas", "Frame rate"), help: String::new(), opts: fps_opts.iter().map(|f| format!("{f} FPS")).collect(), cur: fps_opts.iter().position(|f| *f == q.fps).unwrap_or(1) }, Tag::Fps);
+            push(Row::Chips { title: t("Resolución", "Resolution"), help: String::new(), opts: vec![t("ESTA PANTALLA", "THIS SCREEN"), "1080P".into(), "900P".into(), "720P".into()], cur: res_opts.iter().position(|r| *r == q.res).unwrap_or(0) }, Tag::Res);
+            push(Row::Chips { title: t("Códec", "Codec"), help: t("HEVC da mejor imagen si tu gráfica lo soporta; H.264 funciona en todas.", "HEVC looks better if your GPU supports it; H.264 works everywhere."), opts: vec![t("AUTO", "AUTO"), "HEVC".into(), "H.264".into(), "AV1".into()], cur: codecs.iter().position(|c| *c == q.codec).unwrap_or(0) }, Tag::Codec);
+        }
+        push(Row::Group(t("RATÓN", "MOUSE")), Tag::None);
+        push(Row::Chips { title: t("Sensibilidad", "Sensitivity"), help: if (sens - 1.0).abs() < 0.01 { t("Igual que en este PC.", "Same as on this PC.") } else { format!("{sens:.2}×") }, opts: sens_opts.iter().map(|k| format!("{k}×")).collect(), cur: sens_cur }, Tag::Sens);
+        push(Row::Group(t("PANTALLA PREFERIDA", "PREFERRED SCREEN")), Tag::None);
+        push(Row::Chips { title: t("Pantalla", "Screen"), help: t("Al ver el escritorio de un PC con varios monitores.", "When viewing the desktop of a PC with several monitors."), opts: mons.iter().map(|m| match *m { crate::net::VIEW_DEFAULT => t("AUTO", "AUTO"), crate::net::VIEW_ALL => t("TODAS", "ALL"), i => format!("{}", i + 1) }).collect(), cur: mons.iter().position(|m| *m == mon).unwrap_or(0) }, Tag::Mon);
+        push(Row::Group(t("ENCENDIDO A DISTANCIA", "REMOTE POWER-ON")), Tag::None);
+        push(Row::Info { title: t("Estado", "Status"), value: if pc.wake { t("PREPARADO", "READY") } else { t("SIN PREPARAR · EN ESE PC: AJUSTES › COMPARTIR", "NOT SET UP · ON THAT PC: SETTINGS › SHARE") } }, Tag::None);
+        push(Row::Group(t("NOMBRE Y CUENTA", "NAME AND ACCOUNT")), Tag::None);
+        let name_val = self.renaming.as_ref().filter(|(r, _)| r == id).map(|(_, v)| v.clone()).unwrap_or_else(|| pc.label.clone());
+        push(Row::Text { title: t("Cambiar nombre", "Rename"), help: t("Escribe y pulsa Enter para guardarlo.", "Type and press Enter to save it."), value: name_val, hint: pc.label.clone() }, Tag::Name);
+        push(Row::Button { title: t("Ajustes de ese PC…", "That PC's settings…"), help: t("Lo que comparte, permisos y su encendido, a distancia.", "What it shares, permissions and power, remotely."), label: t("ABRIR", "OPEN") }, Tag::Remote);
+        push(Row::Button { title: t("Quitar de mi cuenta…", "Remove from my account…"), help: String::new(), label: t("QUITAR", "REMOVE") }, Tag::Unlink);
+        let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
+        let data = p5::pc::Data {
+            label: pc.label.clone(),
+            online: pc.online,
+            state: if pc.online { t("encendido", "on") } else { t("apagado", "off") },
+            game: pc.game.clone(),
+            monitor: mon_name(mon),
+            can_play: pc.online && pc.join.is_some() && !pc.away && matches!(self.conn, Conn::Idle),
+            notices: self.notice_count(),
+            server_msg: crate::account::message(),
+        };
+        let scr = self.p5_pc.get_or_insert_with(|| Box::new(p5::pc::PcScreen::new(&ctx, id)));
+        if scr.id != id {
+            **scr = p5::pc::PcScreen::new(&ctx, id);
+        }
+        let (act, ev) = scr.ui(ui, &data, &mut rows, input);
+        let mut nq = q.clone();
+        if let Some((i, e)) = ev {
+            match (tags[i], &rows[i], e) {
+                (Tag::Preset, Row::Chips { cur, .. }, _) => nq.preset = *cur as u8,
+                (Tag::Mbps, Row::Chips { cur, .. }, _) => nq.mbps = mbps_opts[*cur],
+                (Tag::Fps, Row::Chips { cur, .. }, _) => nq.fps = fps_opts[*cur],
+                (Tag::Res, Row::Chips { cur, .. }, _) => nq.res = res_opts[*cur],
+                (Tag::Codec, Row::Chips { cur, .. }, _) => nq.codec = codecs[*cur].to_string(),
+                (Tag::Sens, Row::Chips { cur, .. }, _) => set_pc_sensitivity(id, sens_opts[*cur]),
+                (Tag::Mon, Row::Chips { cur, .. }, _) => set_pc_monitor(id, mons[*cur]),
+                (Tag::Name, Row::Text { value, .. }, Ev::Changed) => self.renaming = Some((id.to_string(), value.clone())),
+                (Tag::Name, Row::Text { value, .. }, Ev::Pressed) => {
+                    if !value.trim().is_empty() && value.trim() != pc.label {
+                        crate::account::send(AccReq::Rename { device: id.to_string(), label: value.trim().to_string() });
+                    }
+                    self.renaming = None;
+                }
+                (Tag::Remote, _, Ev::Pressed) => self.p5_classic = true,
+                (Tag::Unlink, _, Ev::Pressed) => scr.ask_unlink(),
+                _ => {}
+            }
+        }
+        if nq != q {
+            self.prof.pc_quality.insert(id.to_string(), nq);
+            let _ = profile::save_profile(&self.prof);
+        }
+        match act {
+            Some(p5::pc::Action::Back) => self.screen = Screen::Hosts,
+            Some(p5::pc::Action::Play) => self.connect_own_click(pc.id.clone()),
+            Some(p5::pc::Action::Unlink) => {
+                crate::account::send(AccReq::Unlink { device: id.to_string() });
+                self.screen = Screen::Hosts;
+            }
+            None => {}
+        }
+    }
+
+    /// P-20 · Conectar del rediseño.
+    pub(super) fn conectar_screen(&mut self, ui: &mut egui::Ui) {
+        use p5::conectar::{Action, Pc, State};
+        let ctx = ui.ctx().clone();
+        if let Some(Err(e)) = self.wake_res.lock().unwrap().take() {
+            self.msg = tx!("Encendido desde fuera: {e}", "Remote wake-up: {e}");
+        }
+        let mut pcs = crate::account::my_pcs();
+        if pcs.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+            let mk = |id: &str, label: &str, online: bool, game: &str, local: bool, away: bool, closed: bool| crate::account::MyPc { id: id.into(), label: label.into(), online, join: None, game: game.into(), players: if game.is_empty() { 0 } else { 1 }, macs: vec![], local, away, wake: !online, closed };
+            pcs = vec![mk("a1", "PC-Salón", true, "Iron Tide", false, false, false), mk("b2", "PC-Estudio", false, "", false, false, false), mk("c3", "PC-Ana", true, "", true, false, false), mk("d4", "Portátil", true, "", false, false, true), mk("e5", "PC-Marcos", true, "", false, true, false)];
+        }
+        let busy = matches!(self.conn, Conn::Connecting(_));
+        let list: Vec<Pc> = pcs
+            .iter()
+            .map(|pc| Pc {
+                id: pc.id.clone(),
+                label: pc.label.clone(),
+                state: if !pc.online {
+                    State::Off
+                } else if pc.closed {
+                    State::Closed
+                } else if pc.away {
+                    State::Away
+                } else if pc.local {
+                    State::InUse
+                } else if !pc.game.is_empty() {
+                    State::Playing
+                } else {
+                    State::Free
+                },
+                game: pc.game.clone(),
+                players: pc.players as u32,
+                can_join: pc.join.is_some() || std::env::var_os("PUENTE_P5_MUESTRA").is_some(),
+                can_wake: pc.wake || !pc.macs.is_empty(),
+                waking: self.waking.as_ref().filter(|(id, _)| *id == pc.id).map(|(_, t)| t.elapsed().as_secs()),
+            })
+            .collect();
+        let input = self.p5_prev == Screen::Hosts && self.p5_sweep.is_none();
+        let notices = self.notice_count();
+        let msg = self.msg.clone();
+        let server_msg = crate::account::message();
+        let mut code = std::mem::take(&mut self.f_code);
+        let mut code_pw = std::mem::take(&mut self.f_code_pw);
+        let con = self.p5_con.get_or_insert_with(|| Box::new(p5::conectar::Conectar::new(&ctx)));
+        let act = con.ui(ui, p5::conectar::Data { pcs: list, notices, msg, busy, code: &mut code, code_pw: &mut code_pw, server_msg }, input);
+        self.f_code = code;
+        self.f_code_pw = code_pw;
+        let mut go = self.wake_poll(&ctx, &pcs, busy);
+        match act {
+            None => {}
+            Some(Action::Back) => self.screen = Screen::Menu,
+            Some(Action::Connect(id)) => go = pcs.iter().find(|p| p.id == id).cloned(),
+            Some(Action::Wake(id)) => {
+                if let Some(pc) = pcs.iter().find(|p| p.id == id).cloned() {
+                    self.wake_pc(&pc);
+                }
+            }
+            Some(Action::StopWaking) => self.waking = None,
+            Some(Action::Settings(id)) => self.screen = Screen::PcCfg(id),
+            Some(Action::Add) => self.screen = Screen::AddPc,
+            Some(Action::JoinCode) => self.join_by_code(),
+        }
+        if let Some(pc) = go {
+            if pc.join.is_some() {
+                self.connect_own_click(pc.id.clone());
+            }
+        }
+    }
+
+    /// P-11 · Ajustes de un juego del rediseño.
+    pub(super) fn juego_screen(&mut self, ui: &mut egui::Ui, id: &str) {
+        use crate::calidad::Kind;
+        use p5::form::{Ev, Row};
+        let ctx = ui.ctx().clone();
+        let found = self.local_all.iter().find(|(g, _)| g.id == id).cloned().or_else(|| {
+            // (muestra para capturas de prueba)
+            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| (Game { id: id.into(), name: "Iron Tide".into(), source: "Steam".into(), fav: true, played: 42 * 3600, last: 0 }, profile::GameCfg { favorite: true, ..Default::default() }))
+        });
+        let Some((g, c)) = found else {
+            self.screen = Screen::Home;
+            return;
+        };
+        let shown = c.name.clone().unwrap_or_else(|| g.name.clone());
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let qcur = self.prof.game_quality.get(&shown).copied().unwrap_or_default();
+        let auto = match crate::calidad::classify(&shown) {
+            Kind::Competitive => t("competitivo", "competitive"),
+            Kind::Calm => t("tranquilo", "calm"),
+            _ => t("normal", "normal"),
+        };
+        let kinds = [Kind::Auto, Kind::Competitive, Kind::Normal, Kind::Calm];
+        let mut rows = vec![
+            Row::Group(t("FICHA", "DETAILS")),
+            Row::Text { title: t("Nombre", "Name"), help: t("Así sale en tu biblioteca y en tus partidas.", "How it shows in your library and your games."), value: shown.clone(), hint: g.name.clone() },
+            Row::Button { title: t("Cambiar carátula…", "Change cover…"), help: String::new(), label: t("ELEGIR", "PICK") },
+            Row::Button { title: t("Quitar carátula", "Remove cover"), help: if c.cover { String::new() } else { t("Ahora usa la carátula automática.", "It uses the automatic cover now.") }, label: t("QUITAR", "REMOVE") },
+            Row::Switch { title: t("Favorito", "Favorite"), help: String::new(), on: c.favorite },
+            Row::Switch { title: t("Oculto", "Hidden"), help: t("No sale en la biblioteca (sí en la pestaña «Ocultos»).", "Not shown in the library (only in the «Hidden» tab)."), on: c.hidden },
+            Row::Group(t("CONTROLES", "CONTROLS")),
+            Row::Button { title: t("Controles para otros jugadores (J2)…", "Controls for other players (P2)…"), help: t("Cómo juegan con teclado los que se unen a tu partida.", "How people who join your game play with a keyboard."), label: t("ABRIR", "OPEN") },
+            Row::Group(t("CALIDAD AL JUGARLO EN OTRO PC", "QUALITY WHEN PLAYED ON ANOTHER PC")),
+            Row::Chips {
+                title: t("Perfil de calidad", "Quality profile"),
+                help: String::new(),
+                opts: vec![format!("{} ({auto})", t("AUTO", "AUTO")), t("COMPETITIVO", "COMPETITIVE"), t("NORMAL", "NORMAL"), t("TRANQUILO", "CALM")],
+                cur: kinds.iter().position(|k| *k == qcur).unwrap_or(0),
+            },
+            Row::Group(t("AVANZADO", "ADVANCED")),
+            Row::Text { title: t("Argumentos de inicio", "Launch arguments"), help: t("Solo si sabes lo que haces: sustituyen a los del launcher.", "Only if you know what you're doing: they replace the launcher's."), value: c.args.clone(), hint: t("ninguno", "none") },
+            Row::Switch { title: t("Abrir como administrador", "Run as administrator"), help: t("Windows pedirá permiso cada vez.", "Windows will ask for permission every time."), on: c.admin },
+            Row::Switch { title: t("Abrir en una pantalla virtual", "Open on a virtual display"), help: t("Con la resolución del PC desde el que juegas.", "With the resolution of the PC you play from."), on: c.virtual_display },
+        ];
+        let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
+        let tex = self.local_tex(&ctx, &g.id);
+        let notices = self.notice_count();
+        let jg = self.p5_juego.get_or_insert_with(|| Box::new(p5::juego::Juego::new(&ctx, id)));
+        if jg.id != id {
+            **jg = p5::juego::Juego::new(&ctx, id);
+        }
+        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices };
+        let (act, ev) = jg.ui(ui, &data, &mut rows, input);
+        let mut nc = c.clone();
+        let mut cover_changed = false;
+        if let Some((i, e)) = ev {
+            match (&rows[i], e) {
+                (Row::Text { value, .. }, _) if i == 1 => nc.name = if value.trim().is_empty() || *value == g.name { None } else { Some(value.clone()) },
+                (_, Ev::Pressed) if i == 2 => {
+                    if let Some(d) = pick_image() {
+                        if profile::set_own_cover(&g.id, &d).is_ok() {
+                            cover_changed = true;
+                        }
+                    }
+                }
+                (_, Ev::Pressed) if i == 3 => {
+                    if c.cover {
+                        let _ = profile::clear_own_cover(&g.id);
+                        cover_changed = true;
+                    }
+                }
+                (Row::Switch { on, .. }, _) if i == 4 => nc.favorite = *on,
+                (Row::Switch { on, .. }, _) if i == 5 => nc.hidden = *on,
+                (_, Ev::Pressed) if i == 7 => self.open_controls(&shown),
+                (Row::Chips { cur, .. }, _) if i == 9 => {
+                    let k = kinds[*cur];
+                    if k == Kind::Auto {
+                        self.prof.game_quality.remove(&shown);
+                    } else {
+                        self.prof.game_quality.insert(shown.clone(), k);
+                    }
+                    let _ = profile::save_profile(&self.prof);
+                }
+                (Row::Text { value, .. }, _) if i == 11 => nc.args = value.clone(),
+                (Row::Switch { on, .. }, _) if i == 12 => nc.admin = *on,
+                (Row::Switch { on, .. }, _) if i == 13 => nc.virtual_display = *on,
+                _ => {}
+            }
+        }
+        if nc != c {
+            let _ = profile::set_game_cfg(&g.id, nc.clone());
+            if let Some(row) = self.local_all.iter_mut().find(|(x, _)| x.id == g.id) {
+                row.1 = nc.clone();
+            }
+            if nc.hidden != c.hidden || nc.favorite != c.favorite || nc.name != c.name {
+                self.reload_local();
+            }
+        }
+        if cover_changed {
+            self.invalidate_local_cover(&g.id);
+            self.reload_local();
+        }
+        match act {
+            Some(p5::juego::Action::Back) => self.screen = Screen::Home,
+            Some(p5::juego::Action::Play) => backend::launch_local(&g.id),
+            None => {}
+        }
+    }
+
+    /// P-10 · Biblioteca del rediseño.
+    pub(super) fn biblioteca_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let tab = self.p5_bib.as_ref().map(|b| b.tab).unwrap_or(self.game_filter);
+        self.game_filter = tab;
+        let filter = self.search.to_lowercase();
+        let cfg = profile::games_cfg();
+        let mut games: Vec<Game> = if tab == 2 {
+            self.local_all.iter().filter(|(_, c)| c.hidden).map(|(g, c)| Game { name: c.name.clone().unwrap_or_else(|| g.name.clone()), ..g.clone() }).collect()
+        } else {
+            self.local.iter().filter(|g| tab == 0 || g.fav).cloned().collect()
+        };
+        games.retain(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter));
+        crate::library::sort_games(&mut games, self.sort_by);
+        let items: Vec<p5::biblioteca::Item> = games
+            .iter()
+            .map(|g| p5::biblioteca::Item {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                source: g.source.clone(),
+                fav: g.fav,
+                hidden: cfg.get(&g.id).is_some_and(|c| c.hidden),
+                played: g.played,
+                last: if g.last > 0 { profile::ago(g.last) } else { String::new() },
+                tex: self.local_tex(&ctx, &g.id),
+            })
+            .collect();
+        // (muestra para capturas de prueba)
+        let items = if items.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+            ["Iron Tide", "Neon Drift", "Hollow Peaks", "Grid Zero", "Ashfall", "Paper Moon", "Static Bloom", "North Wire", "Void Harbor", "Ember Line"]
+                .iter()
+                .enumerate()
+                .map(|(i, n)| p5::biblioteca::Item { id: format!("m{i}"), name: n.to_string(), source: if i % 2 == 0 { "Steam".into() } else { "Epic".into() }, fav: i == 1, hidden: false, played: 3600 * (42 - i as u64 * 3), last: "hace 2 h".into(), tex: None })
+                .collect()
+        } else {
+            items
+        };
+        let input = self.p5_prev == Screen::Home && self.p5_sweep.is_none();
+        let msg = self.msg.clone();
+        let total = self.local.len();
+        let notices = self.notice_count();
+        let mut search = std::mem::take(&mut self.search);
+        let sort = self.sort_by;
+        let bib = self.p5_bib.get_or_insert_with(|| {
+            let mut b = Box::new(p5::biblioteca::Biblioteca::new(&ctx));
+            b.tab = tab;
+            b
+        });
+        let act = bib.ui(ui, p5::biblioteca::Data { items, total, notices, msg, search: &mut search, sort }, input);
+        self.search = search;
+        use p5::biblioteca::Action;
+        match act {
+            None => {}
+            Some(Action::Back) => {
+                self.screen = Screen::Menu;
+            }
+            Some(Action::Play(id)) => backend::launch_local(&id),
+            Some(Action::Settings(id)) => self.screen = Screen::GameCfg(id),
+            Some(Action::Controls(name)) => self.open_controls(&name),
+            Some(Action::Add) => self.add_game_dialog(),
+            Some(Action::Sort(s)) => self.sort_by = s,
+            Some(Action::Fav(id)) => {
+                let mut c = profile::games_cfg().remove(&id).unwrap_or_default();
+                c.favorite = !c.favorite;
+                let _ = profile::set_game_cfg(&id, c);
+                self.reload_local();
+            }
+            Some(Action::Hide(id)) => {
+                let mut c = profile::games_cfg().remove(&id).unwrap_or_default();
+                c.hidden = !c.hidden;
+                let _ = profile::set_game_cfg(&id, c);
+                self.reload_local();
+            }
+        }
+    }
+
     pub(super) fn inicio_screen(&mut self, ui: &mut egui::Ui) {
         let pcs = crate::account::my_pcs();
         let on = pcs.iter().filter(|p| p.online).count();
