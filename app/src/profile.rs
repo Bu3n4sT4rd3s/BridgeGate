@@ -504,6 +504,7 @@ pub fn room_history() -> Vec<RoomRec> {
 }
 
 pub fn add_room_history(r: RoomRec) {
+    crate::xp::partida("anfitrion", r.start, r.end, &r.players, "", false);
     let mut h = room_history();
     h.push(r);
     let n = h.len();
@@ -530,6 +531,7 @@ pub fn play_history() -> Vec<PlayRec> {
 }
 
 pub fn add_play_history(r: PlayRec) {
+    crate::xp::partida("jugar", r.start, r.end, &r.players, &r.pc, false);
     let mut h = play_history();
     h.push(r);
     let n = h.len();

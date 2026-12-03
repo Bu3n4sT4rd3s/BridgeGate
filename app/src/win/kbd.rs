@@ -91,6 +91,7 @@ pub fn ensure() {
         if !w.changed.iter().any(|(h, _)| *h == fg.0 as isize) {
             info!("teclado: la ventana de delante tenía otra distribución ({:08X}): se pone la del PC1", cur as usize & 0xFFFF_FFFF);
             w.changed.push((fg.0 as isize, cur));
+            crate::xp::funcion("teclado");
         }
         let _ = PostMessageW(Some(fg), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(w.hkl));
     }

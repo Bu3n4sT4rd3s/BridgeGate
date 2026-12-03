@@ -190,6 +190,7 @@ pub fn on_resp(resp: AccResp) {
         AccResp::LinkCode { code } => with(|s| s.link_code = Some((code, Instant::now()))),
         AccResp::Ok { what } if what.starts_with("wake:") => {
             let n: usize = what[5..].parse().unwrap_or(0);
+            crate::xp::funcion("encendido");
             set_message(&if n > 0 { format!("Encendiendo… (además, {n} PC(s) de su red ayudan a despertarlo)") } else { "Encendiendo… (tarda 1-2 min)".to_string() }, false);
         }
         AccResp::Ok { what } => {
@@ -282,6 +283,7 @@ pub fn on_resp(resp: AccResp) {
         AccResp::Tickets { json } => {
             *TICKETS.lock().unwrap() = Some((serde_json::from_str(&json).unwrap_or_default(), Instant::now()));
         }
+        AccResp::Xp { user, json, news } => crate::xp::on_xp(user, json, news),
         AccResp::TicketsAdmin { json } => {
             *ADMIN_TICKETS.lock().unwrap() = Some((serde_json::from_str(&json).unwrap_or_default(), Instant::now()));
         }

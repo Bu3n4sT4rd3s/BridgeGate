@@ -30,6 +30,7 @@ use futures_util::{SinkExt, StreamExt};
 use hmac::{KeyInit, Mac};
 mod accounts;
 mod tickets;
+mod xp;
 use puente_proto::*;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -713,6 +714,28 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
                 info!("ticket {id}: {op} (admin)");
             }
             vec![(None, AccResp::TicketsAdmin { json: serde_json::to_string(&tickets::admin_list()).unwrap_or_default() })]
+        }
+        AccReq::Xp { json } => {
+            let Some(user) = a.account_of(me).cloned() else { return vec![] };
+            let Ok(ev) = serde_json::from_str::<xp::Event>(&json) else { return err("xp", "hecho no válido".into()) };
+            let data = a.xp_data(&user);
+            let (mut p, news) = xp::apply(&user, ev, &data, &|n| a.resolve_user(n));
+            if news.is_empty() {
+                return vec![];
+            }
+            let json = xp::view(&user, &mut p, &data, true).to_string();
+            vec![(None, AccResp::Xp { user, json, news })]
+        }
+        AccReq::GetXp { user } => {
+            let mine = a.account_of(me).cloned().unwrap_or_default();
+            let user = if user.is_empty() { mine.clone() } else { user.to_ascii_lowercase() };
+            if user.is_empty() || !a.store.accounts.contains_key(&user) {
+                return err("xp", "no existe ese usuario".into());
+            }
+            let data = a.xp_data(&user);
+            let mut p = xp::load(&user);
+            let json = xp::view(&user, &mut p, &data, user == mine).to_string();
+            vec![(None, AccResp::Xp { user, json, news: vec![] })]
         }
         AccReq::GetProfile { user } => {
             let p = a.profile(&user).cloned().unwrap_or_default();

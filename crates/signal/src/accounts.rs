@@ -162,6 +162,22 @@ impl Accounts {
         }
     }
 
+    /// Datos de la cuenta para las medallas.
+    pub fn xp_data(&self, user: &str) -> crate::xp::AccData {
+        let a = self.store.accounts.get(user);
+        crate::xp::AccData { created: a.map(|a| a.created).unwrap_or(0), friends: a.map(|a| a.friends.len() as u64).unwrap_or(0) }
+    }
+
+    /// «usuario» o «usuario-PC» → nombre de la cuenta (si existe).
+    pub fn resolve_user(&self, shown: &str) -> Option<String> {
+        let n = shown.trim().to_ascii_lowercase();
+        if self.store.accounts.contains_key(&n) {
+            return Some(n);
+        }
+        let (head, _) = n.rsplit_once('-')?;
+        self.store.accounts.contains_key(head).then(|| head.to_string())
+    }
+
     pub fn account_of(&self, device: &str) -> Option<&String> {
         self.by_device.get(device)
     }

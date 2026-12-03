@@ -36,6 +36,7 @@ mod turn;
 mod ui;
 mod update;
 mod upnp;
+mod xp;
 mod portatil;
 #[cfg(windows)]
 mod client;
