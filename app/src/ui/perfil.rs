@@ -156,7 +156,8 @@ fn card_ui(ui: &mut egui::Ui, c: &CardData) {
             if !playing.is_empty() {
                 ui.label(RichText::new(tx!("● Jugando a «{playing}»", "● Playing «{playing}»")).color(GREEN));
             }
-            let fav = c.json["fav_game"].as_str().unwrap_or("");
+            let favs: Vec<&str> = c.json["fav_games"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let fav = if favs.is_empty() { c.json["fav_game"].as_str().unwrap_or("").to_string() } else { favs.join(", ") };
             if !fav.is_empty() {
                 ui.label(tx!("★ Juego favorito: {fav}", "★ Favorite game: {fav}"));
             }
@@ -475,6 +476,9 @@ impl App {
             if let Some(x) = j["fav_game"].as_str() {
                 c.fav_game = x.to_string();
             }
+            if let Some(v) = j["fav_games"].as_array() {
+                c.favs = v.iter().filter_map(|x| x.as_str().map(String::from)).take(3).collect();
+            }
         }
         match pp.avatar.as_deref().filter(|a| !a.is_empty()) {
             Some(a) => {
@@ -585,12 +589,17 @@ impl App {
             ui.label(tx!("Juego favorito:", "Favorite game:"));
             let mut names: Vec<String> = self.local.iter().map(|g| g.name.clone()).collect();
             names.sort();
+            let old_fav = self.prof.card.fav_game.clone();
             egui::ComboBox::from_id_salt("fav_game").selected_text(if self.prof.card.fav_game.is_empty() { tx!("(ninguno)", "(none)") } else { self.prof.card.fav_game.clone() }).show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.prof.card.fav_game, String::new(), tx!("(ninguno)", "(none)"));
                 for n in names {
                     ui.selectable_value(&mut self.prof.card.fav_game, n.clone(), n);
                 }
             });
+            if self.prof.card.fav_game != old_fav {
+                let n = self.prof.card.fav_game.clone();
+                self.prof.card.set_favorite(0, n);
+            }
         });
         ui.add_space(6.0);
         ui.label(RichText::new(tx!("Qué se ve en mi perfil", "What my profile shows")).strong());

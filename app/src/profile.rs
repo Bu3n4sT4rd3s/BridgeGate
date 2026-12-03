@@ -1399,9 +1399,38 @@ pub struct Card {
     /// Juego favorito (nombre).
     #[serde(default)]
     pub fav_game: String,
+    /// Hasta 3 juegos favoritos (nombres; "" = hueco vacío). Los perfiles viejos solo tienen
+    /// `fav_game`: ver `favorites()`.
+    #[serde(default)]
+    pub favs: Vec<String>,
     /// Enseñar a qué estoy jugando.
     #[serde(default = "default_true")]
     pub show_game: bool,
+}
+
+impl Card {
+    /// Los 3 huecos de favoritos ("" = vacío), con el `fav_game` de los perfiles viejos.
+    pub fn favorites(&self) -> [String; 3] {
+        let mut out = [String::new(), String::new(), String::new()];
+        if self.favs.is_empty() {
+            out[0] = self.fav_game.clone();
+        } else {
+            for (i, f) in self.favs.iter().take(3).enumerate() {
+                out[i] = f.clone();
+            }
+        }
+        out
+    }
+
+    /// Cambia un hueco; `fav_game` queda con el primero no vacío (para versiones viejas).
+    pub fn set_favorite(&mut self, slot: usize, name: String) {
+        let mut f = self.favorites();
+        if slot < 3 {
+            f[slot] = name;
+        }
+        self.favs = f.to_vec();
+        self.fav_game = f.iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
+    }
 }
 
 fn default_accent() -> [u8; 3] {
@@ -1410,7 +1439,7 @@ fn default_accent() -> [u8; 3] {
 
 impl Default for Card {
     fn default() -> Self {
-        Self { phrase: String::new(), accent: default_accent(), frame: 0, hide: Vec::new(), fav_game: String::new(), show_game: true }
+        Self { phrase: String::new(), accent: default_accent(), frame: 0, hide: Vec::new(), fav_game: String::new(), favs: Vec::new(), show_game: true }
     }
 }
 
@@ -1494,6 +1523,7 @@ pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
         "accent": p.card.accent,
         "frame": p.card.frame,
         "fav_game": if hidden("fav_game") { "" } else { p.card.fav_game.as_str() },
+        "fav_games": if hidden("fav_game") { Vec::new() } else { p.card.favorites().into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>() },
         "show_game": p.card.show_game,
         "hide": p.card.hide,
         "edited": p.edited,
@@ -1600,5 +1630,21 @@ mod tests_paleta {
         assert!(p.len() >= 2);
         let top = &p[..2];
         assert!(top.iter().any(|c| c[0] > 150 && c[2] < 100) && top.iter().any(|c| c[2] > 150 && c[0] < 100), "{p:?}");
+    }
+}
+
+#[cfg(test)]
+mod favoritos_tests {
+    use super::*;
+
+    #[test]
+    fn tres_favoritos_compatibles() {
+        // perfil viejo: solo `fav_game`
+        let mut c: Card = serde_json::from_str(r#"{"fav_game":"Iron Tide"}"#).unwrap();
+        assert_eq!(c.favorites(), ["Iron Tide".to_string(), String::new(), String::new()]);
+        c.set_favorite(2, "Ashfall".into());
+        assert_eq!(c.favorites(), ["Iron Tide".to_string(), String::new(), "Ashfall".to_string()]);
+        c.set_favorite(0, String::new());
+        assert_eq!(c.fav_game, "Ashfall", "las versiones viejas ven el primero no vacío");
     }
 }

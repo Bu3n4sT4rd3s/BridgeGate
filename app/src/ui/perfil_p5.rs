@@ -134,22 +134,19 @@ impl App {
             online = true;
             avatar = profile::avatar().and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));
             banner = profile::banner().and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
-            // favoritos: el elegido y los más jugados
-            let mut ids: Vec<(String, String, u64)> = self.local.iter().map(|g| (g.id.clone(), g.name.clone(), profile::playtime(&g.id).0)).collect();
-            ids.sort_by_key(|x| std::cmp::Reverse(x.2));
-            let mut list: Vec<(String, String, u64)> = Vec::new();
-            if let Some(f) = ids.iter().find(|x| !self.prof.card.fav_game.is_empty() && x.1 == self.prof.card.fav_game) {
-                list.push(f.clone());
+            // favoritos: los 3 huecos que elige el usuario
+            let mut slots = self.prof.card.favorites();
+            if muestra() && slots.iter().all(|s| s.is_empty()) {
+                slots = ["Iron Tide".into(), "Ashfall".into(), String::new()];
             }
-            for g in ids.iter().filter(|g| g.2 > 600) {
-                if list.len() < 3 && !list.iter().any(|x| x.0 == g.0) {
-                    list.push(g.clone());
+            favs = slots.iter().map(|name| {
+                if name.is_empty() {
+                    return None;
                 }
-            }
-            if list.is_empty() && muestra() {
-                list = vec![("m1".into(), "Iron Tide".into(), 84 * 3600), ("m2".into(), "Ashfall".into(), 61 * 3600), ("m3".into(), "Neon Drift".into(), 40 * 3600)];
-            }
-            favs = list.into_iter().map(|(id, name, s)| { let tx = self.local_tex(&ctx, &id); (name, s / 3600, tx) }).collect::<Vec<_>>();
+                let g = self.local.iter().find(|g| g.name == *name).map(|g| (g.id.clone(), profile::playtime(&g.id).0));
+                let tex = g.as_ref().and_then(|(id, _)| self.local_tex(&ctx, id));
+                Some((name.clone(), g.map(|x| x.1 / 3600).unwrap_or(0), tex))
+            }).collect::<Vec<_>>();
             let st = profile::stats_json(&me);
             let friends = crate::account::info().map(|i| i.friends.len()).unwrap_or(0);
             let hours = x.as_ref().and_then(|x| x["hours"].as_u64()).unwrap_or(0).max(st["hours"].as_u64().unwrap_or(0));
@@ -201,8 +198,11 @@ impl App {
             online = on;
             avatar = pp.as_ref().and_then(|p| p.avatar.clone().map(|b| (b, p.version))).and_then(|(b, v)| self.bytes_tex(&ctx, format!("perfil:{user}:a:{v}"), &b));
             banner = pp.as_ref().and_then(|p| p.banner.clone().map(|b| (b, p.version))).and_then(|(b, v)| self.bytes_tex(&ctx, format!("perfil:{user}:b:{v}"), &b));
-            let fav = json["fav_game"].as_str().unwrap_or("");
-            favs = if fav.is_empty() { Vec::new() } else { vec![(fav.to_string(), 0, None)] };
+            let mut list: Vec<String> = json["fav_games"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            if list.is_empty() {
+                list.extend(json["fav_game"].as_str().filter(|f| !f.is_empty()).map(String::from));
+            }
+            favs = list.into_iter().take(3).map(|n| Some((n, 0, None))).collect();
             let s = &json["stats"];
             let mut v = Vec::new();
             if let Some(h) = s["hours"].as_u64() {
@@ -272,8 +272,11 @@ impl App {
             }
             add("", Row::Group(t("ASPECTO", "LOOK")));
             add("frame", Row::Chips { title: t("Marco", "Frame"), help: String::new(), opts: vec![t("COLORES DE MI FOTO", "MY PHOTO'S COLORS"), t("DE UN COLOR", "ONE COLOR")], cur: (self.prof.card.frame == 1) as usize });
-            let fav = if self.prof.card.fav_game.is_empty() { t("(NINGUNO)", "(NONE)") } else { self.prof.card.fav_game.to_uppercase() };
-            add("fav", Row::Button { title: t("Juego favorito", "Favorite game"), help: t("Enter pasa al siguiente", "Enter goes to the next one"), label: fav });
+            let favs = self.prof.card.favorites();
+            for (i, k) in ["fav0", "fav1", "fav2"].into_iter().enumerate() {
+                let label = if favs[i].is_empty() { t("+ ELEGIR FAVORITO", "+ PICK A FAVORITE") } else { favs[i].to_uppercase() };
+                add(k, Row::Button { title: t(&format!("Favorito {}", i + 1), &format!("Favorite {}", i + 1)), help: t("Enter pasa al siguiente juego (al final, vacío)", "Enter goes to the next game (empty at the end)"), label });
+            }
             add("", Row::Group(t("QUÉ SE VE EN MI PERFIL", "WHAT MY PROFILE SHOWS")));
             add("show_game", Row::Switch { title: t("A qué estoy jugando", "What I'm playing"), help: t("Si lo quitas, nadie lo verá (tampoco tus amigos)", "If off, nobody sees it (not even friends)"), on: self.prof.card.show_game });
             for (k, es, en) in [("hours", "Horas jugadas", "Hours played"), ("games", "Cuántos juegos he jugado", "How many games I've played"), ("sessions", "Partidas compartidas", "Shared sessions"), ("partners", "Con quién juego más", "Who I play with most"), ("fav_game", "Mi juego favorito", "My favorite game")] {
@@ -285,6 +288,11 @@ impl App {
         let scr = self.p5_perfil.get_or_insert_with(|| Box::new(p5::perfil::Perfil::new(&ctx, &user)));
         if scr.user != user {
             **scr = p5::perfil::Perfil::new(&ctx, &user);
+        }
+        if let Some(slot) = scr.edit_focus.take() {
+            if let Some(i) = keys.iter().position(|k| *k == ["fav0", "fav1", "fav2"][slot.min(2)]) {
+                scr.form.sel = i;
+            }
         }
         let (act, ev) = scr.ui(ui, &data, atlas, &mut rows, input);
         if let Some((i, e)) = ev {
@@ -315,16 +323,20 @@ impl App {
                     self.profile_edited();
                 }
                 (Row::Chips { cur, .. }, "frame") => self.prof.card.frame = if *cur == 1 { 1 } else { 0 },
-                (_, "fav") => {
-                    let mut names: Vec<String> = self.local.iter().map(|g| g.name.clone()).collect();
+                (_, k) if k.starts_with("fav") && k.len() == 4 => {
+                    let slot = (k.as_bytes()[3] - b'0') as usize;
+                    let cur = self.prof.card.favorites();
+                    let mut names: Vec<String> = self.local.iter().map(|g| g.name.clone()).filter(|n| !cur.iter().enumerate().any(|(j, c)| j != slot && c == n)).collect();
                     names.sort();
                     names.dedup();
-                    let i = names.iter().position(|n| *n == self.prof.card.fav_game);
-                    self.prof.card.fav_game = match i {
-                        None => names.first().cloned().unwrap_or_default(),
+                    let i = names.iter().position(|n| *n == cur[slot]);
+                    let next = match i {
+                        None if cur[slot].is_empty() => names.first().cloned().unwrap_or_default(),
+                        None => String::new(),
                         Some(i) if i + 1 < names.len() => names[i + 1].clone(),
                         _ => String::new(),
                     };
+                    self.prof.card.set_favorite(slot, next);
                 }
                 (Row::Switch { on, .. }, "show_game") => self.prof.card.show_game = *on,
                 (Row::Switch { on, .. }, k) => {
