@@ -10,7 +10,7 @@ impl App {
         let muestra = std::env::var_os("PUENTE_P5_PRIMERA").is_some();
         let done = if muestra { std::env::var("PUENTE_P5_PRIMERA").ok().filter(|v| v.starts_with("listo")).map(|_| "JUGADOR".to_string()) } else { info.name.clone() };
         let pending = if muestra && std::env::var("PUENTE_P5_PRIMERA").is_ok_and(|v| v == "espera") { Some("JUGADOR".to_string()) } else { info.pending_link.clone() };
-        if done.is_some() && self.p5_primera.is_none() {
+        if done.is_some() && self.p5_primera.is_none() && !muestra {
             return false;
         }
         let ctx = ui.ctx().clone();
@@ -25,6 +25,7 @@ impl App {
             let t = *scr.done_at.get_or_insert_with(std::time::Instant::now);
             if t.elapsed() > Duration::from_millis(2200) && !muestra {
                 self.p5_primera = None;
+                self.p5_intro_pending = true;
                 return false;
             }
         }

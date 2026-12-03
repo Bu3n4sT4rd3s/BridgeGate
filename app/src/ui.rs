@@ -138,6 +138,9 @@ struct App {
     p5_cuentas: Option<Box<p5::cuentas::Cuentas>>,
     /// Se ha pasado por la bienvenida en esta ejecución (tras crear la cuenta: tus cuentas).
     p5_onboarding: bool,
+    p5_intro: Option<Box<p5::intro::Intro>>,
+    /// Toca la intro en cuanto acaben la bienvenida y «tus cuentas».
+    p5_intro_pending: bool,
     p5_muestra_hecha: bool,
     p5_sala_invite: bool,
     /// sesión en curso: (inicio, inicio Unix, PC, con quién, última línea de estadísticas)
@@ -643,6 +646,8 @@ impl App {
             p5_primera: None,
             p5_cuentas: None,
             p5_onboarding: false,
+            p5_intro: None,
+            p5_intro_pending: std::env::var_os("PUENTE_P5_INTRO").is_some(),
             p5_muestra_hecha: false,
             p5_sala_invite: false,
             p5_sess: None,
@@ -3018,6 +3023,17 @@ impl eframe::App for App {
                 p5::sfx::play("barrido_vuelta");
             }
             return;
+        }
+        // intro de la primera vez: encima de todo y sin dejar pasar teclas
+        if self.p5_intro.is_none() && self.p5_intro_pending && !self.cuentas_due() && self.p5_primera.is_none() && p5_style() && p5::intro::sample_ready() {
+            self.p5_intro_pending = false;
+            self.p5_intro = Some(Box::new(p5::intro::Intro::new()));
+            self.screen = Screen::Menu;
+        }
+        if let Some(it) = self.p5_intro.as_mut() {
+            if it.ui(&ctx) {
+                self.p5_intro = None;
+            }
         }
         self.ui_main(ui, frame);
         self.p5_transitions(&ctx);

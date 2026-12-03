@@ -153,8 +153,8 @@ impl Primera {
                     (tx("ESPERANDO A QUE LO ACEPTES", "WAITING FOR YOU TO ACCEPT IT"), tx(&format!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (Conectar › Añadir un PC)."), &format!("You asked for this PC to join the account «{acc}». Accept it from one of its PCs (Connect › Add a PC).")), false)
                 }
             };
-            app.rect_filled(app_rect(&l), 0.0, Color32::from_rgb(0x0B, 0x0B, 0x0C));
-            text(&app, &l, 410.0, 470.0, Align2::LEFT_CENTER, &h, inter(), 50.0, -2.0, B);
+            app.rect_filled(app_rect(&l).shrink(l.s(6.0)), l.s(30.0), Color32::from_rgb(0x0B, 0x0B, 0x0C));
+            text(&app, &l, 410.0, 466.0, Align2::LEFT_CENTER, &h, bcb(), 60.0, 0.0, B);
             let job = egui::text::LayoutJob::simple(body, l.font(inter(), 20.0), G5, l.s(1100.0));
             app.galley(l.p(410.0, 510.0), app.layout_job(job), G5);
             if ok {
@@ -474,7 +474,7 @@ pub fn lock(ui: &mut egui::Ui, user: &str, pw: &mut String, msg: Option<(String,
     let letter: String = user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     app.text(c, Align2::CENTER_CENTER, letter, l.font(inter(), 110.0), B);
     text(&app, &l, 645.0, 443.0, Align2::LEFT_CENTER, &tx("BRIDGE;GATE ESTÁ BLOQUEADO EN ESTE PC", "BRIDGE;GATE IS LOCKED ON THIS PC"), mono(), 13.0, 5.0, G4);
-    text(&app, &l, 643.0, 488.0, Align2::LEFT_CENTER, &tx(&format!("Contraseña de la cuenta «{user}»"), &format!("Password of the account «{user}»")), inter(), 64.0, -3.0, N);
+    text(&app, &l, 643.0, 488.0, Align2::LEFT_CENTER, &tx(&format!("CONTRASEÑA DE LA CUENTA «{}»", user.to_uppercase()), &format!("PASSWORD OF THE ACCOUNT «{}»", user.to_uppercase())), bcb(), 64.0, 0.0, N);
     let fr = l.r(645.0, 540.0, 555.0, 57.0);
     app.add(Shape::convex_polygon(skew_quad(fr, -10.0).to_vec(), N, Stroke::NONE));
     let id = egui::Id::new(("p5tf", "lock_pw"));
