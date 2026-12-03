@@ -1,8 +1,8 @@
 //! Efectos de sonido de la interfaz (§5 de spec-egui.md), portado de `diseno/menu/p5/lib/sfx.js`.
 //! - Mismo mapa de nombres y volúmenes (maestro 0,38).
 //! - Por defecto, sintetizados (objeto SYN del prototipo).
-//! - Si en la carpeta de datos hay `sonidos/<nombre>.wav`, se usa ese archivo: cambiar los sonidos no
-//!   necesita tocar código ni que vayan dentro del instalador.
+//! - Los sonidos van dentro del programa (`assets/sonidos/<nombre>.wav`; uso privado, no se publica).
+//! - Si en la carpeta de datos hay `sonidos/<nombre>.wav`, ese archivo tiene prioridad.
 //!
 //! Se mezcla en un hilo de audio propio (cpal) que se abre al primer sonido.
 
@@ -188,12 +188,57 @@ fn file(m: &Mixer, name: &str) -> Option<Arc<Vec<f32>>> {
         return v.clone();
     }
     let path = crate::store::Store::open().ok().map(|s| s.dir().join("sonidos").join(format!("{name}.wav")));
-    let v = path.and_then(|p| std::fs::read(p).ok()).and_then(|b| wav(&b)).map(Arc::new);
+    let v = path.and_then(|p| std::fs::read(p).ok()).and_then(|b| wav(&b)).or_else(|| embedded(name).and_then(wav)).map(Arc::new);
     if v.is_some() {
         tracing::info!("sfx: «{name}» desde archivo propio");
     }
     g.insert(name.to_string(), v.clone());
     v
+}
+
+/// Sonidos incluidos en el programa.
+fn embedded(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "abrir" => include_bytes!("../../../assets/sonidos/abrir.wav"),
+        "aviso" => include_bytes!("../../../assets/sonidos/aviso.wav"),
+        "aviso_urgente" => include_bytes!("../../../assets/sonidos/aviso_urgente.wav"),
+        "barrido" => include_bytes!("../../../assets/sonidos/barrido.wav"),
+        "barrido_vuelta" => include_bytes!("../../../assets/sonidos/barrido_vuelta.wav"),
+        "bsod" => include_bytes!("../../../assets/sonidos/bsod.wav"),
+        "cerrar" => include_bytes!("../../../assets/sonidos/cerrar.wav"),
+        "conectar" => include_bytes!("../../../assets/sonidos/conectar.wav"),
+        "confirmar" => include_bytes!("../../../assets/sonidos/confirmar.wav"),
+        "cuenta" => include_bytes!("../../../assets/sonidos/cuenta.wav"),
+        "desconectar" => include_bytes!("../../../assets/sonidos/desconectar.wav"),
+        "encaje" => include_bytes!("../../../assets/sonidos/encaje.wav"),
+        "engranaje" => include_bytes!("../../../assets/sonidos/engranaje.wav"),
+        "enviar" => include_bytes!("../../../assets/sonidos/enviar.wav"),
+        "error" => include_bytes!("../../../assets/sonidos/error.wav"),
+        "glitch" => include_bytes!("../../../assets/sonidos/glitch.wav"),
+        "glitch_fuerte" => include_bytes!("../../../assets/sonidos/glitch_fuerte.wav"),
+        "golpe" => include_bytes!("../../../assets/sonidos/golpe.wav"),
+        "interruptor" => include_bytes!("../../../assets/sonidos/interruptor.wav"),
+        "medalla_bronce" => include_bytes!("../../../assets/sonidos/medalla_bronce.wav"),
+        "medalla_oro" => include_bytes!("../../../assets/sonidos/medalla_oro.wav"),
+        "medalla_plata" => include_bytes!("../../../assets/sonidos/medalla_plata.wav"),
+        "mover" => include_bytes!("../../../assets/sonidos/mover.wav"),
+        "msg_enviado" => include_bytes!("../../../assets/sonidos/msg_enviado.wav"),
+        "msg_recibido" => include_bytes!("../../../assets/sonidos/msg_recibido.wav"),
+        "nivel" => include_bytes!("../../../assets/sonidos/nivel.wav"),
+        "pantallazo" => include_bytes!("../../../assets/sonidos/pantallazo.wav"),
+        "pestana" => include_bytes!("../../../assets/sonidos/pestana.wav"),
+        "rango" => include_bytes!("../../../assets/sonidos/rango.wav"),
+        "revelar" => include_bytes!("../../../assets/sonidos/revelar.wav"),
+        "sello" => include_bytes!("../../../assets/sonidos/sello.wav"),
+        "tecleo_nombre" => include_bytes!("../../../assets/sonidos/tecleo_nombre.wav"),
+        "tecleo_sub" => include_bytes!("../../../assets/sonidos/tecleo_sub.wav"),
+        "tele" => include_bytes!("../../../assets/sonidos/tele.wav"),
+        "tele_off" => include_bytes!("../../../assets/sonidos/tele_off.wav"),
+        "tic" => include_bytes!("../../../assets/sonidos/tic.wav"),
+        "volver" => include_bytes!("../../../assets/sonidos/volver.wav"),
+        "xp" => include_bytes!("../../../assets/sonidos/xp.wav"),
+        _ => return None,
+    })
 }
 
 /// WAV PCM 16/24 bits o float 32 → mono a 48 kHz.

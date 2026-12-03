@@ -96,6 +96,9 @@ pub struct Sala {
     gsel: usize,
     close_armed: bool,
     logo: Option<egui::TextureHandle>,
+    /// Mensajes del chat vistos y cuándo llegó el último (sonido y entrada).
+    chat_n: Option<usize>,
+    chat_at: Option<std::time::Instant>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -113,7 +116,7 @@ impl Sala {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo }
+        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo, chat_n: None, chat_at: None }
     }
 
     /// Opciones de la ficha de un jugador: (texto, orden, pide confirmar).
@@ -508,7 +511,20 @@ impl Sala {
         text(p, l, cx - 306.0, top + 40.0, Align2::LEFT_CENTER, &tx("CHAT DE LA SESIÓN", "SESSION CHAT"), mono(), 13.0, 5.0, G4);
         let clip = p.with_clip_rect(l.r(cx - 330.0, top + 56.0, 1160.0, 952.0 - top - 66.0));
         let mut yy = 936.0;
-        for (from, msg) in d.chat.iter().rev() {
+        if let Some(n) = self.chat_n {
+            if d.chat.len() > n {
+                self.chat_at = Some(std::time::Instant::now());
+                if d.chat.last().is_some_and(|(f, _)| !f.is_empty() && *f != d.me_label) {
+                    sfx::play("msg_recibido");
+                }
+            }
+        }
+        self.chat_n = Some(d.chat.len());
+        let ct = self.chat_at.map(|t0| (t0.elapsed().as_secs_f32() / 0.28).clamp(0.0, 1.0)).unwrap_or(1.0);
+        if ct < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        for (ci, (from, msg)) in d.chat.iter().rev().enumerate() {
             let mine = *from == d.me_label;
             let sys = from.is_empty();
             if sys {
@@ -519,6 +535,10 @@ impl Sala {
                 let g = clip.layout_job(job);
                 let (w, h) = (g.size().x / l.scale + 36.0, g.size().y / l.scale + 18.0);
                 yy -= h + 30.0;
+                // el último mensaje entra desde abajo (r_sala)
+                if ci == 0 {
+                    yy += 24.0 * (1.0 - ease(ct));
+                }
                 let bx = if mine { 1800.0 - w } else { cx - 236.0 };
                 let r = l.r(bx, yy + 18.0, w, h);
                 if mine {
@@ -556,10 +576,15 @@ impl Sala {
             .char_limit(300)
             .hint_text(egui::RichText::new(tx("ESCRIBE UN MENSAJE… (T)", "WRITE A MESSAGE… (T)")).color(G4).font(l.font(mono(), 15.0)))
             .desired_width(fr.width() - l.s(260.0));
+        let before = d.chat_input.chars().count();
         let resp = ui.put(l.r(cx - 310.0, 978.0, 900.0, 26.0), te);
+        if resp.changed() && d.chat_input.chars().count() > before {
+            sfx::play("teclear");
+        }
         text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, "CTRL + MAYÚS + T", bcb(), 15.0, 0.0, G4);
         if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
             *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
+            sfx::play("msg_enviado");
             resp.request_focus();
         }
 

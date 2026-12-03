@@ -34,6 +34,8 @@ pub struct Medallas {
     sel: usize,
     rsel: usize,
     sel_at: Anim,
+    /// Medalla de la ficha el fotograma anterior (para el sonido al revelarla).
+    last_id: Option<String>,
     scroll: f32,
     logo: Option<egui::TextureHandle>,
 }
@@ -50,7 +52,7 @@ impl Medallas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.3), scroll: 0.0, logo }
+        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.3), scroll: 0.0, logo, last_id: None }
     }
 
     /// Devuelve true para volver al perfil.
@@ -238,6 +240,13 @@ impl Medallas {
             // ficha
             if let Some(b) = order.get(self.sel).map(|i| shown[*i]) {
                 let a = self.sel_at.t();
+                if self.last_id.as_deref() != Some(b.id.as_str()) {
+                    // revelar al ver una medalla conseguida (zm_medallas)
+                    if self.last_id.is_some() && b.tier > 0 {
+                        sfx::play_ex("revelar", 0.08, 1.0);
+                    }
+                    self.last_id = Some(b.id.clone());
+                }
                 let f = medalla::family(&b.id);
                 let top = [l.p(sx, 198.0), l.p(sx + 594.0, 210.0), l.p(sx + 587.0, 540.0), l.p(sx - 6.0, 520.0)];
                 super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&top)), &l, &top, Color32::from_rgb(0xDD, 0xDD, 0xDA), 40.0);
