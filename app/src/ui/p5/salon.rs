@@ -1,0 +1,1494 @@
+//! ZW · Sala sin juego (prototipo `zw_sala.html`, spec-egui §15). Sustituye a «conectado a otro
+//! PC» y a «VER LA SALA»: a la izquierda la sala, el juego y las plazas J1-J4; en medio el chat
+//! (estilo del overlay); a la derecha peticiones, invitar, código y opciones; abajo JUGAR.
+//! Modales oscuros con borde blanco: invitar, ficha de una persona y la votación lateral.
+
+use super::geom::{self, Af};
+use super::*;
+use crate::room::{RoomCmd, VoteKind};
+use eframe::egui;
+use egui::{Align2, Key};
+use std::time::Instant;
+
+const D1: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
+const D2: Color32 = Color32::from_rgb(0x1F, 0x1F, 0x23);
+const G5A: Color32 = Color32::from_rgb(0x5A, 0x5A, 0x60);
+
+pub struct Pl {
+    pub id: u32,
+    pub name: String,
+    pub sub: String,
+    pub user: String,
+    pub slot: u8,
+    pub admin: bool,
+    pub keyboard: bool,
+    pub spectator: bool,
+    pub me: bool,
+    pub ready: bool,
+    pub muted: bool,
+    /// Se le puede echar con una votación (no es el dueño del PC).
+    pub kickable: bool,
+    pub avatar: Option<egui::TextureHandle>,
+}
+
+pub struct Peticion {
+    pub name: String,
+    pub sub: String,
+    pub yes: RoomCmd,
+    pub no: RoomCmd,
+}
+
+pub struct Friend {
+    /// Usuario (o nombre del grupo).
+    pub id: String,
+    pub name: String,
+    pub sub: String,
+    pub online: bool,
+    /// Miembros si es un grupo.
+    pub members: Vec<String>,
+}
+
+pub struct Vote {
+    pub question: String,
+    pub by: String,
+    pub needed: u8,
+    pub voters: u8,
+    pub yes: u8,
+    pub no: u8,
+    pub secs_left: u8,
+    pub mine: Option<bool>,
+    pub can: bool,
+}
+
+pub struct CodeView {
+    pub code: String,
+    pub password: String,
+    pub secs_left: u64,
+    pub total_secs: u64,
+    pub used: u32,
+    pub uses: u32,
+}
+
+/// Opciones elegidas para el código (las guarda la pantalla).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CodeOpts {
+    pub minutes: u32,
+    pub uses: u32,
+    pub password: bool,
+    pub spectator: bool,
+}
+
+impl Default for CodeOpts {
+    fn default() -> Self {
+        Self { minutes: 15, uses: 3, password: false, spectator: false }
+    }
+}
+
+pub struct Data<'a> {
+    /// Soy el admin de la sala.
+    pub admin: bool,
+    /// Soy quien creó la sala (el dueño del PC): solo él comparte el código.
+    pub creator: bool,
+    pub admin_name: String,
+    pub pc: String,
+    pub status: String,
+    pub since_secs: u64,
+    pub game: String,
+    pub game_tex: Option<egui::TextureHandle>,
+    pub players: Vec<Pl>,
+    pub max: u8,
+    pub max_spec: u8,
+    pub reqs: Vec<Peticion>,
+    pub code: Option<CodeView>,
+    pub guests_launch: bool,
+    pub others_invite: bool,
+    pub pads_locked: bool,
+    pub vote: Option<Vote>,
+    /// Resultado de la última votación: (aprobada, qué).
+    pub vote_result: Option<(bool, String)>,
+    pub chat: Vec<(String, String)>,
+    pub me_label: String,
+    pub chat_input: &'a mut String,
+    pub friends: Vec<Friend>,
+    pub groups: Vec<Friend>,
+    pub games: Vec<(String, Option<egui::TextureHandle>)>,
+    pub notices: usize,
+    pub can_invite: bool,
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Terminar la sala (admin creador) o salir de ella.
+    End,
+    Play,
+    Ready(bool),
+    Room(RoomCmd),
+    Chat(String),
+    Invite(Vec<String>, bool),
+    NewCode(CodeOpts),
+    Copy(String),
+    PickGame(String),
+    Profile(String),
+    Controls,
+}
+
+enum Modal {
+    Invite { spectator: bool, tab: usize, sel: Vec<String>, at: Instant },
+    Ficha { id: u32, anchor: Pos2, at: Instant },
+    Games { at: Instant, sel: usize },
+}
+
+pub struct Salon {
+    enter: Instant,
+    logo: Option<egui::TextureHandle>,
+    modal: Option<Modal>,
+    pub code_opts: CodeOpts,
+    /// Silenciados solo para mí (chat).
+    pub muted_me: std::collections::HashSet<String>,
+    ready: bool,
+    chat_n: Option<usize>,
+    chat_at: Option<Instant>,
+    pl_in: std::collections::HashMap<u32, Instant>,
+    req_n: usize,
+    vote_in: Option<Instant>,
+    vote_out: Option<(Instant, bool, String)>,
+    last_vote_seen: Option<String>,
+    /// Mi voto recién pulsado (hasta que llega el estado de la sala).
+    cast: Option<bool>,
+    /// Líneas de sistema solo para mí («INVITACIÓN ENVIADA A …»).
+    sys: Vec<String>,
+    sys_n: usize,
+    /// Dónde va el recuadro de la votación (debajo de las opciones si no soy admin).
+    vote_y: f32,
+}
+
+fn tx(es: &str, en_: &str) -> String {
+    if en() { en_.to_string() } else { es.to_string() }
+}
+
+/// Matriz del lienzo (para girar cosas como en el CSS).
+fn base(l: &Lienzo) -> Af {
+    Af { a: l.scale, b: 0.0, c: 0.0, d: l.scale, e: l.origin.x, f: l.origin.y }
+}
+
+/// Rectángulo (x, y, w, h) girado `deg` alrededor de su centro, con `dx, dy` de desplazamiento.
+fn rot_rect(l: &Lienzo, x: f32, y: f32, w: f32, h: f32, deg: f32) -> Vec<Pos2> {
+    let m = base(l).then(Af::translate(x + w / 2.0, y + h / 2.0)).then(Af::rotate(deg)).then(Af::translate(-w / 2.0, -h / 2.0));
+    vec![m.t(0.0, 0.0), m.t(w, 0.0), m.t(w, h), m.t(0.0, h)]
+}
+
+fn shift(q: &[Pos2], d: Vec2) -> Vec<Pos2> {
+    q.iter().map(|v| *v + d).collect()
+}
+
+/// Polígono en % de una caja girada (clip-path del CSS).
+fn clip_poly(m: &Af, w: f32, h: f32, pts: &[(f32, f32)]) -> Vec<Pos2> {
+    pts.iter().map(|(x, y)| m.t(x * w, y * h)).collect()
+}
+
+/// Rect con contorno (outline en CSS: por fuera).
+fn outline(p: &Painter, q: &[Pos2], px: f32, c: Color32) {
+    geom::line(p, q, true, Stroke::new(px, c));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Btn {
+    Filled,
+    Outline,
+    Dashed,
+}
+
+/// `.btn` del prototipo: BC, inclinado −12°, relleno con sombra 4,4 G3 o de contorno.
+#[allow(clippy::too_many_arguments)]
+fn btn(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, kind: Btn, px: f32, id: impl std::hash::Hash + std::fmt::Debug) -> (egui::Response, f32) {
+    let g = galley(p, l, label, bc(), px, 0.0, N);
+    let w = g.size().x / l.scale + 28.0 + if kind == Btn::Filled { 0.0 } else { 4.0 };
+    let h = px * 1.18 + 6.0 + if kind == Btn::Filled { 0.0 } else { 4.0 };
+    let r = l.r(x, y, w, h);
+    let resp = ui.interact(r, ui.id().with(("zwbtn", id)), egui::Sense::click());
+    hover_own(&resp);
+    let hov = resp.hovered();
+    let q = grow(skew_quad(r, -12.0).to_vec(), hov && kind != Btn::Dashed);
+    let fg = match kind {
+        Btn::Filled => {
+            p.add(Shape::convex_polygon(shift(&q, l.v(4.0, 4.0)), G3, Stroke::NONE));
+            p.add(Shape::convex_polygon(q.clone(), B, Stroke::NONE));
+            N
+        }
+        Btn::Outline => {
+            p.add(Shape::convex_polygon(q.clone(), Color32::TRANSPARENT, l.stroke(2.0, B)));
+            B
+        }
+        Btn::Dashed => {
+            if hov {
+                p.add(Shape::convex_polygon(q.clone(), B, Stroke::NONE));
+                N
+            } else {
+                p.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(2.0, G4), l.s(6.0), l.s(4.0)));
+                G5
+            }
+        }
+    };
+    let g = galley(p, l, label, bc(), px, 0.0, fg);
+    p.galley(r.center() - g.size() / 2.0, g, fg);
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (resp, w)
+}
+
+/// Chip de opción (`.op` / `.num i`): elegido = blanco.
+#[allow(clippy::too_many_arguments)]
+fn op(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, on: bool, px: f32, min_w: f32, id: impl std::hash::Hash + std::fmt::Debug, enabled: bool) -> (bool, f32) {
+    let g = galley(p, l, label, bc(), px, 0.0, N);
+    let w = (g.size().x / l.scale + 20.0).max(min_w);
+    let h = px * 1.15 + 4.0;
+    let r = l.r(x, y, w, h);
+    let resp = ui.interact(r, ui.id().with(("zwop", id)), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    hover_own(&resp);
+    let hov = enabled && resp.hovered();
+    let q = skew_quad(r, -12.0).to_vec();
+    let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(0.45) };
+    let fg = if on {
+        p.add(Shape::convex_polygon(q, dim(B), Stroke::NONE));
+        N
+    } else {
+        p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, dim(if hov { B } else { G3 }))));
+        dim(if hov { B } else { G5 })
+    };
+    let g = galley(p, l, label, bc(), px, 0.0, fg);
+    p.galley(r.center() - g.size() / 2.0, g, fg);
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (enabled && resp.clicked(), w)
+}
+
+/// Interruptor `.sw` (44×20).
+fn sw(p: &Painter, l: &Lienzo, x: f32, y: f32, on: bool, hov: bool) {
+    let r = l.r(x, y, 44.0, 20.0);
+    let c = if on || hov { B } else { G4 };
+    p.rect_stroke(r, 0.0, l.stroke(2.0, c), egui::StrokeKind::Inside);
+    let k = if on { l.r(x + 19.0, y + 5.0, 20.0, 10.0) } else { l.r(x + 5.0, y + 5.0, 20.0, 10.0) };
+    p.rect_filled(k, 0.0, c);
+}
+
+fn letter(s: &str) -> String {
+    s.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into())
+}
+
+/// Avatar redondo: foto si la hay; si no, la inicial.
+#[allow(clippy::too_many_arguments)]
+fn avatar(p: &Painter, l: &Lienzo, c: Pos2, d: f32, name: &str, tex: Option<&egui::TextureHandle>, bg: Color32, fg: Color32, px: f32) {
+    let rad = l.s(d / 2.0);
+    if let Some(t) = tex {
+        p.circle_filled(c, rad, bg);
+        let r = Rect::from_center_size(c, egui::vec2(rad * 2.0, rad * 2.0));
+        // (recorte redondo aproximado: la foto en un cuadrado inscrito y el aro encima)
+        p.image(t.id(), r.shrink(rad * 0.15), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        p.circle_stroke(c, rad, l.stroke(3.0, bg));
+    } else {
+        p.circle_filled(c, rad, bg);
+        let g = galley(p, l, &letter(name), bc(), px, 0.0, fg);
+        p.galley(c - g.size() / 2.0, g, fg);
+    }
+}
+
+impl Salon {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            ctx.load_texture("p5_logo_zw", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        });
+        Self {
+            enter: Instant::now(),
+            logo,
+            modal: None,
+            code_opts: CodeOpts::default(),
+            muted_me: Default::default(),
+            ready: false,
+            chat_n: None,
+            chat_at: None,
+            pl_in: Default::default(),
+            req_n: 0,
+            vote_in: None,
+            vote_out: None,
+            last_vote_seen: None,
+            cast: None,
+            sys: Vec::new(),
+            sys_n: 0,
+            vote_y: 300.0,
+        }
+    }
+
+    /// Abre el selector de juego (JUGAR sin juego elegido).
+    pub fn open_games(&mut self) {
+        self.modal = Some(Modal::Games { at: Instant::now(), sel: 0 });
+        sfx::play("abrir");
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    /// Acciones de la ficha: (texto, nota, peligrosa, acción). `None` = separador.
+    fn ficha_items(d: &Data, p: &Pl) -> Vec<Option<(String, String, bool, Action)>> {
+        let mut v = Vec::new();
+        let it = |a: String, b: String, pel: bool, act: Action| Some((a, b, pel, act));
+        if p.me {
+            v.push(it(tx("VER MI PERFIL", "VIEW MY PROFILE"), String::new(), false, Action::Profile(p.user.clone())));
+            if d.creator && !d.admin {
+                v.push(it(tx("VOLVER A SER ADMIN", "BE ADMIN AGAIN"), String::new(), false, Action::Room(RoomCmd::Admin { id: p.id })));
+            }
+            if !d.admin {
+                if p.spectator {
+                    v.push(it(tx("QUIERO JUGAR", "I WANT TO PLAY"), tx("EL ADMIN DECIDE", "THE ADMIN DECIDES"), false, Action::Room(RoomCmd::WantPlay)));
+                } else {
+                    if !p.keyboard {
+                        v.push(it(tx("PEDIR EL TECLADO", "ASK FOR THE KEYBOARD"), tx("EL ADMIN DECIDE", "THE ADMIN DECIDES"), false, Action::Room(RoomCmd::RequestKeyboard)));
+                    }
+                    v.push(it(tx("PASAR A ESPECTADOR", "BECOME A SPECTATOR"), tx("DEJAS TU PLAZA", "YOU LEAVE YOUR SLOT"), false, Action::Room(RoomCmd::Role { id: p.id, spectator: true })));
+                }
+                v.push(it(tx("MIS CONTROLES", "MY CONTROLS"), String::new(), false, Action::Controls));
+            }
+            return v;
+        }
+        v.push(it(tx("VER PERFIL", "VIEW PROFILE"), String::new(), false, Action::Profile(p.user.clone())));
+        if d.admin {
+            if !p.keyboard {
+                v.push(it(tx("DAR EL TECLADO", "GIVE THE KEYBOARD"), tx("SOLO UNO A LA VEZ", "ONE AT A TIME"), false, Action::Room(RoomCmd::Keyboard { id: p.id })));
+            }
+            if !p.admin {
+                v.push(it(tx("HACER ADMIN", "MAKE ADMIN"), String::new(), false, Action::Room(RoomCmd::Admin { id: p.id })));
+            }
+            if p.kickable {
+                v.push(it(if p.spectator { tx("PASAR A JUGADOR", "MAKE PLAYER") } else { tx("PASAR A ESPECTADOR", "MAKE SPECTATOR") }, String::new(), false, Action::Room(RoomCmd::Role { id: p.id, spectator: !p.spectator })));
+            }
+            v.push(it(if p.muted { tx("QUITAR SILENCIO", "UNMUTE") } else { tx("SILENCIAR EN EL CHAT", "MUTE IN CHAT") }, String::new(), false, Action::Room(RoomCmd::Mute { id: p.id, on: !p.muted })));
+            if p.kickable {
+                v.push(None);
+                v.push(it(tx("EXPULSAR", "KICK"), tx("PUEDE VOLVER", "CAN COME BACK"), true, Action::Room(RoomCmd::Kick { id: p.id })));
+                v.push(it(tx("BLOQUEAR", "BLOCK"), tx("NO PUEDE VOLVER", "CAN'T COME BACK"), true, Action::Room(RoomCmd::Ban { id: p.id })));
+            }
+            return v;
+        }
+        // (silenciar para mí: lo guarda la pantalla; la acción es solo para cerrar la ficha)
+        v.push(it(tx("SILENCIAR PARA MÍ", "MUTE FOR ME"), String::new(), false, Action::Chat(format!("\u{0}mute:{}", p.name))));
+        let me_plays = d.players.iter().any(|q| q.me && !q.spectator);
+        if !p.admin && p.kickable && !p.spectator && me_plays && d.vote.is_none() {
+            let voters = d.players.iter().filter(|q| !q.spectator).count();
+            v.push(None);
+            v.push(it(tx("VOTAR PARA ECHAR", "VOTE TO KICK"), tx(&format!("{} DE {voters} VOTOS", voters / 2 + 1), &format!("{} OF {voters} VOTES", voters / 2 + 1)), true, Action::Room(RoomCmd::StartVote { vote: VoteKind::Kick { id: p.id, name: p.name.clone() } })));
+        }
+        v
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut d: Data, input: bool) -> Option<Action> {
+        let ctx = ui.ctx().clone();
+        let screen = ui.max_rect();
+        let l = Lienzo::fit(screen);
+        let p = ui.painter_at(screen);
+        let mut act: Option<Action> = None;
+        sfx::keys(&ctx);
+        let now = Instant::now();
+        let typing = ctx.text_edit_focused();
+        if !d.admin && self.ready != d.players.iter().any(|q| q.me && q.ready) {
+            self.ready = d.players.iter().any(|q| q.me && q.ready);
+        }
+
+        // ---- teclas
+        if input && !typing {
+            let k = |key: Key| ctx.input(|i| i.key_pressed(key));
+            if self.modal.is_none() {
+                if k(Key::I) && d.can_invite {
+                    self.modal = Some(Modal::Invite { spectator: false, tab: 0, sel: Vec::new(), at: now });
+                    sfx::play("abrir");
+                }
+                if k(Key::T) {
+                    focus_field(&ctx, "zw_chat");
+                }
+                if k(Key::C) && d.creator {
+                    if let Some(c) = &d.code {
+                        act = Some(Action::Copy(c.code.clone()));
+                    }
+                }
+                if k(Key::G) && d.admin {
+                    self.modal = Some(Modal::Games { at: now, sel: 0 });
+                    sfx::play("abrir");
+                }
+                if k(Key::Enter) {
+                    if d.admin {
+                        act = Some(Action::Play);
+                    } else {
+                        self.ready = !self.ready;
+                        act = Some(Action::Ready(self.ready));
+                    }
+                }
+                if k(Key::Escape) {
+                    act = Some(Action::End);
+                }
+                if let Some(v) = d.vote.as_ref().filter(|v| v.can && v.mine.is_none()) {
+                    let _ = v;
+                    if self.cast.is_none() {
+                        if k(Key::F1) {
+                            self.cast = Some(true);
+                            sfx::play("confirmar");
+                            act = Some(Action::Room(RoomCmd::Cast { yes: true }));
+                        }
+                        if k(Key::F2) {
+                            self.cast = Some(false);
+                            sfx::play("volver");
+                            act = Some(Action::Room(RoomCmd::Cast { yes: false }));
+                        }
+                    }
+                }
+            } else if k(Key::Escape) {
+                self.modal = None;
+                sfx::play("volver");
+            }
+        }
+
+        frame(&p, &l, screen);
+        let app = p.with_clip_rect(app_rect(&l));
+        app.rect_filled(app_rect(&l), 0.0, N);
+        // fondo: rayas a la izquierda (−55°) y la diagonal
+        {
+            let clip = [l.p(60.0, 50.0), l.p(60.0 + 828.0, 50.0), l.p(60.0 + 684.0, 1030.0), l.p(60.0, 1030.0)];
+            let col = Color32::from_white_alpha(5);
+            let dir = egui::vec2((55.0f32).to_radians().cos(), -(55.0f32).to_radians().sin());
+            let perp = egui::vec2(dir.y, -dir.x);
+            // bandas de 16 px cada 32 px, recortadas al trapecio
+            let n = 80;
+            for i in -n..n {
+                let o = i as f32 * 32.0;
+                let a0 = pos2(60.0, 1030.0) + perp * o;
+                let a1 = a0 + perp * 16.0;
+                let band = [a0 - dir * 3000.0, a0 + dir * 3000.0, a1 + dir * 3000.0, a1 - dir * 3000.0];
+                if let Some(poly) = clip_convex(&band.map(|v| v), &clip.map(|v| l.inv(v))) {
+                    geom::fill(&app, &poly.iter().map(|v| l.p(v.x, v.y)).collect::<Vec<_>>(), col);
+                }
+            }
+            app.line_segment([l.p(850.0, 50.0), l.p(760.0, 1030.0)], l.stroke(3.0, G3));
+        }
+
+        let status = d.status.clone();
+        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
+        if clicks.sfx {
+            sfx::set_on(!sfx::on());
+        }
+        let el = self.enter.elapsed().as_secs_f32();
+        if el < 1.5 {
+            ctx.request_repaint();
+        }
+
+        // ---- título SALA, estado y crono
+        heavy_bc(&app, &l, 106.0, 120.0, "SALA", 120.0);
+        let st = if d.admin && d.creator { tx("ABIERTA", "OPEN") } else { tx(&format!("DE {}", d.admin_name.to_uppercase()), &format!("{}'S", d.admin_name.to_uppercase())) };
+        let gs = galley(&app, &l, &st, bc(), 22.0, 0.0, N);
+        let sw_ = gs.size().x / l.scale + 28.0;
+        let sr = l.r(110.0, 258.0, sw_, 28.0);
+        let sq = skew_quad(sr, -12.0).to_vec();
+        app.add(Shape::convex_polygon(shift(&sq, l.v(5.0, 5.0)), G3, Stroke::NONE));
+        app.add(Shape::convex_polygon(sq, B, Stroke::NONE));
+        app.galley(sr.center() - gs.size() / 2.0, gs, N);
+        let blink = (el * 2.0) as i32 % 2 == 0 || reduce_motion();
+        let cx0 = 110.0 + sw_ + 16.0;
+        app.circle_filled(l.p(cx0 + 5.0, 272.0), l.s(5.0), if blink { B } else { B.gamma_multiply(0.15) });
+        let s = d.since_secs;
+        let crono = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+        text(&app, &l, cx0 + 18.0, 272.0, Align2::LEFT_CENTER, &crono, mono(), 20.0, 3.0, B);
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+
+        // ---- juego de la sala
+        {
+            let q = rot_rect(&l, 106.0, 337.0, 96.0, 128.0, -4.0);
+            geom::fill(&app, &shift(&q, l.v(6.0, 6.0)), G3);
+            if let Some(t) = &d.game_tex {
+                image_quad(&app, t.id(), [q[0], q[1], q[2], q[3]], Color32::WHITE);
+            } else {
+                geom::fill(&app, &q, Color32::from_rgb(0x1E, 0x1E, 0x22));
+            }
+            outline(&app, &q, l.s(4.0), B);
+            let x = 224.0;
+            text(&app, &l, x, 351.0, Align2::LEFT_CENTER, &tx("// JUEGO DE LA SALA", "// ROOM GAME"), mono(), 13.0, 3.0, G4);
+            let name = if d.game.is_empty() { tx("SIN ELEGIR", "NOT CHOSEN") } else { d.game.to_uppercase() };
+            heavy(&app, &l, x, 362.0, Align2::LEFT_TOP, &name, 40.0, B);
+            text(&app, &l, x, 413.0, Align2::LEFT_CENTER, &tx(&format!("EN {} · {} JUGADORES MÁX.", d.pc.to_uppercase(), d.max), &format!("ON {} · {} PLAYERS MAX.", d.pc.to_uppercase(), d.max)), mono(), 14.0, 2.0, G5);
+            if d.admin {
+                let (r, _) = btn(ui, &app, &l, x, 433.0, &tx("CAMBIAR JUEGO [G]", "CHANGE GAME [G]"), Btn::Outline, 20.0, "game");
+                if r.clicked() && self.modal.is_none() {
+                    self.modal = Some(Modal::Games { at: now, sel: 0 });
+                    sfx::play("abrir");
+                }
+            } else {
+                text(&app, &l, x, 448.0, Align2::LEFT_CENTER, &tx("SOLO EL ADMIN CAMBIA EL JUEGO", "ONLY THE ADMIN CHANGES THE GAME"), mono(), 13.0, 4.0, G4);
+            }
+        }
+
+        // ---- plazas J1-J4
+        let n_players = d.players.iter().filter(|q| !q.spectator).count();
+        heavy_bc(&app, &l, 110.0, 497.0, &tx("JUGADORES", "PLAYERS"), 30.0);
+        text(&app, &l, 806.0, 519.0, Align2::RIGHT_CENTER, &format!("{} / {}", n_players, d.max), mono(), 13.0, 4.0, G4);
+        let slots = d.max.clamp(1, 4) as usize;
+        let mut ficha_click: Option<(u32, Pos2)> = None;
+        for i in 0..slots {
+            let y = 540.0 + i as f32 * 76.0;
+            let r = l.r(106.0, y, 700.0, 66.0);
+            let pl = d.players.iter().find(|q| !q.spectator && q.slot as usize == i + 1);
+            let resp = ui.interact(r, ui.id().with(("zwpl", i)), egui::Sense::click());
+            hover_own(&resp);
+            let hov = resp.hovered() && self.modal.is_none();
+            if hov {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            match pl {
+                Some(pl) => {
+                    let t_in = *self.pl_in.entry(pl.id).or_insert(now);
+                    let k = if reduce_motion() { 1.0 } else { ease(((t_in.elapsed().as_secs_f32() - i as f32 * 0.12 * (el < 1.0) as i32 as f32) / 0.65).clamp(0.0, 1.0)) };
+                    if k < 1.0 {
+                        ctx.request_repaint();
+                    }
+                    // entrada: rotateX(80°) → plana (se aplasta en vertical)
+                    let sy = 0.17 + 0.83 * k;
+                    let dx = if hov { 6.0 } else { 0.0 };
+                    let rr = Rect::from_center_size(r.center() + l.v(dx, 0.0), egui::vec2(r.width(), r.height() * sy));
+                    let q = skew_quad(rr, -10.0).to_vec();
+                    let a = 0.2 + 0.8 * k;
+                    if hov {
+                        app.add(Shape::convex_polygon(shift(&q, l.v(8.0, 8.0)), G3.gamma_multiply(a), Stroke::NONE));
+                    }
+                    app.add(Shape::convex_polygon(q.clone(), D2.gamma_multiply(a), Stroke::NONE));
+                    let oc = if hov || pl.me && !d.admin { B } else { G3 };
+                    app.add(Shape::closed_line(q, l.stroke(3.0, oc.gamma_multiply(a))));
+                    if k > 0.5 {
+                        let cy = y + 33.0;
+                        let ox = 106.0 + dx;
+                        text(&app, &l, ox + 22.0, cy, Align2::LEFT_CENTER, &format!("J{}", i + 1), bc(), 22.0, 0.0, G4);
+                        avatar(&app, &l, l.p(ox + 103.0, cy), 50.0, &pl.name, pl.avatar.as_ref(), B, N, 30.0);
+                        text(&app, &l, ox + 143.0, cy - 8.0, Align2::LEFT_CENTER, &pl.name.to_uppercase(), bc(), 24.0, 0.0, B);
+                        text(&app, &l, ox + 143.0, cy + 15.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 12.0, 2.0, G5);
+                        // insignias a la derecha
+                        let mut badges: Vec<(String, bool)> = Vec::new();
+                        if pl.admin {
+                            badges.push(("ADMIN".into(), true));
+                        }
+                        if pl.keyboard {
+                            badges.push((tx("TECLADO", "KEYBOARD"), badges.is_empty()));
+                        } else if !pl.me || !pl.keyboard {
+                            badges.push((tx(&format!("MANDO {}", i + 1), &format!("PAD {}", i + 1)), badges.is_empty()));
+                        }
+                        if pl.ready {
+                            badges.push((tx("LISTO", "READY"), false));
+                        }
+                        let mut bx = ox + 684.0;
+                        for (lab, filled) in badges.iter().rev() {
+                            let g = galley(&app, &l, lab, bc(), 14.0, 0.0, N);
+                            let w = g.size().x / l.scale + 14.0;
+                            bx -= w;
+                            let br = l.r(bx, cy - 11.0, w, 22.0);
+                            if *filled {
+                                app.rect_filled(br, 0.0, B);
+                                app.galley(br.center() - g.size() / 2.0, g, N);
+                            } else {
+                                app.rect_stroke(br, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
+                                let g = galley(&app, &l, lab, bc(), 14.0, 0.0, G5);
+                                app.galley(br.center() - g.size() / 2.0, g, G5);
+                            }
+                            bx -= 6.0;
+                        }
+                    }
+                    if resp.clicked() && self.modal.is_none() {
+                        ficha_click = Some((pl.id, l.p(806.0 - 60.0, y - 20.0)));
+                    }
+                }
+                None => {
+                    let q = skew_quad(r, -10.0).to_vec();
+                    let c = if hov { B } else { G3 };
+                    app.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(3.0, c), l.s(8.0), l.s(6.0)));
+                    let lab = if d.can_invite { tx(&format!("J{} · LIBRE — + INVITAR [I]", i + 1), &format!("P{} · FREE — + INVITE [I]", i + 1)) } else { tx(&format!("J{} · LIBRE", i + 1), &format!("P{} · FREE", i + 1)) };
+                    text(&app, &l, 456.0, y + 33.0, Align2::CENTER_CENTER, &lab, bc(), 22.0, 0.0, if hov { B } else { G4 });
+                    if resp.clicked() && self.modal.is_none() && d.can_invite {
+                        self.modal = Some(Modal::Invite { spectator: false, tab: 0, sel: Vec::new(), at: now });
+                        sfx::play("abrir");
+                    }
+                }
+            }
+        }
+        // espectadores
+        {
+            let specs: Vec<&Pl> = d.players.iter().filter(|q| q.spectator).collect();
+            let y = 885.0;
+            let r = text(&app, &l, 110.0, y, Align2::LEFT_CENTER, &tx(&format!("MIRANDO {}/{}", specs.len(), d.max_spec), &format!("WATCHING {}/{}", specs.len(), d.max_spec)), mono(), 13.0, 4.0, G4);
+            let mut x = l.inv(r.right_center()).x + 14.0;
+            for (i, sp) in specs.iter().enumerate() {
+                let c = l.p(x + 20.0, y);
+                let rr = Rect::from_center_size(c, l.v(40.0, 40.0));
+                let resp = ui.interact(rr, ui.id().with(("zwsp", i)), egui::Sense::click());
+                hover_own(&resp);
+                let col = if resp.hovered() { B } else { G5 };
+                app.circle_stroke(c, l.s(18.5), l.stroke(3.0, col));
+                let g = galley(&app, &l, &letter(&sp.name), bc(), 22.0, 0.0, col);
+                app.galley(c - g.size() / 2.0, g, col);
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() && self.modal.is_none() {
+                    ficha_click = Some((sp.id, l.p(x + 40.0, y - 20.0)));
+                }
+                x += 50.0;
+            }
+            if d.can_invite {
+                let c = l.p(x + 20.0, y);
+                let rr = Rect::from_center_size(c, l.v(40.0, 40.0));
+                let resp = ui.interact(rr, ui.id().with("zwspadd"), egui::Sense::click());
+                hover_own(&resp);
+                let col = if resp.hovered() { B } else { G4 };
+                let pts: Vec<Pos2> = (0..=40).map(|k| c + egui::vec2((k as f32 / 40.0 * std::f32::consts::TAU).cos(), (k as f32 / 40.0 * std::f32::consts::TAU).sin()) * l.s(19.0)).collect();
+                app.add(Shape::dashed_line(&pts, l.stroke(2.0, col), l.s(4.0), l.s(4.0)));
+                let g = galley(&app, &l, "+", bc(), 22.0, 0.0, col);
+                app.galley(c - g.size() / 2.0, g, col);
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() && self.modal.is_none() {
+                    self.modal = Some(Modal::Invite { spectator: true, tab: 0, sel: Vec::new(), at: now });
+                    sfx::play("abrir");
+                }
+            }
+        }
+        if let Some((id, anchor)) = ficha_click {
+            self.modal = Some(Modal::Ficha { id, anchor, at: now });
+            sfx::play("abrir");
+        }
+
+        // ---- chat
+        self.chat(ui, &app, &l, &mut d, &mut act, input);
+
+        // ---- derecha
+        let mut y = 146.0;
+        let (x0, x1) = (1384.0, 1824.0);
+        let header = |p: &Painter, y: f32, t: &str, sub: &str| {
+            heavy_bc(p, &l, x0, y + 6.0, t, 24.0);
+            text(p, &l, x1, y + 22.0, Align2::RIGHT_CENTER, sub, mono(), 13.0, 4.0, G4);
+            p.line_segment([l.p(x0, y + 39.0), l.p(x1, y + 39.0)], l.stroke(2.0, G3));
+        };
+        if d.admin {
+            header(&app, y, &tx("PETICIONES", "REQUESTS"), &d.reqs.len().to_string());
+            y += 51.0;
+            if d.reqs.len() > self.req_n {
+                sfx::play("aviso");
+            }
+            self.req_n = d.reqs.len();
+            if d.reqs.is_empty() {
+                text(&app, &l, x0 + 4.0, y + 14.0, Align2::LEFT_CENTER, &tx("NADIE ESPERA PARA ENTRAR", "NOBODY IS WAITING"), mono(), 12.0, 3.0, G4);
+                y += 34.0;
+            }
+            for (i, rq) in d.reqs.iter().take(3).enumerate() {
+                let r = l.r(x0, y, 440.0, 56.0);
+                app.add(Shape::convex_polygon(skew_quad(r, -8.0).to_vec(), D2, Stroke::NONE));
+                let cy = y + 28.0;
+                app.circle_filled(l.p(x0 + 30.0, cy), l.s(18.0), G5);
+                let g = galley(&app, &l, &letter(&rq.name), bc(), 20.0, 0.0, N);
+                app.galley(l.p(x0 + 30.0, cy) - g.size() / 2.0, g, N);
+                text(&app, &l, x0 + 60.0, cy - 7.0, Align2::LEFT_CENTER, &rq.name.to_uppercase(), bc(), 19.0, 0.0, B);
+                text(&app, &l, x0 + 60.0, cy + 12.0, Align2::LEFT_CENTER, &rq.sub.to_uppercase(), mono(), 11.0, 2.0, G5);
+                let (rn, wn) = {
+                    let g = galley(&app, &l, "NO", bc(), 15.0, 0.0, G5);
+                    let w = g.size().x / l.scale + 22.0;
+                    let rr = l.r(x0 + 428.0 - w, cy - 12.0, w, 24.0);
+                    let resp = ui.interact(rr, ui.id().with(("zwno", i)), egui::Sense::click());
+                    hover_own(&resp);
+                    let c = if resp.hovered() { B } else { G4 };
+                    app.rect_stroke(rr, 0.0, l.stroke(2.0, c), egui::StrokeKind::Inside);
+                    app.galley(rr.center() - g.size() / 2.0, g, if resp.hovered() { B } else { G5 });
+                    (resp, w)
+                };
+                let g = galley(&app, &l, &tx("DEJAR ENTRAR", "LET IN"), bc(), 15.0, 0.0, N);
+                let w = g.size().x / l.scale + 18.0;
+                let rr = l.r(x0 + 428.0 - wn - 10.0 - w, cy - 12.0, w, 24.0);
+                let ry = ui.interact(rr, ui.id().with(("zwok", i)), egui::Sense::click());
+                hover_own(&ry);
+                app.rect_filled(if ry.hovered() { rr.expand(l.s(2.0)) } else { rr }, 0.0, B);
+                app.galley(rr.center() - g.size() / 2.0, g, N);
+                if ry.hovered() || rn.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if self.modal.is_none() {
+                    if ry.clicked() {
+                        act = Some(Action::Room(rq.yes.clone()));
+                        sfx::play("confirmar");
+                    }
+                    if rn.clicked() {
+                        act = Some(Action::Room(rq.no.clone()));
+                        sfx::play("volver");
+                    }
+                }
+                y += 64.0;
+            }
+            y += 14.0;
+        }
+        if d.can_invite {
+            header(&app, y, &tx("INVITAR", "INVITE"), &tx("AMIGOS O GRUPOS", "FRIENDS OR GROUPS"));
+            y += 51.0;
+            let (r1, w1) = btn(ui, &app, &l, x0, y, &tx("+ INVITAR [I]", "+ INVITE [I]"), Btn::Filled, 24.0, "inv");
+            let (r2, _) = btn(ui, &app, &l, x0 + w1 + 8.0, y + 2.0, &tx("COMO ESPECTADOR", "AS SPECTATOR"), Btn::Outline, 20.0, "invesp");
+            if self.modal.is_none() && (r1.clicked() || r2.clicked()) {
+                self.modal = Some(Modal::Invite { spectator: r2.clicked(), tab: 0, sel: Vec::new(), at: now });
+                sfx::play("abrir");
+            }
+            y += 58.0;
+        }
+        if d.creator && d.admin {
+            header(&app, y, &tx("CÓDIGO", "CODE"), &tx("PARA QUIEN NO ES AMIGO", "FOR NON-FRIENDS"));
+            y += 51.0;
+            self.code_box(ui, &app, &l, y, &d, &mut act);
+            y += 186.0;
+        }
+        // opciones
+        {
+            let sub = if d.admin { tx("SOLO ADMIN", "ADMIN ONLY") } else { tx(&format!("LAS CAMBIA {} (ADMIN)", d.admin_name.to_uppercase()), &format!("SET BY {} (ADMIN)", d.admin_name.to_uppercase())) };
+            header(&app, y, &tx("OPCIONES", "OPTIONS"), &sub);
+            y += 51.0;
+            let dim = if d.admin { 1.0 } else { 0.45 };
+            let pp = app.clone();
+            let rows: [(String, usize); 5] = [(tx("Máximo de jugadores", "Max players"), 0), (tx("Máximo mirando", "Max watching"), 1), (tx("Pueden cambiar de juego", "Can change game"), 2), (tx("Pueden invitar", "Can invite"), 3), (tx("Bloquear mandos", "Lock controllers"), 4)];
+            for (lab, k) in rows {
+                let r = l.r(x0 + 4.0, y, 436.0, 34.0);
+                let resp = ui.interact(r, ui.id().with(("zwopt", k)), if d.admin { egui::Sense::click() } else { egui::Sense::hover() });
+                hover_own(&resp);
+                let hov = d.admin && resp.hovered() && self.modal.is_none();
+                if hov {
+                    pp.rect_filled(r, 0.0, D2);
+                    pp.rect_filled(l.r(x0 + 4.0, y, 4.0, 34.0), 0.0, B);
+                }
+                text(&pp, &l, x0 + 14.0, y + 17.0, Align2::LEFT_CENTER, &lab, bcb(), 17.0, 0.0, B.gamma_multiply(dim));
+                match k {
+                    0 | 1 => {
+                        let opts: Vec<u8> = if k == 0 { vec![1, 2, 3, 4] } else { vec![0, 2, 4, 8] };
+                        let cur = if k == 0 { d.max } else { d.max_spec };
+                        let mut xx = x0 + 430.0 - opts.len() as f32 * 30.0;
+                        for o in opts {
+                            let (c, w) = op(ui, &pp, &l, xx, y + 6.0, &o.to_string(), o == cur, 15.0, 22.0, ("zwnum", k, o), d.admin && self.modal.is_none());
+                            if c {
+                                sfx::play("mover");
+                                act = Some(Action::Room(if k == 0 { RoomCmd::Max { max: o } } else { RoomCmd::MaxSpectators { max: o } }));
+                            }
+                            xx += w + 8.0;
+                        }
+                    }
+                    _ => {
+                        let on = match k {
+                            2 => d.guests_launch,
+                            3 => d.others_invite,
+                            _ => d.pads_locked,
+                        };
+                        if d.admin {
+                            sw(&pp, &l, x0 + 382.0, y + 7.0, on, hov);
+                        } else {
+                            let r = l.r(x0 + 382.0, y + 7.0, 44.0, 20.0);
+                            let c = if on { B } else { G4 }.gamma_multiply(0.45);
+                            pp.rect_stroke(r, 0.0, l.stroke(2.0, c), egui::StrokeKind::Inside);
+                            pp.rect_filled(if on { l.r(x0 + 401.0, y + 12.0, 20.0, 10.0) } else { l.r(x0 + 387.0, y + 12.0, 20.0, 10.0) }, 0.0, c);
+                        }
+                        if hov {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if d.admin && resp.clicked() && self.modal.is_none() {
+                            sfx::play("interruptor");
+                            act = Some(Action::Room(match k {
+                                2 => RoomCmd::GuestsLaunch { on: !on },
+                                3 => RoomCmd::OthersInvite { on: !on },
+                                _ => RoomCmd::LockPads { on: !on },
+                            }));
+                        }
+                    }
+                }
+                y += 37.5;
+            }
+            self.vote_y = if d.admin { 300.0 } else { y + 24.0 };
+        }
+
+        // ---- pie
+        {
+            let (lab, small) = if d.admin { ("JUGAR".to_string(), "[ENTER]".to_string()) } else if self.ready { (tx("¡LISTO!", "READY!"), tx("[ENTER] · ESPERANDO AL ADMIN", "[ENTER] · WAITING FOR THE ADMIN")) } else { (tx("ESTOY LISTO", "I'M READY"), tx("[ENTER] · EMPIEZA EL ADMIN", "[ENTER] · THE ADMIN STARTS")) };
+            let g = galley(&app, &l, &lab, bc(), 44.0, 0.0, N);
+            let gs = galley(&app, &l, &small, mono(), 16.0, 2.0, N);
+            let w = (g.size().x + gs.size().x) / l.scale + 10.0 + 68.0;
+            let r = l.r(108.0, 948.0, w, 56.0);
+            let resp = ui.interact(r, ui.id().with("zwplay"), egui::Sense::click());
+            hover_own(&resp);
+            let hov = resp.hovered() && self.modal.is_none();
+            let q = grow(skew_quad(r, -12.0).to_vec(), hov);
+            let filled = d.admin || self.ready;
+            if filled {
+                app.add(Shape::convex_polygon(shift(&q, l.v(8.0, 8.0)), G5A, Stroke::NONE));
+                app.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else {
+                app.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(3.0, B)));
+            }
+            let fg = if filled { N } else { B };
+            let g = galley(&app, &l, &lab, bc(), 44.0, 0.0, fg);
+            let gs = galley(&app, &l, &small, mono(), 16.0, 2.0, fg);
+            let x = r.left() + l.s(34.0);
+            app.galley(pos2(x, r.center().y - g.size().y / 2.0), g.clone(), fg);
+            app.galley(pos2(x + g.size().x + l.s(10.0), r.center().y + l.s(6.0) - gs.size().y / 2.0), gs, fg);
+            if hov {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() && self.modal.is_none() && input {
+                if d.admin {
+                    act = Some(Action::Play);
+                } else {
+                    self.ready = !self.ready;
+                    act = Some(Action::Ready(self.ready));
+                }
+            }
+            let fin = if d.admin && d.creator { tx("TERMINAR SALA [ESC]", "END ROOM [ESC]") } else { tx("SALIR DE LA SALA [ESC]", "LEAVE THE ROOM [ESC]") };
+            let (rf, _) = btn(ui, &app, &l, l.inv(r.right_top()).x + 12.0, 958.0, &fin, Btn::Outline, 22.0, "fin");
+            if rf.clicked() && self.modal.is_none() && input {
+                act = Some(Action::End);
+            }
+            if d.admin {
+                let keys = if d.creator { tx("CLIC EN UNA PERSONA · OPCIONES   I · INVITAR   T · CHAT   C · COPIAR CÓDIGO", "CLICK A PERSON · OPTIONS   I · INVITE   T · CHAT   C · COPY CODE") } else { tx("CLIC EN UNA PERSONA · OPCIONES   I · INVITAR   T · CHAT", "CLICK A PERSON · OPTIONS   I · INVITE   T · CHAT") };
+                text(&app, &l, 1824.0, 976.0, Align2::RIGHT_CENTER, &keys, mono(), 12.0, 2.0, G4);
+            }
+        }
+
+        // ---- aviso suelto (errores de la sala)
+        if let Some(n) = &d.notice {
+            text(&app, &l, 1824.0, 1000.0, Align2::RIGHT_CENTER, &n.to_uppercase(), mono(), 12.0, 2.0, G5);
+        }
+
+        // ---- votación lateral
+        self.vote_box(ui, &app, &l, &d, &mut act);
+
+        // ---- modales
+        if self.modal.is_some() {
+            let a = match &self.modal {
+                Some(Modal::Invite { at, .. }) | Some(Modal::Ficha { at, .. }) | Some(Modal::Games { at, .. }) => ease((at.elapsed().as_secs_f32() / 0.25).clamp(0.0, 1.0)),
+                None => 1.0,
+            };
+            if a < 1.0 {
+                ctx.request_repaint();
+            }
+            let top = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("zw_modal"))).with_clip_rect(app_rect(&l));
+            top.rect_filled(app_rect(&l), 0.0, Color32::from_black_alpha((187.0 * a) as u8));
+            let close = self.modals(ui, &top, &l, &d, &mut act, input);
+            if close {
+                self.modal = None;
+            }
+        }
+
+        // «silenciar para mí» (acción interna)
+        if let Some(Action::Chat(m)) = &act {
+            if let Some(name) = m.strip_prefix("\u{0}mute:") {
+                if !self.muted_me.remove(name) {
+                    self.muted_me.insert(name.to_string());
+                }
+                act = None;
+            }
+        }
+        if !input {
+            act = None;
+        }
+        act
+    }
+
+    /// Chat con el estilo del overlay (r_sala): marco girado, burbujas con avatar y zigzag.
+    fn chat(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &mut Data, act: &mut Option<Action>, input: bool) {
+        let ctx = ui.ctx().clone();
+        let (cx, cy, w, h) = (860.0, 150.0, 470.0, 700.0);
+        let q = rot_rect(l, cx, cy, w, h, -1.2);
+        geom::fill(p, &shift(&q, l.v(10.0, 10.0)), G3);
+        geom::fill(p, &q, D1);
+        outline(p, &q, l.s(4.0), B);
+        heavy_bc(p, l, cx + 22.0, cy + 16.0, "CHAT", 30.0);
+        text(p, l, cx + w - 22.0, cy + 38.0, Align2::RIGHT_CENTER, &tx("// SOLO ESTA SALA", "// THIS ROOM ONLY"), mono(), 12.0, 3.0, G4);
+        // mensajes: abajo del todo el último; arriba se funden
+        let area = l.r(cx + 10.0, cy + 64.0, w - 20.0, h - 64.0 - 78.0);
+        let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
+        if let Some(n) = self.chat_n {
+            if d.chat.len() > n {
+                self.chat_at = Some(Instant::now());
+                if d.chat.last().is_some_and(|(f, _)| !f.is_empty() && *f != d.me_label) {
+                    sfx::play("msg_recibido");
+                }
+            }
+        }
+        self.chat_n = Some(d.chat.len());
+        if self.sys.len() > self.sys_n {
+            self.chat_at = Some(Instant::now());
+        }
+        self.sys_n = self.sys.len();
+        let ct = self.chat_at.map(|t0| (t0.elapsed().as_secs_f32() / 0.4).clamp(0.0, 1.0)).unwrap_or(1.0);
+        if ct < 1.0 {
+            ctx.request_repaint();
+        }
+        let mut yb = cy + h - 78.0;
+        let mine_sys: Vec<(String, String)> = self.sys.iter().map(|m| (String::new(), m.clone())).collect();
+        let visible: Vec<&(String, String)> = d.chat.iter().filter(|(f, _)| !self.muted_me.contains(f)).chain(mine_sys.iter()).collect();
+        for (ci, (from, msg)) in visible.iter().rev().enumerate() {
+            let k = if ci == 0 { ease(ct) } else { 1.0 };
+            let off = 14.0 * (1.0 - k);
+            if from.is_empty() {
+                let rh = 16.0;
+                yb -= rh;
+                let g = galley(&clip, l, &format!("— {} —", msg.to_uppercase()), mono(), 12.0, 2.0, G5.gamma_multiply(k));
+                clip.galley(l.p(cx + w / 2.0, yb + off) - egui::vec2(g.size().x / 2.0, 0.0), g, G5);
+                yb -= 10.0;
+            } else {
+                let mine = *from == d.me_label;
+                let job = egui::text::LayoutJob::simple(msg.to_string(), l.font(inter(), 15.0), if mine { N } else { B }, l.s(300.0));
+                let g = clip.layout_job(job);
+                let bw = g.size().x / l.scale + 30.0 + 8.0;
+                let bh = (g.size().y / l.scale + 12.0 + 8.0).max(36.0);
+                yb -= bh;
+                let deg = if ci % 2 == 0 { 0.6 } else { -0.8 };
+                let tdx = if ci % 2 == 0 { 8.0 } else { 0.0 };
+                let row_y = yb + off;
+                // avatar (46×36), zigzag (18×24) y burbuja
+                let (ax, zx, bx) = if mine { (cx + w - 10.0 - 46.0, cx + w - 10.0 - 46.0 - 13.0, cx + w - 10.0 - 46.0 - 8.0 - bw) } else { (cx + 10.0 + tdx, cx + 10.0 + tdx + 43.0, cx + 10.0 + tdx + 46.0 + 10.0) };
+                let ay = row_y + (bh - 36.0) / 2.0;
+                let am = base(l).then(Af::translate(ax + 23.0, ay + 18.0)).then(Af::rotate(deg)).then(Af::translate(-23.0, -18.0));
+                let cap = [(0.12, 0.0), (1.0, 0.10), (0.90, 1.0), (0.0, 0.86)];
+                geom::fill(&clip, &clip_poly(&am, 46.0, 36.0, &cap), B.gamma_multiply(k));
+                let am2 = am.then(Af::translate(4.0, 4.0));
+                geom::fill(&clip, &clip_poly(&am2, 38.0, 28.0, &cap), if mine { B } else { G3 }.gamma_multiply(k));
+                let lg = galley(&clip, l, &letter(from), inter(), 18.0, 0.0, if mine { N } else { B });
+                let ac = am.t(23.0, 18.0);
+                text_rot(&clip, ac, lg.clone(), -6.0 + deg, if mine { N } else { B });
+                let _ = lg;
+                let zm = base(l).then(Af::translate(zx + 9.0, ay + 18.0)).then(Af::scale(if mine { -1.0 } else { 1.0 }, 1.0)).then(Af::translate(-9.0, -12.0));
+                let zig = [(0.0, 0.35), (0.55, 0.15), (0.42, 0.42), (1.0, 0.30), (1.0, 0.62), (0.48, 0.58), (0.62, 0.85), (0.0, 0.62)];
+                geom::fill(&clip, &clip_poly(&zm, 18.0, 24.0, &zig), B.gamma_multiply(k));
+                let bm = base(l).then(Af::translate(bx + bw / 2.0, row_y + bh / 2.0)).then(Af::rotate(deg)).then(Af::translate(-bw / 2.0, -bh / 2.0));
+                let shape = [(0.0, 0.12), (1.0, 0.0), (0.98, 1.0), (0.02, 0.88)];
+                geom::fill(&clip, &clip_poly(&bm, bw, bh, &shape), if mine { G5A } else { B }.gamma_multiply(k));
+                let bm2 = bm.then(Af::translate(4.0, 4.0));
+                geom::fill(&clip, &clip_poly(&bm2, bw - 8.0, bh - 8.0, &shape), if mine { B } else { N }.gamma_multiply(k));
+                let tp = bm.t(4.0 + 14.0, 4.0 + 6.0);
+                clip.add(egui::epaint::TextShape::new(tp, g, if mine { N } else { B }).with_angle(deg.to_radians()));
+                // etiqueta con el nombre encima
+                let who = if mine { tx("TÚ", "YOU") } else { from.to_uppercase() };
+                let gw = galley(&clip, l, &who, bc(), 12.0, 0.0, N);
+                let tw = gw.size().x / l.scale + 10.0;
+                let tx_ = if mine { bx + 12.0 } else { bx + bw - 12.0 - tw };
+                let tr = l.r(tx_, row_y - 11.0, tw, 15.0);
+                clip.add(Shape::convex_polygon(skew_quad(tr, -12.0).to_vec(), B, Stroke::NONE));
+                clip.galley(tr.center() - gw.size() / 2.0, gw, N);
+                yb -= 10.0 + 6.0;
+            }
+            if yb < cy + 64.0 {
+                break;
+            }
+        }
+        // fundido de arriba (mask 22 %)
+        let fade_h = (h - 64.0 - 78.0) * 0.22;
+        let mut mesh = egui::Mesh::default();
+        let (t0, t1) = (l.p(cx + 6.0, cy + 60.0), l.p(cx + w - 6.0, cy + 64.0 + fade_h));
+        mesh.colored_vertex(pos2(t0.x, t0.y), D1);
+        mesh.colored_vertex(pos2(t1.x, t0.y), D1);
+        mesh.colored_vertex(pos2(t1.x, t1.y), Color32::TRANSPARENT);
+        mesh.colored_vertex(pos2(t0.x, t1.y), Color32::TRANSPARENT);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        clip.add(Shape::mesh(mesh));
+        if visible.is_empty() {
+            text(p, l, cx + w / 2.0, cy + h - 120.0, Align2::CENTER_CENTER, &tx("— AÚN NO HAY MENSAJES —", "— NO MESSAGES YET —"), mono(), 12.0, 2.0, G4);
+        }
+        // escribir
+        let fr = l.r(cx + 14.0, cy + h - 16.0 - 38.0, w - 28.0, 38.0);
+        p.add(Shape::convex_polygon(skew_quad(fr, -6.0).to_vec(), N, l.stroke(2.0, G3)));
+        let before = d.chat_input.chars().count();
+        let te = egui::TextEdit::singleline(d.chat_input)
+            .id(egui::Id::new(("p5tf", "zw_chat")))
+            .frame(egui::Frame::NONE)
+            .font(l.font(mono(), 15.0))
+            .text_color(B)
+            .char_limit(300)
+            .hint_text(egui::RichText::new(tx("ESCRIBE UN MENSAJE…", "WRITE A MESSAGE…")).color(G4).font(l.font(mono(), 15.0)))
+            .desired_width(fr.width() - l.s(130.0));
+        let resp = ui.put(l.r(cx + 30.0, cy + h - 16.0 - 31.0, w - 150.0, 24.0), te);
+        if resp.changed() && d.chat_input.chars().count() > before {
+            sfx::play("teclear");
+        }
+        text(p, l, cx + w - 30.0, cy + h - 16.0 - 19.0, Align2::RIGHT_CENTER, "T · ENTER", mono(), 15.0, 0.0, G5);
+        if input && resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
+            *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
+            sfx::play("msg_enviado");
+            resp.request_focus();
+        }
+    }
+
+    /// Caja del código: K7-3Q-9X, COPIAR, opciones (minutos, personas, contraseña, espectador) y caducidad.
+    fn code_box(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, y: f32, d: &Data, act: &mut Option<Action>) {
+        let (x0, w, h) = (1383.0, 443.0, 164.0);
+        let q = rot_rect(l, x0, y, w, h, -1.0);
+        geom::fill(p, &q, D1);
+        outline(p, &q, l.s(2.0), G3);
+        let enabled = self.modal.is_none();
+        match &d.code {
+            Some(c) => {
+                let parts: Vec<String> = c.code.as_bytes().chunks(2).map(|b| String::from_utf8_lossy(b).to_string()).collect();
+                let mut x = x0 + 16.0;
+                for (i, part) in parts.iter().enumerate() {
+                    if i > 0 {
+                        let r = text(p, l, x, y + 42.0, Align2::LEFT_CENTER, "-", bc(), 24.0, 0.0, G4);
+                        x = l.inv(r.right_center()).x + 8.0;
+                    }
+                    let g = galley(p, l, part, bc(), 40.0, 0.0, N);
+                    let pw = g.size().x / l.scale + 20.0;
+                    let r = l.r(x, y + 18.0, pw, 48.0);
+                    p.add(Shape::convex_polygon(skew_quad(r, -12.0).to_vec(), B, Stroke::NONE));
+                    p.galley(r.center() - g.size() / 2.0, g, N);
+                    x += pw + 8.0;
+                }
+                if !c.password.is_empty() {
+                    text(p, l, x + 4.0, y + 42.0, Align2::LEFT_CENTER, &tx(&format!("CLAVE {}", c.password), &format!("PIN {}", c.password)), mono(), 13.0, 2.0, G5);
+                }
+                let g = galley(p, l, &tx("COPIAR [C]", "COPY [C]"), bc(), 18.0, 0.0, B);
+                let bw = g.size().x / l.scale + 32.0;
+                let (rc, _) = btn(ui, p, l, x0 + w - 18.0 - bw, y + 25.0, &tx("COPIAR [C]", "COPY [C]"), Btn::Outline, 18.0, "copy");
+                if rc.clicked() && enabled {
+                    *act = Some(Action::Copy(c.code.clone()));
+                }
+            }
+            None => {
+                text(p, l, x0 + 16.0, y + 42.0, Align2::LEFT_CENTER, &tx("CREANDO CÓDIGO…", "CREATING CODE…"), mono(), 14.0, 2.0, G4);
+            }
+        }
+        // opciones (al cambiar, se crea otro código)
+        let o = self.code_opts;
+        let mut n = o;
+        let mut x = x0 + 16.0;
+        let row1: [(String, bool, u8); 5] = [(tx("5 MIN", "5 MIN"), o.minutes == 5, 0), (tx("15 MIN", "15 MIN"), o.minutes == 15, 1), ("1 H".into(), o.minutes == 60, 2), (tx("1 PERSONA", "1 PERSON"), o.uses == 1, 3), (tx("3 PERSONAS", "3 PEOPLE"), o.uses == 3, 4)];
+        for (lab, on, k) in row1 {
+            let (c, w2) = op(ui, p, l, x, y + 76.0, &lab, on, 15.0, 0.0, ("zwco", k), enabled);
+            if c {
+                match k {
+                    0 => n.minutes = 5,
+                    1 => n.minutes = 15,
+                    2 => n.minutes = 60,
+                    3 => n.uses = 1,
+                    _ => n.uses = 3,
+                }
+            }
+            x += w2 + 6.0;
+        }
+        let mut x = x0 + 16.0;
+        let row2: [(String, bool, u8); 2] = [(tx("CON CONTRASEÑA", "WITH PASSWORD"), o.password, 5), (tx("ESPECTADOR", "SPECTATOR"), o.spectator, 6)];
+        for (lab, on, k) in row2 {
+            let (c, w2) = op(ui, p, l, x, y + 106.0, &lab, on, 15.0, 0.0, ("zwco", k), enabled);
+            if c {
+                if k == 5 {
+                    n.password = !n.password;
+                } else {
+                    n.spectator = !n.spectator;
+                }
+            }
+            x += w2 + 6.0;
+        }
+        if n != o {
+            self.code_opts = n;
+            sfx::play("mover");
+            *act = Some(Action::NewCode(n));
+        }
+        // caducidad y usos
+        if let Some(c) = &d.code {
+            let cy = y + 143.0;
+            let left = format!("{}:{:02}", c.secs_left / 60, c.secs_left % 60);
+            let r = text(p, l, x0 + 16.0, cy, Align2::LEFT_CENTER, &tx(&format!("CADUCA EN {left}"), &format!("EXPIRES IN {left}")), mono(), 12.0, 2.0, G4);
+            let r2 = text(p, l, x0 + w - 16.0, cy, Align2::RIGHT_CENTER, &tx(&format!("USADO {}/{}", c.used, c.uses), &format!("USED {}/{}", c.used, c.uses)), mono(), 12.0, 2.0, G4);
+            let (bx0, bx1) = (l.inv(r.right_center()).x + 10.0, l.inv(r2.left_center()).x - 10.0);
+            p.rect_filled(l.r(bx0, cy - 2.0, bx1 - bx0, 4.0), 0.0, G3);
+            let frac = if c.total_secs > 0 { c.secs_left as f32 / c.total_secs as f32 } else { 0.0 };
+            p.rect_filled(l.r(bx0, cy - 2.0, (bx1 - bx0) * frac.clamp(0.0, 1.0), 4.0), 0.0, B);
+        }
+    }
+
+    /// Recuadro lateral de la votación: entra desde la derecha; al acabar enseña el resultado 2,6 s.
+    fn vote_box(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, d: &Data, act: &mut Option<Action>) {
+        let ctx = ui.ctx().clone();
+        let now = Instant::now();
+        match (&d.vote, self.vote_in) {
+            (Some(_), None) => {
+                self.vote_in = Some(now);
+                self.vote_out = None;
+                sfx::play("aviso_urgente");
+            }
+            (None, Some(_)) => {
+                self.vote_in = None;
+                self.cast = None;
+                if let Some((ok, what)) = &d.vote_result {
+                    self.vote_out = Some((now, *ok, what.clone()));
+                    sfx::play("sello");
+                }
+            }
+            _ => {}
+        }
+        // un resultado que llega sin haber visto la votación (p. ej. muy corta): no se enseña
+        if let Some((ok, what)) = &d.vote_result {
+            let key = format!("{ok}{what}");
+            if self.last_vote_seen.is_none() {
+                self.last_vote_seen = Some(key);
+            } else if self.last_vote_seen.as_deref() != Some(&key) {
+                self.last_vote_seen = Some(key);
+            }
+        }
+        let (k, res) = if let Some(t0) = self.vote_in {
+            (ease((t0.elapsed().as_secs_f32() / 0.5).clamp(0.0, 1.0)), None)
+        } else if let Some((t0, ok, what)) = &self.vote_out {
+            let e = t0.elapsed().as_secs_f32();
+            if e > 3.1 {
+                self.vote_out = None;
+                return;
+            }
+            (if e < 2.6 { 1.0 } else { 1.0 - ease((e - 2.6) / 0.5) }, Some((*ok, what.clone())))
+        } else {
+            return;
+        };
+        if k < 1.0 || res.is_some() {
+            ctx.request_repaint();
+        }
+        let top = p.clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("zw_voto")));
+        let (w, h) = (400.0 + 44.0, if res.is_some() { 150.0 } else { 196.0 });
+        let x = 60.0 + 1800.0 - 30.0 - w + (1.0 - k) * (w + 490.0);
+        let y = self.vote_y;
+        let r = l.r(x, y, w, h);
+        let q = skew_quad(r, -6.0).to_vec();
+        top.add(Shape::convex_polygon(q.clone(), N, Stroke::NONE));
+        top.add(Shape::closed_line(q, l.stroke(4.0, B)));
+        let px = x + 22.0;
+        text(&top, l, px, y + 26.0, Align2::LEFT_CENTER, &tx("// VOTACIÓN", "// VOTE"), mono(), 12.0, 3.0, G5);
+        match (&d.vote, res) {
+            (_, Some((ok, what))) => {
+                let t = if ok { tx("SE VA", "OUT") } else { tx("SE QUEDA", "STAYS") };
+                let g = galley(&top, l, &t, bc(), 40.0, 0.0, N);
+                let tr = l.r(px, y + 44.0, g.size().x / l.scale + 24.0, 48.0);
+                top.rect_filled(tr, 0.0, B);
+                top.galley(tr.center() - g.size() / 2.0, g, N);
+                let line = if ok { tx(&format!("Aprobado: {what}. Próxima votación en 1 min."), &format!("Passed: {what}. Next vote in 1 min.")) } else { tx(&format!("No hubo votos suficientes para {what}. Próxima votación en 1 min."), &format!("Not enough votes to {what}. Next vote in 1 min.")) };
+                let job = egui::text::LayoutJob::simple(line, l.font(mono(), 14.0), G5, l.s(w - 44.0));
+                let g = top.layout_job(job);
+                top.galley(l.p(px, y + 102.0), g, G5);
+            }
+            (Some(v), None) => {
+                let mine = v.mine.or(self.cast);
+                let (vy, vn) = match (v.mine, self.cast) {
+                    (None, Some(true)) => (v.yes + 1, v.no),
+                    (None, Some(false)) => (v.yes, v.no + 1),
+                    _ => (v.yes, v.no),
+                };
+                text(&top, l, x + w - 22.0, y + 26.0, Align2::RIGHT_CENTER, &format!("0:{:02}", v.secs_left), mono(), 12.0, 3.0, G5);
+                heavy_bc(&top, l, px, y + 38.0, &v.question.to_uppercase(), 40.0);
+                let desc = tx(&format!("La ha pedido {}. Hacen falta {} de {} votos.", v.by, v.needed, v.voters), &format!("Asked by {}. {} of {} votes needed.", v.by, v.needed, v.voters));
+                text(&top, l, px, y + 100.0, Align2::LEFT_CENTER, &desc, mono(), 14.0, 1.0, G5);
+                let bar = l.r(px, y + 120.0, w - 44.0, 6.0);
+                top.rect_filled(bar, 0.0, G3);
+                top.rect_filled(l.r(px, y + 120.0, (w - 44.0) * (v.secs_left as f32 / 30.0).clamp(0.0, 1.0), 6.0), 0.0, B);
+                let by = y + 140.0;
+                if v.can && mine.is_none() {
+                    let mut bx = px;
+                    for (yes, lab) in [(true, tx("SÍ [F1]", "YES [F1]")), (false, "NO [F2]".to_string())] {
+                        let g = galley(&top, l, &lab, bc(), 28.0, 0.0, N);
+                        let bw = g.size().x / l.scale + 40.0;
+                        let br = l.r(bx, by, bw, 38.0);
+                        let resp = ui.interact(br, ui.id().with(("zwvote", yes)), egui::Sense::click());
+                        hover_own(&resp);
+                        let hov = resp.hovered();
+                        let br2 = if hov { br.expand(l.s(2.0)) } else { br };
+                        if yes {
+                            top.rect_filled(br2, 0.0, B);
+                            top.galley(br.center() - g.size() / 2.0, g, N);
+                        } else {
+                            top.rect_stroke(br2, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
+                            let g = galley(&top, l, &lab, bc(), 28.0, 0.0, B);
+                            top.galley(br.center() - g.size() / 2.0, g, B);
+                        }
+                        if hov {
+                            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            sfx::play(if yes { "confirmar" } else { "volver" });
+                            self.cast = Some(yes);
+                            *act = Some(Action::Room(RoomCmd::Cast { yes }));
+                        }
+                        bx += bw + 12.0;
+                    }
+                } else {
+                    let t = match mine {
+                        Some(true) => tx("HAS VOTADO SÍ", "YOU VOTED YES"),
+                        Some(false) => tx("HAS VOTADO NO", "YOU VOTED NO"),
+                        None => tx("NO VOTAS", "YOU DON'T VOTE"),
+                    };
+                    text(&top, l, px, by + 19.0, Align2::LEFT_CENTER, &t, bc(), 22.0, 0.0, G5);
+                }
+                text(&top, l, x + w - 22.0, by + 19.0, Align2::RIGHT_CENTER, &tx(&format!("{vy} SÍ · {vn} NO"), &format!("{vy} YES · {vn} NO")), mono(), 13.0, 2.0, G5);
+            }
+            _ => {}
+        }
+    }
+
+    /// Modales (devuelve true si hay que cerrar).
+    fn modals(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &Data, act: &mut Option<Action>, input: bool) -> bool {
+        let ctx = ui.ctx().clone();
+        let mut close = false;
+        // (clic en el velo: cerrar)
+        let velo = ui.interact(app_rect(l), ui.id().with("zwvelo"), egui::Sense::click());
+        let mut inside = false;
+        match self.modal.as_mut() {
+            Some(Modal::Invite { spectator, tab, sel, at }) => {
+                let a = ease((at.elapsed().as_secs_f32() / 0.4).clamp(0.0, 1.0));
+                let (x, y, w, h) = (520.0, 200.0 + 40.0 * (1.0 - a), 880.0, 680.0);
+                let q = rot_rect(l, x, y, w, h, -1.5);
+                geom::fill(p, &shift(&q, l.v(14.0, 14.0)), G3.gamma_multiply(a));
+                geom::fill(p, &q, D1.gamma_multiply(a));
+                outline(p, &q, l.s(4.0), B.gamma_multiply(a));
+                let r = Rect::from_points(&q);
+                inside = r.contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
+                heavy_bc(p, l, x + 36.0, y + 20.0, &tx("INVITAR", "INVITE"), 56.0);
+                let online = d.friends.iter().filter(|f| f.online).count();
+                let tabs_ = [tx(&format!("AMIGOS · {online} EN LÍNEA"), &format!("FRIENDS · {online} ONLINE")), tx(&format!("GRUPOS · {}", d.groups.len()), &format!("GROUPS · {}", d.groups.len()))];
+                let mut tx_ = x + 36.0;
+                for (i, t) in tabs_.iter().enumerate() {
+                    let (c, tw) = op(ui, p, l, tx_, y + 100.0, t, *tab == i, 20.0, 0.0, ("zwtab", i), true);
+                    if c {
+                        *tab = i;
+                        sfx::play("pestana");
+                    }
+                    tx_ += tw + 8.0;
+                }
+                let list = if *tab == 0 { &d.friends } else { &d.groups };
+                if list.is_empty() {
+                    text(p, l, x + 40.0, y + 180.0, Align2::LEFT_CENTER, &if *tab == 0 { tx("Aún no tienes amigos: añádelos en Amigos.", "No friends yet: add them in Friends.") } else { tx("No tienes grupos.", "You have no groups.") }, inter(), 18.0, 0.0, G4);
+                }
+                for (i, f) in list.iter().take(6).enumerate() {
+                    let yy = y + 150.0 + i as f32 * 78.0;
+                    let r = l.r(x + 36.0, yy, w - 72.0, 70.0);
+                    let resp = ui.interact(r, ui.id().with(("zwam", *tab, i)), egui::Sense::click());
+                    hover_own(&resp);
+                    let on = sel.contains(&f.id);
+                    let q = skew_quad(r, -8.0).to_vec();
+                    p.add(Shape::convex_polygon(q.clone(), D2, Stroke::NONE));
+                    if on || resp.hovered() {
+                        p.add(Shape::closed_line(q, l.stroke(3.0, B)));
+                    }
+                    let cy = yy + 35.0;
+                    avatar(p, l, l.p(x + 36.0 + 36.0, cy), 44.0, &f.name, None, if f.online { B } else { G4 }, N, 24.0);
+                    text(p, l, x + 36.0 + 72.0, cy - 9.0, Align2::LEFT_CENTER, &f.name.to_uppercase(), bc(), 24.0, 0.0, B);
+                    text(p, l, x + 36.0 + 72.0, cy + 14.0, Align2::LEFT_CENTER, &f.sub.to_uppercase(), mono(), 12.0, 2.0, G5);
+                    let ck = l.r(x + w - 36.0 - 50.0, cy - 14.0, 28.0, 28.0);
+                    if on {
+                        p.rect_filled(ck, 0.0, B);
+                        let g = galley(p, l, "✓", inter(), 20.0, 0.0, N);
+                        p.galley(ck.center() - g.size() / 2.0, g, N);
+                    } else {
+                        p.rect_stroke(ck, 0.0, l.stroke(3.0, G4), egui::StrokeKind::Inside);
+                    }
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        if on {
+                            sel.retain(|s| *s != f.id);
+                        } else {
+                            sel.push(f.id.clone());
+                        }
+                        sfx::play("mover");
+                    }
+                }
+                // pie: como espectador + enviar
+                let py = y + h - 26.0 - 40.0;
+                let sr = l.r(x + 36.0, py + 8.0, 330.0, 26.0);
+                let rs = ui.interact(sr, ui.id().with("zwinvsp"), egui::Sense::click());
+                hover_own(&rs);
+                sw(p, l, x + 36.0, py + 11.0, *spectator, rs.hovered());
+                text(p, l, x + 92.0, py + 21.0, Align2::LEFT_CENTER, &tx("COMO ESPECTADOR (SOLO MIRA)", "AS SPECTATOR (WATCH ONLY)"), bc(), 20.0, 0.0, B);
+                if rs.clicked() {
+                    *spectator = !*spectator;
+                    sfx::play("interruptor");
+                }
+                let lab = tx("ENVIAR INVITACIÓN [ENTER]", "SEND INVITE [ENTER]");
+                let g = galley(p, l, &lab, bc(), 26.0, 0.0, N);
+                let bw = g.size().x / l.scale + 28.0;
+                let (rb, _) = btn(ui, p, l, x + w - 36.0 - bw, py, &lab, Btn::Filled, 26.0, "send");
+                let enter = input && ctx.input(|i| i.key_pressed(Key::Enter));
+                if (rb.clicked() || enter) && !sel.is_empty() {
+                    let mut users: Vec<String> = Vec::new();
+                    for id in sel.iter() {
+                        if let Some(g) = d.groups.iter().find(|g| g.id == *id) {
+                            users.extend(g.members.iter().cloned());
+                        } else {
+                            users.push(id.clone());
+                        }
+                    }
+                    users.sort();
+                    users.dedup();
+                    let names: Vec<String> = sel.iter().map(|id| d.friends.iter().chain(d.groups.iter()).find(|f| f.id == *id).map(|f| f.name.to_uppercase()).unwrap_or_default()).collect();
+                    self.sys.push(tx(&format!("INVITACIÓN ENVIADA A {}", names.join(", ")), &format!("INVITE SENT TO {}", names.join(", "))));
+                    *act = Some(Action::Invite(users, *spectator));
+                    sfx::play("enviar");
+                    close = true;
+                }
+            }
+            Some(Modal::Ficha { id, anchor, at }) => {
+                let Some(pl) = d.players.iter().find(|q| q.id == *id) else { return true };
+                let a = ease((at.elapsed().as_secs_f32() / 0.3).clamp(0.0, 1.0));
+                let items = Self::ficha_items(d, pl);
+                let rows_h: f32 = items.iter().map(|i| if i.is_some() { 38.0 } else { 14.0 }).sum();
+                let (w, h) = (420.0, 98.0 + 20.0 + rows_h);
+                let pos = l.inv(*anchor);
+                let (x, y) = (pos.x.min(1840.0 - w), pos.y.min(1020.0 - h).min(560.0 + 50.0));
+                let sc = 0.6 + 0.4 * a;
+                let m = base(l).then(Af::translate(x, y)).then(Af::rotate(-2.0)).then(Af::scale(sc, sc));
+                let rr = |x0: f32, y0: f32, ww: f32, hh: f32| vec![m.t(x0, y0), m.t(x0 + ww, y0), m.t(x0 + ww, y0 + hh), m.t(x0, y0 + hh)];
+                geom::fill(p, &shift(&rr(0.0, 0.0, w, h), l.v(10.0, 10.0)), G3.gamma_multiply(a));
+                geom::fill(p, &rr(0.0, 0.0, w, h), D1.gamma_multiply(a));
+                outline(p, &rr(0.0, 0.0, w, h), l.s(4.0) * sc, B.gamma_multiply(a));
+                inside = Rect::from_points(&rr(0.0, 0.0, w, h)).contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
+                if a > 0.6 {
+                    let ang = -2.0f32.to_radians();
+                    let put = |p: &Painter, x0: f32, y0: f32, s: &str, fam: FontFamily, px: f32, sp: f32, c: Color32| {
+                        let g = galley(p, l, s, fam, px, sp, c);
+                        p.add(egui::epaint::TextShape::new(m.t(x0, y0 - g.size().y / l.scale / 2.0), g, c).with_angle(ang));
+                    };
+                    let ac = m.t(20.0 + 30.0, 18.0 + 30.0);
+                    avatar(p, l, ac, 60.0, &pl.name, pl.avatar.as_ref(), B, N, 36.0);
+                    put(p, 94.0, 40.0, &pl.name.to_uppercase(), bc(), 34.0, 0.0, B);
+                    let role = if pl.spectator { tx("MIRANDO", "WATCHING") } else { format!("J{} · {}", pl.slot, pl.sub.to_uppercase()) };
+                    put(p, 94.0, 68.0, &role, mono(), 12.0, 2.0, G5);
+                    geom::line(p, &[m.t(0.0, 98.0), m.t(w, 98.0)], false, l.stroke(2.0, G3));
+                    let mut yy = 108.0;
+                    for (i, it) in items.iter().enumerate() {
+                        match it {
+                            None => {
+                                p.add(Shape::dashed_line(&[m.t(20.0, yy + 7.0), m.t(w - 20.0, yy + 7.0)], l.stroke(2.0, G3), l.s(6.0), l.s(4.0)));
+                                yy += 14.0;
+                            }
+                            Some((lab, note, pel, a2)) => {
+                                let row = rr(0.0, yy, w, 38.0);
+                                let hit = Rect::from_points(&row);
+                                let resp = ui.interact(hit, ui.id().with(("zwfp", i)), egui::Sense::click());
+                                hover_own(&resp);
+                                if resp.hovered() {
+                                    geom::fill(p, &row, D2);
+                                    geom::fill(p, &rr(0.0, yy, 6.0, 38.0), B);
+                                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                put(p, 20.0, yy + 19.0, lab, bc(), 22.0, 0.0, if *pel { G5 } else { B });
+                                if !note.is_empty() {
+                                    let g = galley(p, l, note, mono(), 12.0, 2.0, G4);
+                                    let nw = g.size().x / l.scale;
+                                    p.add(egui::epaint::TextShape::new(m.t(w - 20.0 - nw, yy + 19.0 - g.size().y / l.scale / 2.0), g, G4).with_angle(ang));
+                                }
+                                if resp.clicked() {
+                                    sfx::play(if *pel { "aviso" } else { "confirmar" });
+                                    *act = Some(a2.clone());
+                                    close = true;
+                                }
+                                yy += 38.0;
+                            }
+                        }
+                    }
+                }
+            }
+            Some(Modal::Games { at, sel }) => {
+                let a = ease((at.elapsed().as_secs_f32() / 0.4).clamp(0.0, 1.0));
+                let (x, y, w, h) = (520.0, 200.0 + 40.0 * (1.0 - a), 880.0, 680.0);
+                let q = rot_rect(l, x, y, w, h, -1.5);
+                geom::fill(p, &shift(&q, l.v(14.0, 14.0)), G3.gamma_multiply(a));
+                geom::fill(p, &q, D1.gamma_multiply(a));
+                outline(p, &q, l.s(4.0), B.gamma_multiply(a));
+                inside = Rect::from_points(&q).contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
+                heavy_bc(p, l, x + 36.0, y + 20.0, &tx("CAMBIAR JUEGO", "CHANGE GAME"), 56.0);
+                text(p, l, x + w - 36.0, y + 60.0, Align2::RIGHT_CENTER, &tx(&format!("{} JUEGOS · RUEDA PARA VER MÁS", d.games.len()), &format!("{} GAMES · SCROLL FOR MORE", d.games.len())), mono(), 12.0, 3.0, G4);
+                let cols = 6;
+                let per = cols * 2;
+                let pages = d.games.len().div_ceil(per).max(1);
+                let steps = scroll_steps(&ctx, "zw_games");
+                let page = ((*sel / per) as i32 + steps).clamp(0, pages as i32 - 1) as usize;
+                if steps != 0 {
+                    *sel = page * per;
+                }
+                for (i, (name, tex)) in d.games.iter().enumerate().skip(page * per).take(per) {
+                    let k = i - page * per;
+                    let (cx, cy) = (x + 36.0 + 70.0 + (k % cols) as f32 * 136.0, y + 140.0 + 100.0 + (k / cols) as f32 * 236.0);
+                    let r = l.r(cx - 60.0, cy - 80.0, 120.0, 160.0);
+                    let resp = ui.interact(r, ui.id().with(("zwgm", i)), egui::Sense::click());
+                    hover_own(&resp);
+                    let on = resp.hovered() || *name == d.game;
+                    cover(p, l, l.p(cx, cy), 120.0, 160.0, if resp.hovered() { -3.0 } else { 0.0 }, if on { 4.0 } else { 2.0 }, on, tex.as_ref(), name, if on { 0.0 } else { 0.25 });
+                    let g = galley(p, l, &name.to_uppercase(), bc(), 15.0, 0.0, B);
+                    let mut nm = name.to_uppercase();
+                    if g.size().x / l.scale > 126.0 {
+                        nm = nm.chars().take(14).collect::<String>() + "…";
+                    }
+                    text(p, l, cx, cy + 96.0, Align2::CENTER_CENTER, &nm, bc(), 15.0, 0.0, if on { B } else { G5 });
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        *act = Some(Action::PickGame(name.clone()));
+                        sfx::play("confirmar");
+                        close = true;
+                    }
+                }
+                if d.games.is_empty() {
+                    text(p, l, x + 40.0, y + 180.0, Align2::LEFT_CENTER, &tx("No hay juegos en ese PC.", "No games on that PC."), inter(), 18.0, 0.0, G4);
+                }
+            }
+            None => {}
+        }
+        if velo.clicked() && !inside {
+            sfx::play("volver");
+            close = true;
+        }
+        close
+    }
+}
+
+/// Título BC (como `font: Npx BC` del prototipo).
+fn heavy_bc(p: &Painter, l: &Lienzo, x: f32, y: f32, s: &str, px: f32) {
+    let g = galley(p, l, s, bc(), px, -px * 0.015, B);
+    p.galley(l.p(x, y), g, B);
+}
+
+/// Recorta el polígono convexo `subject` con el convexo `clip` (Sutherland–Hodgman).
+fn clip_convex(subject: &[Pos2], clip: &[Pos2]) -> Option<Vec<Pos2>> {
+    let mut out: Vec<Pos2> = subject.to_vec();
+    let n = clip.len();
+    // orientación del recorte
+    let area: f32 = (0..n).map(|i| { let (a, b) = (clip[i], clip[(i + 1) % n]); a.x * b.y - b.x * a.y }).sum();
+    let s = area.signum();
+    for i in 0..n {
+        let (a, b) = (clip[i], clip[(i + 1) % n]);
+        let inside = |p: Pos2| s * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) >= 0.0;
+        let input = std::mem::take(&mut out);
+        if input.is_empty() {
+            return None;
+        }
+        for j in 0..input.len() {
+            let (cur, prev) = (input[j], input[(j + input.len() - 1) % input.len()]);
+            let inter = || {
+                let (d1, d2) = (prev - cur, a - b);
+                let den = d1.x * d2.y - d1.y * d2.x;
+                if den.abs() < 1e-6 {
+                    return cur;
+                }
+                let t = ((a.x - cur.x) * d2.y - (a.y - cur.y) * d2.x) / den;
+                cur + d1 * t
+            };
+            match (inside(cur), inside(prev)) {
+                (true, true) => out.push(cur),
+                (true, false) => {
+                    out.push(inter());
+                    out.push(cur);
+                }
+                (false, true) => out.push(inter()),
+                _ => {}
+            }
+        }
+    }
+    (out.len() >= 3).then_some(out)
+}

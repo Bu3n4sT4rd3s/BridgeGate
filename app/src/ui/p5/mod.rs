@@ -27,6 +27,7 @@ pub mod plataformas;
 pub mod primera;
 pub mod ranking;
 pub mod sala;
+pub mod salon;
 pub mod sesion;
 pub mod tareas;
 pub mod tickets;
@@ -608,7 +609,17 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
     let resp = area("arrastrar", drag, egui::Sense::click_and_drag());
     if resp.double_clicked() {
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxd));
-    } else if resp.drag_started() {
+    } else if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.press_start_time().is_some_and(|t| i.time - t > 0.15)) {
+        // (como el ejemplo de ventana propia de egui: en cuanto se pulsa y se mueve; con
+        // drag_started llegaba tarde y el sistema ya no veía el botón pulsado)
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!("ventana: arrastrar desde el HUD (maximizada: {maxd})");
+        }
+        if maxd {
+            // (maximizada no se puede arrastrar: primero vuelve a su tamaño)
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
     // redimensionar: franja de 6 px por dentro de los bordes

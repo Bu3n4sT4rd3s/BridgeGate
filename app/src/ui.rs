@@ -83,6 +83,7 @@ mod perfil;
 mod perfil_p5;
 mod ajustes_p5;
 mod sala_p5;
+mod salon_p5;
 mod primera_p5;
 mod prueba;
 
@@ -133,6 +134,14 @@ struct App {
     p5_dlg: p5::dialogos::State,
     p5_shutdown_hidden: bool,
     p5_sala: Option<Box<p5::sala::Sala>>,
+    /// ZW · sala sin juego (la nueva interfaz de sala).
+    p5_salon: Option<Box<p5::salon::Salon>>,
+    p5_salon_game: Option<String>,
+    p5_salon_since: Option<std::time::Instant>,
+    p5_salon_end: bool,
+    p5_salon_code: Option<(String, String, u64)>,
+    /// (muestra) la sala de mentira se ha terminado.
+    p5_salon_closed: bool,
     p5_sala_disc: bool,
     p5_primera: Option<Box<p5::primera::Primera>>,
     p5_cuentas: Option<Box<p5::cuentas::Cuentas>>,
@@ -660,6 +669,12 @@ impl App {
             p5_dlg: Default::default(),
             p5_shutdown_hidden: false,
             p5_sala: None,
+            p5_salon: None,
+            p5_salon_game: None,
+            p5_salon_since: None,
+            p5_salon_end: false,
+            p5_salon_code: None,
+            p5_salon_closed: false,
             p5_sala_disc: false,
             p5_primera: None,
             p5_cuentas: None,
@@ -3555,6 +3570,8 @@ impl App {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.biblioteca_screen(ui));
         } else if let (true, false, Screen::PcCfg(id)) = (p5_on, self.p5_classic, self.screen.clone()) {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.pc_screen(ui, &id));
+        } else if p5_on && !self.p5_classic && self.screen == Screen::Remote {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.salon_p5(ui, false));
         } else if p5_on && !self.p5_classic && self.screen == Screen::Clients {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.compartir_screen(ui));
         } else if p5_on && !self.p5_classic && matches!(self.screen, Screen::Profile | Screen::UserProfile(_)) {
@@ -3617,7 +3634,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::update::upload_logs_background(k);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
+        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(!cfg!(windows) && std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
@@ -5112,7 +5129,7 @@ impl App {
             s.games = games;
             s.running = true;
             s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new(), desk: String::new() };
-            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false, slot: if id == 3 { 0 } else { id as u8 }, wants_play: id == 3, queued: 0 };
+            let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false, slot: if id == 3 { 0 } else { id as u8 }, wants_play: id == 3, queued: 0, ..Default::default() };
             s.room = Some(crate::room::RoomView {
                 you: 1,
                 members: vec![mv(1, "Nova", "PORTATIL", true, true, false), mv(2, "Marc", "PC-MARC", false, false, true), mv(3, "Laia", "SOBREMESA", false, false, false)],

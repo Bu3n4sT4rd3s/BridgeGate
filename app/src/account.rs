@@ -523,6 +523,14 @@ pub fn new_code(ttl_min: u32, uses: u32, password: Option<&str>, join: &JoinInfo
     Ok(code)
 }
 
+/// (PC2) Estado de un código: (segundos que le quedan, usos que le quedan). None = ya no vale.
+pub fn code_state(code: &str) -> Option<(u64, u32)> {
+    let g = CODES.lock().unwrap();
+    let r = g.as_ref()?.get(code)?;
+    let left = r.expires.saturating_duration_since(Instant::now()).as_secs();
+    (left > 0 && r.uses > 0).then_some((left, r.uses))
+}
+
 /// (PC2) Anula todos los códigos (p. ej. al acabar la partida).
 pub fn drop_codes() {
     let codes: Vec<String> = CODES.lock().unwrap().take().map(|m| m.into_keys().collect()).unwrap_or_default();

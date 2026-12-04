@@ -154,6 +154,8 @@ pub struct Room {
     queue: Vec<u32>,
     /// Espectadores que han pedido jugar.
     wants_play: HashSet<u32>,
+    /// Jugadores que han dicho «estoy listo» (sala sin juego).
+    pub ready: HashSet<u32>,
     /// Juego en curso (lo pone el host).
     pub game: String,
 }
@@ -215,6 +217,15 @@ pub struct MemberView {
     /// En la cola de espera (posición desde 1; 0 = no).
     #[serde(default)]
     pub queued: u8,
+    /// Ha dicho «estoy listo».
+    #[serde(default)]
+    pub ready: bool,
+    /// Entró con invitación o código (no es amigo del dueño).
+    #[serde(default)]
+    pub guest: bool,
+    /// Es el dueño del PC, jugando delante (no se le puede echar).
+    #[serde(default)]
+    pub owner: bool,
 }
 
 impl MemberView {
@@ -277,6 +288,8 @@ pub enum RoomCmd {
     WantPlay,
     /// El admin dice «ahora no» a una petición (jugar / teclado).
     Deny { id: u32 },
+    /// «Estoy listo» (o ya no) en la sala sin juego.
+    Ready { on: bool },
 }
 
 impl Room {
@@ -594,6 +607,7 @@ impl Room {
         let m = self.members.remove(i);
         self.queue.retain(|q| *q != id);
         self.wants_play.remove(&id);
+        self.ready.remove(&id);
         if let Some(sl) = self.slots.remove(&id) {
             // (si vuelve el mismo PC en unos minutos, recupera su hueco)
             if !m.stop.load(std::sync::atomic::Ordering::SeqCst) || m.kick.lock().unwrap().is_none() {
@@ -641,6 +655,9 @@ impl Room {
                     slot: self.slot(m.id),
                     wants_play: self.wants_play.contains(&m.id),
                     queued: self.queue.iter().position(|q| *q == m.id).map(|p| (p + 1).min(255) as u8).unwrap_or(0),
+                    ready: self.ready.contains(&m.id),
+                    guest: m.guest,
+                    owner: m.peer_key == LOCAL_KEY,
                 })
                 .collect(),
             max,
@@ -726,6 +743,15 @@ impl Room {
                 self.wants_play.remove(&id);
                 if let Some(m) = self.get_mut(id) {
                     m.wants_keyboard = false;
+                }
+                Applied::Nothing
+            }
+            RoomCmd::Ready { on } => {
+                let b = by.ok_or("—")?;
+                let changed = if on { self.ready.insert(b) } else { self.ready.remove(&b) };
+                if changed && on {
+                    let l = self.get(b).map(|m| m.label()).unwrap_or_default();
+                    self.post_system(&format!("✔ «{l}» está listo"));
                 }
                 Applied::Nothing
             }
@@ -816,7 +842,10 @@ impl Room {
                 Applied::Code(minutes, uses, password.clone(), spectator)
             }
             RoomCmd::Role { id, spectator } => {
-                need_admin()?;
+                // (cada uno puede dejar su plaza y pasar a mirar)
+                if !(spectator && by == Some(id)) {
+                    need_admin()?;
+                }
                 if self.get(id).is_some_and(|m| m.peer_key == LOCAL_KEY) {
                     return Err("el dueño del PC está delante: no puede ser espectador".into());
                 }
