@@ -4,7 +4,7 @@
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SetWindowPos, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOSIZE, WINDOWPOS, WM_SIZING, WM_WINDOWPOSCHANGING};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SetWindowPos, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOSIZE, WINDOWPOS, WM_SIZE, WM_SIZING, WM_WINDOWPOSCHANGING};
 
 /// Proporción del marco (1800×980 del lienzo): la ventana la mantiene al redimensionarla, para que
 /// no queden franjas vacías arriba y abajo (ni a los lados).
@@ -36,8 +36,27 @@ unsafe extern "system" fn sizing(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _
             }
         }
     }
+    if msg == WM_SIZE && !unsafe { IsZoomed(hwnd) }.as_bool() {
+        // (la región redondeada se pone ya con el tamaño nuevo, sin esperar al siguiente fotograma
+        // de la app: si no, mientras se arrastra el borde la ventana se ve cortada y parpadea)
+        let (w, h) = ((lp.0 & 0xFFFF) as i32, ((lp.0 >> 16) & 0xFFFF) as i32);
+        let k = RADIUS_PER_W.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1_000_000.0;
+        if w > 0 && h > 0 && k > 0.0 {
+            let d = ((w as f32 * k).round() as i32 * 2).max(2);
+            unsafe {
+                let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
+                SetWindowRgn(hwnd, Some(rgn), false);
+            }
+            if let Ok(mut g) = LAST.try_lock() {
+                *g = Some((w, h, (w as f32 * k).round() as i32));
+            }
+        }
+    }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
+
+/// Radio de las esquinas por píxel de ancho (×10⁶), para poner la región al redimensionar.
+static RADIUS_PER_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Instala (una vez) el ajuste de proporción y corrige el tamaño actual si no la tiene.
 fn keep_aspect(hwnd: HWND) {
@@ -69,16 +88,19 @@ pub fn round_corners(radius: f32, size: eframe::egui::Vec2) {
     }
     let Some(h) = super::overlay_fx::find_window(super::overlay_fx::ui_thread(), "Bridge;Gate") else { return };
     *last = Some(key);
+    if key.0 > 0 && key.2 > 0 {
+        RADIUS_PER_W.store((key.2 as f32 / key.0 as f32 * 1_000_000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+    }
     let hwnd = HWND(h as *mut _);
     keep_aspect(hwnd);
     unsafe {
         if key.2 <= 0 {
-            SetWindowRgn(hwnd, Some(HRGN::default()), true);
+            SetWindowRgn(hwnd, Some(HRGN::default()), false);
         } else {
             let d = key.2 * 2;
             let rgn = CreateRoundRectRgn(0, 0, key.0 + 1, key.1 + 1, d, d);
             // (la ventana se queda la región: no hay que borrarla)
-            SetWindowRgn(hwnd, Some(rgn), true);
+            SetWindowRgn(hwnd, Some(rgn), false);
         }
     }
 }
