@@ -89,6 +89,20 @@ pub struct Profile {
     /// "es" o "en".
     #[serde(default)]
     pub lang: String,
+    /// Sonido (Ajustes › Interfaz): interfaz apagada, volumen general e interfaz (%), sonido al pasar
+    /// el ratón, avisos, y sonido de navegación (0 suave, 1 grave, 2 original).
+    #[serde(default)]
+    pub sfx_off: bool,
+    #[serde(default = "default_sfx_vol")]
+    pub sfx_vol: u8,
+    #[serde(default = "default_sfx_ui")]
+    pub sfx_ui: u8,
+    #[serde(default)]
+    pub sfx_hover_off: bool,
+    #[serde(default)]
+    pub sfx_notices_off: bool,
+    #[serde(default)]
+    pub sfx_nav: u8,
     /// Mientras alguien juega a distancia: pantalla negra de privacidad en los monitores de este PC.
     #[serde(default)]
     pub privacy_screen: bool,
@@ -208,6 +222,12 @@ impl Default for Profile {
             name: String::new(),
             theme: String::new(),
             lang: String::new(),
+            sfx_off: false,
+            sfx_vol: default_sfx_vol(),
+            sfx_ui: default_sfx_ui(),
+            sfx_hover_off: false,
+            sfx_notices_off: false,
+            sfx_nav: 0,
             privacy_screen: false,
             mute_remote: false,
             room_max: default_room_max(),
@@ -246,6 +266,14 @@ impl Default for Profile {
             game_quality: HashMap::new(),
         }
     }
+}
+
+fn default_sfx_vol() -> u8 {
+    60
+}
+
+fn default_sfx_ui() -> u8 {
+    70
 }
 
 fn default_room_max() -> u8 {

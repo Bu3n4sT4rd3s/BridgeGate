@@ -8,7 +8,7 @@ use egui::{Align2, Key};
 
 pub const TABS: [(&str, &str, &str, &str); 7] = [
     ("CUENTA", "ACCOUNT", "SEGURIDAD", "SECURITY"),
-    ("APARIENCIA", "LOOK", "ASPECTO", "LOOK"),
+    ("INTERFAZ", "INTERFACE", "ASPECTO Y SONIDO", "LOOK & SOUND"),
     ("JUGAR", "PLAY", "EN OTRO PC", "ON ANOTHER PC"),
     ("COMPARTIR", "SHARE", "ESTE PC", "THIS PC"),
     ("ATAJOS", "SHORTCUTS", "TECLADO", "KEYBOARD"),
@@ -52,7 +52,7 @@ impl Ajustes {
     pub fn new(ctx: &egui::Context) -> Self {
         let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
             let i = i.to_rgba8();
-            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
         Self { enter: Anim::new(0.45), tab_at: Anim::new(0.3), forms: (0..7).map(|i| Form::new(&format!("ajustes{i}"))).collect(), logo }
     }

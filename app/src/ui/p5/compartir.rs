@@ -85,7 +85,7 @@ impl Compartir {
     pub fn new(ctx: &egui::Context) -> Self {
         let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
             let i = i.to_rgba8();
-            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
         Self { enter: Anim::new(0.5), hist: None, logo, cut_at: None, opened_at: None, closed_at: None, prev: None, slot_in: [None; 4] }
     }

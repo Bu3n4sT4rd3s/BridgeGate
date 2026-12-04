@@ -51,7 +51,7 @@ impl Avisos {
     pub fn new(ctx: &egui::Context) -> Self {
         let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
             let i = i.to_rgba8();
-            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
         Self { enter: Anim::new(0.35), tab: 0, sel: 0, bsel: 0, logo, seen: Default::default(), last: Vec::new(), ghosts: Vec::new(), unread_prev: None, ring_at: None, last_n: 0 }
     }

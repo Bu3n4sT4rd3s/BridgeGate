@@ -83,7 +83,7 @@ const MUTE2: Color32 = Color32::from_rgb(0x77, 0x77, 0x7F);
 pub fn logo_color(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
         let i = i.to_rgba8();
-        ctx.load_texture("p5_logo_primera", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        ctx.load_texture("p5_logo_primera", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
     })
 }
 

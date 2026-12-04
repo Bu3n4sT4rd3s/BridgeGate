@@ -48,7 +48,7 @@ impl Atlas {
     pub fn new(ctx: &egui::Context) -> Self {
         let tex = image::load_from_memory(include_bytes!("../../../assets/p5/medallas.png")).ok().map(|i| {
             let i = i.to_rgba8();
-            ctx.load_texture("p5_medallas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR })
+            ctx.load_texture("p5_medallas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..super::TEX })
         });
         Self { tex }
     }

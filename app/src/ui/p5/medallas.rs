@@ -50,7 +50,7 @@ impl Medallas {
     pub fn new(ctx: &egui::Context, rank: usize) -> Self {
         let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
             let i = i.to_rgba8();
-            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+            ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
         Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.6), scroll: 0.0, logo, last_id: None }
     }

@@ -17,8 +17,30 @@ const RATE: u32 = 48_000;
 const MASTER: f32 = 0.38;
 
 static ON: AtomicBool = AtomicBool::new(true);
-/// Volumen de efectos 0..1 (Ajustes › Sonido; 1 = el 0,38 del maestro).
-static VOL: Mutex<f32> = Mutex::new(1.0);
+/// Volumen general 0..1 (Ajustes › Interfaz › Sonido; 1 = el 0,38 del maestro).
+static VOL: Mutex<f32> = Mutex::new(0.6);
+/// Volumen de los sonidos de la interfaz (relativo al general).
+static UI_VOL: Mutex<f32> = Mutex::new(0.7);
+/// Sonido al pasar el ratón por algo que se puede pulsar.
+static HOVER: AtomicBool = AtomicBool::new(true);
+/// Sonidos de avisos, mensajes, medallas y niveles.
+static NOTICES: AtomicBool = AtomicBool::new(true);
+/// Sonido de navegación: 0 = suave, 1 = grave, 2 = original.
+static NAV: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Aplica los ajustes de sonido del perfil (se llama cada fotograma; solo guarda valores).
+pub fn apply(vol: f32, ui_vol: f32, hover: bool, notices: bool, nav: u8) {
+    *VOL.lock().unwrap() = vol.clamp(0.0, 1.0);
+    *UI_VOL.lock().unwrap() = ui_vol.clamp(0.0, 1.0);
+    HOVER.store(hover, Ordering::Relaxed);
+    NOTICES.store(notices, Ordering::Relaxed);
+    NAV.store(nav.min(2), Ordering::Relaxed);
+}
+
+/// Avisos, mensajes y logros: se oyen aunque los sonidos de la interfaz estén apagados.
+fn is_notice(name: &str) -> bool {
+    matches!(name, "aviso" | "aviso_urgente" | "msg_recibido" | "msg_enviado" | "medalla_bronce" | "medalla_plata" | "medalla_oro" | "nivel" | "rango")
+}
 
 pub fn set_on(v: bool) {
     ON.store(v, Ordering::Relaxed);
@@ -26,6 +48,11 @@ pub fn set_on(v: bool) {
         play("interruptor");
     }
 }
+/// Enciende o apaga sin el «clic» del interruptor (al arrancar).
+pub fn set_on_quiet(v: bool) {
+    ON.store(v, Ordering::Relaxed);
+}
+
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
@@ -33,7 +60,13 @@ pub fn set_volume(v: f32) {
     *VOL.lock().unwrap() = v.clamp(0.0, 1.0);
 }
 
+/// Sonido de prueba de Ajustes (suena aunque la interfaz esté en silencio).
+pub fn test() {
+    push("confirmar".into(), 0.0, 1.0, true);
+}
+
 struct Voice {
+    name: String,
     buf: Arc<Vec<f32>>,
     pos: f64,
     rate: f64,
@@ -104,7 +137,9 @@ fn open(m: &'static Mixer) -> anyhow::Result<cpal::Stream> {
                         }
                         v.pos += v.rate * step;
                     }
-                    let o = (acc * master).clamp(-1.0, 1.0);
+                    // (limitador suave: varios sonidos a la vez no saturan)
+                    let x = acc * master;
+                    let o = if x.abs() < 0.6 { x } else { x.signum() * (0.6 + 0.4 * ((x.abs() - 0.6) / 0.4).tanh()) };
                     for s in frame.iter_mut() {
                         *s = o;
                     }
@@ -124,20 +159,67 @@ static LAST_KEY: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Suena `name` (con retraso opcional en segundos y volumen relativo).
 pub fn play_ex(name: &str, delay: f32, vol: f32) {
+    // (las pestañas suenan igual que el resto de la navegación)
+    let name = if name == "pestana" { "mover" } else { name };
     if name == "mover" {
         *LAST_MOVER.lock().unwrap() = Some(Instant::now());
     }
-    if !on() {
+    let notice = is_notice(name);
+    if notice && !NOTICES.load(Ordering::Relaxed) || !notice && !on() {
         return;
     }
-    let name = name.to_string();
+    // el mismo sonido muy seguido (rueda, teclas repetidas) satura: separación mínima
+    {
+        static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+        let mut g = LAST.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        let gap = if matches!(name, "mover" | "tic" | "tecleo_nombre" | "tecleo_sub" | "cuenta") { 70 } else { 40 };
+        if delay <= 0.0 && g.get(name).is_some_and(|t| t.elapsed().as_millis() < gap) {
+            return;
+        }
+        g.insert(name.to_string(), Instant::now());
+    }
+    let v = if notice { vol } else { vol * *UI_VOL.lock().unwrap() };
+    push(name.to_string(), delay, v, false);
+}
+
+fn push(name: String, delay: f32, vol: f32, _test: bool) {
     // la síntesis y la lectura de archivos, fuera del hilo de la interfaz
     std::thread::spawn(move || {
         let Some(m) = mixer() else { return };
-        let rate = if matches!(name.as_str(), "glitch" | "cuenta" | "tic" | "mover") { 0.8 + rand::random::<f64>() * 0.45 } else { 1.0 };
-        let buf = file(m, &name).unwrap_or_else(|| Arc::new(synth(&name)));
-        m.voices.lock().unwrap().push(Voice { buf, pos: 0.0, rate, vol, wait: (delay.max(0.0) * RATE as f32) as f64 });
+        let nav = NAV.load(Ordering::Relaxed);
+        let (buf, rate) = if name == "mover" {
+            match nav {
+                0 => (synth_cached(m, "mover_suave"), 1.0),
+                1 => (file(m, "mover").unwrap_or_else(|| Arc::new(synth("mover"))), 0.72),
+                _ => (file(m, "mover").unwrap_or_else(|| Arc::new(synth("mover"))), 1.0),
+            }
+        } else {
+            let rate = if matches!(name.as_str(), "glitch" | "cuenta") { 0.9 + rand::random::<f64>() * 0.2 } else { 1.0 };
+            (file(m, &name).unwrap_or_else(|| Arc::new(synth(&name))), rate)
+        };
+        let mut vs = m.voices.lock().unwrap();
+        // como mucho 2 copias del mismo sonido y 10 en total: se quita la más vieja
+        if vs.iter().filter(|v| v.name == name).count() >= 2 {
+            if let Some(i) = vs.iter().position(|v| v.name == name) {
+                vs.remove(i);
+            }
+        }
+        if vs.len() >= 10 {
+            vs.remove(0);
+        }
+        vs.push(Voice { name, buf, pos: 0.0, rate, vol, wait: (delay.max(0.0) * RATE as f32) as f64 });
     });
+}
+
+/// Sonido sintetizado guardado (para no volver a generarlo en cada pulsación).
+fn synth_cached(m: &Mixer, name: &str) -> Arc<Vec<f32>> {
+    let mut g = m.files.lock().unwrap();
+    if let Some(Some(v)) = g.get(name) {
+        return v.clone();
+    }
+    let v = Arc::new(synth(name));
+    g.insert(name.to_string(), Some(v.clone()));
+    v
 }
 
 pub fn play(name: &str) {
@@ -148,6 +230,9 @@ static LAST_MOVER: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// «mover» al pasar el ratón por algo clicable, salvo que la pantalla ya lo haya tocado (al elegir).
 pub fn hover() {
+    if !HOVER.load(Ordering::Relaxed) {
+        return;
+    }
     if LAST_MOVER.lock().unwrap().is_some_and(|t| t.elapsed().as_millis() < 120) {
         return;
     }
@@ -171,6 +256,10 @@ pub fn nav(name: &str) {
 /// Toca los sonidos de las teclas comunes de este fotograma (§5.1).
 pub fn keys(ctx: &egui::Context) {
     use egui::Key::*;
+    // (escribiendo en un cuadro de texto, Q, E, Retroceso… son letras, no navegación)
+    if ctx.text_edit_focused() {
+        return;
+    }
     let k = ctx.input(|i| {
         let mut out = None;
         for e in &i.events {
@@ -463,6 +552,11 @@ pub fn synth(name: &str) -> Vec<f32> {
     }
     let t = 0.0;
     match name {
+        "mover_suave" => {
+            // clic grave y corto, sin ruido (el «mover» original era muy agudo)
+            s.osc(Sine, 880.0, 560.0, t, 0.003, 0.05, 0.32);
+            s.osc(Triangle, 440.0, 330.0, t, 0.003, 0.04, 0.12);
+        }
         "mover" => {
             s.osc(Square, 2400.0, 1800.0, t, 0.002, 0.035, 0.26);
             s.noise(t, 0.03, 7000.0, 5000.0, 4.0, 0.26, Band, 0.004);
