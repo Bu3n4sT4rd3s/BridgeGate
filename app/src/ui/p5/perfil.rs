@@ -146,6 +146,11 @@ pub fn stripes_poly(p: &Painter, l: &Lienzo, poly: &[Pos2], col: Color32, gap: f
 }
 
 impl Perfil {
+    /// Vuelve a hacer la entrada (al volver de Medallas, Ranking, Tareas o Plataformas).
+    pub fn replay(&mut self) {
+        self.enter = Anim::new(0.5);
+    }
+
     pub fn new(ctx: &egui::Context, user: &str) -> Self {
         let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
             let i = i.to_rgba8();
@@ -247,16 +252,15 @@ impl Perfil {
         }
         if let Some(x) = d.xp.as_ref().filter(|_| kr >= 0.85) {
             atlas.rank(&app, &l, l.p(rx + 90.0, 262.0), 190.0, x.rank, false);
-            text(&app, &l, rx + 180.0, 200.0, Align2::LEFT_CENTER, &tx(&format!("RANGO {} DE {}", x.rank, x.ranks), &format!("RANK {} OF {}", x.rank, x.ranks)), mono(), 13.0, 4.0, G4);
             text(&app, &l, rx + 178.0, 234.0, Align2::LEFT_CENTER, &x.rank_name.to_uppercase(), bc(), 40.0, 0.0, B);
             let frac = if x.to > x.from { (x.xp.saturating_sub(x.from)) as f32 / (x.to - x.from) as f32 } else { 0.0 };
             progress(&app, l.r(rx + 180.0, 260.0, 300.0, 10.0), frac * t, false);
             text(&app, &l, rx + 180.0, 285.0, Align2::LEFT_CENTER, &format!("NV {} · {} / {} XP", x.level, thousands(x.xp.saturating_sub(x.from)), thousands(x.to - x.from)), mono(), 12.0, 2.0, G5);
             text(&app, &l, rx + 480.0, 285.0, Align2::RIGHT_CENTER, &format!("NV {} →", x.level + 1), mono(), 12.0, 2.0, G4);
             let opts: Vec<(String, u8)> = if d.mine {
-                vec![(tx("MEDALLAS [I]", "BADGES [I]"), 1), (tx("RANKING [K]", "RANKING [K]"), 2), (tx("TAREAS [T]", "TASKS [T]"), 3), (tx("CUENTAS [P]", "ACCOUNTS [P]"), 4)]
+                vec![(tx("MEDALLAS", "BADGES"), 1), (tx("RANKING", "RANKING"), 2), (tx("TAREAS", "TASKS"), 3), (tx("CUENTAS", "ACCOUNTS"), 4)]
             } else {
-                vec![(tx("MEDALLAS [I]", "BADGES [I]"), 1)]
+                vec![(tx("MEDALLAS", "BADGES"), 1)]
             };
             let mut cx = rx + 176.0;
             for (lab, s) in opts {
@@ -319,7 +323,7 @@ impl Perfil {
         } else {
             app.circle_filled(c, l.s(88.0 * sa), B);
             let letter: String = if d.name.trim().is_empty() { &d.user } else { &d.name }.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            text(&app, &l, ax, 424.0, Align2::CENTER_CENTER, &letter, inter(), 96.0 * sa, 0.0, N);
+            text_k(&app, &l, ax, 424.0, Align2::CENTER_CENTER, &letter, inter(), 96.0, 0.0, N, sa);
         }
         let lr = l.r(ax + 36.0, 480.0, 76.0, 34.0);
         let lq = skew_quad(lr, -10.0).map(|v| egui::emath::Rot2::from_angle(-0.08) * (v - lr.center()) + lr.center().to_vec2()).map(|v| v.to_pos2());
@@ -362,11 +366,11 @@ impl Perfil {
             r.clicked()
         };
         if d.mine {
-            if btn(ui, tx("EDITAR PERFIL [E]", "EDIT PROFILE [E]"), true, "edit") && free {
+            if btn(ui, tx("EDITAR PERFIL", "EDIT PROFILE"), true, "edit") && free {
                 self.editing = true;
                 self.edit_at = Anim::new(0.3);
             }
-            if btn(ui, tx("MIS PARTIDAS [H]", "MY SESSIONS [H]"), false, "ses") && free {
+            if btn(ui, tx("MIS PARTIDAS", "MY SESSIONS"), false, "ses") && free {
                 self.sessions = Some((Anim::new(0.25), 0));
             }
             if d.notices > 0 && btn(ui, tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false, "avisos") && free {
@@ -409,7 +413,7 @@ impl Perfil {
 
         // ---- juegos favoritos y con quién juegas
         let fr = l.r(104.0, 596.0, 540.0, 358.0);
-        brackets(&app, &l, fr, 32.0, 5.0, B);
+        let _ = fr; // (sin esquinas: parecía que estaban siempre elegidos)
         text(&app, &l, 126.0, 614.0, Align2::LEFT_CENTER, &tx("// JUEGOS FAVORITOS", "// FAVORITE GAMES"), mono(), 14.0, 4.0, G4);
         if d.favs.is_empty() {
             text(&app, &l, 130.0, 740.0, Align2::LEFT_CENTER, &if d.mine { tx("Juega un poco y aparecerán aquí.", "Play a bit and they'll show up here.") } else { tx("Nada que enseñar.", "Nothing to show.") }, inter(), 18.0, 0.0, G4);
@@ -452,7 +456,8 @@ impl Perfil {
                 text(&clip, &l, x2, 868.0, Align2::LEFT_CENTER, &format!("{hours} H"), mono(), 12.0, 2.0, G4);
             }
         }
-        if !d.partners.is_empty() {
+        if false && !d.partners.is_empty() {
+            // (quitado a petición del usuario: «con quién juegas más»)
             text(&app, &l, 144.0, 921.0, Align2::LEFT_CENTER, &tx("CON QUIÉN", "WHO YOU"), mono(), 11.0, 3.0, G4);
             text(&app, &l, 144.0, 937.0, Align2::LEFT_CENTER, &tx("JUEGAS MÁS", "PLAY WITH"), mono(), 11.0, 3.0, G4);
             let mut px = 252.0;

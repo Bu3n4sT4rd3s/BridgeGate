@@ -318,18 +318,6 @@ impl Biblioteca {
                 act = Some(Action::Settings(g.id.clone()));
             }
             bx += w2 + 22.0;
-            if g.on.is_empty() {
-                let (r3, _) = button(ui, &app, &l, bx, by, &if g.fav { tx("QUITAR FAVORITO [F]", "UNFAVORITE [F]") } else { tx("FAVORITO [F]", "FAVORITE [F]") }, false, bpx, "bib_fav");
-                if r3.clicked() {
-                    act = Some(Action::Fav(g.id.clone()));
-                }
-            }
-        }
-        let more = text(&app, &l, fx, by + bpx * 1.55 + 22.0, Align2::LEFT_TOP, &tx("··· MÁS OPCIONES DEL JUEGO [M]", "··· MORE GAME OPTIONS [M]"), mono(), 14.0, 3.0, G4);
-        app.line_segment([more.left_bottom(), more.right_bottom()], l.stroke(1.0, G3));
-        if ui.interact(more, ui.id().with("bib_mas"), egui::Sense::click()).clicked() && g.here {
-            self.menu = Some((Anim::new(0.25), 0));
-            sfx::play("abrir");
         }
 
         if self.list {

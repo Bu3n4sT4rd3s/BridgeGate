@@ -55,6 +55,8 @@ pub struct Plataformas {
     /// Conectada o no cada plataforma el fotograma anterior; sello al cambiar (zs_plataformas «sl»).
     prev: std::collections::HashMap<String, bool>,
     sello: Option<(String, String, Anim)>,
+    prev_hide: Option<bool>,
+    quiet_until: Option<std::time::Instant>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -67,7 +69,7 @@ impl Plataformas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.5), sel: 0, sel_at: Anim::new(0.3), ra: None, logo, prev: Default::default(), sello: None }
+        Self { enter: Anim::new(0.5), sel: 0, sel_at: Anim::new(0.3), ra: None, logo, prev: Default::default(), sello: None, prev_hide: None, quiet_until: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, input: bool) -> Option<Action> {
@@ -178,15 +180,26 @@ impl Plataformas {
             }
         }
         // privacidad
-        text(&app, &l, 124.0, 930.0, Align2::LEFT_CENTER, &tx("// PRIVACIDAD", "// PRIVACY"), mono(), 13.0, 5.0, G4);
-        if switch(ui, &app, &l, 124.0, 946.0, d.hide, "plat_hide") && free {
+        // (al lado de VOLVER, no encima: antes se solapaban)
+        text(&app, &l, 360.0, 958.0, Align2::LEFT_CENTER, &tx("// PRIVACIDAD", "// PRIVACY"), mono(), 13.0, 5.0, G4);
+        if switch(ui, &app, &l, 360.0, 974.0, d.hide, "plat_hide") && free {
             act = Some(Action::Hide(!d.hide));
         }
-        let g = text(&app, &l, 206.0, 961.0, Align2::LEFT_CENTER, &tx("OCULTAR MIS JUEGOS Y HORAS DE PLATAFORMAS", "HIDE MY PLATFORM GAMES AND HOURS"), bcb(), 19.0, 0.0, B);
-        text(&app, &l, l.inv(g.right_center()).x + 14.0, 961.0, Align2::LEFT_CENTER, &tx("[O] · SE VE TU NIVEL, NO DE DÓNDE SALE", "[O] · YOUR LEVEL SHOWS, NOT WHERE IT COMES FROM"), mono(), 12.0, 3.0, G4);
+        let g = text(&app, &l, 442.0, 989.0, Align2::LEFT_CENTER, &tx("OCULTAR MIS JUEGOS Y HORAS DE PLATAFORMAS", "HIDE MY PLATFORM GAMES AND HOURS"), bcb(), 19.0, 0.0, B);
+        let _ = g;
 
+        // (al cambiar Ocultar, el servidor reenvía las plataformas: no es una desconexión)
+        if self.prev_hide.replace(d.hide).is_some_and(|h| h != d.hide) {
+            self.prev.clear();
+            self.quiet_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+        }
+        let quiet = self.quiet_until.is_some_and(|q| std::time::Instant::now() < q);
         for it in &d.items {
             let c = it.state == State::Connected;
+            if quiet {
+                self.prev.insert(it.name.clone(), c);
+                continue;
+            }
             if let Some(was) = self.prev.insert(it.name.clone(), c) {
                 if was != c {
                     self.sello = Some((it.name.clone(), if c { tx("CONECTADA", "CONNECTED") } else { tx("DESCONECTADA", "DISCONNECTED") }, Anim::new(0.45)));
@@ -215,7 +228,11 @@ impl Plataformas {
                 text(&app, &l, x + 2.0, 482.0, Align2::LEFT_CENTER, &lab.to_uppercase(), mono(), 12.0, 3.0, G3);
             }
             let mut y = if it.big.is_empty() { 440.0 } else { 520.0 };
+            let ymax = 820.0 - if it.note.is_empty() { 0.0 } else { 100.0 };
             for (lab, v) in &it.rows {
+                if y >= ymax {
+                    break;
+                }
                 app.line_segment([l.p(sx + 36.0, y), l.p(sx + 676.0, y + 4.0)], l.stroke(1.0, G5));
                 text(&app, &l, sx + 38.0, y + 22.0, Align2::LEFT_CENTER, lab, mono(), 14.0, 0.0, G3);
                 text(&app, &l, sx + 674.0, y + 30.0, Align2::RIGHT_CENTER, v, bcb(), 20.0, 0.0, N);
@@ -229,9 +246,8 @@ impl Plataformas {
                 app.galley(l.p(sx + 50.0, ny + 18.0), app.layout_job(job), B);
             }
             let mut bx = sx + 30.0;
-            for (j, (lab, id)) in it.buttons.iter().enumerate() {
-                let keyl = if j == 0 { " [ENTER]" } else { " [X]" };
-                let (r, w) = button_light(ui, &app, &l, bx, 880.0, &format!("{lab}{keyl}"), j == 0, 24.0, &format!("plat_b{j}"));
+            for (j, (lab, _id)) in it.buttons.iter().enumerate() {
+                let (r, w) = button_light(ui, &app, &l, bx, 880.0, lab, j == 0, 24.0, &format!("plat_b{j}"));
                 if r.clicked() && free {
                     pressed_btn = Some(j);
                 }

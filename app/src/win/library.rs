@@ -1132,7 +1132,75 @@ pub fn store_counts() -> std::collections::BTreeMap<String, u64> {
         let src = if e.game.id.starts_with("emu:") { "Emulador".to_string() } else { e.game.source.clone() };
         *m.entry(src).or_insert(0) += 1;
     }
+    // (Epic: también los comprados o reclamados sin instalar)
+    let owned = epic_owned().len() as u64;
+    if owned > 0 {
+        let e = m.entry("Epic".to_string()).or_insert(0);
+        *e = (*e).max(owned);
+    }
     m
+}
+
+/// Juegos instalados de una tienda («Epic», «Xbox»…): (id, nombre).
+pub fn installed_of(store: &str) -> Vec<(String, String)> {
+    entries().1.into_iter().filter(|e| if store == "Emulador" { e.game.id.starts_with("emu:") } else { e.game.source == store && !e.game.id.starts_with("emu:") }).map(|e| (e.game.id, e.game.name)).collect()
+}
+
+/// Vuelve a buscar los juegos (botón «VOLVER A BUSCAR» de Plataformas).
+pub fn rescan() {
+    invalidate();
+    *EPIC_OWNED.lock().unwrap() = None;
+}
+
+static EPIC_OWNED: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
+/// Biblioteca de Epic (comprados y gratis reclamados, instalados o no), de la caché del launcher
+/// (`catcache.bin`: JSON en base64 con los artículos de la cuenta). Solo juegos, sin DLC.
+pub fn epic_owned() -> Vec<String> {
+    let mut g = EPIC_OWNED.lock().unwrap();
+    if let Some((at, v)) = g.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(300)) {
+        let _ = at;
+        return v.clone();
+    }
+    let base = std::env::var_os("PROGRAMDATA").map(PathBuf::from).unwrap_or_else(|| r"C:\ProgramData".into());
+    let v = std::fs::read(base.join(r"Epic\EpicGamesLauncher\Data\Catalog\catcache.bin")).ok().map(|raw| parse_epic_catcache(&raw)).unwrap_or_default();
+    if !v.is_empty() {
+        info!("epic: {} juegos en la biblioteca de la cuenta", v.len());
+    }
+    *g = Some((Instant::now(), v.clone()));
+    v
+}
+
+pub(crate) fn parse_epic_catcache(raw: &[u8]) -> Vec<String> {
+    use base64::Engine;
+    let txt: Vec<u8> = raw.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
+    let Ok(json) = base64::engine::general_purpose::STANDARD.decode(&txt) else { return vec![] };
+    let Ok(items) = serde_json::from_slice::<Vec<serde_json::Value>>(&json) else { return vec![] };
+    let mut out: Vec<String> = Vec::new();
+    for it in items {
+        let cats: Vec<&str> = it["categories"].as_array().map(|a| a.iter().filter_map(|c| c["path"].as_str()).collect()).unwrap_or_default();
+        let is_game = cats.contains(&"games") && !cats.iter().any(|c| c.starts_with("addons") || *c == "digitalextras" || *c == "software" || *c == "engines");
+        if !is_game || !it["mainGameItem"].is_null() {
+            continue;
+        }
+        let Some(t) = it["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(t)) {
+            out.push(t.to_string());
+        }
+    }
+    out.sort_by_key(|t| t.to_lowercase());
+    out
+}
+
+#[cfg(test)]
+mod epic_tests {
+    #[test]
+    fn catcache() {
+        use base64::Engine;
+        let j = r#"[{"title":"Hades","categories":[{"path":"games"},{"path":"applications"}]},{"title":"Hades Soundtrack","categories":[{"path":"addons"},{"path":"games"}],"mainGameItem":{"id":"x"}},{"title":"Unreal Engine","categories":[{"path":"engines"}]},{"title":"hades","categories":[{"path":"games"}]}]"#;
+        let b = base64::engine::general_purpose::STANDARD.encode(j);
+        assert_eq!(super::parse_epic_catcache(b.as_bytes()), vec!["Hades".to_string()]);
+    }
 }
 
 fn pids_in(dir: &Path) -> Vec<u32> {
