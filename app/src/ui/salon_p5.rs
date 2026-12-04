@@ -70,7 +70,7 @@ impl App {
                 if m.muted {
                     sub.push(t("SILENCIADO", "MUTED"));
                 }
-                Pl { id: m.id, name: m.label(), sub: sub.join(" · "), user: m.user.clone(), slot: m.slot, admin: m.admin, keyboard: m.keyboard, spectator: m.spectator, me, ready: m.ready, muted: m.muted, kickable: !m.owner, avatar: avatars.get(&m.user).cloned() }
+                Pl { id: m.id, name: m.label(), sub: sub.join(" · "), user: m.user.clone(), slot: m.slot, admin: m.admin, keyboard: m.keyboard, spectator: m.spectator, me, ready: m.ready, muted: m.muted, kickable: !m.owner, avatar: avatars.get(&m.user).cloned(), pc: m.device.clone() }
             })
             .collect();
         let admin = r.i_am_admin();
@@ -153,7 +153,7 @@ impl App {
             let me_name = if muestra || self.prof.name.is_empty() { "JUGADOR".to_string() } else { self.prof.name.clone() };
             let tex = self.avatar_tex(&ctx);
             if muestra {
-                let mk = |id: u32, name: &str, sub: &str, slot: u8, admin: bool, kb: bool, spec: bool, me: bool| Pl { id, name: name.into(), sub: sub.into(), user: name.into(), slot, admin, keyboard: kb, spectator: spec, me, ready: false, muted: false, kickable: !admin, avatar: None };
+                let mk = |id: u32, name: &str, sub: &str, slot: u8, admin: bool, kb: bool, spec: bool, me: bool| Pl { id, name: name.into(), sub: sub.into(), user: name.into(), slot, admin, keyboard: kb, spectator: spec, me, ready: false, muted: false, kickable: !admin, avatar: None, pc: "PC-SALÓN".into() };
                 if muestra_noadmin {
                     players = vec![mk(1, "LEO", "ANFITRIÓN · DUEÑO DE PC-SALÓN", 1, true, true, false, false), mk(2, "JUGADOR", "TÚ · MANDO 2", 2, false, false, false, true), mk(3, "KAI", "CON CÓDIGO · MANDO 3", 3, false, false, false, false), mk(4, "LUNA", "AMIGA", 0, false, false, true, false)];
                 } else {
@@ -164,7 +164,7 @@ impl App {
                     chat = vec![(String::new(), "ANA HA ENTRADO COMO J2".into()), ("ANA".into(), "voy con el mando".into()), (String::new(), "KAI HA ENTRADO CON CÓDIGO COMO J3".into()), ("KAI".into(), "holaa".into()), ("JUGADOR".into(), "esperamos a marcos y empezamos".into())];
                 }
             } else {
-                players.push(Pl { id: 0, name: me_name, sub: t("TÚ · ANFITRIÓN", "YOU · HOST"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, me: true, ready: false, muted: false, kickable: false, avatar: tex });
+                players.push(Pl { id: 0, name: me_name, sub: t("TÚ · ANFITRIÓN", "YOU · HOST"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, me: true, ready: false, muted: false, kickable: false, avatar: tex, pc: String::new() });
             }
         }
         if muestra && room.is_none() {

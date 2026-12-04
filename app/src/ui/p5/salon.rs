@@ -29,6 +29,8 @@ pub struct Pl {
     /// Se le puede echar con una votación (no es el dueño del PC).
     pub kickable: bool,
     pub avatar: Option<egui::TextureHandle>,
+    /// Nombre del PC desde el que está.
+    pub pc: String,
 }
 
 pub struct Peticion {
@@ -1372,62 +1374,135 @@ impl Salon {
                     close = true;
                 }
             }
-            Some(Modal::Ficha { id, anchor, at }) => {
+            Some(Modal::Ficha { id, anchor: _, at }) => {
+                // ficha grande (zz3 ?p=5): velo, tarjeta girada −1,2° en el centro, foto, PC,
+                // etiquetas, tres cifras y acciones en filas amplias
                 let Some(pl) = d.players.iter().find(|q| q.id == *id) else { return true };
-                let a = ease((at.elapsed().as_secs_f32() / 0.3).clamp(0.0, 1.0));
+                let a = ease((at.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0));
+                if a < 1.0 {
+                    ctx.request_repaint();
+                }
+                p.rect_filled(app_rect(l), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (184.0 * a) as u8));
                 let items = Self::ficha_items(d, pl);
-                let rows_h: f32 = items.iter().map(|i| if i.is_some() { 38.0 } else { 14.0 }).sum();
-                let (w, h) = (420.0, 98.0 + 20.0 + rows_h);
-                let pos = l.inv(*anchor);
-                let (x, y) = (pos.x.min(1840.0 - w), pos.y.min(1020.0 - h).min(560.0 + 50.0));
-                let sc = 0.6 + 0.4 * a;
-                let m = base(l).then(Af::translate(x, y)).then(Af::rotate(-2.0)).then(Af::scale(sc, sc));
+                let rows_h: f32 = items.iter().map(|i| if i.is_some() { 46.0 } else { 18.0 }).sum();
+                let w = 620.0;
+                let h = 150.0 + 92.0 + 36.0 + rows_h;
+                let (x, y) = (650.0, (540.0 - h / 2.0).max(130.0) + 20.0 * (1.0 - a));
+                let sc = 0.9 + 0.1 * a;
+                let m = base(l).then(Af::translate(x + w / 2.0, y + h / 2.0)).then(Af::rotate(-1.2)).then(Af::scale(sc, sc)).then(Af::translate(-w / 2.0, -h / 2.0));
                 let rr = |x0: f32, y0: f32, ww: f32, hh: f32| vec![m.t(x0, y0), m.t(x0 + ww, y0), m.t(x0 + ww, y0 + hh), m.t(x0, y0 + hh)];
-                geom::fill(p, &shift(&rr(0.0, 0.0, w, h), l.v(10.0, 10.0)), G3.gamma_multiply(a));
+                geom::fill(p, &shift(&rr(0.0, 0.0, w, h), l.v(16.0, 16.0)), G3.gamma_multiply(a));
                 geom::fill(p, &rr(0.0, 0.0, w, h), D1.gamma_multiply(a));
                 outline(p, &rr(0.0, 0.0, w, h), l.s(4.0) * sc, B.gamma_multiply(a));
                 inside = Rect::from_points(&rr(0.0, 0.0, w, h)).contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
-                if a > 0.6 {
-                    let ang = -2.0f32.to_radians();
-                    let put = |p: &Painter, x0: f32, y0: f32, s: &str, fam: FontFamily, px: f32, sp: f32, c: Color32| {
+                if a > 0.5 {
+                    let fa = ((a - 0.5) / 0.5).clamp(0.0, 1.0);
+                    let ang = -1.2f32.to_radians();
+                    let put = |p: &Painter, x0: f32, y0: f32, s: &str, fam: FontFamily, px: f32, sp: f32, c: Color32| -> f32 {
                         let g = galley(p, l, s, fam, px, sp, c);
-                        p.add(egui::epaint::TextShape::new(m.t(x0, y0 - g.size().y / l.scale / 2.0), g, c).with_angle(ang));
+                        let ww = g.size().x / l.scale;
+                        p.add(egui::epaint::TextShape::new(m.t(x0, y0 - g.size().y / l.scale / 2.0), g, c.gamma_multiply(fa)).with_angle(ang));
+                        ww
                     };
-                    let ac = m.t(20.0 + 30.0, 18.0 + 30.0);
-                    avatar(p, l, ac, 60.0, &pl.name, pl.avatar.as_ref(), B, N, 36.0);
-                    put(p, 94.0, 40.0, &pl.name.to_uppercase(), bc(), 34.0, 0.0, B);
-                    let role = if pl.spectator { tx("MIRANDO", "WATCHING") } else { format!("J{} · {}", pl.slot, pl.sub.to_uppercase()) };
-                    put(p, 94.0, 68.0, &role, mono(), 12.0, 2.0, G5);
-                    geom::line(p, &[m.t(0.0, 98.0), m.t(w, 98.0)], false, l.stroke(2.0, G3));
-                    let mut yy = 108.0;
+                    // cabecera: foto 96 con aro, nombre, PC y etiquetas
+                    let ac = m.t(32.0 + 48.0, 28.0 + 48.0);
+                    p.circle_filled(ac, l.s(52.0), B.gamma_multiply(fa));
+                    avatar(p, l, ac, 92.0, &pl.name, pl.avatar.as_ref(), B, N, 48.0);
+                    let name = pl.name.to_uppercase();
+                    let npx = if name.chars().count() > 18 { 32.0 } else { 44.0 };
+                    put(p, 150.0, 48.0, &name, bc(), npx, 0.0, B);
+                    let pc = if pl.pc.is_empty() { if pl.me { tx("ESTE PC", "THIS PC") } else { "—".into() } } else { pl.pc.to_uppercase() };
+                    // icono de pantalla
+                    let (ix, iy) = (150.0, 76.0);
+                    geom::line(p, &rr(ix, iy, 20.0, 12.0), true, l.stroke(2.0, G5.gamma_multiply(fa)));
+                    geom::line(p, &[m.t(ix + 6.0, iy + 17.0), m.t(ix + 14.0, iy + 17.0)], false, l.stroke(2.0, G5.gamma_multiply(fa)));
+                    geom::line(p, &[m.t(ix + 10.0, iy + 12.0), m.t(ix + 10.0, iy + 17.0)], false, l.stroke(2.0, G5.gamma_multiply(fa)));
+                    put(p, 180.0, 85.0, &pc, mono(), 16.0, 3.0, G5);
+                    let mut tags: Vec<(String, bool)> = Vec::new();
+                    if !pl.spectator && pl.slot > 0 {
+                        tags.push((format!("J{}", pl.slot), true));
+                    }
+                    if !pl.kickable {
+                        tags.push((tx("ANFITRIÓN", "HOST"), true));
+                    } else if pl.admin {
+                        tags.push(("ADMIN".into(), true));
+                    }
+                    if pl.spectator {
+                        tags.push((tx("MIRANDO", "WATCHING"), false));
+                    }
+                    if pl.me {
+                        tags.push((tx("TÚ", "YOU"), false));
+                    }
+                    if pl.keyboard {
+                        tags.push((tx("TECLADO", "KEYBOARD"), false));
+                    }
+                    if pl.muted {
+                        tags.push((tx("SILENCIADO", "MUTED"), false));
+                    }
+                    let mut tx0 = 150.0;
+                    for (t, fill) in &tags {
+                        let g = galley(p, l, t, bc(), 15.0, 0.0, N);
+                        let tw = g.size().x / l.scale + 20.0;
+                        let q = rr(tx0, 104.0, tw, 22.0);
+                        let q: Vec<Pos2> = vec![q[0] + l.v(3.0, 0.0), q[1] + l.v(3.0, 0.0), q[2] - l.v(3.0, 0.0), q[3] - l.v(3.0, 0.0)];
+                        if *fill {
+                            geom::fill(p, &q, B.gamma_multiply(fa));
+                        } else {
+                            geom::line(p, &q, true, l.stroke(2.0, G4.gamma_multiply(fa)));
+                        }
+                        put(p, tx0 + 10.0, 115.0, t, bc(), 15.0, 0.0, if *fill { N } else { B });
+                        tx0 += tw + 8.0;
+                    }
+                    // cifras
+                    let yd = 150.0;
+                    geom::line(p, &[m.t(32.0, yd), m.t(w - 32.0, yd)], false, l.stroke(2.0, G3.gamma_multiply(fa)));
+                    geom::line(p, &[m.t(32.0, yd + 92.0), m.t(w - 32.0, yd + 92.0)], false, l.stroke(2.0, G3.gamma_multiply(fa)));
+                    let mins = self.pl_in.get(&pl.id).map(|t| t.elapsed().as_secs() / 60).unwrap_or(0);
+                    let tin = if mins >= 60 { format!("{} H {:02}", mins / 60, mins % 60) } else { format!("{mins} MIN") };
+                    let cells = [
+                        (if pl.spectator || pl.slot == 0 { "—".to_string() } else { format!("J{}", pl.slot) }, tx("PLAZA", "SLOT")),
+                        (if !pl.kickable { tx("ANFITRIÓN", "HOST") } else if pl.admin { "ADMIN".into() } else if pl.spectator { tx("MIRA", "WATCHES") } else { tx("JUEGA", "PLAYS") }, tx("PAPEL", "ROLE")),
+                        (tin, tx("EN LA SALA", "IN THE ROOM")),
+                    ];
+                    let cw = (w - 64.0) / 3.0;
+                    for (k, (b, s2)) in cells.iter().enumerate() {
+                        let cx = 32.0 + k as f32 * cw;
+                        put(p, cx, yd + 38.0, b, bc(), 30.0, 0.0, B);
+                        put(p, cx, yd + 70.0, s2, mono(), 12.0, 3.0, G4);
+                    }
+                    // acciones
+                    let mut yy = yd + 92.0 + 16.0;
                     for (i, it) in items.iter().enumerate() {
                         match it {
                             None => {
-                                p.add(Shape::dashed_line(&[m.t(20.0, yy + 7.0), m.t(w - 20.0, yy + 7.0)], l.stroke(2.0, G3), l.s(6.0), l.s(4.0)));
-                                yy += 14.0;
+                                p.add(Shape::dashed_line(&[m.t(34.0, yy + 9.0), m.t(w - 34.0, yy + 9.0)], l.stroke(2.0, G3.gamma_multiply(fa)), l.s(6.0), l.s(4.0)));
+                                yy += 18.0;
                             }
                             Some((lab, note, pel, a2)) => {
-                                let row = rr(0.0, yy, w, 38.0);
+                                let row = rr(20.0, yy, w - 40.0, 46.0);
                                 let hit = Rect::from_points(&row);
                                 let resp = ui.interact(hit, ui.id().with(("zwfp", i)), egui::Sense::click());
                                 hover_own(&resp);
-                                if resp.hovered() {
-                                    geom::fill(p, &row, D2);
-                                    geom::fill(p, &rr(0.0, yy, 6.0, 38.0), B);
+                                let on = resp.hovered();
+                                let dx = if on { 8.0 } else { 0.0 };
+                                if on {
+                                    let q = &row;
+                                    let k8 = l.v(6.0, 0.0);
+                                    geom::fill(p, &[q[0] + k8, q[1] + k8, q[2] - k8, q[3] - k8], B.gamma_multiply(fa));
                                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
-                                put(p, 20.0, yy + 19.0, lab, bc(), 22.0, 0.0, if *pel { G5 } else { B });
+                                put(p, 34.0 + dx, yy + 23.0, lab, bc(), 24.0, 0.0, if on { N } else if *pel { G5 } else { B });
                                 if !note.is_empty() {
-                                    let g = galley(p, l, note, mono(), 12.0, 2.0, G4);
+                                    let g = galley(p, l, note, mono(), 12.0, 3.0, G4);
                                     let nw = g.size().x / l.scale;
-                                    p.add(egui::epaint::TextShape::new(m.t(w - 20.0 - nw, yy + 19.0 - g.size().y / l.scale / 2.0), g, G4).with_angle(ang));
+                                    p.add(egui::epaint::TextShape::new(m.t(w - 34.0 - nw, yy + 23.0 - g.size().y / l.scale / 2.0), g, (if on { G3 } else { G4 }).gamma_multiply(fa)).with_angle(ang));
                                 }
                                 if resp.clicked() {
                                     sfx::play(if *pel { "aviso" } else { "confirmar" });
                                     *act = Some(a2.clone());
                                     close = true;
                                 }
-                                yy += 38.0;
+                                yy += 46.0;
                             }
                         }
                     }
