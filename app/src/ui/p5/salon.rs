@@ -129,6 +129,8 @@ pub enum Action {
     Chat(String),
     Invite(Vec<String>, bool),
     NewCode(CodeOpts),
+    /// Borrar el código (deja de valer).
+    DropCode,
     Copy(String),
     PickGame(String),
     Profile(String),
@@ -139,6 +141,8 @@ enum Modal {
     Invite { spectator: bool, tab: usize, sel: Vec<String>, at: Instant },
     Ficha { id: u32, anchor: Pos2, at: Instant },
     Games { at: Instant, sel: usize },
+    /// Opciones del código (ventanita): lo elegido hasta GUARDAR.
+    Code { at: Instant, draft: CodeOpts },
 }
 
 pub struct Salon {
@@ -146,6 +150,8 @@ pub struct Salon {
     logo: Option<egui::TextureHandle>,
     modal: Option<Modal>,
     pub code_opts: CodeOpts,
+    /// Código tapado con rayas (ojo).
+    code_hidden: bool,
     /// Silenciados solo para mí (chat).
     pub muted_me: std::collections::HashSet<String>,
     ready: bool,
@@ -317,6 +323,7 @@ impl Salon {
             logo,
             modal: None,
             code_opts: CodeOpts::default(),
+            code_hidden: false,
             muted_me: Default::default(),
             ready: false,
             chat_n: None,
@@ -422,6 +429,20 @@ impl Salon {
                 if k(Key::C) && d.creator {
                     if let Some(c) = &d.code {
                         act = Some(Action::Copy(c.code.clone()));
+                    }
+                }
+                if d.creator && d.admin {
+                    if k(Key::N) && d.code.is_none() {
+                        act = Some(Action::NewCode(self.code_opts));
+                        sfx::play("sello");
+                    }
+                    if k(Key::V) && d.code.is_some() {
+                        self.code_hidden = !self.code_hidden;
+                        sfx::play("interruptor");
+                    }
+                    if k(Key::O) {
+                        self.modal = Some(Modal::Code { at: now, draft: self.code_opts });
+                        sfx::play("abrir");
                     }
                 }
                 if k(Key::G) && d.admin {
@@ -754,7 +775,7 @@ impl Salon {
             header(&app, y, &tx("CÓDIGO", "CODE"), &tx("PARA QUIEN NO ES AMIGO", "FOR NON-FRIENDS"));
             y += 51.0;
             self.code_box(ui, &app, &l, y, &d, &mut act);
-            y += 186.0;
+            y += 182.0;
         }
         // opciones
         {
@@ -877,7 +898,7 @@ impl Salon {
         // ---- modales
         if self.modal.is_some() {
             let a = match &self.modal {
-                Some(Modal::Invite { at, .. }) | Some(Modal::Ficha { at, .. }) | Some(Modal::Games { at, .. }) => ease((at.elapsed().as_secs_f32() / 0.25).clamp(0.0, 1.0)),
+                Some(Modal::Invite { at, .. }) | Some(Modal::Ficha { at, .. }) | Some(Modal::Games { at, .. }) | Some(Modal::Code { at, .. }) => ease((at.elapsed().as_secs_f32() / 0.25).clamp(0.0, 1.0)),
                 None => 1.0,
             };
             if a < 1.0 {
@@ -1065,87 +1086,107 @@ impl Salon {
 
     /// Caja del código: K7-3Q-9X, COPIAR, opciones (minutos, personas, contraseña, espectador) y caducidad.
     fn code_box(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, y: f32, d: &Data, act: &mut Option<Action>) {
-        let (x0, w, h) = (1383.0, 443.0, 164.0);
+        // (zz3 / sala_cod: no hay código hasta GENERAR; con ojo, COPIAR, OPCIONES en ventanita y BORRAR)
+        let (x0, w, h) = (1383.0, 443.0, 160.0);
         let q = rot_rect(l, x0, y, w, h, -1.0);
         geom::fill(p, &q, D1);
         outline(p, &q, l.s(2.0), G3);
         let enabled = self.modal.is_none();
         match &d.code {
+            None => {
+                let lab = tx("GENERAR CÓDIGO [N]", "CREATE CODE [N]");
+                let g = galley(p, l, &lab, bc(), 26.0, 0.0, N);
+                let bw = g.size().x / l.scale + 52.0;
+                let (rb, _) = btn(ui, p, l, x0 + (w - bw) / 2.0, y + 34.0, &lab, Btn::Filled, 26.0, "gencode");
+                if rb.clicked() && enabled {
+                    *act = Some(Action::NewCode(self.code_opts));
+                    sfx::play("sello");
+                }
+                text(p, l, x0 + w / 2.0, y + 108.0, Align2::CENTER_CENTER, &tx("NO HAY CÓDIGO HASTA QUE LO CREES", "NO CODE UNTIL YOU CREATE ONE"), mono(), 12.0, 3.0, G4);
+            }
             Some(c) => {
+                if c.code.starts_with('-') {
+                    text(p, l, x0 + 16.0, y + 40.0, Align2::LEFT_CENTER, &tx("NO SE PUDO CREAR", "COULDN'T CREATE IT"), mono(), 14.0, 2.0, G4);
+                }
                 let parts: Vec<String> = c.code.as_bytes().chunks(2).map(|b| String::from_utf8_lossy(b).to_string()).collect();
                 let mut x = x0 + 16.0;
                 for (i, part) in parts.iter().enumerate() {
                     if i > 0 {
-                        let r = text(p, l, x, y + 42.0, Align2::LEFT_CENTER, "-", bc(), 24.0, 0.0, G4);
-                        x = l.inv(r.right_center()).x + 8.0;
+                        text(p, l, x + 2.0, y + 44.0, Align2::LEFT_CENTER, "-", bc(), 30.0, 0.0, G4);
+                        x += 20.0;
                     }
-                    let g = galley(p, l, part, bc(), 40.0, 0.0, N);
-                    let pw = g.size().x / l.scale + 20.0;
-                    let r = l.r(x, y + 18.0, pw, 48.0);
-                    p.add(Shape::convex_polygon(skew_quad(r, -12.0).to_vec(), B, Stroke::NONE));
-                    p.galley(r.center() - g.size() / 2.0, g, N);
-                    x += pw + 8.0;
+                    let r = l.r(x, y + 15.0, 62.0, 58.0);
+                    let sq = skew_quad(r, -8.0).to_vec();
+                    p.add(Shape::convex_polygon(sq.clone(), Color32::from_rgb(0x14, 0x14, 0x16), Stroke::NONE));
+                    if self.code_hidden {
+                        let sc = p.with_clip_rect(r.intersect(p.clip_rect()));
+                        for k in 0..12 {
+                            let xx = x - 50.0 + k as f32 * 9.0;
+                            sc.line_segment([l.p(xx, y + 73.0), l.p(xx + 40.0, y + 15.0)], l.stroke(4.0, G3));
+                        }
+                    } else {
+                        text(p, l, x + 31.0, y + 45.0, Align2::CENTER_CENTER, part, bc(), 38.0, 0.0, B);
+                    }
+                    p.add(Shape::closed_line(sq, l.stroke(3.0, B)));
+                    x += 70.0;
                 }
-                if !c.password.is_empty() {
-                    text(p, l, x + 4.0, y + 42.0, Align2::LEFT_CENTER, &tx(&format!("CLAVE {}", c.password), &format!("PIN {}", c.password)), mono(), 13.0, 2.0, G5);
+                // ojo
+                let er = l.r(x0 + w - 62.0, y + 22.0, 44.0, 44.0);
+                let eresp = ui.interact(er, ui.id().with("zw_ojo"), egui::Sense::click());
+                hover_own(&eresp);
+                let eq = skew_quad(er, -10.0).to_vec();
+                p.add(Shape::convex_polygon(eq, if eresp.hovered() { D2 } else { Color32::TRANSPARENT }, l.stroke(2.0, B)));
+                let ec = er.center();
+                let eye: Vec<Pos2> = (0..=16).map(|i| {
+                    let a = i as f32 / 16.0 * std::f32::consts::TAU;
+                    ec + egui::vec2(a.cos() * l.s(13.0), a.sin() * l.s(7.0) * if a.sin() > 0.0 { 1.0 } else { 1.0 })
+                }).collect();
+                p.add(Shape::closed_line(eye, l.stroke(2.5, B)));
+                p.circle_filled(ec, l.s(4.0), B);
+                if self.code_hidden {
+                    p.line_segment([ec + l.v(-14.0, 10.0), ec + l.v(14.0, -10.0)], l.stroke(2.5, B));
                 }
-                let g = galley(p, l, &tx("COPIAR [C]", "COPY [C]"), bc(), 18.0, 0.0, B);
-                let bw = g.size().x / l.scale + 32.0;
-                let (rc, _) = btn(ui, p, l, x0 + w - 18.0 - bw, y + 25.0, &tx("COPIAR [C]", "COPY [C]"), Btn::Outline, 18.0, "copy");
-                if rc.clicked() && enabled {
+                if eresp.clicked() && enabled {
+                    self.code_hidden = !self.code_hidden;
+                    sfx::play("interruptor");
+                }
+                // botones
+                let (rc, wc) = op(ui, p, l, x0 + 16.0, y + 88.0, &tx("COPIAR [C]", "COPY [C]"), true, 17.0, 0.0, "zw_cp", enabled);
+                let (ro, wo) = op(ui, p, l, x0 + 26.0 + wc, y + 88.0, &tx("OPCIONES [O]", "OPTIONS [O]"), false, 17.0, 0.0, "zw_op", enabled);
+                let (rd, _) = op(ui, p, l, x0 + 36.0 + wc + wo, y + 88.0, &tx("BORRAR", "DELETE"), false, 17.0, 0.0, "zw_del", enabled);
+                if rc {
                     *act = Some(Action::Copy(c.code.clone()));
                 }
-            }
-            None => {
-                text(p, l, x0 + 16.0, y + 42.0, Align2::LEFT_CENTER, &tx("CREANDO CÓDIGO…", "CREATING CODE…"), mono(), 14.0, 2.0, G4);
-            }
-        }
-        // opciones (al cambiar, se crea otro código)
-        let o = self.code_opts;
-        let mut n = o;
-        let mut x = x0 + 16.0;
-        let row1: [(String, bool, u8); 5] = [(tx("5 MIN", "5 MIN"), o.minutes == 5, 0), (tx("15 MIN", "15 MIN"), o.minutes == 15, 1), ("1 H".into(), o.minutes == 60, 2), (tx("1 PERSONA", "1 PERSON"), o.uses == 1, 3), (tx("3 PERSONAS", "3 PEOPLE"), o.uses == 3, 4)];
-        for (lab, on, k) in row1 {
-            let (c, w2) = op(ui, p, l, x, y + 76.0, &lab, on, 15.0, 0.0, ("zwco", k), enabled);
-            if c {
-                match k {
-                    0 => n.minutes = 5,
-                    1 => n.minutes = 15,
-                    2 => n.minutes = 60,
-                    3 => n.uses = 1,
-                    _ => n.uses = 3,
+                if ro {
+                    self.modal = Some(Modal::Code { at: Instant::now(), draft: self.code_opts });
+                    sfx::play("abrir");
                 }
-            }
-            x += w2 + 6.0;
-        }
-        let mut x = x0 + 16.0;
-        let row2: [(String, bool, u8); 2] = [(tx("CON CONTRASEÑA", "WITH PASSWORD"), o.password, 5), (tx("ESPECTADOR", "SPECTATOR"), o.spectator, 6)];
-        for (lab, on, k) in row2 {
-            let (c, w2) = op(ui, p, l, x, y + 106.0, &lab, on, 15.0, 0.0, ("zwco", k), enabled);
-            if c {
-                if k == 5 {
-                    n.password = !n.password;
-                } else {
-                    n.spectator = !n.spectator;
+                if rd {
+                    *act = Some(Action::DropCode);
+                    self.code_hidden = false;
+                    sfx::play("volver");
                 }
+                // resumen, clave, caducidad y usos
+                let o = self.code_opts;
+                let dur = if o.minutes >= 60 * 6 { tx("HOY", "TODAY") } else if o.minutes >= 60 { format!("{} H", o.minutes / 60) } else { format!("{} MIN", o.minutes) };
+                let uses = if o.uses >= 999 { tx("SIN LÍMITE", "UNLIMITED") } else if o.uses == 1 { tx("1 PERSONA", "1 PERSON") } else { tx(&format!("{} PERSONAS", o.uses), &format!("{} PEOPLE", o.uses)) };
+                let mut info = format!("{dur} · {uses}");
+                if o.spectator {
+                    info += &tx(" · CON ESPECTADOR", " · WITH SPECTATOR");
+                }
+                if !c.password.is_empty() {
+                    info += &tx(&format!(" · CLAVE {}", c.password), &format!(" · PIN {}", c.password));
+                }
+                text(p, l, x0 + 16.0, y + 126.0, Align2::LEFT_CENTER, &info, mono(), 12.0, 2.0, G4);
+                let cy = y + 146.0;
+                let left = format!("{}:{:02}", c.secs_left / 60, c.secs_left % 60);
+                let r = text(p, l, x0 + 16.0, cy, Align2::LEFT_CENTER, &left, mono(), 12.0, 2.0, G4);
+                let r2 = text(p, l, x0 + w - 16.0, cy, Align2::RIGHT_CENTER, &tx(&format!("USADO {}/{}", c.used, if c.uses >= 999 { "∞".into() } else { c.uses.to_string() }), &format!("USED {}/{}", c.used, if c.uses >= 999 { "∞".into() } else { c.uses.to_string() })), mono(), 12.0, 2.0, G4);
+                let (bx0, bx1) = (l.inv(r.right_center()).x + 10.0, l.inv(r2.left_center()).x - 10.0);
+                p.rect_filled(l.r(bx0, cy - 2.0, bx1 - bx0, 4.0), 0.0, G3);
+                let frac = if c.total_secs > 0 { c.secs_left as f32 / c.total_secs as f32 } else { 0.0 };
+                p.rect_filled(l.r(bx0, cy - 2.0, (bx1 - bx0) * frac.clamp(0.0, 1.0), 4.0), 0.0, B);
             }
-            x += w2 + 6.0;
-        }
-        if n != o {
-            self.code_opts = n;
-            sfx::play("mover");
-            *act = Some(Action::NewCode(n));
-        }
-        // caducidad y usos
-        if let Some(c) = &d.code {
-            let cy = y + 143.0;
-            let left = format!("{}:{:02}", c.secs_left / 60, c.secs_left % 60);
-            let r = text(p, l, x0 + 16.0, cy, Align2::LEFT_CENTER, &tx(&format!("CADUCA EN {left}"), &format!("EXPIRES IN {left}")), mono(), 12.0, 2.0, G4);
-            let r2 = text(p, l, x0 + w - 16.0, cy, Align2::RIGHT_CENTER, &tx(&format!("USADO {}/{}", c.used, c.uses), &format!("USED {}/{}", c.used, c.uses)), mono(), 12.0, 2.0, G4);
-            let (bx0, bx1) = (l.inv(r.right_center()).x + 10.0, l.inv(r2.left_center()).x - 10.0);
-            p.rect_filled(l.r(bx0, cy - 2.0, bx1 - bx0, 4.0), 0.0, G3);
-            let frac = if c.total_secs > 0 { c.secs_left as f32 / c.total_secs as f32 } else { 0.0 };
-            p.rect_filled(l.r(bx0, cy - 2.0, (bx1 - bx0) * frac.clamp(0.0, 1.0), 4.0), 0.0, B);
         }
     }
 
@@ -1382,7 +1423,6 @@ impl Salon {
                 if a < 1.0 {
                     ctx.request_repaint();
                 }
-                p.rect_filled(app_rect(l), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (184.0 * a) as u8));
                 let items = Self::ficha_items(d, pl);
                 let rows_h: f32 = items.iter().map(|i| if i.is_some() { 46.0 } else { 18.0 }).sum();
                 let w = 620.0;
@@ -1597,6 +1637,76 @@ impl Salon {
                 }
                 if d.games.is_empty() {
                     text(p, l, x + 40.0, y + 180.0, Align2::LEFT_CENTER, &tx("No hay juegos en ese PC.", "No games on that PC."), inter(), 18.0, 0.0, G4);
+                }
+            }
+            Some(Modal::Code { at, draft }) => {
+                let a = ease((at.elapsed().as_secs_f32() / 0.3).clamp(0.0, 1.0));
+                let (w, h) = (520.0, 330.0);
+                let (x, y) = (1180.0, 470.0 + 14.0 * (1.0 - a));
+                let q = rot_rect(l, x, y, w, h, -1.2);
+                geom::fill(p, &shift(&q, l.v(14.0, 14.0)), G3.gamma_multiply(a));
+                geom::fill(p, &q, D1.gamma_multiply(a));
+                outline(p, &q, l.s(4.0), B.gamma_multiply(a));
+                inside = Rect::from_points(&q).contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
+                heavy_bc(p, l, x + 26.0, y + 18.0, &tx("OPCIONES DEL CÓDIGO", "CODE OPTIONS"), 30.0);
+                let today = {
+                    let n = super::chrono_now();
+                    (24 * 60 - (n.3 as u32 * 60 + n.4 as u32)).max(30)
+                };
+                let rows: [(String, Vec<(String, bool, u8)>); 4] = [
+                    (tx("Dura", "Lasts"), vec![("5 MIN".into(), draft.minutes == 5, 0), ("15 MIN".into(), draft.minutes == 15, 1), ("1 H".into(), draft.minutes == 60, 2), (tx("HOY", "TODAY"), draft.minutes > 60, 3)]),
+                    (tx("Usos", "Uses"), vec![("1".into(), draft.uses == 1, 4), ("3".into(), draft.uses == 3, 5), (tx("SIN LÍMITE", "UNLIMITED"), draft.uses >= 999, 6)]),
+                    (tx("Con contraseña", "With password"), vec![(if draft.password { tx("SÍ", "YES") } else { "NO".into() }, draft.password, 7)]),
+                    (tx("Puede entrar como espectador", "Can join as spectator"), vec![(if draft.spectator { tx("SÍ", "YES") } else { "NO".into() }, draft.spectator, 8)]),
+                ];
+                let mut ry = y + 66.0;
+                for (lab, chips) in rows.iter() {
+                    text(p, l, x + 26.0, ry + 22.0, Align2::LEFT_CENTER, lab, bc(), 20.0, 0.0, B);
+                    let widths: Vec<f32> = chips.iter().map(|(c, _, _)| galley(p, l, c, bc(), 15.0, 0.0, N).size().x / l.scale + 20.0).collect();
+                    let mut cx = x + w - 26.0 - widths.iter().sum::<f32>() - 6.0 * (chips.len() as f32 - 1.0);
+                    for (k, (c, on, id)) in chips.iter().enumerate() {
+                        let (clk, _) = op(ui, p, l, cx, ry + 11.0, c, *on, 15.0, 0.0, ("zw_cop", *id), true);
+                        if clk {
+                            sfx::play("mover");
+                            match id {
+                                0 => draft.minutes = 5,
+                                1 => draft.minutes = 15,
+                                2 => draft.minutes = 60,
+                                3 => draft.minutes = today,
+                                4 => draft.uses = 1,
+                                5 => draft.uses = 3,
+                                6 => draft.uses = 999,
+                                7 => draft.password = !draft.password,
+                                _ => draft.spectator = !draft.spectator,
+                            }
+                        }
+                        cx += widths[k] + 6.0;
+                    }
+                    p.line_segment([l.p(x + 26.0, ry + 44.0), l.p(x + w - 26.0, ry + 44.0)], l.stroke(1.0, G3));
+                    ry += 44.0;
+                }
+                text(p, l, x + 26.0, ry + 20.0, Align2::LEFT_CENTER, &tx("AL CAMBIAR ALGO SE CREA OTRO CÓDIGO Y EL ANTERIOR DEJA DE VALER", "CHANGING ANYTHING CREATES A NEW CODE; THE OLD ONE STOPS WORKING"), mono(), 11.0, 2.0, G4);
+                let labg = tx("GUARDAR [ENTER]", "SAVE [ENTER]");
+                let gw = galley(p, l, &labg, bc(), 18.0, 0.0, N).size().x / l.scale + 28.0;
+                let (rg, _) = btn(ui, p, l, x + w - 26.0 - gw, y + h - 50.0, &labg, Btn::Filled, 18.0, "zw_cog");
+                let labc = tx("CANCELAR [ESC]", "CANCEL [ESC]");
+                let cw = galley(p, l, &labc, bc(), 18.0, 0.0, N).size().x / l.scale + 28.0;
+                let (rc, _) = btn(ui, p, l, x + w - 40.0 - gw - cw, y + h - 50.0, &labc, Btn::Outline, 18.0, "zw_coc");
+                let fresh = at.elapsed().as_secs_f32() < 0.1;
+                if rg.clicked() || (input && !fresh && ctx.input(|i| i.key_pressed(Key::Enter))) {
+                    let n = *draft;
+                    if n != self.code_opts {
+                        self.code_opts = n;
+                        if d.code.is_some() {
+                            *act = Some(Action::NewCode(n));
+                        }
+                    }
+                    sfx::play("confirmar");
+                    close = true;
+                }
+                if rc.clicked() || (input && !fresh && ctx.input(|i| i.key_pressed(Key::Escape))) {
+                    sfx::play("volver");
+                    close = true;
                 }
             }
             None => {}
