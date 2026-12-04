@@ -366,6 +366,38 @@ impl App {
 
     /// P-00 · Inicio del rediseño Bridge;Gate (`ui/p5/inicio.rs`) con los datos reales.
     /// P-30 · Compartir este PC del rediseño.
+    /// Compartir «1 hora» / «solo esta partida»: se cierra solo.
+    pub(super) fn share_mode_tick(&mut self, ctx: &egui::Context) {
+        if !self.prof.sharing {
+            self.share_until = None;
+            self.share_played = false;
+            return;
+        }
+        let busy = self.host.as_ref().is_some_and(|h| h.playing().is_some() || h.local_id().is_some());
+        let close = match self.share_mode {
+            1 => {
+                ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                self.share_until.is_some_and(|t| std::time::Instant::now() >= t)
+            }
+            2 => {
+                if busy {
+                    self.share_played = true;
+                }
+                self.share_played && !busy
+            }
+            _ => false,
+        };
+        if close {
+            self.prof.sharing = false;
+            let _ = profile::save_profile(&self.prof);
+            if let Some(h) = &self.host {
+                h.disconnect();
+            }
+            self.share_until = None;
+            self.share_played = false;
+        }
+    }
+
     pub(super) fn compartir_screen(&mut self, ui: &mut egui::Ui) {
         use p5::compartir::{Action, Slot};
         let ctx = ui.ctx().clone();
@@ -378,6 +410,7 @@ impl App {
         // con la sala abierta, su propia pantalla (zw_sala): se entra directamente al crearla
         if room_on {
             self.salon_p5(ui, true);
+            p5::compartir::crt_overlay(&ctx, &p5::Lienzo::fit(ui.max_rect()));
             if self.p5_salon_closed {
                 *MUESTRA_SALA.lock().unwrap() = None;
             }
@@ -457,6 +490,23 @@ impl App {
             notices: self.notice_count(),
             who: (self.prof.room_friends, self.prof.room_codes),
             max: self.prof.room_max.clamp(2, 4),
+            pc_lines: pc_lines(),
+            levels: {
+                let lv = |p: &crate::profile::Perms| if p.desktop { t("TODO", "EVERYTHING") } else { t("SOLO JUGAR", "PLAY ONLY") };
+                let sched = |p: &crate::profile::Perms| p.schedule.map(|(a, b)| format!(" · {a}–{b} H")).unwrap_or_default();
+                let yn = |b: bool| if b { t("SÍ", "YES") } else { "NO".to_string() };
+                vec![
+                    (t("MIS PCS", "MY PCS"), lv(&a.mine), yn(a.mine.enter)),
+                    (t("AMIGOS", "FRIENDS"), format!("{}{}", lv(&a.friends), sched(&a.friends)), yn(a.friends.enter && self.prof.room_friends)),
+                    (t("CON CÓDIGO", "WITH A CODE"), format!("{}{}", lv(&a.guests), sched(&a.guests)), if a.guests.enter && self.prof.room_codes { t("AL CREARLO", "WHEN CREATED") } else { "NO".to_string() }),
+                ]
+            },
+            always: backend::service_enabled() && *self.autostart.get_or_insert_with(backend::autostart_enabled),
+            mode: self.share_mode,
+            mode_left: if self.share_mode == 1 { self.share_until.map(|u| u.saturating_duration_since(std::time::Instant::now()).as_secs()) } else { None },
+            screens: Vec::new(),
+            screen_sel: None,
+            band: Vec::new(),
         };
         let input = self.p5_prev == Screen::Clients && self.p5_sweep.is_none();
         let scr = self.p5_comp.get_or_insert_with(|| Box::new(p5::compartir::Compartir::new(&ctx)));
@@ -465,6 +515,8 @@ impl App {
             Some(Action::Back) => self.screen = Screen::Menu,
             Some(Action::ToggleShare) => {
                 self.prof.sharing = !self.prof.sharing;
+                self.share_until = (self.prof.sharing && self.share_mode == 1).then(|| std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                self.share_played = false;
                 let _ = profile::save_profile(&self.prof);
                 p5::sfx::play("interruptor");
                 if !self.prof.sharing {
@@ -474,9 +526,26 @@ impl App {
                 }
             }
             Some(Action::CreateRoom) => {
-                let half = if p5::reduce_motion() { 0.0 } else { p5::trans::start(&ctx) / 2.0 };
-                *OPEN_AT.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(half));
+                // (las puertas ya se han cerrado hacia dentro: la sala se abre ya y se enciende por pantallas)
+                *OPEN_AT.lock().unwrap() = Some(std::time::Instant::now());
+                ctx.request_repaint();
             }
+            Some(Action::Always(on)) => {
+                if backend::service_enabled() != on {
+                    backend::set_service(on);
+                }
+                if backend::autostart_enabled() != on {
+                    backend::set_autostart(on);
+                }
+                self.autostart = Some(backend::autostart_enabled());
+            }
+            Some(Action::Mode(m)) => {
+                self.share_mode = m;
+                self.share_until = (self.prof.sharing && m == 1).then(|| std::time::Instant::now() + std::time::Duration::from_secs(3600));
+                self.share_played = false;
+            }
+            Some(Action::Invite) => self.screen = Screen::Friends,
+            Some(Action::Screen(_)) | Some(Action::Band(..)) => {}
             Some(Action::Who(f, c)) => {
                 self.prof.room_friends = f;
                 self.prof.room_codes = c;
@@ -2456,4 +2525,36 @@ impl App {
             }
         }
     }
+}
+
+/// ESTE PC en Compartir: gráfica, pantalla, red y desde cuándo está encendido (se mira una vez).
+fn pc_lines() -> Vec<(String, String)> {
+    let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+    static CACHE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (gpu, scr) = CACHE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            if let Ok(m) = crate::win::capture::monitors() {
+                let gpu = m.first().map(|x| x.gpu.replace("NVIDIA GeForce ", "").replace("AMD Radeon ", "RADEON ")).unwrap_or_default();
+                let scr = m.iter().map(|x| format!("{}×{}", x.width, x.height)).collect::<Vec<_>>().join(" + ");
+                return (gpu.to_uppercase(), scr);
+            }
+        }
+        (String::new(), String::new())
+    });
+    let mut v = Vec::new();
+    if !gpu.is_empty() {
+        v.push((t("GRÁFICA", "GRAPHICS"), gpu.clone()));
+    }
+    if !scr.is_empty() {
+        v.push((t("PANTALLA", "SCREEN"), scr.clone()));
+    }
+    v.push((t("RED", "NETWORK"), if crate::account::online() { t("EN LÍNEA", "ONLINE") } else { t("SIN CONEXIÓN", "OFFLINE") }));
+    #[cfg(windows)]
+    {
+        let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+        let (h, m) = (secs / 3600, secs / 60 % 60);
+        v.push((t("ENCENDIDO", "ON FOR"), if h > 0 { t(&format!("DESDE HACE {h} H {m:02}"), &format!("{h} H {m:02}")) } else { t(&format!("DESDE HACE {m} MIN"), &format!("{m} MIN")) }));
+    }
+    v
 }

@@ -161,6 +161,11 @@ struct App {
     p5_salon_since: Option<std::time::Instant>,
     p5_salon_end: bool,
     p5_salon_code: Option<(String, String, u64)>,
+    /// Compartir: duración (0 hasta que lo cierre, 1 una hora, 2 solo esta partida), hasta cuándo
+    /// (1 hora) y si ya ha habido partida (solo esta partida).
+    share_mode: u8,
+    share_until: Option<std::time::Instant>,
+    share_played: bool,
     /// (muestra) la sala de mentira se ha terminado.
     p5_salon_closed: bool,
     p5_sala_disc: bool,
@@ -707,6 +712,9 @@ impl App {
             p5_salon_since: None,
             p5_salon_end: false,
             p5_salon_code: None,
+            share_mode: 0,
+            share_until: None,
+            share_played: false,
             p5_salon_closed: false,
             p5_sala_disc: false,
             p5_primera: None,
@@ -3177,6 +3185,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         p5::chrome_begin(&ctx);
         self.prueba_step(&ctx);
+        self.share_mode_tick(&ctx);
         // Cliente portátil (Mac/Linux): el juego se pinta en esta misma ventana.
         if crate::portatil::ui_hook(ui) {
             p5::chrome_skip(&ctx);

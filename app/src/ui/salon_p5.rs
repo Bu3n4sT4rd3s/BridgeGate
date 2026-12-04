@@ -208,8 +208,9 @@ impl App {
         if host && admin {
             let scr_opts = self.p5_salon.as_ref().map(|s| s.code_opts).unwrap_or_default();
             let valid = self.p5_salon_code.as_ref().and_then(|(c, _, _)| if muestra { Some((560, 2)) } else { crate::account::code_state(c) });
-            if valid.is_none() {
-                self.salon_new_code(scr_opts);
+            // (no hay código hasta GENERAR; si caduca o se gasta, desaparece y vuelve el botón)
+            if valid.is_none() && self.p5_salon_code.as_ref().is_some_and(|c| !c.0.starts_with('-')) {
+                self.p5_salon_code = None;
             }
             if let Some((c, pw, total)) = &self.p5_salon_code {
                 let (left, uses_left) = if muestra { (558, 2) } else { crate::account::code_state(c).unwrap_or((0, 0)) };
@@ -334,6 +335,10 @@ impl App {
                 }
             }
             Action::NewCode(o) => self.salon_new_code(o),
+            Action::DropCode => {
+                crate::account::drop_codes();
+                self.p5_salon_code = None;
+            }
             Action::Copy(c) => {
                 ctx.copy_text(c);
                 p5::sfx::play("confirmar");
