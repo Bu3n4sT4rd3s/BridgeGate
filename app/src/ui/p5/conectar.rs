@@ -259,30 +259,46 @@ impl Conectar {
             job.append(&tx("Aún no tienes otros PCs en tu cuenta. Instala Bridge;Gate en otro PC y añádelo con N, o entra en la partida de alguien con un código (C).", "You don't have other PCs in your account yet. Install Bridge;Gate on another PC and add it with N, or join someone's game with a code (C)."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 24.0), color: G5, line_height: Some(l.s(34.0)), ..Default::default() });
             app.galley(l.p(rx, 230.0), app.layout_job(job), G5);
         }
-        // lista (#lst: al pasar el ratón elige, como en el prototipo)
-        let ly = 612.0;
-        let sel_el = self.sel_t.elapsed().as_secs_f32();
-        for (i, pc) in d.pcs.iter().enumerate().take(5) {
-            let y = ly + i as f32 * 33.0;
-            let r = l.r(rx - 4.0, y, 600.0, 32.0);
+        // lista (zz3_ronda ?p=2): cabecera, filas inclinadas con rombo de estado; la elegida, blanca
+        let ly = 596.0;
+        text(&app, &l, rx - 4.0, ly, Align2::LEFT_CENTER, &tx(&format!("TUS PCS · {n}"), &format!("YOUR PCS · {n}")), mono(), 14.0, 5.0, G4);
+        if n > 1 {
+            text(&app, &l, 1800.0, ly, Align2::RIGHT_CENTER, &tx("↑ ↓ ELEGIR", "↑ ↓ PICK"), mono(), 14.0, 5.0, G4);
+        }
+        app.line_segment([l.p(rx - 4.0, ly + 16.0), l.p(1800.0, ly + 16.0)], l.stroke(2.0, G3));
+        const VIS: usize = 3;
+        let first = self.sel.saturating_sub(VIS - 1).min(n.saturating_sub(VIS));
+        let rw = 1800.0 - rx;
+        for (i, pc) in d.pcs.iter().enumerate().skip(first).take(VIS) {
+            let y = ly + 30.0 + (i - first) as f32 * 52.0;
+            let s = i == self.sel;
+            let r = l.r(rx - 4.0, y, rw, 46.0);
             let resp = ui.interact(r, ui.id().with(("con_fila", i)), egui::Sense::click());
             hover_own(&resp);
-            let s = i == self.sel;
-            let pad = if s { 12.0 + 10.0 * if reduce_motion() { 1.0 } else { ease((sel_el / 0.35).clamp(0.0, 1.0)) } } else { 12.0 };
-            if s {
-                app.rect_filled(r, 0.0, Color32::from_rgb(0x18, 0x18, 0x19));
-                app.rect_filled(l.r(rx - 4.0, y, 3.0, 32.0), 0.0, B);
+            let hov = resp.hovered() && !s;
+            let r2 = if hov { r.translate(l.v(6.0, 0.0)) } else { r };
+            let bg = if s { B } else if hov { Color32::from_rgb(0x22, 0x22, 0x26) } else { Color32::from_rgb(0x16, 0x16, 0x19) };
+            app.add(Shape::convex_polygon(skew_quad(r2, -6.0).to_vec(), bg, Stroke::NONE));
+            let ox = l.inv(r2.min).x;
+            let (cn, cs) = if s { (N, N) } else { (B, G5) };
+            // rombo: lleno si está encendido, hueco si no
+            let dc = l.p(ox + 20.0, y + 23.0);
+            let dd = l.s(6.0);
+            let dq = vec![dc + vec2(0.0, -dd), dc + vec2(dd, 0.0), dc + vec2(0.0, dd), dc + vec2(-dd, 0.0)];
+            if pc.state == State::Off {
+                app.add(Shape::closed_line(dq, l.stroke(2.0, if s { N } else { G4 })));
+            } else {
+                app.add(Shape::convex_polygon(dq, cn, Stroke::NONE));
             }
-            let (cn, cs) = if s { (B, B) } else if resp.hovered() { (B, G5) } else { (G5, G4) };
-            text(&app, &l, rx - 4.0 + pad, y + 16.0, Align2::LEFT_CENTER, &pc.label.to_uppercase(), mono(), 16.0, 1.0, cn);
-            text(&app, &l, rx - 4.0 + pad + 164.0, y + 16.0, Align2::LEFT_CENTER, &state_text(pc.state), mono(), 16.0, 1.0, cs);
+            let nclip = app.with_clip_rect(l.r(ox + 40.0, y, rw * 0.42, 46.0));
+            text(&nclip, &l, ox + 40.0, y + 23.0, Align2::LEFT_CENTER, &pc.label.to_uppercase(), bc(), 24.0, 0.0, cn);
+            let sclip = app.with_clip_rect(l.r(ox + 40.0 + rw * 0.42, y, rw * 0.4, 46.0));
+            text(&sclip, &l, ox + 48.0 + rw * 0.42, y + 23.0, Align2::LEFT_CENTER, &state_text(pc.state).to_uppercase(), mono(), 15.0, 2.0, cs);
             let extra = match pc.ping {
-                Some(ms) => format!("{ms} ms"),
-                None if pc.state == State::Off => "--".into(),
-                None => pc.game.to_uppercase(),
+                Some(ms) => format!("{ms} MS"),
+                None => "—".into(),
             };
-            let clip = app.with_clip_rect(l.r(rx + 390.0, y, 196.0, 32.0));
-            text(&clip, &l, rx + 584.0, y + 16.0, Align2::RIGHT_CENTER, &extra, mono(), 15.0, 1.0, cs);
+            text(&app, &l, ox + rw - 16.0, y + 23.0, Align2::RIGHT_CENTER, &extra, bc(), 20.0, 0.0, cn);
             if hover_pick(ui, &resp) || resp.clicked() {
                 self.select(i, n);
             }
@@ -290,84 +306,47 @@ impl Conectar {
                 act = self.primary(pc, d.busy);
             }
         }
-        if n > 5 {
-            text(&app, &l, rx + 8.0, ly + 5.0 * 33.0 + 10.0, Align2::LEFT_CENTER, &format!("+{} · ↑↓", n - 5), mono(), 14.0, 2.0, G4);
-        }
-        if dashed_button(ui, &app, &l, rx, 802.0, &tx("+ AÑADIR UN PC [N]", "+ ADD A PC [N]"), "con_add") {
-            act = Some(Action::Add);
-        }
-        // #codbtn: relleno blanco
+        // botones a lo ancho: añadir (discontinuo) y entrar con código (blanco)
+        let by = 802.0;
+        let bw = (rw - 18.0) / 2.0;
         {
-            let g = galley(&app, &l, &tx("ENTRAR CON UN CÓDIGO [C]", "JOIN WITH A CODE [C]"), bc(), 22.0, 0.0, N);
-            let w = g.size().x / l.scale + 36.0;
-            let r = l.r(rx + 300.0, 802.0, w, 36.0);
+            let r = l.r(rx - 4.0, by, bw, 46.0);
+            let resp = ui.interact(r, ui.id().with("con_add"), egui::Sense::click());
+            hover_own(&resp);
+            let q = skew_quad(r, -12.0);
+            let col = if resp.hovered() { B } else { G5 };
+            for k in 0..4 {
+                let (a, b) = (q[k], q[(k + 1) % 4]);
+                let nseg = ((b - a).length() / l.s(12.0)) as usize;
+                for s2 in (0..nseg).step_by(2) {
+                    app.line_segment([a + (b - a) * (s2 as f32 / nseg as f32), a + (b - a) * ((s2 + 1) as f32 / nseg as f32)], l.stroke(3.0, col));
+                }
+            }
+            let g = galley(&app, &l, &tx("+ AÑADIR UN PC", "+ ADD A PC"), bc(), 24.0, 0.0, B);
+            app.galley(r.center() - g.size() / 2.0, g, B);
+            if resp.clicked() {
+                act = Some(Action::Add);
+            }
+        }
+        {
+            let r = l.r(rx - 4.0 + bw + 18.0, by, bw, 46.0);
             let resp = ui.interact(r, ui.id().with("con_cod"), egui::Sense::click());
             hover_own(&resp);
             let q = grow(skew_quad(r, -12.0).to_vec(), resp.hovered());
-            p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            app.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            let g = galley(&app, &l, &tx("ENTRAR CON UN CÓDIGO", "JOIN WITH A CODE"), bc(), 24.0, 0.0, N);
             app.galley(r.center() - g.size() / 2.0, g, N);
-            if resp.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
             if resp.clicked() {
                 self.code = Some(Anim::new(0.25));
                 sfx::play("abrir");
             }
         }
+        text(&app, &l, rx - 4.0, 880.0, Align2::LEFT_CENTER, &tx("CALIDAD, PANTALLA VIRTUAL, AUDIO Y MANDOS: EN LOS AJUSTES DE CADA PC", "QUALITY, VIRTUAL DISPLAY, AUDIO AND CONTROLLERS: IN EACH PC'S SETTINGS"), mono(), 13.0, 3.0, G4);
         if let Some((m, err)) = &d.server_msg {
-            text(&app, &l, rx, 874.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
+            text(&app, &l, rx - 4.0, 916.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
         }
-        // #cons: calidad de este PC + pantalla virtual, audio y mandos (de la conexión)
-        if let Some(pc) = d.pcs.get(self.sel).filter(|p| p.owner.is_empty()) {
-            app.line_segment([l.p(rx - 4.0, 944.0), l.p(1800.0, 944.0)], l.stroke(2.0, G3));
-            let r = text(&app, &l, rx - 4.0, 975.0, Align2::LEFT_CENTER, &tx("CALIDAD", "QUALITY"), mono(), 15.0, 1.0, G5);
-            let opts = [tx("AUTO", "AUTO"), "720".to_string(), "1080".to_string(), "1440".to_string()];
-            let gs: Vec<_> = opts.iter().map(|o| galley(&app, &l, o, bc(), 20.0, 0.0, B)).collect();
-            let ws: Vec<f32> = gs.iter().map(|g| g.size().x / l.scale + 24.0).collect();
-            let mut x = l.inv(r.right_center()).x + 22.0;
-            let total: f32 = ws.iter().sum();
-            app.add(Shape::closed_line(skew_quad(l.r(x, 961.0, total, 28.0), -12.0).to_vec(), l.stroke(2.0, G3)));
-            for (k, _) in gs.into_iter().enumerate() {
-                let cr = l.r(x, 961.0, ws[k], 28.0);
-                let resp = ui.interact(cr, ui.id().with(("con_cal", k)), egui::Sense::click());
-                hover_own(&resp);
-                let s = pc.quality == k;
-                if s {
-                    app.add(Shape::convex_polygon(skew_quad(cr, -12.0).to_vec(), B, Stroke::NONE));
-                }
-                let col = if s { N } else if resp.hovered() { B } else { G5 };
-                let g = galley(&app, &l, &opts[k], bc(), 20.0, 0.0, col);
-                app.galley(cr.center() - g.size() / 2.0, g, col);
-                if resp.clicked() && !s {
-                    sfx::play("interruptor");
-                    act = Some(Action::Quality(pc.id.clone(), k));
-                }
-                x += ws[k];
-            }
-            // interruptores (m3_conectar .tg; #cons envuelve: segunda línea)
-            let mut tgx = rx - 4.0;
-            let ty = 1006.0;
-            let names = [tx("PANTALLA VIRTUAL", "VIRTUAL DISPLAY"), tx("AUDIO", "AUDIO"), tx("MANDOS", "CONTROLLERS")];
-            for (k, nm) in names.iter().enumerate() {
-                let on = d.toggles[k];
-                let sw = l.r(tgx, ty - 7.0, 30.0, 14.0);
-                let g = galley(&app, &l, nm, mono(), 15.0, 1.0, G5);
-                let full = egui::Rect::from_min_max(sw.left_top() - l.v(2.0, 6.0), pos2(sw.right() + l.s(8.0) + g.size().x, sw.bottom() + l.s(6.0)));
-                let resp = ui.interact(full, ui.id().with(("con_tg", k)), egui::Sense::click());
-                hover_own(&resp);
-                let col = if on { B } else { G4 };
-                app.add(Shape::closed_line(skew_quad(sw, -12.0).to_vec(), l.stroke(2.0, col)));
-                let kx = ctx.animate_bool_with_time(ui.id().with(("con_tgk", k)), on, 0.3);
-                let kr = l.r(tgx + 3.0 + 14.0 * kx, ty - 3.0, 10.0, 6.0);
-                app.add(Shape::convex_polygon(skew_quad(kr, -12.0).to_vec(), col, Stroke::NONE));
-                app.galley(pos2(sw.right() + l.s(8.0), sw.center().y - g.size().y / 2.0), g, if resp.hovered() { B } else { G5 });
-                if resp.clicked() {
-                    sfx::play("interruptor");
-                    act = Some(Action::Toggle(k));
-                }
-                tgx += 38.0 + l.inv(full.right_top()).x - l.inv(sw.right_top()).x;
-            }
-        }
+        // (calidad, pantalla virtual, audio y mandos: en los ajustes de cada PC)
+
 
         if let Some(a) = self.code_dialog(ui, &l, screen, d.code, d.code_pw) {
             act = Some(a);
@@ -870,9 +849,13 @@ impl Conectar {
             let fg = ui.painter().clone();
             dialog_box(&fg, l, screen, r, &a);
             a.tick(&ctx);
-            let o = l.inv(r.min);
-            text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("ENTRAR CON UN CÓDIGO", "JOIN WITH A CODE"), bc(), 40.0, 0.0, N);
-            text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &tx("Para entrar en la partida de alguien: te lo da quien te invita.", "To join someone's game: the person inviting you gives it to you."), inter(), 18.0, 0.0, G3);
+            // (todo entra con la ventana, que sube 40 px; y por dentro oscura: en blanco costaba leer)
+            let dy = l.s(40.0) * (1.0 - a.t());
+            let rr = r.translate(vec2(0.0, dy));
+            fg.add(Shape::convex_polygon(vec![pos2(rr.left() + l.s(20.0), rr.top() + l.s(3.0)), pos2(rr.right() - l.s(3.0), rr.top() + l.s(3.0)), pos2(rr.right() - l.s(3.0), rr.bottom() - l.s(20.0)), pos2(rr.right() - l.s(20.0), rr.bottom() - l.s(3.0)), pos2(rr.left() + l.s(3.0), rr.bottom() - l.s(3.0)), pos2(rr.left() + l.s(3.0), rr.top() + l.s(20.0))], Color32::from_rgb(0x14, 0x14, 0x16), Stroke::NONE));
+            let o = l.inv(rr.min);
+            text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("ENTRAR CON UN CÓDIGO", "JOIN WITH A CODE"), bc(), 40.0, 0.0, B);
+            text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &tx("Para entrar en la partida de alguien: te lo da quien te invita.", "To join someone's game: the person inviting you gives it to you."), inter(), 18.0, 0.0, G5);
             // (el foco, un fotograma después: la tecla C que lo abrió no se escribe en el campo)
             if !fresh && !ctx.text_edit_focused() && code.is_empty() && pw.is_empty() && a.start.elapsed().as_secs_f32() < 0.3 {
                 focus_field(&ctx, "con_codigo");
@@ -880,8 +863,8 @@ impl Conectar {
             let r1 = text_field(ui, l, o.x + 40.0, o.y + 140.0, 720.0, &tx("CÓDIGO", "CODE"), code, "ABC123", "con_codigo");
             let r2 = text_field(ui, l, o.x + 40.0, o.y + 196.0, 720.0, &tx("CLAVE", "PASSWORD"), pw, &tx("si tiene", "if any"), "con_clave");
             let enter = !fresh && ctx.input(|i| i.key_pressed(Key::Enter)) && (r1.lost_focus() || r2.lost_focus() || !ctx.text_edit_focused());
-            let (rb, w) = button_light(ui, &fg, l, o.x + 40.0, o.y + 280.0, &tx("ENTRAR", "JOIN"), true, 26.0, "con_entrar");
-            let (rc, _) = button_light(ui, &fg, l, o.x + 60.0 + w, o.y + 280.0, &tx("CANCELAR [ESC]", "CANCEL [ESC]"), false, 26.0, "con_cancelar");
+            let (rb, w) = button(ui, &fg, l, o.x + 40.0, o.y + 280.0, &tx("ENTRAR", "JOIN"), true, 26.0, "con_entrar");
+            let (rc, _) = button(ui, &fg, l, o.x + 60.0 + w, o.y + 280.0, &tx("CANCELAR [ESC]", "CANCEL [ESC]"), false, 26.0, "con_cancelar");
             if (rb.clicked() || enter) && !code.trim().is_empty() {
                 out = Some(Action::JoinCode);
             }
