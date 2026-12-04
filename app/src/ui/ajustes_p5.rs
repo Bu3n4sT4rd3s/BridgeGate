@@ -538,7 +538,9 @@ impl App {
                 serde_json::json!({ "id": "0121", "category": "No me llegaba el correo de vinculación", "status": "cerrado", "created": now - 1900000, "messages": [] }),
             ];
         }
-        let list: Vec<Ticket> = raw.iter().map(|t| Ticket {
+        let show_closed = self.t_admin_closed;
+        let list: Vec<Ticket> = raw.iter().filter(|t| !admin || show_closed || t["status"] != "cerrado").map(|t| Ticket {
+            claude: t["claude"].as_bool().unwrap_or(false),
             id: t["id"].as_str().unwrap_or("").to_string(),
             subject: if admin { format!("{} · {}", t["user"].as_str().unwrap_or(""), t["category"].as_str().unwrap_or("")) } else { t["category"].as_str().unwrap_or("").to_string() },
             status: t["status"].as_str().unwrap_or("abierto").to_string(),
@@ -553,7 +555,7 @@ impl App {
         let notices = self.notice_count();
         let sending = self.t_sending.load(Ordering::SeqCst);
         let scr = self.p5_tickets.get_or_insert_with(|| Box::new(p5::tickets::Tickets::new(&ctx)));
-        let act = scr.ui(ui, p5::tickets::Data { list, notices, msg: crate::account::message(), sending, reply: &mut reply, subject: &mut subject, body: &mut body, diag: &mut diag, admin }, input);
+        let act = scr.ui(ui, p5::tickets::Data { list, notices, msg: crate::account::message(), sending, reply: &mut reply, subject: &mut subject, body: &mut body, diag: &mut diag, admin, show_closed }, input);
         self.t_diag = diag;
         match act {
             None => {}
@@ -562,6 +564,10 @@ impl App {
                 self.p5_tickets_admin = false;
                 self.p5_tickets = None;
             }
+            Some(Action::Unclaude(id)) => crate::account::ticket_admin("unclaude", &id, ""),
+            Some(Action::Reopen(id)) => crate::account::ticket_admin("reopen", &id, ""),
+            Some(Action::Refresh) => crate::account::ticket_admin("list", "", ""),
+            Some(Action::ToggleClosed) => self.t_admin_closed = !self.t_admin_closed,
             Some(Action::Claude(id)) => {
                 crate::account::ticket_admin("claude", &id, reply.trim());
                 reply.clear();

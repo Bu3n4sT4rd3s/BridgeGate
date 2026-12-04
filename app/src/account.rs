@@ -621,7 +621,7 @@ mod tests {
 // ---------------------------------------------------------------- cuenta: mis PCs
 
 /// Uno de los PCs de mi cuenta, como lo ve este PC.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct MyPc {
     pub id: String,
     pub label: String,
@@ -639,6 +639,14 @@ pub struct MyPc {
     pub wake: bool,
     /// Encendido pero con Puente cerrado: lo atiende el servicio y Puente se abre al conectar.
     pub closed: bool,
+    /// Lo que publica de su equipo: GPU, CPU, pantalla y encendido desde (Unix).
+    pub gpu: String,
+    pub cpu: String,
+    pub res: String,
+    pub boot: Option<u64>,
+    /// Su IP local (para saber si está en mi red) y lo que tarda en llegar al servidor.
+    pub lan: String,
+    pub srv: Option<u32>,
 }
 
 /// Mis PCs (menos este).
@@ -664,6 +672,12 @@ pub fn my_pcs() -> Vec<MyPc> {
                 away: v["away"].as_bool().unwrap_or(false),
                 wake: d.wake,
                 closed: v["cerrado"].as_bool().unwrap_or(false),
+                gpu: v["hw"]["gpu"].as_str().unwrap_or("").to_string(),
+                cpu: v["hw"]["cpu"].as_str().unwrap_or("").to_string(),
+                res: v["hw"]["res"].as_str().unwrap_or("").to_string(),
+                boot: v["hw"]["boot"].as_u64().filter(|b| *b > 0),
+                lan: v["lan"].as_str().unwrap_or("").to_string(),
+                srv: v["srv"].as_u64().map(|x| x as u32),
             }
         })
         .collect()

@@ -79,11 +79,11 @@ const LINE: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA0);
 const MUTE: Color32 = Color32::from_rgb(0x55, 0x55, 0x5C);
 const MUTE2: Color32 = Color32::from_rgb(0x77, 0x77, 0x7F);
 
-/// Logo en color (el sigilo rojo): solo aquí y en la intro.
+/// Logo de la primera vez (gris, como en el HUD: el diseño es monocromo).
 pub fn logo_color(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    image::load_from_memory(include_bytes!("../../../assets/p5/logo_color.png")).ok().map(|i| {
+    image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
         let i = i.to_rgba8();
-        ctx.load_texture("p5_logo_color", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        ctx.load_texture("p5_logo_primera", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
     })
 }
 

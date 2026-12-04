@@ -115,6 +115,9 @@ impl Member {
     }
 }
 
+/// Espera entre votaciones (no se pueden encadenar ni solapar).
+pub const VOTE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Default)]
 pub struct Room {
     pub members: Vec<Member>,
@@ -134,6 +137,8 @@ pub struct Room {
     /// Resultado de la última votación.
     pub last_vote: Option<String>,
     pub last_vote_kind: Option<(bool, VoteKind)>,
+    /// Hasta cuándo no se puede empezar otra votación (tras acabar una).
+    pub vote_cool: Option<std::time::Instant>,
     /// Para el historial: cuándo empezó, quién ha estado y a qué se ha jugado.
     pub started: u64,
     pub players_seen: Vec<String>,
@@ -366,6 +371,7 @@ impl Room {
             self.last_vote = Some(format!("Aprobado: {}", kind.text()));
             self.last_vote_kind = Some((true, kind.clone()));
             self.vote = None;
+            self.vote_cool = Some(std::time::Instant::now() + VOTE_COOLDOWN);
             self.version += 1;
             if let VoteKind::Kick { id, .. } = &kind {
                 if let Some(t) = self.get(*id) {
@@ -379,6 +385,7 @@ impl Room {
             self.last_vote = Some(format!("Rechazado: {}", v.kind.text()));
             self.last_vote_kind = Some((false, v.kind.clone()));
             self.vote = None;
+            self.vote_cool = Some(std::time::Instant::now() + VOTE_COOLDOWN);
             self.version += 1;
         }
         Applied::Nothing
@@ -855,6 +862,9 @@ impl Room {
                 if self.vote.is_some() {
                     return Err("ya hay una votación en marcha".into());
                 }
+                if let Some(c) = self.vote_cool.filter(|c| *c > std::time::Instant::now()) {
+                    return Err(format!("espera {} s para otra votación", (c - std::time::Instant::now()).as_secs() + 1).into());
+                }
                 if let VoteKind::Kick { id, .. } = vote {
                     let t = self.get(*id).ok_or("ya no está")?;
                     if t.peer_key == LOCAL_KEY {
@@ -1059,15 +1069,20 @@ mod tests {
         assert_eq!(r.view(a, 4, false, false, 4).vote.unwrap().needed, 2);
         assert_eq!(r.apply(Some(a), &RoomCmd::Cast { yes: true }).unwrap(), Applied::VotePassed(game.clone()));
         assert!(r.vote.is_none() && r.last_vote.as_deref().unwrap().starts_with("Aprobado"));
+        // tras acabar una, hay que esperar antes de empezar otra
+        assert!(r.apply(Some(b), &RoomCmd::StartVote { vote: game.clone() }).unwrap_err().contains("espera"), "cooldown");
+        r.vote_cool = None;
         // echar a c: votan a y b (c no); con un no ya no sale
         let kick = VoteKind::Kick { id: c, name: "c".into() };
         r.apply(Some(b), &RoomCmd::StartVote { vote: kick.clone() }).unwrap();
         assert!(r.apply(Some(c), &RoomCmd::Cast { yes: false }).is_err(), "no vota sobre sí mismo");
         r.apply(Some(a), &RoomCmd::Cast { yes: false }).unwrap();
         assert!(r.vote.is_none() && r.last_vote.as_deref().unwrap().starts_with("Rechazado"));
+        r.vote_cool = None;
         r.apply(Some(b), &RoomCmd::StartVote { vote: kick }).unwrap();
         r.apply(Some(a), &RoomCmd::Cast { yes: true }).unwrap();
         assert!(r.get(c).unwrap().stop.load(std::sync::atomic::Ordering::SeqCst), "echado por votación");
+        r.vote_cool = None;
         assert!(r.apply(Some(b), &RoomCmd::StartVote { vote: VoteKind::Kick { id: a, name: "a".into() } }).is_err(), "al admin no");
     }
 

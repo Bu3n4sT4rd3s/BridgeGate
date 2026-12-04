@@ -3039,14 +3039,19 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        visuals.panel_fill.to_normalized_gamma_f32()
+        // siempre opaco: con la ventana transparente, en Windows un fotograma sin fondo se ve blanco
+        let mut c = visuals.panel_fill.to_normalized_gamma_f32();
+        c[3] = 1.0;
+        c
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        p5::chrome_begin(&ctx);
         self.prueba_step(&ctx);
         // Cliente portátil (Mac/Linux): el juego se pinta en esta misma ventana.
         if crate::portatil::ui_hook(ui) {
+            p5::chrome_skip(&ctx);
             return;
         }
         // muestra del rediseño Bridge;Gate (fase 1)
@@ -3058,6 +3063,8 @@ impl eframe::App for App {
                 self.p5demo = None;
                 p5::sfx::play("barrido_vuelta");
             }
+            p5::frame_over(&ctx);
+            p5::chrome_end();
             return;
         }
         // muestra: abrir la ficha de una persona
@@ -3093,6 +3100,8 @@ impl eframe::App for App {
         }
         p5::frame_over(ui.ctx());
         self.p5_transitions(&ctx);
+        p5::hover_sound(&ctx);
+        p5::chrome_end();
         // (la ventana del overlay, en todos los fotogramas desde que existe: si un fotograma no se
         // pidiera, egui la cerraría y al volver a crearla saldría un destello)
         if self.ov_alive {
@@ -3608,7 +3617,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::update::upload_logs_background(k);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(true),
+        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
@@ -5089,6 +5098,7 @@ impl App {
             locked: true,
             multi: true,
             schedule: Some((17, 22)),
+            days: Vec::new(),
             daily_limit_min: Some(120),
             expires_at: None,
             ask_each_time: false,

@@ -1239,6 +1239,9 @@ pub struct Perms {
     /// Horario (de, a) en horas locales; None = a cualquier hora.
     #[serde(default)]
     pub schedule: Option<(u8, u8)>,
+    /// Días de la semana en que puede entrar (0 = lunes … 6 = domingo); vacío = todos.
+    #[serde(default)]
+    pub days: Vec<u8>,
     /// Minutos al día como mucho; None = sin límite.
     #[serde(default)]
     pub daily_min: Option<u32>,
@@ -1249,10 +1252,10 @@ pub struct Perms {
 
 impl Perms {
     fn all() -> Self {
-        Self { desktop: true, locked: true, multi: true, power: true, clipboard: true, files: true, ask: false, schedule: None, daily_min: None, denied: Vec::new() }
+        Self { desktop: true, locked: true, multi: true, power: true, clipboard: true, files: true, ask: false, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new() }
     }
     fn play_only(ask: bool) -> Self {
-        Self { desktop: false, locked: false, multi: true, power: false, clipboard: false, files: false, ask, schedule: None, daily_min: None, denied: Vec::new() }
+        Self { desktop: false, locked: false, multi: true, power: false, clipboard: false, files: false, ask, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new() }
     }
 }
 
@@ -1302,6 +1305,8 @@ pub struct PermsOver {
     #[serde(default)]
     pub schedule: Option<Option<(u8, u8)>>,
     #[serde(default)]
+    pub days: Option<Vec<u8>>,
+    #[serde(default)]
     pub daily_min: Option<Option<u32>>,
     #[serde(default)]
     pub denied: Option<Vec<String>>,
@@ -1313,7 +1318,7 @@ impl PermsOver {
     }
     /// Cuántas cosas cambia respecto a su nivel.
     pub fn count(&self) -> usize {
-        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some(), self.daily_min.is_some(), self.denied.is_some()]
+        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some(), self.days.is_some(), self.daily_min.is_some(), self.denied.is_some()]
             .iter()
             .filter(|b| **b)
             .count()
@@ -1340,6 +1345,9 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
         e.ask = o.ask.unwrap_or(e.ask);
         if let Some(s) = o.schedule {
             e.schedule = s;
+        }
+        if let Some(d) = &o.days {
+            e.days = d.clone();
         }
         if let Some(d) = o.daily_min {
             e.daily_min = d;

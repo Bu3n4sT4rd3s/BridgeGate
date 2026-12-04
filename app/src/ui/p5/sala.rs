@@ -124,6 +124,14 @@ impl Sala {
     /// Opciones de la ficha de un jugador: (texto, orden, pide confirmar).
     fn ficha_items(d: &Data, p: &Player) -> Vec<(String, Option<RoomCmd>, bool)> {
         let mut v: Vec<(String, Option<RoomCmd>, bool)> = vec![(tx("VER PERFIL", "VIEW PROFILE"), None, false)];
+        if p.me && d.local && d.admin && !p.admin {
+            // el dueño del PC, tras dar la corona a otro
+            v.push((tx("VOLVER A SER ADMIN", "BE ADMIN AGAIN"), Some(RoomCmd::Admin { id: p.id }), false));
+        }
+        let me_plays = d.players.iter().any(|q| q.me && !q.spectator);
+        if !p.me && !d.admin && me_plays && !p.admin && !p.spectator && d.vote.is_none() {
+            v.push((tx("VOTAR PARA ECHARLE", "VOTE TO KICK"), Some(RoomCmd::StartVote { vote: crate::room::VoteKind::Kick { id: p.id, name: p.name.clone() } }), true));
+        }
         if p.me {
             if p.spectator {
                 if !d.admin {

@@ -75,8 +75,8 @@ impl Ajustes {
             let n = k(Key::E) - k(Key::Q);
             if n != 0 {
                 let t = (d.tab as isize + n).rem_euclid(7) as usize;
-                trans::tab(&ctx);
                 self.tab_at = Anim::new(0.3);
+                sfx::nav("pestana");
                 act = Some(Action::Tab(t));
             }
             if k(Key::R) > 0 {
@@ -134,8 +134,8 @@ impl Ajustes {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if resp.clicked() && i != d.tab {
-                trans::tab(&ctx);
                 self.tab_at = Anim::new(0.3);
+                sfx::nav("pestana");
                 act = Some(Action::Tab(i));
             }
             x += w + 8.0;

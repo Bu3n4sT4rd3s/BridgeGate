@@ -11,7 +11,18 @@ use std::time::{Duration, Instant};
 const AUTOR: &str = "Buen4sT4rd3s";
 const SIM: &[char] = &['<', '>', '/', '\\', '#', '$', '%', '&', '@', '*', '+', '=', '?', '!', '0', '1'];
 const BLUE: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
-const RED: Color32 = Color32::from_rgb(0xC4, 0x37, 0x2D);
+/// (antes rojo; el programa es monocromo: decisión del usuario 2026-12-04)
+const RED: Color32 = Color32::from_rgb(0x8C, 0x8C, 0x92);
+
+/// Desatura un fotograma RGBA (el vídeo del logo trae el sigilo en rojo; dentro del programa, gris).
+fn gray(px: &mut [u8]) {
+    for p in px.chunks_exact_mut(4) {
+        let y = ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8;
+        p[0] = y;
+        p[1] = y;
+        p[2] = y;
+    }
+}
 /// Fin: a los 14 s vuelve la ventana; a los 14,5 s se suelta el teclado.
 pub const END: f32 = 14.5;
 
@@ -35,7 +46,8 @@ impl Video {
         let frame = Arc::new(Mutex::new(None));
         // muestra para capturas (sin decodificador compatible): un fotograma fijo de disco
         if let Some(img) = std::env::var_os("PUENTE_P5_INTRO_FOTO").and_then(|p| image::open(p).ok()) {
-            let i = img.to_rgba8();
+            let mut i = img.to_rgba8();
+            gray(&mut i);
             *frame.lock().unwrap() = Some((1, crate::portatil::video::Rgba { w: i.width() as usize, h: i.height() as usize, px: i.into_raw() }));
             return Self { frame, shown: 0, tex: None };
         }
@@ -56,7 +68,8 @@ impl Video {
                 if due > now {
                     std::thread::sleep(due - now);
                 }
-                if let Ok(Some(rgba)) = dec.decode(&data[w[0]..w[1]]) {
+                if let Ok(Some(mut rgba)) = dec.decode(&data[w[0]..w[1]]) {
+                    gray(&mut rgba.px);
                     *f2.lock().unwrap() = Some((i + 1, rgba));
                 }
             }
@@ -283,7 +296,7 @@ impl Intro {
             // fantasma rojo
             if rnd() < i2 * 0.7 {
                 let o = l.s(4.0 + i2 * 26.0) * if rnd() < 0.5 { -1.0 } else { 1.0 };
-                p.image(tex, vr.translate(vec2(o, 0.0)), full, Color32::from_rgba_unmultiplied(0xC4, 0x37, 0x2D, ((0.25 + i2 * 0.35) * 160.0) as u8));
+                p.image(tex, vr.translate(vec2(o, 0.0)), full, Color32::from_rgba_unmultiplied(0x8C, 0x8C, 0x92, ((0.25 + i2 * 0.35) * 160.0) as u8));
             }
             // cortes horizontales desplazados
             if rnd() < 0.15 + i2 * 0.8 {
@@ -311,7 +324,7 @@ impl Intro {
             }
             let ny = 70.2 * vh + dy;
             let shake = if (4.0..4.26).contains(&tf) { (rnd() - 0.5) * 9.0 } else { 0.0 };
-            text(p, l, 960.0 + dx + shake - 0.35 * vh, ny + 0.2 * vh, Align2::CENTER_CENTER, &nm, bcb(), 9.5 * vh, 0.4 * vh, Color32::from_rgba_unmultiplied(0xC4, 0x37, 0x2D, (140.0 * ta) as u8));
+            text(p, l, 960.0 + dx + shake - 0.35 * vh, ny + 0.2 * vh, Align2::CENTER_CENTER, &nm, bcb(), 9.5 * vh, 0.4 * vh, Color32::from_rgba_unmultiplied(0x8C, 0x8C, 0x92, (140.0 * ta) as u8));
             text(p, l, 960.0 + dx + shake, ny, Align2::CENTER_CENTER, &nm, bcb(), 9.5 * vh, 0.4 * vh, wa(B));
             if tf >= 3.9 {
                 let mut sub = deco(&tx("BIENVENIDO A BRIDGE;GATE", "WELCOME TO BRIDGE;GATE"), ((tf - 3.9) / 0.9).clamp(0.0, 1.0));
