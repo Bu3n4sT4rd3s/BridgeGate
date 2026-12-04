@@ -337,6 +337,36 @@ pub fn text_rot(p: &Painter, center: Pos2, g: Arc<egui::Galley>, deg: f32, color
     p.add(TextShape::new(center - rot, g, color).with_angle(a));
 }
 
+/// Como [`text_rot`], pero escalando `k` veces el texto ya maquetado (malla con la misma textura).
+/// Para animar el tamaño: pedir a egui un tamaño de letra nuevo en cada fotograma llena el atlas de
+/// glifos, y al pasar del 80 % egui lo vacía y lo vuelve a subir entero (el «destello» del menú).
+pub fn text_rot_scaled(p: &Painter, center: Pos2, g: Arc<egui::Galley>, deg: f32, color: Color32, k: f32) {
+    if (k - 1.0).abs() < 0.001 {
+        return text_rot(p, center, g, deg, color);
+    }
+    let [tw, th] = p.ctx().fonts(|f| f.font_image_size());
+    let norm = vec2(1.0 / tw as f32, 1.0 / th as f32);
+    let rot = egui::emath::Rot2::from_angle(deg.to_radians());
+    let half = g.size() / 2.0;
+    let mut mesh = egui::Mesh::default();
+    for row in &g.rows {
+        let m = &row.visuals.mesh;
+        let base = mesh.vertices.len() as u32;
+        mesh.indices.extend(m.indices.iter().map(|i| i + base));
+        mesh.vertices.extend(m.vertices.iter().map(|v| egui::epaint::Vertex {
+            pos: center + rot * ((row.pos.to_vec2() + v.pos.to_vec2() - half) * k),
+            uv: (v.uv.to_vec2() * norm).to_pos2(),
+            color: if v.color == Color32::PLACEHOLDER { color } else { v.color },
+        }));
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// Tamaño de letra animado redondeado a pasos de 2 px del lienzo (pocos tamaños distintos en el atlas).
+pub fn snap_px(px: f32) -> f32 {
+    (px * 0.5).round().max(0.5) * 2.0
+}
+
 /// Número con punto de miles («22.942»), sin depender del idioma del sistema.
 pub fn thousands(n: u64) -> String {
     let s = n.to_string();

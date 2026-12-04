@@ -131,9 +131,10 @@ pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
             if k < 1.0 {
                 ctx.request_repaint();
             }
-            let g = galley(&p, &l, big, bcb(), 80.0 * (1.5 - 0.5 * ease(k)), 0.0, N);
-            let gy = l.p(x0 + 52.0, y + 40.0).y - g.size().y / 2.0;
-            p.galley(pos2(l.p(x0 + 52.0, 0.0).x, gy), g, N.gamma_multiply(0.2 + 0.8 * ease(k)));
+            let g = galley(&p, &l, big, bcb(), 80.0, 0.0, N);
+            let zk = 1.5 - 0.5 * ease(k);
+            let c = l.p(x0 + 52.0, y + 40.0) + vec2(g.size().x * zk / 2.0, 0.0);
+            text_rot_scaled(&p, c, g, 0.0, N.gamma_multiply(0.2 + 0.8 * ease(k)), zk);
             y += 86.0;
         }
         if let Some(f) = s.bar {
