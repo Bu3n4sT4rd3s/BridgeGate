@@ -846,12 +846,16 @@ pub fn hover_sound(ctx: &egui::Context) {
     static LAST: std::sync::Mutex<Option<egui::Id>> = std::sync::Mutex::new(None);
     // lo que se puede pulsar (clic, no arrastre): mano y sonido, aunque la pantalla no lo pida
     let hov = ctx.interaction_snapshot(|s| s.hovered.iter().next().copied());
-    let clickable = hov.and_then(|id| ctx.read_response(id)).is_some_and(|r| r.sense.senses_click() && !r.sense.senses_drag() && r.enabled());
+    // (se puede pulsar: sentido de clic, activo y no una zona enorme —las que cubren media ventana
+    // son «clic en cualquier sitio» y no deben sonar ni enmarcarse—)
+    let win = ctx.content_rect();
+    let clickable = hov.and_then(|id| ctx.read_response(id)).is_some_and(|r| r.sense.senses_click() && r.enabled() && r.rect.area() < win.area() * 0.4);
     if clickable && ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Default {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     // lo que no se resalta solo: esquinas de cursor alrededor (como la carátula o la celda elegidas)
-    if clickable && FRAMED.load(std::sync::atomic::Ordering::Relaxed) {
+    // (mientras entra una pantalla o pestaña el contenido aún se está colocando: el marco espera)
+    if clickable && FRAMED.load(std::sync::atomic::Ordering::Relaxed) && !trans::settling() {
         let id = hov.unwrap();
         if !HOVER_OWN.lock().unwrap().contains(&id) {
             if let Some(r) = ctx.read_response(id).map(|r| r.rect) {
@@ -866,8 +870,8 @@ pub fn hover_sound(ctx: &egui::Context) {
             }
         }
     }
-    let hand = clickable || ctx.output(|o| o.cursor_icon) == egui::CursorIcon::PointingHand;
-    let now = if hand { hov } else { None };
+    // (solo lo que de verdad se puede pulsar: la mano puesta a mano en zonas sin clic no suena)
+    let now = if clickable { hov } else { None };
     let mut last = LAST.lock().unwrap();
     if now.is_some() && now != *last && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
         sfx::hover();

@@ -77,6 +77,7 @@ impl Ajustes {
                 let t = (d.tab as isize + n).rem_euclid(7) as usize;
                 self.tab_at = Anim::new(0.3);
                 sfx::nav("pestana");
+                trans::settle(0.35);
                 act = Some(Action::Tab(t));
             }
             if k(Key::R) > 0 {
@@ -151,6 +152,7 @@ impl Ajustes {
             if resp.clicked() && i != d.tab {
                 self.tab_at = Anim::new(0.3);
                 sfx::nav("pestana");
+                trans::settle(0.35);
                 act = Some(Action::Tab(i));
             }
             x += w + 8.0;
