@@ -418,7 +418,10 @@ impl Inicio {
             (true, true) => (B, Some(N)),
         };
         let fg = if gray { G4 } else { fg };
-        let px = lt.size * sc;
+        // (las letras se maquetan a su tamaño final y la animación escala la malla: ver text_rot_scaled)
+        let base_sc = if on { 1.14 } else { 1.0 };
+        let px = lt.size * base_sc;
+        let zk = sc / base_sc;
         if let Some(bg) = bg {
             let m = Af::translate(center.x, center.y).then(Af::rotate(rot_total));
             let (hw, hh) = (l.s(w * sc) / 2.0, l.s(h * sc) / 2.0);
@@ -428,17 +431,17 @@ impl Inicio {
         if on && bg.is_none() {
             // contorno blanco (text-shadow de 2 px) para que se lea sobre la cinta
             for (ox, oy) in [(2.0, 0.0), (-2.0, 0.0), (0.0, 2.0), (0.0, -2.0)] {
-                text_rot(p, center + l.v(ox, oy), mk(B), rot_total, B);
+                text_rot_scaled(p, center + l.v(ox, oy), mk(B), rot_total, B, zk);
             }
         }
         if lt.font == 1 || lt.font == 3 {
             // (Georgia Bold y Arial Black de los prototipos no se pueden distribuir: Cormorant e
             // Inter se engordan pintándolas desplazadas)
             for k in 1..=3 {
-                text_rot(p, center + l.v(0.6 * k as f32 * sc, 0.0), mk(fg), rot_total, fg);
+                text_rot_scaled(p, center + l.v(0.6 * k as f32 * sc, 0.0), mk(fg), rot_total, fg, zk);
             }
         }
-        text_rot(p, center, mk(fg), rot_total, fg);
+        text_rot_scaled(p, center, mk(fg), rot_total, fg, zk);
     }
 
     fn preview(&self, p: &Painter, l: &Lienzo, d: &Data, el: f32, motion: bool) {

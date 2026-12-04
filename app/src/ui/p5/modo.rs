@@ -137,7 +137,7 @@ impl Modo {
                 }
                 let ang = rot.to_radians();
                 let put = |s: &str, fam: FontFamily, px: f32, sp: f32, c: Color32, x0: f32, y0: f32| {
-                    let g = galley(&p, &l, s, fam, px * sc, sp, c);
+                    let g = galley(&p, &l, s, fam, snap_px(px * sc), sp, c);
                     p.add(egui::epaint::TextShape::new(m.t(x0, y0), g, c).with_angle(ang));
                 };
                 put(&tx(&format!("OPCIÓN {} · [{}]", i + 1, if i == 0 { "←" } else { "→" }), &format!("OPTION {} · [{}]", i + 1, if i == 0 { "←" } else { "→" })), mono(), 16.0, 4.0, k_col, 30.0, 24.0);
@@ -146,7 +146,7 @@ impl Modo {
                 put(&l2, bc(), 72.0, 0.0, ink, 30.0, 115.0);
                 let pcu = d.pc.to_uppercase();
                 let desc = if i == 0 { tx(&format!("Entras directo a los juegos de {}. Nadie más puede unirse mientras juegas.", pcu), &format!("You go straight to {}'s games. Nobody else can join while you play.", pcu)) } else { tx(&format!("Abres una sala en {}: invitas a amigos, compartís chat y mandos, y elegís el juego juntos.", pcu), &format!("You open a room on {}: invite friends, share chat and controllers, and pick the game together.", pcu)) };
-                let job = egui::text::LayoutJob::simple(desc, l.font(inter(), 18.0 * sc), sub, l.s(540.0 * sc));
+                let job = egui::text::LayoutJob::simple(desc, l.font(inter(), snap_px(18.0 * sc)), sub, l.s(540.0 * sc));
                 let g = p.layout_job(job);
                 p.add(egui::epaint::TextShape::new(m.t(30.0, 200.0), g, sub).with_angle(ang));
                 // iconos: J (y dos huecos en la sesión)
@@ -155,17 +155,17 @@ impl Modo {
                     let c = m.t(w - 30.0 - 27.0 - (icons - 1 - k) as f32 * 62.0, 40.0 + 27.0);
                     if k == 0 {
                         p.circle_filled(c, l.s(27.0 * sc), ink);
-                        let g = galley(&p, &l, "J", bc(), 30.0 * sc, 0.0, bg);
+                        let g = galley(&p, &l, "J", bc(), snap_px(30.0 * sc), 0.0, bg);
                         p.galley(c - g.size() / 2.0, g, bg);
                     } else {
                         let pts: Vec<Pos2> = (0..=40).map(|j| c + egui::vec2((j as f32 / 40.0 * std::f32::consts::TAU).cos(), (j as f32 / 40.0 * std::f32::consts::TAU).sin()) * l.s(25.5 * sc)).collect();
                         p.add(Shape::dashed_line(&pts, l.stroke(3.0, G4), l.s(5.0), l.s(4.0)));
-                        let g = galley(&p, &l, "+", bc(), 30.0 * sc, 0.0, G4);
+                        let g = galley(&p, &l, "+", bc(), snap_px(30.0 * sc), 0.0, G4);
                         p.galley(c - g.size() / 2.0, g, G4);
                     }
                 }
                 // ENTER
-                let ge = galley(&p, &l, "ENTER", bc(), 20.0 * sc, 0.0, if i == 0 { B } else { B });
+                let ge = galley(&p, &l, "ENTER", bc(), snap_px(20.0 * sc), 0.0, if i == 0 { B } else { B });
                 let (ew, eh) = (ge.size().x / l.scale + 24.0, 30.0);
                 let eq = rr(w - 24.0 - ew, h - 20.0 - eh, ew, eh);
                 if i == 0 {

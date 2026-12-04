@@ -318,6 +318,16 @@ pub fn fill(p: &Painter, pts: &[Pos2], color: Color32) {
     if pts.len() < 3 || color.a() == 0 {
         return;
     }
+    // (un polígono aplastado —p. ej. la cinta del Inicio en su primer fotograma, con ancho 0— daba
+    // al contorno de abajo giros de 180° entre puntos repetidos: egui los alarga sin límite y los
+    // triángulos tapaban toda la ventana durante un fotograma, el «destello» del menú)
+    let area2: f32 = (0..pts.len()).map(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        a.x * b.y - b.x * a.y
+    }).sum();
+    if area2.abs() < 1.0 {
+        return;
+    }
     let mut m = Mesh::default();
     m.vertices = pts.iter().map(|&pos| Vertex { pos, uv: WHITE_UV, color }).collect();
     m.indices = triangulate(pts);
@@ -326,7 +336,18 @@ pub fn fill(p: &Painter, pts: &[Pos2], color: Color32) {
     // del mismo color, que egui sí suaviza, los alisa)
     if color.a() == 255 {
         let w = 1.0 / p.pixels_per_point();
-        p.add(Shape::closed_line(pts.to_vec(), Stroke::new(w, color)));
+        let mut path: Vec<Pos2> = Vec::with_capacity(pts.len());
+        for &q in pts {
+            if path.last().is_none_or(|l: &Pos2| l.distance(q) > 0.05) {
+                path.push(q);
+            }
+        }
+        while path.len() > 1 && path[0].distance(path[path.len() - 1]) <= 0.05 {
+            path.pop();
+        }
+        if path.len() >= 3 {
+            p.add(Shape::closed_line(path, Stroke::new(w, color)));
+        }
     }
 }
 

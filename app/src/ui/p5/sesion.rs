@@ -200,8 +200,8 @@ impl Sesion {
                     let kt = ((k - 0.2) / 0.6).clamp(0.0, 1.0);
                     if kt > 0.0 {
                         let sc = if kt < 0.7 { 2.4 - 1.46 * ease(kt / 0.7) } else { 0.94 + 0.06 * ease((kt - 0.7) / 0.3) };
-                        let g = galley(&pp, &l, &tx(&format!("NIVEL {lv}"), &format!("LEVEL {lv}")), bcb(), 96.0 * sc, 0.0, N);
-                        text_rot(&pp, fr.center(), g, -6.0, N.gamma_multiply(fade * kt.min(0.7) / 0.7));
+                        let g = galley(&pp, &l, &tx(&format!("NIVEL {lv}"), &format!("LEVEL {lv}")), bcb(), 96.0, 0.0, N);
+                        text_rot_scaled(&pp, fr.center(), g, -6.0, N.gamma_multiply(fade * kt.min(0.7) / 0.7), sc);
                     }
                     text(&pp, &l, 960.0, 700.0, Align2::CENTER_CENTER, &tx("SUBES DE NIVEL", "LEVEL UP"), mono(), 18.0, 8.0, G4.gamma_multiply(fade));
                 }
