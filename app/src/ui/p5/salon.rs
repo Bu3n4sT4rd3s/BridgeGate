@@ -283,10 +283,19 @@ fn letter(s: &str) -> String {
 fn avatar(p: &Painter, l: &Lienzo, c: Pos2, d: f32, name: &str, tex: Option<&egui::TextureHandle>, bg: Color32, fg: Color32, px: f32) {
     let rad = l.s(d / 2.0);
     if let Some(t) = tex {
-        p.circle_filled(c, rad, bg);
-        let r = Rect::from_center_size(c, egui::vec2(rad * 2.0, rad * 2.0));
-        // (recorte redondo aproximado: la foto en un cuadrado inscrito y el aro encima)
-        p.image(t.id(), r.shrink(rad * 0.15), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // (foto recortada en círculo: abanico de triángulos con la textura)
+        let mut mesh = egui::Mesh::with_texture(t.id());
+        mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
+        let n = 48;
+        for i in 0..=n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (sn, cs) = a.sin_cos();
+            mesh.vertices.push(egui::epaint::Vertex { pos: c + egui::vec2(cs, sn) * rad, uv: pos2(0.5 + cs * 0.5, 0.5 + sn * 0.5), color: Color32::WHITE });
+        }
+        for i in 0..n as u32 {
+            mesh.add_triangle(0, i + 1, i + 2);
+        }
+        p.add(Shape::mesh(mesh));
         p.circle_stroke(c, rad, l.stroke(3.0, bg));
     } else {
         p.circle_filled(c, rad, bg);
@@ -895,19 +904,38 @@ impl Salon {
         act
     }
 
-    /// Chat con el estilo del overlay (r_sala): marco girado, burbujas con avatar y zigzag.
+    /// Chat de la sala (zz3_ronda ?p=4): marco alto con decoración, mensajes seguidos agrupados
+    /// con una sola foto y nombre, burbujas inclinadas y casilla que se marca al escribir.
     fn chat(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &mut Data, act: &mut Option<Action>, input: bool) {
         let ctx = ui.ctx().clone();
-        let (cx, cy, w, h) = (860.0, 150.0, 470.0, 700.0);
+        let (cx, cy, w, h) = (846.0, 132.0, 500.0, 790.0);
         let q = rot_rect(l, cx, cy, w, h, -1.2);
-        geom::fill(p, &shift(&q, l.v(10.0, 10.0)), G3);
+        geom::fill(p, &shift(&q, l.v(14.0, 14.0)), G3);
         geom::fill(p, &q, D1);
+        // decoración de fondo: rayas arriba a la izquierda, trama de puntos a la derecha y «CHAT» gigante
+        {
+            let deco = p.with_clip_rect(Rect::from_points(&q).intersect(p.clip_rect()));
+            for k in 0..14 {
+                let x0 = cx - 60.0 + k as f32 * 22.0;
+                deco.line_segment([l.p(x0, cy + 230.0), l.p(x0 + 150.0, cy - 20.0)], l.stroke(8.0, Color32::from_white_alpha(5)));
+            }
+            for r in 0..16 {
+                for c in 0..14 {
+                    let fade = 1.0 - (r as f32 / 16.0 + (13 - c) as f32 / 28.0).min(1.0);
+                    if fade > 0.05 {
+                        deco.circle_filled(l.p(cx + w - 30.0 - c as f32 * 14.0, cy + 90.0 + r as f32 * 14.0), l.s(1.6), Color32::from_white_alpha((16.0 * fade) as u8));
+                    }
+                }
+            }
+            let g = galley(&deco, l, "CHAT", bc(), 220.0, 0.0, Color32::from_white_alpha(10));
+            text_rot(&deco, l.p(cx + w - 60.0, cy + h - 250.0), g, -90.0, Color32::from_white_alpha(10));
+        }
         outline(p, &q, l.s(4.0), B);
-        heavy_bc(p, l, cx + 22.0, cy + 16.0, "CHAT", 30.0);
-        text(p, l, cx + w - 22.0, cy + 38.0, Align2::RIGHT_CENTER, &tx("// SOLO ESTA SALA", "// THIS ROOM ONLY"), mono(), 12.0, 3.0, G4);
-        // mensajes: abajo del todo el último; arriba se funden
-        let area = l.r(cx + 10.0, cy + 64.0, w - 20.0, h - 64.0 - 78.0);
-        let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
+        heavy_bc(p, l, cx + 28.0, cy + 18.0, "CHAT", 34.0);
+        let here = d.players.len();
+        text(p, l, cx + w - 28.0, cy + 42.0, Align2::RIGHT_CENTER, &tx(&format!("// SOLO ESTA SALA · {here} AQUÍ"), &format!("// THIS ROOM ONLY · {here} HERE")), mono(), 12.0, 3.0, G4);
+        p.line_segment([l.p(cx + 28.0, cy + 70.0), l.p(cx + w - 28.0, cy + 68.0)], l.stroke(2.0, G3));
+        // mensajes nuevos: sonido y entrada
         if let Some(n) = self.chat_n {
             if d.chat.len() > n {
                 self.chat_at = Some(Instant::now());
@@ -921,72 +949,72 @@ impl Salon {
             self.chat_at = Some(Instant::now());
         }
         self.sys_n = self.sys.len();
-        let ct = self.chat_at.map(|t0| (t0.elapsed().as_secs_f32() / 0.4).clamp(0.0, 1.0)).unwrap_or(1.0);
+        let ct = self.chat_at.map(|t0| (t0.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0)).unwrap_or(1.0);
         if ct < 1.0 {
             ctx.request_repaint();
         }
-        let mut yb = cy + h - 78.0;
+        let top = cy + 84.0;
+        let bottom = cy + h - 96.0;
+        let area = l.r(cx + 8.0, top, w - 16.0, bottom - top);
+        let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
+        // grupos: mensajes seguidos de la misma persona (los del sistema van sueltos)
         let mine_sys: Vec<(String, String)> = self.sys.iter().map(|m| (String::new(), m.clone())).collect();
         let visible: Vec<&(String, String)> = d.chat.iter().filter(|(f, _)| !self.muted_me.contains(f)).chain(mine_sys.iter()).collect();
-        for (ci, (from, msg)) in visible.iter().rev().enumerate() {
-            let k = if ci == 0 { ease(ct) } else { 1.0 };
-            let off = 14.0 * (1.0 - k);
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for (from, msg) in &visible {
+            match groups.last_mut() {
+                Some((f, v)) if !from.is_empty() && f == from => v.push(msg.clone()),
+                _ => groups.push((from.clone(), vec![msg.clone()])),
+            }
+        }
+        let mut yb = bottom;
+        for (gi, (from, msgs)) in groups.iter().rev().enumerate() {
+            let k = if gi == 0 { ease(ct) } else { 1.0 };
+            let off = 16.0 * (1.0 - k);
             if from.is_empty() {
-                let rh = 16.0;
-                yb -= rh;
-                let g = galley(&clip, l, &format!("— {} —", msg.to_uppercase()), mono(), 12.0, 2.0, G5.gamma_multiply(k));
-                clip.galley(l.p(cx + w / 2.0, yb + off) - egui::vec2(g.size().x / 2.0, 0.0), g, G5);
-                yb -= 10.0;
+                yb -= 20.0;
+                let g = galley(&clip, l, &format!("— {} —", msgs[0].to_uppercase()), mono(), 13.0, 3.0, G4.gamma_multiply(k));
+                clip.galley(l.p(cx + w / 2.0, yb + off) - egui::vec2(g.size().x / 2.0, 0.0), g, G4);
+                yb -= 16.0;
             } else {
                 let mine = *from == d.me_label;
-                let job = egui::text::LayoutJob::simple(msg.to_string(), l.font(inter(), 15.0), if mine { N } else { B }, l.s(300.0));
-                let g = clip.layout_job(job);
-                let bw = g.size().x / l.scale + 30.0 + 8.0;
-                let bh = (g.size().y / l.scale + 12.0 + 8.0).max(36.0);
-                yb -= bh;
-                let deg = if ci % 2 == 0 { 0.6 } else { -0.8 };
-                let tdx = if ci % 2 == 0 { 8.0 } else { 0.0 };
-                let row_y = yb + off;
-                // avatar (46×36), zigzag (18×24) y burbuja
-                let (ax, zx, bx) = if mine { (cx + w - 10.0 - 46.0, cx + w - 10.0 - 46.0 - 13.0, cx + w - 10.0 - 46.0 - 8.0 - bw) } else { (cx + 10.0 + tdx, cx + 10.0 + tdx + 43.0, cx + 10.0 + tdx + 46.0 + 10.0) };
-                let ay = row_y + (bh - 36.0) / 2.0;
-                let am = base(l).then(Af::translate(ax + 23.0, ay + 18.0)).then(Af::rotate(deg)).then(Af::translate(-23.0, -18.0));
-                let cap = [(0.12, 0.0), (1.0, 0.10), (0.90, 1.0), (0.0, 0.86)];
-                geom::fill(&clip, &clip_poly(&am, 46.0, 36.0, &cap), B.gamma_multiply(k));
-                let am2 = am.then(Af::translate(4.0, 4.0));
-                geom::fill(&clip, &clip_poly(&am2, 38.0, 28.0, &cap), if mine { B } else { G3 }.gamma_multiply(k));
-                let lg = galley(&clip, l, &letter(from), inter(), 18.0, 0.0, if mine { N } else { B });
-                let ac = am.t(23.0, 18.0);
-                text_rot(&clip, ac, lg.clone(), -6.0 + deg, if mine { N } else { B });
-                let _ = lg;
-                let zm = base(l).then(Af::translate(zx + 9.0, ay + 18.0)).then(Af::scale(if mine { -1.0 } else { 1.0 }, 1.0)).then(Af::translate(-9.0, -12.0));
-                let zig = [(0.0, 0.35), (0.55, 0.15), (0.42, 0.42), (1.0, 0.30), (1.0, 0.62), (0.48, 0.58), (0.62, 0.85), (0.0, 0.62)];
-                geom::fill(&clip, &clip_poly(&zm, 18.0, 24.0, &zig), B.gamma_multiply(k));
-                let bm = base(l).then(Af::translate(bx + bw / 2.0, row_y + bh / 2.0)).then(Af::rotate(deg)).then(Af::translate(-bw / 2.0, -bh / 2.0));
-                let shape = [(0.0, 0.12), (1.0, 0.0), (0.98, 1.0), (0.02, 0.88)];
-                geom::fill(&clip, &clip_poly(&bm, bw, bh, &shape), if mine { G5A } else { B }.gamma_multiply(k));
-                let bm2 = bm.then(Af::translate(4.0, 4.0));
-                geom::fill(&clip, &clip_poly(&bm2, bw - 8.0, bh - 8.0, &shape), if mine { B } else { N }.gamma_multiply(k));
-                let tp = bm.t(4.0 + 14.0, 4.0 + 6.0);
-                clip.add(egui::epaint::TextShape::new(tp, g, if mine { N } else { B }).with_angle(deg.to_radians()));
-                // etiqueta con el nombre encima
+                let fg = if mine { B } else { N };
+                let gals: Vec<_> = msgs.iter().map(|m| clip.layout_job(egui::text::LayoutJob::simple(m.clone(), l.font(inter(), 17.0), fg, l.s(360.0)))).collect();
+                let hs: Vec<f32> = gals.iter().map(|g| g.size().y / l.scale + 14.0).collect();
+                let body: f32 = hs.iter().sum::<f32>() + 6.0 * (hs.len() as f32 - 1.0);
+                let gh = (30.0 + body).max(50.0);
+                yb -= gh;
+                let y0 = yb + off;
+                let pl = d.players.iter().find(|p| p.name == *from || p.user == *from);
+                let tex = pl.and_then(|p| p.avatar.as_ref());
+                // foto y nombre (una vez por grupo)
+                let ax = if mine { cx + w - 24.0 - 23.0 } else { cx + 24.0 + 23.0 };
+                avatar(&clip, l, l.p(ax, y0 + 23.0), 46.0, from, tex, B, N, 22.0);
+                let nx = if mine { cx + w - 24.0 - 58.0 } else { cx + 24.0 + 58.0 };
                 let who = if mine { tx("TÚ", "YOU") } else { from.to_uppercase() };
-                let gw = galley(&clip, l, &who, bc(), 12.0, 0.0, N);
-                let tw = gw.size().x / l.scale + 10.0;
-                let tx_ = if mine { bx + 12.0 } else { bx + bw - 12.0 - tw };
-                let tr = l.r(tx_, row_y - 11.0, tw, 15.0);
-                clip.add(Shape::convex_polygon(skew_quad(tr, -12.0).to_vec(), B, Stroke::NONE));
-                clip.galley(tr.center() - gw.size() / 2.0, gw, N);
-                yb -= 10.0 + 6.0;
+                text(&clip, l, nx, y0 + 12.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, bc(), 21.0, 0.5, B.gamma_multiply(k));
+                // burbujas apiladas
+                let mut by = y0 + 30.0;
+                for (g, bh) in gals.into_iter().zip(hs) {
+                    let bw = g.size().x / l.scale + 28.0;
+                    let bx = if mine { nx - bw } else { nx };
+                    let r = l.r(bx, by, bw, bh);
+                    let qb = skew_quad(r, -8.0).to_vec();
+                    clip.add(Shape::convex_polygon(qb.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3.gamma_multiply(k), Stroke::NONE));
+                    clip.add(Shape::convex_polygon(qb, if mine { N } else { B }.gamma_multiply(k), if mine { l.stroke(2.0, B.gamma_multiply(k)) } else { Stroke::NONE }));
+                    clip.galley(l.p(bx + 14.0, by + 7.0), g, fg);
+                    by += bh + 6.0;
+                }
+                yb -= 16.0;
             }
-            if yb < cy + 64.0 {
+            if yb < top {
                 break;
             }
         }
-        // fundido de arriba (mask 22 %)
-        let fade_h = (h - 64.0 - 78.0) * 0.22;
+        // fundido de arriba
+        let fade_h = (bottom - top) * 0.18;
         let mut mesh = egui::Mesh::default();
-        let (t0, t1) = (l.p(cx + 6.0, cy + 60.0), l.p(cx + w - 6.0, cy + 64.0 + fade_h));
+        let (t0, t1) = (l.p(cx + 6.0, top - 2.0), l.p(cx + w - 6.0, top + fade_h));
         mesh.colored_vertex(pos2(t0.x, t0.y), D1);
         mesh.colored_vertex(pos2(t1.x, t0.y), D1);
         mesh.colored_vertex(pos2(t1.x, t1.y), Color32::TRANSPARENT);
@@ -995,25 +1023,37 @@ impl Salon {
         mesh.add_triangle(0, 2, 3);
         clip.add(Shape::mesh(mesh));
         if visible.is_empty() {
-            text(p, l, cx + w / 2.0, cy + h - 120.0, Align2::CENTER_CENTER, &tx("— AÚN NO HAY MENSAJES —", "— NO MESSAGES YET —"), mono(), 12.0, 2.0, G4);
+            text(p, l, cx + w / 2.0, bottom - 40.0, Align2::CENTER_CENTER, &tx("— AÚN NO HAY MENSAJES —", "— NO MESSAGES YET —"), mono(), 13.0, 3.0, G4);
         }
-        // escribir
-        let fr = l.r(cx + 14.0, cy + h - 16.0 - 38.0, w - 28.0, 38.0);
-        p.add(Shape::convex_polygon(skew_quad(fr, -6.0).to_vec(), N, l.stroke(2.0, G3)));
+        // casilla de escribir: misma inclinación que las burbujas; al pulsarla, borde blanco y sombra
+        let focus = ctx.memory(|m| m.has_focus(egui::Id::new(("p5tf", "zw_chat"))));
+        let fr = l.r(cx + 24.0, cy + h - 22.0 - 56.0, w - 48.0, 56.0);
+        let qf = skew_quad(fr, -8.0).to_vec();
+        if focus {
+            p.add(Shape::convex_polygon(qf.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
+        }
+        p.add(Shape::convex_polygon(qf, N, l.stroke(3.0, if focus { B } else { G3 })));
+        let chip = galley(p, l, "ENTER", bc(), 16.0, 0.0, N);
+        let cw = chip.size().x / l.scale + 20.0;
+        let cr = l.r(cx + w - 24.0 - 16.0 - cw, fr.center().y / l.scale - 0.0, cw, 24.0);
+        let cr = Rect::from_center_size(pos2(l.p(cx + w - 40.0 - cw / 2.0, 0.0).x, fr.center().y), cr.size());
+        p.rect_filled(cr, 0.0, B);
+        p.galley(cr.center() - chip.size() / 2.0, chip, N);
+        text(p, l, cx + w - 52.0 - cw, l.inv(fr.center()).y, Align2::RIGHT_CENTER, "T", mono(), 15.0, 2.0, G5);
         let before = d.chat_input.chars().count();
         let te = egui::TextEdit::singleline(d.chat_input)
             .id(egui::Id::new(("p5tf", "zw_chat")))
             .frame(egui::Frame::NONE)
-            .font(l.font(mono(), 15.0))
+            .font(l.font(inter(), 17.0))
             .text_color(B)
             .char_limit(300)
-            .hint_text(egui::RichText::new(tx("ESCRIBE UN MENSAJE…", "WRITE A MESSAGE…")).color(G4).font(l.font(mono(), 15.0)))
-            .desired_width(fr.width() - l.s(130.0));
-        let resp = ui.put(l.r(cx + 30.0, cy + h - 16.0 - 31.0, w - 150.0, 24.0), te);
+            .vertical_align(egui::Align::Center)
+            .hint_text(egui::RichText::new(tx("Escribe un mensaje…", "Write a message…")).color(G4).font(l.font(inter(), 17.0)));
+        let ir = l.r(cx + 44.0, cy + h - 22.0 - 46.0, w - 150.0 - cw, 36.0);
+        let resp = ui.put(ir, te.desired_width(ir.width()).min_size(ir.size()));
         if resp.changed() && d.chat_input.chars().count() > before {
             sfx::play("teclear");
         }
-        text(p, l, cx + w - 30.0, cy + h - 16.0 - 19.0, Align2::RIGHT_CENTER, "T · ENTER", mono(), 15.0, 0.0, G5);
         if input && resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
             *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
             sfx::play("msg_enviado");

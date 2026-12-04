@@ -251,7 +251,7 @@ impl Perfil {
             app.add(Shape::closed_line(card.to_vec(), l.stroke(3.0, B.gamma_multiply(kr))));
         }
         if let Some(x) = d.xp.as_ref().filter(|_| kr >= 0.85) {
-            atlas.rank(&app, &l, l.p(rx + 90.0, 262.0), 190.0, x.rank, false);
+            atlas.rank_anim(&app, &l, l.p(rx + 90.0, 262.0), 175.0, x.rank, false, el - 0.9);
             text(&app, &l, rx + 178.0, 234.0, Align2::LEFT_CENTER, &x.rank_name.to_uppercase(), bc(), 40.0, 0.0, B);
             let frac = if x.to > x.from { (x.xp.saturating_sub(x.from)) as f32 / (x.to - x.from) as f32 } else { 0.0 };
             progress(&app, l.r(rx + 180.0, 260.0, 300.0, 10.0), frac * t, false);
@@ -262,21 +262,24 @@ impl Perfil {
             } else {
                 vec![(tx("MEDALLAS", "BADGES"), 1)]
             };
-            let mut cx = rx + 176.0;
-            for (lab, s) in opts {
-                let g = galley(&app, &l, &lab, bc(), 14.0, 0.0, B);
-                let w = g.size().x / l.scale + 18.0;
-                let r = l.r(cx, 302.0, w, 22.0);
-                app.add(Shape::closed_line(skew_quad(r, -12.0).to_vec(), l.stroke(1.5, G4)));
-                app.galley(r.center() - g.size() / 2.0, g, B);
+            // (zz4: rejilla de columnas iguales bajo la barra; borde gris y relleno blanco al pasar)
+            let nb = opts.len().max(1) as f32;
+            let cw = 304.0 / nb.max(4.0);
+            for (j, (lab, s)) in opts.into_iter().enumerate() {
+                let r = l.r(rx + 176.0 + j as f32 * cw, 302.0, cw - 4.0, 26.0);
                 let resp = ui.interact(r, ui.id().with(("pf_sub", s)), egui::Sense::click());
-                if resp.hovered() {
+                let hov = resp.hovered();
+                let q = skew_quad(r, -10.0).to_vec();
+                if hov {
+                    app.add(Shape::convex_polygon(q.clone(), B, Stroke::NONE));
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
+                app.add(Shape::closed_line(q, l.stroke(2.0, G5)));
+                let g = galley(&app, &l, &lab, bc(), 14.0, 0.0, if hov { N } else { B });
+                app.galley(r.center() - g.size() / 2.0, g, if hov { N } else { B });
                 if resp.clicked() && free {
                     act = Some(Action::Sub(s));
                 }
-                cx += w + 6.0;
             }
         } else if d.xp.is_none() {
             text(&app, &l, rx + 250.0, 258.0, Align2::CENTER_CENTER, &tx("Cargando el nivel…", "Loading the level…"), inter(), 18.0, 0.0, G4);
@@ -358,8 +361,17 @@ impl Perfil {
         }
 
         // ---- botones de la derecha
-        let mut bx = if !d.mine || d.notices > 0 { 1130.0 } else { 1356.0 };
-        let by = 526.0;
+        // (zz4: en el mío, justo debajo de la tarjeta de rango y alineados con su borde derecho)
+        let (mut bx, by) = if d.mine {
+            let wof = |lab: &str, prim: bool| galley(&app, &l, lab, bc(), 24.0, 0.0, B).size().x / l.scale + 52.0 + if prim { galley(&app, &l, "[>] ", mono(), 24.0 * 0.7, 0.0, N).size().x / l.scale } else { 0.0 };
+            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS PARTIDAS", "MY SESSIONS"), false);
+            if d.notices > 0 {
+                tw += 16.0 + wof(&tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false);
+            }
+            (1804.0 - tw, 372.0)
+        } else {
+            (1130.0, 526.0)
+        };
         let mut btn = |ui: &egui::Ui, lab: String, primary: bool, id: &str| -> bool {
             let (r, w) = button(ui, &app, &l, bx, by, &lab, primary, 24.0, ("pf_btn", id));
             bx += w + 16.0;
@@ -499,7 +511,8 @@ impl Perfil {
         }
 
         // ---- medallas recientes y actividad
-        text(&app, &l, 1254.0, 622.0, Align2::LEFT_CENTER, &tx("// MEDALLAS · ACTIVIDAD", "// BADGES · ACTIVITY"), mono(), 14.0, 4.0, G4);
+        text(&app, &l, 1254.0, 622.0, Align2::LEFT_CENTER, &tx(&format!("// MEDALLAS · {} / {}", d.badge_count.0, d.badge_count.1), &format!("// BADGES · {} / {}", d.badge_count.0, d.badge_count.1)), mono(), 15.0, 3.0, G4);
+        text(&app, &l, 1254.0, 752.0, Align2::LEFT_CENTER, &tx("// ACTIVIDAD", "// ACTIVITY"), mono(), 15.0, 3.0, G4);
         for i in 0..6 {
             let c = l.p(1292.0 + i as f32 * 88.0, 684.0);
             match d.badges.get(i) {
@@ -507,7 +520,7 @@ impl Perfil {
                 None => medalla::draw(&app, &l, atlas, c, 62.0, "kilometros", "", 0, 3),
             }
         }
-        text(&app, &l, 1254.0, 748.0, Align2::LEFT_CENTER, &tx(&format!("{} / {} MEDALLAS", d.badge_count.0, d.badge_count.1), &format!("{} / {} BADGES", d.badge_count.0, d.badge_count.1)), bc(), 20.0, 0.0, B);
+        // (el número de medallas va en el título)
         for (i, (when, what)) in d.activity.iter().take(4).enumerate() {
             let y = 796.0 + i as f32 * 42.0;
             app.line_segment([l.p(1254.0, y - 21.0), l.p(1812.0, y - 21.0)], l.stroke(1.0, G3));
