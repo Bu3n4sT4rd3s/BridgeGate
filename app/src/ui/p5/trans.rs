@@ -70,6 +70,7 @@ pub fn start(ctx: &egui::Context) -> f32 {
         })));
     }
     *CUR.lock().unwrap() = Some(State { kind, start: Instant::now(), snap: None, wants_snap: kind == Kind::Tele });
+    settle(kind.secs() + 0.35);
     kind.secs()
 }
 
@@ -77,6 +78,19 @@ pub fn start(ctx: &egui::Context) -> f32 {
 /// transiciones son para cambiar de pantalla; en cada pestaña cansaban y tapaban el contenido).
 pub fn tab(_ctx: &egui::Context) {
     sfx::nav("pestana");
+    settle(0.35);
+}
+
+static SETTLE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// El contenido está entrando (animación de entrada) durante `secs`.
+pub fn settle(secs: f32) {
+    *SETTLE.lock().unwrap() = Some(Instant::now() + std::time::Duration::from_secs_f32(secs));
+}
+
+/// ¿Aún entra el contenido? (transición en curso o pestaña recién cambiada)
+pub fn settling() -> bool {
+    CUR.lock().unwrap().is_some() || SETTLE.lock().unwrap().is_some_and(|t| Instant::now() < t)
 }
 
 /// Lo que le queda a la mitad que destapa (0 si no hay transición o aún está tapando).

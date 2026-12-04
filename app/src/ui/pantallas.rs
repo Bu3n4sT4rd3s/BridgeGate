@@ -384,6 +384,20 @@ impl App {
             return;
         }
         self.p5_salon_closed = false;
+        // «abrir sala»: primero la transición tapa Compartir y a mitad se abre la sala de verdad
+        // (antes saltaba de golpe a la sala)
+        static OPEN_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let due = OPEN_AT.lock().unwrap().is_some_and(|t| std::time::Instant::now() >= t);
+        if due {
+            *OPEN_AT.lock().unwrap() = None;
+            if let Some(h) = &self.host {
+                h.local_start();
+            } else if muestra {
+                *MUESTRA_SALA.lock().unwrap() = Some(std::time::Instant::now());
+            }
+        } else if OPEN_AT.lock().unwrap().is_some() {
+            ctx.request_repaint();
+        }
         let mut slots: Vec<Option<Slot>> = vec![None, None, None, None];
         if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
             for m in view.members.iter().filter(|m| !m.spectator) {
@@ -460,11 +474,8 @@ impl App {
                 }
             }
             Some(Action::CreateRoom) => {
-                if let Some(h) = &self.host {
-                    h.local_start();
-                } else if muestra {
-                    *MUESTRA_SALA.lock().unwrap() = Some(std::time::Instant::now());
-                }
+                let half = if p5::reduce_motion() { 0.0 } else { p5::trans::start(&ctx) / 2.0 };
+                *OPEN_AT.lock().unwrap() = Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(half));
             }
             Some(Action::Who(f, c)) => {
                 self.prof.room_friends = f;

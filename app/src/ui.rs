@@ -3652,7 +3652,7 @@ impl App {
             });
         }
         // (en las pantallas nuevas no: la barra encogía el lienzo y fuera del marco se veía una franja negra)
-        if backend::offer_install() && !p5_on {
+        if backend::offer_install() && !p5_style() {
             egui::Panel::bottom("instalar").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tx!("Bridge;Gate no está instalado en este PC (se ejecuta desde esta carpeta).", "Bridge;Gate is not installed on this PC (it runs from this folder)."));
