@@ -54,6 +54,8 @@ pub struct Data<'a> {
     pub server_msg: Option<(String, bool)>,
     /// Código de sala creado en «Compartir este PC» (si hay).
     pub my_code: Option<String>,
+    /// Interruptores de la conexión: pantalla virtual, audio, mandos.
+    pub toggles: [bool; 3],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +68,8 @@ pub enum Action {
     Add,
     JoinCode,
     Quality(String, usize),
+    /// Cambiar un interruptor (0 pantalla virtual, 1 audio, 2 mandos).
+    Toggle(usize),
 }
 
 pub struct Conectar {
@@ -313,7 +317,7 @@ impl Conectar {
         if let Some((m, err)) = &d.server_msg {
             text(&app, &l, rx, 874.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
         }
-        // #cons: calidad de este PC (pantalla virtual, audio y mandos no existen por PC: no se enseñan)
+        // #cons: calidad de este PC + pantalla virtual, audio y mandos (de la conexión)
         if let Some(pc) = d.pcs.get(self.sel).filter(|p| p.owner.is_empty()) {
             app.line_segment([l.p(rx - 4.0, 944.0), l.p(1800.0, 944.0)], l.stroke(2.0, G3));
             let r = text(&app, &l, rx - 4.0, 975.0, Align2::LEFT_CENTER, &tx("CALIDAD", "QUALITY"), mono(), 15.0, 1.0, G5);
@@ -339,6 +343,29 @@ impl Conectar {
                     act = Some(Action::Quality(pc.id.clone(), k));
                 }
                 x += ws[k];
+            }
+            // interruptores (m3_conectar .tg; #cons envuelve: segunda línea)
+            let mut tgx = rx - 4.0;
+            let ty = 1006.0;
+            let names = [tx("PANTALLA VIRTUAL", "VIRTUAL DISPLAY"), tx("AUDIO", "AUDIO"), tx("MANDOS", "CONTROLLERS")];
+            for (k, nm) in names.iter().enumerate() {
+                let on = d.toggles[k];
+                let sw = l.r(tgx, ty - 7.0, 30.0, 14.0);
+                let g = galley(&app, &l, nm, mono(), 15.0, 1.0, G5);
+                let full = egui::Rect::from_min_max(sw.left_top() - l.v(2.0, 6.0), pos2(sw.right() + l.s(8.0) + g.size().x, sw.bottom() + l.s(6.0)));
+                let resp = ui.interact(full, ui.id().with(("con_tg", k)), egui::Sense::click());
+                hover_own(&resp);
+                let col = if on { B } else { G4 };
+                app.add(Shape::closed_line(skew_quad(sw, -12.0).to_vec(), l.stroke(2.0, col)));
+                let kx = ctx.animate_bool_with_time(ui.id().with(("con_tgk", k)), on, 0.3);
+                let kr = l.r(tgx + 3.0 + 14.0 * kx, ty - 3.0, 10.0, 6.0);
+                app.add(Shape::convex_polygon(skew_quad(kr, -12.0).to_vec(), col, Stroke::NONE));
+                app.galley(pos2(sw.right() + l.s(8.0), sw.center().y - g.size().y / 2.0), g, if resp.hovered() { B } else { G5 });
+                if resp.clicked() {
+                    sfx::play("interruptor");
+                    act = Some(Action::Toggle(k));
+                }
+                tgx += 38.0 + l.inv(full.right_top()).x - l.inv(sw.right_top()).x;
             }
         }
 

@@ -16,10 +16,16 @@ pub struct Item {
     /// «hace 2 días»
     pub last: String,
     pub tex: Option<egui::TextureHandle>,
+    /// Está en este PC.
+    pub here: bool,
+    /// Otros PCs míos donde está: (nombre, ID, encendido).
+    pub on: Vec<(String, String, bool)>,
 }
 
 pub struct Data<'a> {
     pub items: Vec<Item>,
+    /// Pestañas por PC (la primera, este PC); vacío si solo hay este.
+    pub pc_tabs: Vec<String>,
     /// Cuántos juegos hay en total (para el HUD).
     pub total: usize,
     pub notices: usize,
@@ -39,6 +45,8 @@ pub enum Action {
     Add,
     /// Cambiar el orden (0 favoritos/nombre, 1 recientes, 2 más jugados).
     Sort(u8),
+    /// Jugar en otro de mis PCs: (ID del PC, nombre del juego).
+    PlayOn(String, String),
 }
 
 pub struct Biblioteca {
@@ -117,13 +125,15 @@ impl Biblioteca {
                 s if s < 0 => self.select(self.sel.saturating_sub(1), n),
                 _ => {}
             }
+            let order = tab_order(d.pc_tabs.len());
+            let cur = order.iter().position(|t| *t == self.tab).unwrap_or(0);
             if k(Key::Q) > 0 {
-                self.tab = (self.tab + 2) % 3;
+                self.tab = order[(cur + order.len() - 1) % order.len()];
                 self.sel = 0;
                 self.last_id = None;
             }
             if k(Key::E) > 0 || k(Key::Tab) > 0 {
-                self.tab = (self.tab + 1) % 3;
+                self.tab = order[(cur + 1) % order.len()];
                 self.sel = 0;
                 self.last_id = None;
             }
@@ -143,15 +153,20 @@ impl Biblioteca {
             }
             if let Some(g) = d.items.get(self.sel) {
                 if k(Key::Enter) > 0 {
-                    act = Some(Action::Play(g.id.clone()));
+                    act = Some(if g.here {
+                        Action::Play(g.id.clone())
+                    } else {
+                        let o = g.on.iter().find(|o| o.2).or(g.on.first());
+                        Action::PlayOn(o.map(|o| o.1.clone()).unwrap_or_default(), g.name.clone())
+                    });
                 }
-                if k(Key::A) > 0 {
+                if k(Key::A) > 0 && g.here {
                     act = Some(Action::Settings(g.id.clone()));
                 }
-                if k(Key::F) > 0 {
+                if k(Key::F) > 0 && g.here {
                     act = Some(Action::Fav(g.id.clone()));
                 }
-                if k(Key::M) > 0 {
+                if k(Key::M) > 0 && g.here {
                     self.menu = Some((Anim::new(0.25), 0));
                     sfx::play("abrir");
                 }
@@ -180,18 +195,28 @@ impl Biblioteca {
         if section_header(ui, &app, &l, &tx("BIBLIOTECA", "LIBRARY"), &tx("// TUS JUEGOS", "// YOUR GAMES"), 41) {
             act = Some(Action::Back);
         }
-        let tabs_l = [tx("TODOS", "ALL"), tx("FAVORITOS", "FAVORITES"), tx("OCULTOS", "HIDDEN")];
+        // TODOS · FAVORITOS · un PC por pestaña · OCULTOS (l2_biblioteca)
+        let order = tab_order(d.pc_tabs.len());
+        let tabs_l: Vec<String> = order.iter().map(|t| match t {
+            0 => tx("TODOS", "ALL"),
+            1 => tx("FAVORITOS", "FAVORITES"),
+            2 => tx("OCULTOS", "HIDDEN"),
+            n => d.pc_tabs.get(*n as usize - 3).map(|s| s.to_uppercase()).unwrap_or_default(),
+        }).collect();
         let tl: Vec<&str> = tabs_l.iter().map(|s| s.as_str()).collect();
-        if let Some(t) = tabs(ui, &app, &l, 106.0, 228.0, &tl, self.tab as usize) {
-            self.tab = t as u8;
+        let shown_tab = order.iter().position(|t| *t == self.tab).unwrap_or(0);
+        if let Some(t) = tabs(ui, &app, &l, 106.0, 228.0, &tl, shown_tab) {
+            self.tab = order[t];
             self.sel = 0;
             self.last_id = None;
             trans::tab(&ctx);
         }
-        if dashed_button(ui, &app, &l, 700.0, 229.0, &tx("+ AÑADIR JUEGO [N]", "+ ADD GAME [N]"), "bib_add") {
+        let add_x = if d.pc_tabs.is_empty() { 700.0 } else { 690.0 + 140.0 * d.pc_tabs.len() as f32 };
+        let search_x = (add_x + 250.0).max(1180.0);
+        if dashed_button(ui, &app, &l, add_x, 229.0, &tx("+ AÑADIR JUEGO [N]", "+ ADD GAME [N]"), "bib_add") {
             act = Some(Action::Add);
         }
-        text_field(ui, &l, 1180.0, 226.0, 420.0, &tx("BUSCAR", "SEARCH"), d.search, &tx("nombre del juego…  [/]", "game name…  [/]"), "bib_buscar");
+        text_field(ui, &l, search_x, 226.0, (1600.0 - search_x).max(240.0), &tx("BUSCAR", "SEARCH"), d.search, &tx("nombre del juego…  [/]", "game name…  [/]"), "bib_buscar");
         // rejilla / lista
         let vg = [tx("REJILLA", "GRID"), tx("LISTA", "LIST")];
         if let Some(v) = chips_select(ui, &app, &l, 1820.0, 230.0, &vg, self.list as usize, "bib_vista") {
@@ -222,7 +247,11 @@ impl Biblioteca {
         let (fx, ftw, title_px) = if self.list { (900.0, 560.0, 64.0) } else { (106.0, 1100.0, 92.0) };
         let fy0 = if self.list { 300.0 } else { 320.0 } + fy;
         // chip «● EN ESTE PC · STEAM»
-        let chip_t = format!("●  {} · {}", tx("EN ESTE PC", "ON THIS PC"), g.source.to_uppercase());
+        let chip_t = if g.here {
+            format!("●  {} · {}", tx("EN ESTE PC", "ON THIS PC"), g.source.to_uppercase())
+        } else {
+            format!("●  {} {}", tx("INSTALADO EN", "INSTALLED ON"), g.on.first().map(|o| o.0.to_uppercase()).unwrap_or_default())
+        };
         let gc = galley(&app, &l, &chip_t, inter(), 20.0, 0.0, N);
         let cr = l.r(fx, fy0, gc.size().x / l.scale + 34.0, 32.0);
         let cq = vec![cr.left_top(), cr.right_top(), pos2(cr.right() - l.s(14.0), cr.bottom()), cr.left_bottom()];
@@ -267,21 +296,38 @@ impl Biblioteca {
         // botones
         let by = if self.list { dy + 80.0 } else { hy + 110.0 };
         let bpx = if self.list { 22.0 } else { 28.0 };
-        let (r1, w1) = button(ui, &app, &l, fx, by, &tx("JUGAR AQUÍ", "PLAY HERE"), true, bpx, "bib_jugar");
-        if r1.clicked() {
-            act = Some(Action::Play(g.id.clone()));
+        let mut bx = fx;
+        if g.here {
+            let (r1, w1) = button(ui, &app, &l, bx, by, &tx("JUGAR AQUÍ", "PLAY HERE"), true, bpx, "bib_jugar");
+            if r1.clicked() {
+                act = Some(Action::Play(g.id.clone()));
+            }
+            bx += w1 + 22.0;
         }
-        let (r2, w2) = button(ui, &app, &l, fx + w1 + 22.0, by, &tx("AJUSTES DEL JUEGO [A]", "GAME SETTINGS [A]"), false, bpx, "bib_aj");
-        if r2.clicked() {
-            act = Some(Action::Settings(g.id.clone()));
+        // jugar en otro PC (el primero encendido donde esté)
+        if let Some((label, id, _)) = g.on.iter().find(|o| o.2).or(g.on.first()) {
+            let (rp, wp) = button(ui, &app, &l, bx, by, &tx(&format!("JUGAR EN {}", label.to_uppercase()), &format!("PLAY ON {}", label.to_uppercase())), !g.here, bpx, "bib_jugar_en");
+            if rp.clicked() {
+                act = Some(Action::PlayOn(id.clone(), g.name.clone()));
+            }
+            bx += wp + 22.0;
         }
-        let (r3, _) = button(ui, &app, &l, fx + w1 + w2 + 44.0, by, &if g.fav { tx("QUITAR FAVORITO [F]", "UNFAVORITE [F]") } else { tx("FAVORITO [F]", "FAVORITE [F]") }, false, bpx, "bib_fav");
-        if r3.clicked() {
-            act = Some(Action::Fav(g.id.clone()));
+        if g.here {
+            let (r2, w2) = button(ui, &app, &l, bx, by, &tx("AJUSTES DEL JUEGO [A]", "GAME SETTINGS [A]"), false, bpx, "bib_aj");
+            if r2.clicked() {
+                act = Some(Action::Settings(g.id.clone()));
+            }
+            bx += w2 + 22.0;
+            if g.on.is_empty() {
+                let (r3, _) = button(ui, &app, &l, bx, by, &if g.fav { tx("QUITAR FAVORITO [F]", "UNFAVORITE [F]") } else { tx("FAVORITO [F]", "FAVORITE [F]") }, false, bpx, "bib_fav");
+                if r3.clicked() {
+                    act = Some(Action::Fav(g.id.clone()));
+                }
+            }
         }
         let more = text(&app, &l, fx, by + bpx * 1.55 + 22.0, Align2::LEFT_TOP, &tx("··· MÁS OPCIONES DEL JUEGO [M]", "··· MORE GAME OPTIONS [M]"), mono(), 14.0, 3.0, G4);
         app.line_segment([more.left_bottom(), more.right_bottom()], l.stroke(1.0, G3));
-        if ui.interact(more, ui.id().with("bib_mas"), egui::Sense::click()).clicked() {
+        if ui.interact(more, ui.id().with("bib_mas"), egui::Sense::click()).clicked() && g.here {
             self.menu = Some((Anim::new(0.25), 0));
             sfx::play("abrir");
         }
@@ -491,4 +537,14 @@ impl Biblioteca {
             _ => Action::Settings(g.id.clone()),
         })
     }
+}
+
+/// Orden de las pestañas: todos, favoritos, cada PC (3, 4, …), ocultos. Sin otros PCs, sin pestañas de PC.
+fn tab_order(pcs: usize) -> Vec<u8> {
+    let mut v = vec![0, 1];
+    if pcs >= 2 {
+        v.extend((0..pcs as u8).map(|i| 3 + i));
+    }
+    v.push(2);
+    v
 }

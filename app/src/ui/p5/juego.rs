@@ -13,12 +13,18 @@ pub struct Data<'a> {
     pub played: u64,
     pub tex: Option<&'a egui::TextureHandle>,
     pub notices: usize,
+    /// PCs donde está el juego (si son 2 o más sale el selector): (nombre, detalle, apagado).
+    pub pcs: Vec<(String, String, bool)>,
+    pub pc_sel: usize,
+    /// Dónde está instalado (t_juego #ruta); vacío si no se sabe.
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Back,
     Play,
+    Pc(usize),
 }
 
 pub struct Juego {
@@ -26,6 +32,10 @@ pub struct Juego {
     pub form: Form,
     logo: Option<egui::TextureHandle>,
     pub id: String,
+    /// PC elegido en el selector (0 = este).
+    pub pc_sel: usize,
+    /// Ruta del juego (se busca una vez).
+    pub path: Option<String>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -38,7 +48,7 @@ impl Juego {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.45), form: Form::new("juego"), logo, id: id.to_string() }
+        Self { enter: Anim::new(0.45), form: Form::new("juego"), logo, id: id.to_string(), pc_sel: 0, path: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, rows: &mut [Row], input: bool) -> (Option<Action>, Option<(usize, Ev)>) {
@@ -89,7 +99,9 @@ impl Juego {
             geom::fill(&app, &star(13.0, 5.5), N);
         }
         let hours = if d.played > 0 { format!(" · {} H", d.played / 3600) } else { String::new() };
-        text(&app, &l, 214.0, 876.0, Align2::LEFT_CENTER, &format!("{}{}", d.source.to_uppercase(), hours), mono(), 14.0, 2.0, G4);
+        let src = if d.path.is_empty() { format!("{}{}", d.source.to_uppercase(), hours) } else { format!("{} · {}{}", d.path.to_uppercase(), d.source.to_uppercase(), hours) };
+        let sc = app.with_clip_rect(l.r(150.0, 860.0, 640.0, 32.0).intersect(app.clip_rect()));
+        text(&sc, &l, 214.0, 876.0, Align2::LEFT_CENTER, &src, mono(), 13.0, 1.0, G4);
         // JUGAR
         let pr = l.r(214.0, 898.0, 430.0, 62.0);
         let pq = skew_quad(pr, -6.0).to_vec();
@@ -111,14 +123,68 @@ impl Juego {
 
         // derecha: título y ajustes
         let rx = 944.0 + 200.0 * (1.0 - t);
-        text(&app, &l, rx, 147.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("AJUSTES DEL JUEGO", "GAME SETTINGS"), d.source.to_uppercase()), mono(), 14.0, 4.0, G4);
-        let gt = galley(&app, &l, &d.name.to_uppercase(), inter(), 56.0, -2.0, B);
-        let tclip = app.with_clip_rect(l.r(rx - 4.0, 160.0, 880.0, 70.0).intersect(app.clip_rect()));
-        for k in 0..=4 {
-            tclip.galley(l.p(rx + 0.5 * k as f32, 162.0), gt.clone(), B);
-        }
+        let multi = d.pcs.len() >= 2;
         let typing = ctx.text_edit_focused();
-        let ev = self.form.ui(ui, &l, rx, 236.0, 880.0, 735.0, rows, input);
+        let form_y = if multi {
+            // ZZ2 ?p=1 · el juego está en varios PCs: título más pequeño y el selector de PC
+            text(&app, &l, rx, 127.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("AJUSTES DEL JUEGO", "GAME SETTINGS"), d.source.to_uppercase()), mono(), 13.0, 3.0, G4);
+            text(&app, &l, rx + 880.0, 127.0, Align2::RIGHT_CENTER, &tx(&format!("ESTÁ EN {} PCS · Q/E CAMBIA", d.pcs.len()), &format!("ON {} PCS · Q/E SWITCHES", d.pcs.len())), mono(), 13.0, 3.0, G4);
+            let gt = galley(&app, &l, &d.name.to_uppercase(), inter(), 44.0, -1.0, B);
+            for k in 0..=3 {
+                app.galley(l.p(rx + 0.5 * k as f32, 136.0), gt.clone(), B);
+            }
+            let n = d.pcs.len();
+            let gap = 10.0;
+            let w = (880.0 - gap * (n as f32 - 1.0)) / n as f32;
+            for (i, (name, sub, off)) in d.pcs.iter().enumerate() {
+                let x = rx + i as f32 * (w + gap);
+                let r = l.r(x, 196.0, w, 48.0);
+                let q = skew_quad(r, -10.0).to_vec();
+                let on = i == d.pc_sel;
+                let resp = ui.interact(r, ui.id().with(("juego_pc", i)), egui::Sense::click());
+                hover_own(&resp);
+                let dim = if *off { 0.6 } else { 1.0 };
+                if on {
+                    app.add(Shape::convex_polygon(q.clone(), B, Stroke::NONE));
+                } else if *off {
+                    let mut pts = q.clone();
+                    pts.push(q[0]);
+                    app.add(Shape::dashed_line(&pts, l.stroke(2.0, G3.gamma_multiply(dim)), l.s(6.0), l.s(4.0)));
+                } else {
+                    app.add(Shape::closed_line(q.clone(), l.stroke(2.0, if resp.hovered() { G5 } else { G3 })));
+                }
+                text(&app, &l, x + 14.0, 214.0, Align2::LEFT_CENTER, &name.to_uppercase(), bc(), 20.0, 0.0, if on { N } else { G5.gamma_multiply(dim) });
+                text(&app, &l, x + 12.0, 234.0, Align2::LEFT_CENTER, &sub.to_uppercase(), mono(), 11.0, 2.0, if on { G3 } else { G4.gamma_multiply(dim) });
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() && !on {
+                    act = Some(Action::Pc(i));
+                    sfx::play("mover");
+                }
+            }
+            if input && !typing {
+                let n = d.pcs.len();
+                if ctx.input(|i| i.key_pressed(Key::E)) {
+                    act = Some(Action::Pc((d.pc_sel + 1) % n));
+                    sfx::nav("mover");
+                }
+                if ctx.input(|i| i.key_pressed(Key::Q)) {
+                    act = Some(Action::Pc((d.pc_sel + n - 1) % n));
+                    sfx::nav("mover");
+                }
+            }
+            262.0
+        } else {
+            text(&app, &l, rx, 147.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("AJUSTES DEL JUEGO", "GAME SETTINGS"), d.source.to_uppercase()), mono(), 14.0, 4.0, G4);
+            let gt = galley(&app, &l, &d.name.to_uppercase(), inter(), 56.0, -2.0, B);
+            let tclip = app.with_clip_rect(l.r(rx - 4.0, 160.0, 880.0, 70.0).intersect(app.clip_rect()));
+            for k in 0..=4 {
+                tclip.galley(l.p(rx + 0.5 * k as f32, 162.0), gt.clone(), B);
+            }
+            236.0
+        };
+        let ev = self.form.ui(ui, &l, rx, form_y, 880.0, 735.0 - (form_y - 236.0), rows, input);
         if input && !typing && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Backspace)) {
             act = Some(Action::Back);
         }

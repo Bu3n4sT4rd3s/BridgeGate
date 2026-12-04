@@ -113,8 +113,7 @@ impl Cuentas {
             // icono: cuadro blanco con la inicial
             let ir = l.r(x + 24.0, y + 22.0, 50.0, 50.0);
             app.rect_filled(ir, 0.0, if c.found { B } else { G3 });
-            let ini: String = c.name.chars().next().map(|c| c.to_string()).unwrap_or_default();
-            text(&app, &l, x + 49.0, y + 47.0, Align2::CENTER_CENTER, &ini, bcb(), 30.0, 0.0, N);
+            plat_logo(&ctx, &app, ir.shrink(l.s(4.0)), &c.name, false);
             text(&app, &l, x + 88.0, y + 38.0, Align2::LEFT_CENTER, &c.name.to_uppercase(), bcb(), 26.0, 0.0, if c.found { B } else { G4 });
             text(&app, &l, x + 88.0, y + 62.0, Align2::LEFT_CENTER, &if c.found { tx("ENCONTRADA EN ESTE PC", "FOUND ON THIS PC") } else { tx("NO ENCONTRADA", "NOT FOUND") }, mono(), 10.0, 3.0, G4);
             let clip = app.with_clip_rect(l.r(x + 10.0, y + 90.0, w - 20.0, 100.0));
@@ -133,6 +132,11 @@ impl Cuentas {
         if let Some((m, err)) = msg {
             text(&app, &l, 960.0, 740.0, Align2::CENTER_CENTER, &m, inter(), 18.0, 0.0, if err { B } else { G5 });
         }
+        // XP que ya han dado las cuentas conectadas (antes de conectar, 0, como en el diseño)
+        let found_xp: i64 = unlock.map(|u| u.sources.iter().map(|s| s.1).sum()).unwrap_or(0);
+        let gx = text(&app, &l, 960.0, 772.0, Align2::RIGHT_CENTER, &tx("XP ENCONTRADA", "XP FOUND"), mono(), 13.0, 4.0, G4);
+        let _ = gx;
+        text(&app, &l, 972.0, 770.0, Align2::LEFT_CENTER, &found_xp.to_string(), bc(), 24.0, 0.0, B);
         let any = cards.iter().any(|c| c.linkable && c.found && !c.linked);
         let mut act = None;
         let (r1, w1) = button(ui, &app, &l, 960.0 - 260.0, 800.0, &if any { tx("CONECTAR TODO [ENTER]", "CONNECT ALL [ENTER]") } else { tx("SEGUIR [ENTER]", "CONTINUE [ENTER]") }, true, 24.0, "cta_ok");

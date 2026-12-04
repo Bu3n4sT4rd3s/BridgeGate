@@ -73,6 +73,9 @@ enum Screen {
     UserProfile(String),
 }
 
+/// Desde cuándo se avisa del autoapagado (para la cuenta atrás del diálogo).
+static APAGADO_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
 mod accesos;
 mod avisos;
 mod lobby;
@@ -114,6 +117,24 @@ struct App {
     p5_bib: Option<Box<p5::biblioteca::Biblioteca>>,
     p5_juego: Option<Box<p5::juego::Juego>>,
     p5_con: Option<Box<p5::conectar::Conectar>>,
+    /// ZX · «¿cómo quieres jugar?» al conectar con un PC.
+    p5_modo: Option<p5::modo::Modo>,
+    /// ZY · horario y límite por día.
+    p5_horario: Option<p5::horario::Horario>,
+    /// ZZ · ventana de controles (estado de la vista).
+    p5_ctl: Option<p5::controles::Controles>,
+    /// ZZ · ventana de recorte de la foto (estado de la vista).
+    p5_crop: Option<p5::recorte::Recorte>,
+    /// ZZ2 · ventana del marco del perfil.
+    p5_marco: Option<p5::marco::Marco>,
+    /// Puestos del ranking que se están viendo (se guardan al salir, para las flechas ▲▼).
+    p5_rank_now: Option<(String, std::collections::HashMap<String, u64>)>,
+    /// Al conectar con otro PC desde «ajustes del juego»: abrir este juego en cuanto llegue la lista.
+    p5_launch_after: Option<String>,
+    /// Última lista de juegos de otro PC guardada: (PC, cuántos).
+    p5_pcg_saved: Option<(String, usize)>,
+    /// Conectado en modo «jugar solo»: sala cerrada y directo a los juegos (hecho = ya aplicado).
+    p5_solo: Option<bool>,
     p5_pc: Option<Box<p5::pc::PcScreen>>,
     p5_anadir: Option<Box<p5::anadir::Anadir>>,
     p5_comp: Option<Box<p5::compartir::Compartir>>,
@@ -580,6 +601,9 @@ pub(crate) fn muestra_lista() -> bool {
     std::env::var("PUENTE_P5_ESPERA").ok().and_then(|v| v.parse::<f32>().ok()).is_none_or(|w| t0.elapsed().as_secs_f32() >= w)
 }
 
+/// (muestra) la ventana de controles se abre una sola vez.
+static MUESTRA_CTL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn p5_style() -> bool {
     crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()
 }
@@ -649,6 +673,15 @@ impl App {
             p5_bib: None,
             p5_juego: None,
             p5_con: None,
+            p5_modo: None,
+            p5_horario: None,
+            p5_ctl: None,
+            p5_crop: None,
+            p5_marco: None,
+            p5_rank_now: None,
+            p5_launch_after: None,
+            p5_pcg_saved: None,
+            p5_solo: None,
             p5_pc: None,
             p5_anadir: None,
             p5_comp: None,
@@ -1623,6 +1656,11 @@ impl App {
                 Some(None) => e.wait = None,
                 Some(Some(sc)) => {
                     match w {
+                        // (rediseño: «+» añade una tecla más a la acción; la clásica la sustituye)
+                        Wait::Out(out) if p5_style() => {
+                            e.choice.layout.to_pad.retain(|(k, _)| *k != sc);
+                            e.choice.layout.to_pad.push((sc, out));
+                        }
                         Wait::Out(out) => e.choice.layout.assign(sc, out),
                         Wait::KeyFrom => {
                             e.wait = Some(Wait::KeyTo(sc));
@@ -1640,6 +1678,75 @@ impl App {
             e.mods = ctx.input(|i| i.modifiers);
         }
         let info = e.info.lock().unwrap().clone();
+        if p5_style() {
+            use p5::controles::Act;
+            let gi = info.clone().flatten().unwrap_or_default();
+            let def = crate::controls::Layout::default();
+            let rows = outputs().into_iter().map(|(out, name, key)| p5::controles::Row {
+                out,
+                action: gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| action_name(key)),
+                game: name.to_string(),
+                keys: if e.choice.custom { e.choice.layout.keys_for(out) } else { def.keys_for(out) },
+            }).collect();
+            let waiting = match e.wait { Some(Wait::Out(o)) => Some(o), _ => None };
+            let pc = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "PC-Salón".to_string() } else { crate::account::my_label() };
+            let data = p5::controles::Data { game: e.game.clone(), pc, custom: e.choice.custom, rows, waiting, look: e.choice.layout.look, sens: e.choice.layout.sens, loading: info.is_none(), saved: e.saved };
+            let view = self.p5_ctl.get_or_insert_with(p5::controles::Controles::new);
+            let mut open = true;
+            let mut save = false;
+            match view.ui(ctx, ctx.content_rect(), &data) {
+                None => {}
+                Some(Act::Custom(c)) => {
+                    e.choice.custom = c;
+                    e.saved = false;
+                }
+                Some(Act::Wait(o)) => e.wait = o.map(Wait::Out),
+                Some(Act::Remove(out, k)) => {
+                    e.choice.layout.to_pad.retain(|(kk, o)| !(*kk == k && *o == out));
+                    e.saved = false;
+                }
+                Some(Act::Clear(out)) => {
+                    e.choice.layout.to_pad.retain(|(_, o)| *o != out);
+                    e.saved = false;
+                }
+                Some(Act::Look(v)) => {
+                    e.choice.layout.look = v;
+                    e.saved = false;
+                }
+                Some(Act::Sens(v)) => {
+                    e.choice.layout.sens = v;
+                    e.saved = false;
+                }
+                Some(Act::Reset) => {
+                    e.choice.layout = Default::default();
+                    e.saved = false;
+                }
+                Some(Act::ClearAll) => {
+                    e.choice.layout.to_pad.clear();
+                    e.saved = false;
+                }
+                Some(Act::Save) => {
+                    save = true;
+                    open = false;
+                }
+                Some(Act::Close) => open = false,
+            }
+            if save && !e.saved {
+                match profile::set_controls_choice(&e.game, &e.choice) {
+                    Ok(()) => {
+                        tracing::info!("controles de «{}» guardados: {}", e.game, if e.choice.custom { "personalizados" } else { "por defecto" });
+                        backend::controls_changed();
+                    }
+                    Err(err) => tracing::warn!("controles: no se pudieron guardar ({err:#})"),
+                }
+            }
+            if open {
+                self.ctl = Some(e);
+            } else {
+                self.p5_ctl = None;
+            }
+            return;
+        }
         let mut open = true;
         let mut save = false;
         egui::Window::new(tx!("⌨ Controles · {}", "⌨ Controls · {}", e.game)).id(egui::Id::new("controles")).open(&mut open).collapsible(false).resizable(true).default_width(560.0).default_height(520.0).show(ctx, |ui| {
@@ -2985,6 +3092,7 @@ impl App {
     fn shutdown_dialog(&mut self, ctx: &egui::Context) {
         let sample = std::env::var("PUENTE_P5_DIALOGO").ok().filter(|_| muestra_lista());
         if !backend::wake_state().shutdown_pending && sample.as_deref() != Some("apagado") {
+            *APAGADO_SINCE.lock().unwrap() = None;
             self.p5_shutdown_hidden = false;
             if sample.as_deref() == Some("cuenta") {
                 let b = [tx!("ACEPTAR", "ACCEPT"), tx!("CANCELAR", "CANCEL")];
@@ -3002,7 +3110,12 @@ impl App {
             return;
         }
         let b = [tx!("CANCELAR APAGADO", "CANCEL SHUTDOWN"), tx!("VALE", "OK")];
-        match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "apagado", tag: &tx!("AUTOAPAGADO", "AUTO SHUTDOWN"), title: &tx!("Este PC se va a apagar solo", "This PC is about to shut down"), code: None, big: None, bar: None, body: &tx!("Se apagará en menos de 1 minuto: se encendió a distancia y ya no hay nadie.", "It will shut down in under a minute: it was turned on remotely and nobody is using it."), buttons: &b }) {
+        // cuenta atrás de 1 minuto desde que se avisa (0:49 y barra, como en el diseño)
+        let since = *APAGADO_SINCE.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+        let left = 60.0 - since.elapsed().as_secs_f32().min(60.0);
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        let big = format!("{}:{:02}", left as u32 / 60, left.ceil() as u32 % 60);
+        match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "apagado", tag: &tx!("AUTOAPAGADO", "AUTO SHUTDOWN"), title: &tx!("Este PC se va a apagar solo", "This PC is about to shut down"), code: None, big: Some(big), bar: Some(left / 60.0), body: &tx!("Se apagará en menos de 1 minuto: se encendió a distancia y ya no hay nadie.", "It will shut down in under a minute: it was turned on remotely and nobody is using it."), buttons: &b }) {
             Some(0) => {
                 backend::wake_cancel_shutdown();
                 self.p5_shutdown_hidden = true;
@@ -3503,6 +3616,9 @@ impl App {
             });
             return;
         }
+        if std::env::var_os("PUENTE_P5_CONTROLES").is_some() && self.ctl.is_none() && !MUESTRA_CTL.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.open_controls("Iron Tide");
+        }
         self.controls_window(&ctx);
         if self.locked {
             if p5_style() {
@@ -3803,6 +3919,12 @@ mod backend {
     pub fn set_virtual_display(on: bool) {
         crate::client::set_virtual_display(on)
     }
+    pub fn stream_muted() -> bool {
+        crate::client::stream_muted()
+    }
+    pub fn set_stream_muted(on: bool) {
+        crate::client::set_stream_muted(on)
+    }
     pub fn mic() -> bool {
         if crate::portatil::enabled() {
             return crate::portatil::mic();
@@ -4000,6 +4122,9 @@ mod backend {
 
     pub fn launch_local(id: &str) {
         crate::win::library::launch(id);
+    }
+    pub fn game_path(id: &str) -> String {
+        crate::win::library::path_of(id)
     }
 
     pub fn local_overlay_request() -> bool {
@@ -4459,6 +4584,10 @@ mod backend {
         false
     }
     pub fn set_virtual_display(_on: bool) {}
+    pub fn stream_muted() -> bool {
+        false
+    }
+    pub fn set_stream_muted(_on: bool) {}
     pub fn mic() -> bool {
         crate::portatil::mic()
     }
@@ -4535,6 +4664,9 @@ mod backend {
         None
     }
     pub fn launch_local(_id: &str) {}
+    pub fn game_path(_id: &str) -> String {
+        String::new()
+    }
     pub fn local_overlay_request() -> bool {
         false
     }
@@ -5116,6 +5248,7 @@ impl App {
             multi: true,
             schedule: Some((17, 22)),
             days: Vec::new(),
+            week: None,
             daily_limit_min: Some(120),
             expires_at: None,
             ask_each_time: false,

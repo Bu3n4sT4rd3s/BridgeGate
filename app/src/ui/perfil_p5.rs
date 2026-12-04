@@ -47,7 +47,7 @@ fn sample_xp() -> serde_json::Value {
             { "ts": now - 86400 - 100, "xp": 440, "text": "Tarea de la semana: 5 juegos distintos" },
             { "ts": now - 86400 - 3000, "xp": 75, "text": "Logros de Steam ×5" },
         ],
-        "platforms": { "steam": { "status": "ok", "name": "vela_nocturna", "verified": true, "last_sync": now - 720, "games": 248, "hours": 1920, "ach": 3410 }, "ra": null, "stores": { "Steam": 248, "Epic": 31, "GOG": 12 } },
+        "platforms": { "steam": { "status": "ok", "name": "vela_nocturna", "verified": true, "last_sync": now - 720, "games": 248, "hours": 1920, "ach": 3410, "xp": 18420 }, "ra": null, "stores": { "Steam": 248, "Epic": 31, "GOG": 12 } },
         "hide_rank": false, "hide_platforms": false,
     })
 }
@@ -85,7 +85,10 @@ fn hhmm(ts: u64) -> String {
     format!("{:02}:{:02}", s / 3600, s % 3600 / 60)
 }
 
-fn xp_of(user: &str) -> Option<serde_json::Value> {
+/// (muestra) la ventana del marco se abre una sola vez.
+static MUESTRA_MARCO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn xp_of(user: &str) -> Option<serde_json::Value> {
     crate::xp::get(user).or_else(|| muestra().then(sample_xp))
 }
 
@@ -271,7 +274,8 @@ impl App {
                 add("banner_x", Row::Button { title: t("Quitar el fondo", "Remove the banner"), help: String::new(), label: t("QUITAR", "REMOVE") });
             }
             add("", Row::Group(t("ASPECTO", "LOOK")));
-            add("frame", Row::Chips { title: t("Marco", "Frame"), help: String::new(), opts: vec![t("COLORES DE MI FOTO", "MY PHOTO'S COLORS"), t("DE UN COLOR", "ONE COLOR")], cur: (self.prof.card.frame == 1) as usize });
+            let fname = match self.prof.card.frame { 1 => t("DE UN COLOR", "ONE COLOR"), 2 => t("SIN MARCO", "NO FRAME"), 3 => t("DEL RANGO", "RANK"), _ => t("DEGRADADO", "GRADIENT") };
+            add("frame", Row::Button { title: t("Marco", "Frame"), help: t("Sin marco, de un color, degradado con tu foto o el de tu rango", "No frame, one color, a gradient from your photo or your rank's"), label: format!("{fname} · {}", t("CAMBIAR…", "CHANGE…")) });
             let favs = self.prof.card.favorites();
             for (i, k) in ["fav0", "fav1", "fav2"].into_iter().enumerate() {
                 let label = if favs[i].is_empty() { t("+ ELEGIR FAVORITO", "+ PICK A FAVORITE") } else { favs[i].to_uppercase() };
@@ -294,7 +298,22 @@ impl App {
                 scr.form.sel = i;
             }
         }
-        let (act, ev) = scr.ui(ui, &data, atlas, &mut rows, input);
+        if std::env::var_os("PUENTE_P5_MARCO").is_some() && self.p5_marco.is_none() && !MUESTRA_MARCO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.p5_marco = Some(p5::marco::Marco::new(1, [0xE8, 0xC5, 0x47]));
+        }
+        let marco_open = self.p5_marco.is_some();
+        let (act, ev) = scr.ui(ui, &data, atlas, &mut rows, input && !marco_open && self.crop.is_none());
+        let (act, ev) = if marco_open { (None, None) } else { (act, ev) };
+        if marco_open {
+            if let Some(o) = self.p5_marco.as_mut().and_then(|m| m.ui(&ctx, ctx.content_rect(), [0xF1, 0xF0, 0xEC])) {
+                if let p5::marco::Out::Save(frame, color) = o {
+                    self.prof.card.frame = frame;
+                    self.prof.card.accent = color;
+                    self.profile_edited();
+                }
+                self.p5_marco = None;
+            }
+        }
         if let Some((i, e)) = ev {
             let before = (self.prof.name.clone(), self.prof.card.clone());
             let key = keys.get(i).copied().unwrap_or("");
@@ -322,7 +341,10 @@ impl App {
                     self.banner_rev += 1;
                     self.profile_edited();
                 }
-                (Row::Chips { cur, .. }, "frame") => self.prof.card.frame = if *cur == 1 { 1 } else { 0 },
+                (_, "frame") if e == p5::form::Ev::Pressed => {
+                    self.p5_marco = Some(p5::marco::Marco::new(self.prof.card.frame, self.prof.card.accent));
+                    p5::sfx::play("abrir");
+                }
                 (_, k) if k.starts_with("fav") && k.len() == 4 => {
                     let slot = (k.as_bytes()[3] - b'0') as usize;
                     let cur = self.prof.card.favorites();
@@ -403,7 +425,9 @@ impl App {
         let tab = self.p5_ranking.as_ref().map(|r| r.tab).unwrap_or(0);
         let kind = ["@global", "@semanal", "@amigos"][tab];
         let r = crate::xp::get(kind).or_else(|| muestra().then(|| sample_rank(tab)));
-        let rows = r.map(|r| r["rows"].as_array().cloned().unwrap_or_default().iter().take(101).map(|row| p5::ranking::RRow {
+        let seen = profile::rank_seen(kind);
+        let rows: Option<Vec<p5::ranking::RRow>> = r.map(|r| r["rows"].as_array().cloned().unwrap_or_default().iter().take(110).map(|row| p5::ranking::RRow {
+            trend: if muestra() && seen.is_empty() { [0, 0, 0, 1, -1, 1, 0, -1, 1, 0, -1][(row["pos"].as_u64().unwrap_or(0) as usize) % 11] } else { seen.get(row["user"].as_str().unwrap_or("")).map(|old| (*old as i64 - row["pos"].as_u64().unwrap_or(0) as i64).signum() as i8).unwrap_or(0) },
             pos: row["pos"].as_u64().unwrap_or(0),
             user: row["user"].as_str().unwrap_or("").into(),
             xp: row["xp"].as_u64().unwrap_or(0),
@@ -412,11 +436,21 @@ impl App {
             me: row["me"].as_bool().unwrap_or(false),
             hidden: row["hidden"].as_bool().unwrap_or(false),
         }).collect());
+        // (se guarda lo visto al salir de la pantalla: las flechas comparan con la visita anterior)
+        if let Some(rs) = &rows {
+            self.p5_rank_now = Some((kind.to_string(), rs.iter().map(|r| (r.user.clone(), r.pos)).collect()));
+        }
         let hide = xp_of("").and_then(|x| x["hide_rank"].as_bool()).unwrap_or(false);
         let d = p5::ranking::Data { rows, hide, notices };
         let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
         let scr = self.p5_ranking.get_or_insert_with(|| Box::new(p5::ranking::Ranking::new(&ctx)));
-        match scr.ui(ui, &d, atlas, input) {
+        let act = scr.ui(ui, &d, atlas, input);
+        if act.as_ref().is_some_and(|a| !matches!(a, p5::ranking::Action::Hide(_))) && !muestra() {
+            if let Some((k, m)) = self.p5_rank_now.take() {
+                profile::set_rank_seen(&k, m);
+            }
+        }
+        match act {
             None | Some(p5::ranking::Action::Tab(_)) => {}
             Some(p5::ranking::Action::Back) => {
                 self.p5_psub = 0;
@@ -500,9 +534,9 @@ impl App {
                 state,
                 source: t("comprobada con el inicio de sesión de Steam", "verified with Steam sign-in"),
                 big: vec![(thousands_es(st["games"].as_u64().unwrap_or(0)), t("juegos", "games")), (thousands_es(st["hours"].as_u64().unwrap_or(0)), t("horas", "hours")), (thousands_es(st["ach"].as_u64().unwrap_or(0)), t("logros", "achievements"))],
-                rows: vec![(t("Perfil de Steam", "Steam profile"), if status == "privado" { t("Privado", "Private") } else { t("Público", "Public") }), (t("Última sincronización", "Last sync"), ago(st["last_sync"].as_u64().unwrap_or(0)))],
+                rows: vec![(t("Perfil de Steam", "Steam profile"), if status == "privado" { t("Privado", "Private") } else { t("Público", "Public") }), (t("Última sincronización", "Last sync"), ago(st["last_sync"].as_u64().unwrap_or(0))), (t("XP que te ha dado", "XP it has given you"), format!("{} XP", thousands_dot(st["xp"].as_u64().unwrap_or(0))))],
                 note,
-                buttons: vec![(t("DESCONECTAR", "DISCONNECT"), "steam_unlink".into())],
+                buttons: vec![(t("SINCRONIZAR AHORA", "SYNC NOW"), "sync".into()), (t("DESCONECTAR", "DISCONNECT"), "steam_unlink".into())],
             });
         }
         // RetroAchievements
@@ -529,9 +563,9 @@ impl App {
                 state: match status { "ok" => State::Connected, "sincronizando" => State::Syncing, _ => State::Problem },
                 source: t("logros de juegos retro", "retro game achievements"),
                 big: vec![(thousands_es(ra["games"].as_u64().unwrap_or(0)), t("juegos", "games")), (thousands_es(ra["ach"].as_u64().unwrap_or(0)), t("logros", "achievements")), (thousands_es(ra["hard"].as_u64().unwrap_or(0)), "hardcore".into())],
-                rows: vec![(t("Última sincronización", "Last sync"), ago(ra["last_sync"].as_u64().unwrap_or(0)))],
+                rows: vec![(t("Última sincronización", "Last sync"), ago(ra["last_sync"].as_u64().unwrap_or(0))), (t("XP que te ha dado", "XP it has given you"), format!("{} XP", thousands_dot(ra["xp"].as_u64().unwrap_or(0))))],
                 note: if matches!(status, "ok" | "sincronizando") { String::new() } else { status.to_string() },
-                buttons: vec![(t("DESCONECTAR", "DISCONNECT"), "ra_unlink".into())],
+                buttons: vec![(t("SINCRONIZAR AHORA", "SYNC NOW"), "sync".into()), (t("DESCONECTAR", "DISCONNECT"), "ra_unlink".into())],
             });
         }
         // tiendas (se cuentan solas)
@@ -563,6 +597,10 @@ impl App {
             Some(Action::RaLink(u, k)) => crate::xp::command("ra_link", &u, &k, false),
             Some(Action::Button(_, id)) => match id.as_str() {
                 "steam_link" => crate::xp::connect_steam(),
+                "sync" => {
+                    crate::xp::command("sincronizar", "", "", false);
+                    crate::account::set_message(&t("Sincronizando… tarda unos segundos", "Syncing… it takes a few seconds"), false);
+                }
                 "steam_unlink" => crate::xp::command("unlink", "", "steam", false),
                 "ra_unlink" => crate::xp::command("unlink", "", "ra", false),
                 "link_found" => {
@@ -580,4 +618,17 @@ impl App {
 fn thousands_es(n: u64) -> String {
     let s = p5::thousands(n);
     if p5::en() { s.replace('.', ",") } else { s }
+}
+
+/// 18420 → «18.420».
+fn thousands_dot(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
 }

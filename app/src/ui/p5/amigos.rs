@@ -14,7 +14,8 @@ pub struct Device {
 }
 
 pub enum Kind {
-    Friend { online: bool, game: String, devices: Vec<Device> },
+    /// `together` = (segundos jugando juntos en mis partidas, cuántas); `invite` = su invitación pendiente.
+    Friend { online: bool, game: String, devices: Vec<Device>, together: (u64, usize), invite: Option<String> },
     Invite { token: String, game: String, pc: String },
     Request,
     Sent,
@@ -73,6 +74,8 @@ pub struct Amigos {
     dlg: Option<(Anim, Dlg)>,
     confirm: Option<String>,
     logo: Option<egui::TextureHandle>,
+    /// Cuándo se copió «TU CÓDIGO» (para enseñar «COPIADO»).
+    copied: Option<std::time::Instant>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -94,7 +97,7 @@ impl Amigos {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.5), tab: 1, sel: 0, sel_at: Anim::new(0.3), dlg: None, confirm: None, logo }
+        Self { enter: Anim::new(0.5), tab: 1, sel: 0, sel_at: Anim::new(0.3), dlg: None, confirm: None, logo, copied: None }
     }
 
     fn open(&mut self, d: Dlg) {
@@ -280,8 +283,36 @@ impl Amigos {
         if ra {
             self.open(Dlg::Add);
         }
-        let tr = text(&app, &l, 1360.0 + 14.0, 156.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("TU USUARIO", "YOUR USERNAME"), d.me.to_uppercase()), mono(), 15.0, 3.0, G5);
+        // «TU CÓDIGO»: tu usuario (es lo que se pega al añadir un amigo) + COPIAR [C]
+        let copied = self.copied.is_some_and(|t| t.elapsed().as_secs_f32() < 1.6);
+        let lab = if copied { tx("COPIADO ✓", "COPIED ✓") } else { tx("COPIAR [C]", "COPY [C]") };
+        let gl = galley(&app, &l, &lab, bc(), 18.0, 0.0, N);
+        let cw = gl.size().x / l.scale + 24.0;
+        let cr = l.r(1636.0 - 14.0 - cw, 142.0, cw, 30.0);
+        let code = format!("{} · {}", tx("TU CÓDIGO", "YOUR CODE"), d.me);
+        let gc = galley(&app, &l, &code, mono(), 15.0, 2.0, G5);
+        let tx0 = l.inv(cr.left_top()).x - 18.0 - gc.size().x / l.scale;
+        let tr = text(&app, &l, tx0, 157.0, Align2::LEFT_CENTER, &code, mono(), 15.0, 2.0, G5);
         app.add(Shape::closed_line(skew_quad(tr.expand2(l.v(14.0, 8.0)), -12.0).to_vec(), l.stroke(2.0, G3)));
+        let cq = skew_quad(cr, -12.0).to_vec();
+        let rc = ui.interact(cr, ui.id().with("am_copy"), egui::Sense::click());
+        hover_own(&rc);
+        let filled = copied || rc.hovered();
+        app.add(Shape::convex_polygon(cq, if filled { B } else { Color32::TRANSPARENT }, l.stroke(2.0, B)));
+        let gl = galley(&app, &l, &lab, bc(), 18.0, 0.0, if filled { N } else { B });
+        app.galley(cr.center() - gl.size() / 2.0, gl, B);
+        if rc.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let key_c = self.dlg.is_none() && !ctx.text_edit_focused() && ctx.input(|i| i.key_pressed(egui::Key::C) && !i.modifiers.ctrl);
+        if (rc.clicked() || key_c) && !d.me.is_empty() {
+            ctx.copy_text(d.me.clone());
+            self.copied = Some(std::time::Instant::now());
+            sfx::play("confirmar");
+        }
+        if copied {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if let Some((m, err)) = &d.msg {
             text(&app, &l, 990.0, 156.0, Align2::LEFT_CENTER, m, inter(), 16.0, 0.0, if *err { B } else { G5 });
         }
@@ -346,7 +377,7 @@ impl Amigos {
         }
         let mut y = 586.0;
         match &e.kind {
-            Kind::Friend { online, game, devices } => {
+            Kind::Friend { online, game, devices, together, invite } => {
                 p.circle_filled(l.p(x + 8.0, y), l.s(7.0), if *online { B } else { G3 });
                 text(p, l, x + 26.0, y, Align2::LEFT_CENTER, &e.sub.to_uppercase(), inter(), 22.0, 0.0, G5);
                 y += 50.0;
@@ -359,6 +390,19 @@ impl Amigos {
                     cover(p, l, pos2(x + 64.0, y + 70.0), 120.0, 160.0, -4.0, 5.0, false, None, game, 1.0);
                     y += 160.0;
                 }
+                // cifras juntos (o_amigos): de mis partidas guardadas
+                if together.1 > 0 {
+                    // (con juego, a la derecha de su carátula; si no, en su propia franja)
+                    let (sx0, sy0) = if game.is_empty() { (x, y) } else { (x + 150.0, y - 90.0) };
+                    for (i, (v, k)) in [(format!("{} H", (together.0 + 1800) / 3600), tx("HORAS JUNTOS", "HOURS TOGETHER")), (together.1.to_string(), tx("PARTIDAS", "SESSIONS"))].iter().enumerate() {
+                        let cx = sx0 + i as f32 * 200.0;
+                        text(p, l, cx, sy0 + 6.0, Align2::LEFT_CENTER, k, mono(), 12.0, 3.0, G4);
+                        heavy(p, l, cx, sy0 + 40.0, Align2::LEFT_CENTER, v, 40.0, B);
+                    }
+                    if game.is_empty() {
+                        y += 80.0;
+                    }
+                }
                 // sus PCs
                 text(p, l, x, y + 10.0, Align2::LEFT_CENTER, &tx("SUS PCS", "THEIR PCS"), mono(), 14.0, 4.0, G4);
                 y += 30.0;
@@ -369,7 +413,16 @@ impl Amigos {
                     y += 34.0;
                 }
                 let by = 920.0;
-                let (r1, w1) = button(ui, p, l, x, by, &tx("VER SU PERFIL [ENTER]", "SEE PROFILE [ENTER]"), true, 24.0, "am_perfil");
+                let mut bx = x;
+                if let Some(tok) = invite {
+                    let (rj, wj) = button(ui, p, l, bx, by, &tx("UNIRSE A SU SALA", "JOIN THEIR ROOM"), true, 24.0, "am_unir_sala");
+                    if rj.clicked() {
+                        act = Some(Action::Join(tok.clone()));
+                    }
+                    bx += wj + 24.0;
+                }
+                let (r1, w1) = button(ui, p, l, bx, by, &tx("VER SU PERFIL [ENTER]", "SEE PROFILE [ENTER]"), invite.is_none(), 24.0, "am_perfil");
+                let w1 = w1 + (bx - x);
                 if r1.clicked() {
                     act = Some(Action::Profile(e.name.clone()));
                 }
@@ -477,12 +530,12 @@ impl Amigos {
                 Dlg::Add | Dlg::NewGroup => {
                     let add = matches!(dlg, Dlg::Add);
                     text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &if add { tx("AÑADIR UN AMIGO", "ADD A FRIEND") } else { tx("GRUPO NUEVO", "NEW GROUP") }, bc(), 40.0, 0.0, N);
-                    text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &if add { tx("Escribe su usuario de Bridge;Gate: le llega una petición.", "Type their Bridge;Gate username: they get a request.") } else { tx("Ponle un nombre; luego eliges quién está.", "Give it a name; then pick who's in it.") }, inter(), 18.0, 0.0, G3);
+                    text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &if add { tx("Pega su código (o escribe su usuario): le llega una petición.", "Paste their code (or type their username): they get a request.") } else { tx("Ponle un nombre; luego eliges quién está.", "Give it a name; then pick who's in it.") }, inter(), 18.0, 0.0, G3);
                     if !fresh && !ctx.text_edit_focused() && a.start.elapsed().as_secs_f32() < 0.3 {
                         focus_field(&ctx, "am_campo");
                     }
                     let field: &mut String = if add { &mut *d.add_name } else { &mut *d.group_name };
-                    text_field(ui, l, o.x + 40.0, o.y + 150.0, 720.0, &if add { tx("USUARIO", "USERNAME") } else { tx("NOMBRE", "NAME") }, field, "", "am_campo");
+                    text_field(ui, l, o.x + 40.0, o.y + 150.0, 720.0, &if add { tx("CÓDIGO O USUARIO", "CODE OR USERNAME") } else { tx("NOMBRE", "NAME") }, field, "", "am_campo");
                     let (rb, w) = button_light(ui, &fg, l, o.x + 40.0, o.y + 340.0, &if add { tx("ENVIAR PETICIÓN", "SEND REQUEST") } else { tx("SIGUIENTE", "NEXT") }, true, 24.0, "am_ok");
                     let (rc, _) = button_light(ui, &fg, l, o.x + 60.0 + w, o.y + 340.0, &tx("CANCELAR [ESC]", "CANCEL [ESC]"), false, 24.0, "am_no");
                     if (rb.clicked() || enter) && !field.trim().is_empty() {

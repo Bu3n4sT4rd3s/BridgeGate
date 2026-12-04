@@ -44,6 +44,8 @@ pub struct Data<'a> {
     pub time: String,
     pub role: String,
     pub stats: Vec<String>,
+    /// Código de la partida (si se ha creado uno).
+    pub code: Option<String>,
     pub status: String,
     pub closed: bool,
     pub max: u8,
@@ -397,6 +399,12 @@ impl Sala {
         let gw = g.size().x;
         p.galley(r.center() - g.size() / 2.0, g, N);
         x += gw / l.scale + 44.0;
+        if let Some(c) = &d.code {
+            let gc = text(p, l, x, 176.0, Align2::LEFT_CENTER, &format!("{} {}", tx("CÓDIGO", "CODE"), c.to_uppercase()), mono(), 13.0, 4.0, G5);
+            x = l.inv(gc.right_center()).x + 10.0;
+            text(p, l, x, 176.0, Align2::LEFT_CENTER, "·", mono(), 13.0, 4.0, G5);
+            x += 22.0;
+        }
         let extra = format!("{}{}", if d.closed { tx("CERRADA", "CLOSED") } else { tx("ABIERTA", "OPEN") }, if d.pads_locked { tx(" · MANDOS BLOQUEADOS", " · CONTROLLERS LOCKED") } else { String::new() });
         text(p, l, x, 176.0, Align2::LEFT_CENTER, &extra, mono(), 13.0, 4.0, G5);
         text(p, l, cx, 218.0, Align2::LEFT_CENTER, &format!("{} {players} / {}", tx("JUGADORES", "PLAYERS"), d.max), mono(), 13.0, 5.0, G5);

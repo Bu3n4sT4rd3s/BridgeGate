@@ -178,6 +178,21 @@ impl App {
         };
         let admin_name = room.as_ref().and_then(|r| r.members.iter().find(|m| m.admin).map(|m| m.label())).unwrap_or_else(|| if muestra_noadmin { "LEO".into() } else { players.iter().find(|p| p.admin).map(|p| p.name.clone()).unwrap_or_default() });
         let me_label = if host { if muestra { "JUGADOR".into() } else { self.prof.name.clone() } } else { room.as_ref().and_then(|r| r.me().map(|m| m.label())).unwrap_or_default() };
+        // (juegos de mis otros PCs: para saber en cuáles está cada juego)
+        if !host && !games.is_empty() {
+            if let Some(id) = self.own_target.clone() {
+                if self.p5_pcg_saved.as_ref() != Some(&(id.clone(), games.len())) {
+                    profile::set_pc_games(&id, games.iter().map(|g| (g.name.clone(), g.played)).collect());
+                    self.p5_pcg_saved = Some((id, games.len()));
+                }
+            }
+            if let Some(n) = self.p5_launch_after.clone() {
+                if let Some(g) = games.iter().find(|g| g.name.eq_ignore_ascii_case(&n)).cloned() {
+                    self.p5_launch_after = None;
+                    self.launch_or_vote(&g);
+                }
+            }
+        }
         let mut sorted = games.clone();
         if muestra && sorted.is_empty() {
             for (i, n) in ["Iron Tide", "Hollow Peaks", "Neon Drift", "Pixel Brawl", "Deep Station", "Sky Rally", "Grim Tales", "Rune Forge", "Frost Line", "Night Shift"].iter().enumerate() {
@@ -245,7 +260,18 @@ impl App {
         };
         let input = !self.p5_salon_end && self.ctl.is_none();
         let scr = self.p5_salon.get_or_insert_with(|| Box::new(p5::salon::Salon::new(&ctx)));
+        // ZX · «jugar solo»: se cierra la sala a los demás y se abre directamente la lista de juegos
+        let solo_now = !host && self.p5_solo == Some(false) && (admin && room.is_some() || muestra);
+        if solo_now {
+            scr.open_games();
+        }
         let act = scr.ui(ui, data, input);
+        if solo_now {
+            self.p5_solo = Some(true);
+            if !muestra {
+                self.send(Cmd::Room(RoomCmd::Close { closed: true }));
+            }
+        }
         self.chat_input = chat_input;
         // ---- terminar / salir (se confirma)
         if self.p5_salon_end {
@@ -315,7 +341,7 @@ impl App {
             Action::PickGame(name) => {
                 self.p5_salon_game = Some(name.clone());
                 // (ya hay un juego abierto: cambiarlo es abrir el nuevo)
-                let running = if host { matches!(backend::game_status().state.as_str(), "abriendo" | "jugando") } else { !status_game.is_empty() };
+                let running = self.p5_solo.is_some() || if host { matches!(backend::game_status().state.as_str(), "abriendo" | "jugando") } else { !status_game.is_empty() };
                 if running {
                     if let Some(g) = sorted.iter().find(|g| g.name == name).cloned() {
                         if host {
@@ -379,6 +405,7 @@ impl App {
         self.p5_salon_game = None;
         self.p5_salon_since = None;
         self.p5_salon_code = None;
+        self.p5_solo = None;
         if host {
             crate::account::drop_codes();
             if let Some(h) = &self.host {

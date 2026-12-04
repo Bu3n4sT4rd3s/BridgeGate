@@ -15,6 +15,14 @@ pub struct Data {
     pub can_play: bool,
     pub notices: usize,
     pub server_msg: Option<(String, bool)>,
+    /// Lo que publica su equipo (vacío = no se sabe).
+    pub gpu: String,
+    pub cpu: String,
+    pub screens: String,
+    /// «DESDE HACE 4 H 12 MIN» o «APAGADO».
+    pub on_since: String,
+    /// Monitores 1 y 2 rellenos (pantalla preferida).
+    pub mon_fill: [bool; 2],
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,35 +104,63 @@ impl PcScreen {
             app.line_segment([l.p(tx0 + 16.0, y), l.p(tx0 + 156.0, y)], l.stroke(1.5, G4));
         }
         app.rect_stroke(l.r(tx0 - 24.0, ty0 + 380.0, 220.0, 14.0), 0.0, w, egui::StrokeKind::Inside);
-        let (mx, my) = (lx + 326.0, 424.0);
-        app.rect_stroke(l.r(mx, my, 290.0, 120.0), 0.0, w, egui::StrokeKind::Inside);
-        app.line_segment([l.p(mx + 145.0, my + 120.0), l.p(mx + 145.0, my + 160.0)], w);
-        app.line_segment([l.p(mx + 95.0, my + 160.0), l.p(mx + 195.0, my + 160.0)], w);
-        text(&app, &l, mx + 145.0, my + 60.0, Align2::CENTER_CENTER, if d.online { "ON" } else { "OFF" }, bc(), 40.0, 0.0, G3);
-        // datos con línea guía
-        let info = [(tx("ESTADO", "STATUS"), d.state.to_uppercase()), (tx("JUGANDO", "PLAYING"), if d.game.is_empty() { "—".into() } else { d.game.to_uppercase() }), (tx("PANTALLA PREFERIDA", "PREFERRED SCREEN"), d.monitor.to_uppercase())];
-        for (k, (a, b)) in info.iter().enumerate() {
-            let y = 632.0 + k as f32 * 64.0;
-            let dot = l.p(tx0 + 86.0, ty0 + 100.0 + k as f32 * 140.0);
-            app.circle_filled(dot, l.s(5.0), B);
-            app.line_segment([dot, l.p(mx - 30.0, y + 12.0)], l.stroke(1.5, G4));
-            app.line_segment([l.p(mx - 30.0, y + 12.0), l.p(mx - 4.0, y + 12.0)], l.stroke(1.5, G4));
-            text(&app, &l, mx, y, Align2::LEFT_CENTER, a, mono(), 14.0, 2.0, G4);
-            text(&app, &l, mx, y + 26.0, Align2::LEFT_CENTER, b, bc(), 26.0, 0.0, B);
+        // u_pc dibujo(): dos monitores (el preferido relleno) y los datos del equipo con línea guía
+        // (coordenadas del SVG del prototipo + (lx, 302))
+        let o = |x: f32, y: f32| l.p(lx + x, 302.0 + y);
+        for (k, (x, y, w2, h2, px)) in [(330.0, 120.0, 190.0, 120.0, 40.0), (540.0, 140.0, 160.0, 100.0, 36.0)].iter().enumerate() {
+            let r = egui::Rect::from_min_max(o(*x, *y), o(x + w2, y + h2));
+            let f = ctx.animate_bool_with_time(ui.id().with(("pc_mon", k)), d.mon_fill[k], 0.3);
+            app.rect_filled(r, 0.0, B.gamma_multiply(f));
+            app.rect_stroke(r, 0.0, w, egui::StrokeKind::Inside);
+            let cx = x + w2 / 2.0;
+            app.line_segment([o(cx, y + h2), o(cx, 280.0)], w);
+            app.line_segment([o(cx - 38.0, 282.0), o(cx + 38.0, 282.0)], w);
+            let col = if d.mon_fill[k] { N } else { Color32::from_rgb(0x3A, 0x3A, 0x40) };
+            text(&app, &l, lx + cx, 302.0 + y + h2 / 2.0, Align2::CENTER_CENTER, &(k + 1).to_string(), bc(), *px, 0.0, col);
+        }
+        let dash = |s: &str| if s.is_empty() { "—".to_string() } else { s.to_uppercase() };
+        let labels = [
+            (tx("GRÁFICA", "GRAPHICS"), dash(&d.gpu), 170.0, 250.0, 330.0, 340.0),
+            (tx("PROCESADOR", "PROCESSOR"), dash(&d.cpu), 170.0, 170.0, 330.0, 400.0),
+            (tx("PANTALLAS", "SCREENS"), dash(&d.screens), 520.0, 120.0, 560.0, 40.0),
+            (tx("ENCENDIDO", "POWERED ON"), d.on_since.to_uppercase(), 170.0, 450.0, 330.0, 470.0),
+        ];
+        for (k, (a, v, x1, y1, x2, y2)) in labels.iter().enumerate() {
+            let tk = if reduce_motion() { 1.0 } else { ((el - 0.6 - k as f32 * 0.12) / 0.3).clamp(0.0, 1.0) };
+            if tk < 1.0 {
+                ctx.request_repaint();
+            }
+            let g4 = G4.gamma_multiply(tk);
+            app.line_segment([o(*x1, *y1), o(x2 - 30.0, *y2)], l.stroke(1.5, g4));
+            app.line_segment([o(x2 - 30.0, *y2), o(x2 - 6.0, *y2)], l.stroke(1.5, g4));
+            app.circle_filled(o(*x1, *y1), l.s(5.0), B.gamma_multiply(tk));
+            text(&app, &l, lx + x2, 302.0 + y2 - 8.0, Align2::LEFT_CENTER, a, mono(), 13.0, 2.0, g4);
+            text(&app, &l, lx + x2, 302.0 + y2 + 16.0, Align2::LEFT_CENTER, v, bc(), 24.0, 0.0, B.gamma_multiply(tk));
+        }
+        text(&app, &l, lx + 330.0, 302.0 + 304.0, Align2::LEFT_CENTER, &format!("{}: {}", tx("PANTALLA PREFERIDA", "PREFERRED SCREEN"), d.monitor.to_uppercase()), mono(), 13.0, 1.0, G4);
+        if !d.game.is_empty() {
+            text(&app, &l, lx + 330.0, 302.0 + 530.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("JUGANDO", "PLAYING"), d.game.to_uppercase()), mono(), 14.0, 2.0, G5);
         }
         // JUGAR
-        if d.can_play {
+        {
+            // (si no se puede jugar ahora, la placa sale apagada: hueca y gris)
             let pr = l.r(lx, 894.0, 196.0, 56.0);
             let pq = skew_quad(pr, -8.0).to_vec();
-            app.add(Shape::convex_polygon(pq.iter().map(|v| *v + l.v(7.0, 7.0)).collect(), G3, Stroke::NONE));
-            app.add(Shape::convex_polygon(pq, B, Stroke::NONE));
-            text(&app, &l, lx + 34.0, 922.0, Align2::LEFT_CENTER, "▶", bc(), 34.0, 0.0, N);
-            text(&app, &l, lx + 72.0, 924.0, Align2::LEFT_CENTER, &tx("JUGAR", "PLAY"), bc(), 40.0, 0.0, N);
+            let fg = if d.can_play {
+                app.add(Shape::convex_polygon(pq.iter().map(|v| *v + l.v(7.0, 7.0)).collect(), G3, Stroke::NONE));
+                app.add(Shape::convex_polygon(pq, B, Stroke::NONE));
+                N
+            } else {
+                app.add(Shape::closed_line(pq, l.stroke(2.0, G3)));
+                G3
+            };
+            text(&app, &l, lx + 34.0, 922.0, Align2::LEFT_CENTER, "▶", bc(), 34.0, 0.0, fg);
+            text(&app, &l, lx + 72.0, 924.0, Align2::LEFT_CENTER, &tx("JUGAR", "PLAY"), bc(), 40.0, 0.0, fg);
             let rp = ui.interact(pr, ui.id().with("pc_jugar"), egui::Sense::click());
-            if rp.hovered() {
+            if rp.hovered() && d.can_play {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if rp.clicked() {
+            if rp.clicked() && d.can_play {
                 act = Some(Action::Play);
             }
         }

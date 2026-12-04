@@ -1395,36 +1395,62 @@ impl Salon {
             }
             Some(Modal::Games { at, sel }) => {
                 let a = ease((at.elapsed().as_secs_f32() / 0.4).clamp(0.0, 1.0));
-                let (x, y, w, h) = (520.0, 200.0 + 40.0 * (1.0 - a), 880.0, 680.0);
+                let cols = 5;
+                let per = cols * 2;
+                let rows = d.games.len().div_ceil(cols).clamp(1, 2);
+                let (cw, ch, gap_x, row_h) = (150.0, 200.0, 162.0, 262.0);
+                let h = 130.0 + rows as f32 * row_h + 80.0;
+                let (x, w) = (520.0, 880.0);
+                let y = (540.0 - h / 2.0).max(120.0) + 40.0 * (1.0 - a);
                 let q = rot_rect(l, x, y, w, h, -1.5);
                 geom::fill(p, &shift(&q, l.v(14.0, 14.0)), G3.gamma_multiply(a));
                 geom::fill(p, &q, D1.gamma_multiply(a));
                 outline(p, &q, l.s(4.0), B.gamma_multiply(a));
                 inside = Rect::from_points(&q).contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
                 heavy_bc(p, l, x + 36.0, y + 20.0, &tx("CAMBIAR JUEGO", "CHANGE GAME"), 56.0);
-                text(p, l, x + w - 36.0, y + 60.0, Align2::RIGHT_CENTER, &tx(&format!("{} JUEGOS · RUEDA PARA VER MÁS", d.games.len()), &format!("{} GAMES · SCROLL FOR MORE", d.games.len())), mono(), 12.0, 3.0, G4);
-                let cols = 6;
-                let per = cols * 2;
                 let pages = d.games.len().div_ceil(per).max(1);
+                let more = if pages > 1 { tx(" · RUEDA PARA VER MÁS", " · SCROLL FOR MORE") } else { String::new() };
+                text(p, l, x + w - 36.0, y + 60.0, Align2::RIGHT_CENTER, &tx(&format!("{} JUEGOS{more}", d.games.len()), &format!("{} GAMES{more}", d.games.len())), mono(), 12.0, 3.0, G4);
+                // (al abrir, el seleccionado es el juego actual)
+                if at.elapsed().as_secs_f32() < 0.05 && *sel == 0 {
+                    if let Some(i) = d.games.iter().position(|(n, _)| *n == d.game) {
+                        *sel = i;
+                    }
+                }
+                if input && !d.games.is_empty() {
+                    let k = |key: Key| ctx.input(|i| i.key_pressed(key));
+                    let n = d.games.len();
+                    let old = *sel;
+                    if k(Key::ArrowRight) { *sel = (*sel + 1).min(n - 1); }
+                    if k(Key::ArrowLeft) { *sel = sel.saturating_sub(1); }
+                    if k(Key::ArrowDown) { *sel = (*sel + cols).min(n - 1); }
+                    if k(Key::ArrowUp) { *sel = sel.saturating_sub(cols); }
+                    if *sel != old { sfx::nav("mover"); }
+                }
                 let steps = scroll_steps(&ctx, "zw_games");
-                let page = ((*sel / per) as i32 + steps).clamp(0, pages as i32 - 1) as usize;
                 if steps != 0 {
+                    let page = ((*sel / per) as i32 + steps).clamp(0, pages as i32 - 1) as usize;
                     *sel = page * per;
                 }
+                let page = *sel / per;
                 for (i, (name, tex)) in d.games.iter().enumerate().skip(page * per).take(per) {
                     let k = i - page * per;
-                    let (cx, cy) = (x + 36.0 + 70.0 + (k % cols) as f32 * 136.0, y + 140.0 + 100.0 + (k / cols) as f32 * 236.0);
-                    let r = l.r(cx - 60.0, cy - 80.0, 120.0, 160.0);
+                    let (cx, cy) = (x + 36.0 + 4.0 + cw / 2.0 + (k % cols) as f32 * gap_x, y + 120.0 + ch / 2.0 + (k / cols) as f32 * row_h);
+                    let r = l.r(cx - cw / 2.0, cy - ch / 2.0, cw, ch + 30.0);
                     let resp = ui.interact(r, ui.id().with(("zwgm", i)), egui::Sense::click());
                     hover_own(&resp);
-                    let on = resp.hovered() || *name == d.game;
-                    cover(p, l, l.p(cx, cy), 120.0, 160.0, if resp.hovered() { -3.0 } else { 0.0 }, if on { 4.0 } else { 2.0 }, on, tex.as_ref(), name, if on { 0.0 } else { 0.25 });
-                    let g = galley(p, l, &name.to_uppercase(), bc(), 15.0, 0.0, B);
-                    let mut nm = name.to_uppercase();
-                    if g.size().x / l.scale > 126.0 {
-                        nm = nm.chars().take(14).collect::<String>() + "…";
+                    if resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) && *sel != i {
+                        *sel = i;
                     }
-                    text(p, l, cx, cy + 96.0, Align2::CENTER_CENTER, &nm, bc(), 15.0, 0.0, if on { B } else { G5 });
+                    let on = *sel == i;
+                    let cur = *name == d.game;
+                    cover(p, l, pos2(cx, cy), cw, ch, if on { -3.0 } else { 0.0 }, if on { 4.0 } else { 2.0 }, on || cur, tex.as_ref(), name, if on || cur { 0.0 } else { 0.25 });
+                    let mut nm = name.to_uppercase();
+                    if galley(p, l, &nm, bc(), 16.0, 0.0, B).size().x / l.scale > cw + 6.0 {
+                        nm = nm.chars().take(16).collect::<String>() + "…";
+                    }
+                    if cur { nm = format!("{nm} · {}", tx("AHORA", "NOW")); }
+                    text(p, l, cx, cy + ch / 2.0 + 18.0, Align2::CENTER_CENTER, &nm, bc(), 16.0, 0.0, if on { B } else { G5 });
                     if resp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -1433,6 +1459,26 @@ impl Salon {
                         sfx::play("confirmar");
                         close = true;
                     }
+                }
+                // pie: cancelar + elegir (como invitar)
+                let py = y + h - 26.0 - 40.0;
+                let lab = tx("ELEGIR [ENTER]", "CHOOSE [ENTER]");
+                let g = galley(p, l, &lab, bc(), 26.0, 0.0, N);
+                let bw = g.size().x / l.scale + 28.0;
+                let (rb, _) = btn(ui, p, l, x + w - 36.0 - bw, py, &lab, Btn::Filled, 26.0, "zwgpick");
+                let labc = tx("CANCELAR [ESC]", "CANCEL [ESC]");
+                let (rc, _) = btn(ui, p, l, x + 36.0, py, &labc, Btn::Outline, 22.0, "zwgcancel");
+                let enter = input && ctx.input(|i| i.key_pressed(Key::Enter));
+                if (rb.clicked() || enter) && !d.games.is_empty() {
+                    if let Some((name, _)) = d.games.get(*sel) {
+                        *act = Some(Action::PickGame(name.clone()));
+                        sfx::play("confirmar");
+                        close = true;
+                    }
+                }
+                if rc.clicked() {
+                    sfx::play("volver");
+                    close = true;
                 }
                 if d.games.is_empty() {
                     text(p, l, x + 40.0, y + 180.0, Align2::LEFT_CENTER, &tx("No hay juegos en ese PC.", "No games on that PC."), inter(), 18.0, 0.0, G4);

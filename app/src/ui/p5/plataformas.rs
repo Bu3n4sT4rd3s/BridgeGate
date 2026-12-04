@@ -135,8 +135,7 @@ impl Plataformas {
             // «logo»: placa con las iniciales
             let ir = l.r(x + 28.0, y + 10.0, 46.0, 46.0);
             app.rect_filled(ir, 0.0, if on { N } else { B });
-            let ini: String = it.name.split([' ', '.']).filter(|w| !w.is_empty()).take(2).filter_map(|w| w.chars().next()).collect();
-            text(&app, &l, x + 51.0, y + 34.0, Align2::CENTER_CENTER, &ini.to_uppercase(), bc(), 20.0, 0.0, if on { B } else { N });
+            plat_logo(&ctx, &app, ir.shrink(l.s(4.0)), &it.name, on);
             text(&app, &l, x + 94.0, y + 25.0, Align2::LEFT_CENTER, &it.name.to_uppercase(), bc(), 28.0, 0.0, fg);
             text(&app, &l, x + 95.0, y + 48.0, Align2::LEFT_CENTER, if it.user.is_empty() { "—" } else { &it.user }, mono(), 12.0, 2.0, if on { G3 } else { G4 });
             let (lab, filled, dashed) = match it.state {

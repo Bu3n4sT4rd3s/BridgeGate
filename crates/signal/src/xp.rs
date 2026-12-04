@@ -147,6 +147,9 @@ pub struct Prog {
     pub xp: u64,
     #[serde(default)]
     pub ledger: VecDeque<Entry>,
+    /// XP que ha dado cada plataforma conectada ("steam", "ra").
+    #[serde(default)]
+    pub plat_xp: BTreeMap<String, u64>,
     #[serde(default)]
     pub counters: BTreeMap<String, u64>,
     #[serde(default)]
@@ -327,12 +330,31 @@ fn roll(p: &mut Prog) {
     }
 }
 
+/// De qué plataforma viene una entrada del historial de XP.
+fn plat_of(text: &str) -> Option<&'static str> {
+    if text.starts_with("Steam:") {
+        Some("steam")
+    } else if text.starts_with("RetroAchievements:") {
+        Some("ra")
+    } else {
+        None
+    }
+}
+
+/// XP de una plataforma (si es de antes de llevar la cuenta, la del historial).
+fn plat_xp(p: &Prog, k: &str) -> u64 {
+    p.plat_xp.get(k).copied().unwrap_or_else(|| p.ledger.iter().filter(|e| plat_of(&e.text) == Some(k)).map(|e| e.xp).sum())
+}
+
 pub fn add(p: &mut Prog, xp: u64, text: String) {
     if xp == 0 {
         return;
     }
     p.xp += xp;
     *p.week.c.entry("xp".into()).or_default() += xp;
+    if let Some(k) = plat_of(&text) {
+        *p.plat_xp.entry(k.into()).or_default() += xp;
+    }
     p.ledger.push_front(Entry { ts: now(), xp, text });
     p.ledger.truncate(300);
 }
@@ -594,6 +616,13 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             "ra" => p.ra = None,
             _ => {}
         },
+        // «Sincronizar ahora» (como mucho una vez por minuto)
+        "sincronizar" => {
+            let last = p.steam.as_ref().map(|s| s.last_sync).into_iter().chain(p.ra.as_ref().map(|r| r.last_sync)).max().unwrap_or(0);
+            if now().saturating_sub(last) >= 60 {
+                out.sync = true;
+            }
+        }
         "privacidad" => match ev.detail.as_str() {
             "rank" => p.hide_rank = ev.full,
             "plataformas" => p.hide_platforms = ev.full,
@@ -853,9 +882,9 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
     });
     if mine || !p.hide_platforms {
         out["platforms"] = serde_json::json!({
-            "steam": p.steam.as_ref().map(|s| serde_json::json!({ "status": s.status, "name": s.name, "verified": s.verified, "last_sync": s.last_sync, "games": s.games.len(),
+            "steam": p.steam.as_ref().map(|s| serde_json::json!({ "status": s.status, "name": s.name, "verified": s.verified, "last_sync": s.last_sync, "games": s.games.len(), "xp": plat_xp(p, "steam"),
                 "hours": steam_mins(p) / 60, "ach": s.games.values().map(|g| g.ach.len()).sum::<usize>() })),
-            "ra": p.ra.as_ref().map(|r| serde_json::json!({ "user": r.user, "status": r.status, "last_sync": r.last_sync, "games": r.games.len(),
+            "ra": p.ra.as_ref().map(|r| serde_json::json!({ "user": r.user, "status": r.status, "last_sync": r.last_sync, "games": r.games.len(), "xp": plat_xp(p, "ra"),
                 "ach": r.games.values().map(|g| g.ach.len()).sum::<usize>(), "hard": r.games.values().map(|g| g.hard.len()).sum::<usize>() })),
             "stores": stores(p),
         });
@@ -901,10 +930,12 @@ pub fn ranking(kind: &str, me: &str, friends: &BTreeSet<String>) -> serde_json::
     }
     let weekly = kind == "semanal";
     v.sort_by(|a, b| (if weekly { b.2.cmp(&a.2) } else { b.1.cmp(&a.1) }).then_with(|| a.0.cmp(&b.0)));
+    // (los 100 primeros, yo y quien tengo justo encima y debajo)
+    let mine = v.iter().position(|u| u.0 == me);
     let rows: Vec<serde_json::Value> = v
         .iter()
         .enumerate()
-        .filter(|(i, u)| *i < 100 || u.0 == me)
+        .filter(|(i, _)| *i < 100 || mine.is_some_and(|m| i.abs_diff(m) <= 1))
         .map(|(i, u)| serde_json::json!({ "pos": i + 1, "user": u.0, "xp": if weekly { u.2 } else { u.1 }, "level": level(u.1), "rank": rank(level(u.1)), "me": u.0 == me, "hidden": u.3 }))
         .collect();
     serde_json::json!({ "kind": kind, "rows": rows, "total": v.len() })
