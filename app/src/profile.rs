@@ -98,6 +98,12 @@ pub struct Profile {
     /// Jugar juntos: máximo de jugadores a la vez en este PC.
     #[serde(default = "default_room_max")]
     pub room_max: u8,
+    /// Jugar juntos: pueden entrar mis amigos.
+    #[serde(default = "default_true")]
+    pub room_friends: bool,
+    /// Jugar juntos: pueden entrar los que tienen un código.
+    #[serde(default = "default_true")]
+    pub room_codes: bool,
     /// Para unirse a una partida en curso: 0 entra directamente, 1 lo aprueba el admin de la
     /// partida, 2 lo apruebo yo (el dueño de este PC).
     #[serde(default = "default_one")]
@@ -188,6 +194,9 @@ pub struct Profile {
     /// Calidad al jugar en cada uno de mis PCs (por su ID).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub pc_quality: HashMap<String, PcQuality>,
+    /// Al conectar con cada PC: 1 = jugar solo, 2 = crear una sesión (sin preguntar).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pc_mode: HashMap<String, u8>,
     /// Perfil de calidad elegido a mano por juego (nombre del juego → tipo).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub game_quality: HashMap<String, crate::calidad::Kind>,
@@ -202,6 +211,8 @@ impl Default for Profile {
             privacy_screen: false,
             mute_remote: false,
             room_max: default_room_max(),
+            room_friends: true,
+            room_codes: true,
             room_approval: default_one(),
             room_guests_launch: false,
             room_others_invite: false,
@@ -230,6 +241,7 @@ impl Default for Profile {
             access: Access::default(),
             access_ex: HashMap::new(),
             pc_quality: HashMap::new(),
+            pc_mode: HashMap::new(),
             auto_quality: true,
             game_quality: HashMap::new(),
         }
@@ -1204,9 +1216,9 @@ impl PcQuality {
     /// (resolución, fps, Mbps, códec) que se piden al conectar.
     pub fn args(&self) -> (Option<(u32, u32)>, u32, u32, String) {
         match self.preset {
-            1 => (None, 60, 15, "auto".into()),
-            2 => (None, 60, 30, "auto".into()),
-            3 => (Some((1280, 720)), 30, 6, "auto".into()),
+            1 => (None, 60, 15, self.codec.clone()),
+            2 => (None, 60, 30, self.codec.clone()),
+            3 => (Some((1280, 720)), 30, 6, self.codec.clone()),
             4 => (self.res, self.fps.clamp(30, 240), self.mbps.clamp(2, 150), self.codec.clone()),
             _ => (None, 60, 20, "auto".into()),
         }
@@ -1222,6 +1234,9 @@ pub fn pc_quality(p: &Profile, id: &str) -> PcQuality {
 /// Lo que puede hacer alguien que entra en este PC.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Perms {
+    /// Puede entrar en este PC (si no, este nivel no entra nunca).
+    #[serde(default = "default_true")]
+    pub enter: bool,
     /// Ver y controlar el escritorio completo (si no, solo el juego).
     pub desktop: bool,
     /// Entrar con el PC bloqueado o recién encendido (y encenderlo a distancia).
@@ -1248,14 +1263,25 @@ pub struct Perms {
     /// Juegos que NO puede abrir.
     #[serde(default)]
     pub denied: Vec<String>,
+    /// Horario y límite por día (7 días, lunes primero). Si está, manda sobre `schedule`,
+    /// `days` y `daily_min`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<Vec<crate::store::DaySched>>,
 }
 
 impl Perms {
+    /// El horario por días (si no lo hay, el que sale de horario + días + límite).
+    pub fn week_view(&self) -> Vec<crate::store::DaySched> {
+        if let Some(w) = self.week.as_ref().filter(|w| w.len() == 7) {
+            return w.clone();
+        }
+        week_from(self.schedule, &self.days, self.daily_min)
+    }
     fn all() -> Self {
-        Self { desktop: true, locked: true, multi: true, power: true, clipboard: true, files: true, ask: false, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new() }
+        Self { enter: true, desktop: true, locked: true, multi: true, power: true, clipboard: true, files: true, ask: false, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new(), week: None }
     }
     fn play_only(ask: bool) -> Self {
-        Self { desktop: false, locked: false, multi: true, power: false, clipboard: false, files: false, ask, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new() }
+        Self { enter: true, desktop: false, locked: false, multi: true, power: false, clipboard: false, files: false, ask, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new(), week: None }
     }
 }
 
@@ -1310,6 +1336,28 @@ pub struct PermsOver {
     pub daily_min: Option<Option<u32>>,
     #[serde(default)]
     pub denied: Option<Vec<String>>,
+    /// Horario por días propio (None = como su nivel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<Vec<crate::store::DaySched>>,
+}
+
+/// Horario por días a partir del antiguo (de-a, días, límite).
+pub fn week_from(schedule: Option<(u8, u8)>, days: &[u8], limit: Option<u32>) -> Vec<crate::store::DaySched> {
+    use crate::store::DaySched;
+    (0..7u8)
+        .map(|d| {
+            if !days.is_empty() && !days.contains(&d) {
+                return DaySched { slots: Vec::new(), limit };
+            }
+            let slots = match schedule {
+                None => vec![(0, 1440)],
+                Some((a, b)) if a == b => vec![(0, 1440)],
+                Some((a, b)) if a < b => vec![(a as u16 * 60, b as u16 * 60)],
+                Some((a, b)) => vec![(0, b as u16 * 60), (a as u16 * 60, 1440)],
+            };
+            DaySched { slots, limit }
+        })
+        .collect()
 }
 
 impl PermsOver {
@@ -1318,7 +1366,7 @@ impl PermsOver {
     }
     /// Cuántas cosas cambia respecto a su nivel.
     pub fn count(&self) -> usize {
-        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some(), self.days.is_some(), self.daily_min.is_some(), self.denied.is_some()]
+        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some() || self.week.is_some(), self.days.is_some(), self.daily_min.is_some(), self.denied.is_some()]
             .iter()
             .filter(|b| **b)
             .count()
@@ -1328,10 +1376,13 @@ impl PermsOver {
 /// Permisos de una persona: su nivel con sus excepciones. None = sin acceso (bloqueada).
 pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
     let mut e = match level {
-        Level::Mine => return Some(p.access.mine.clone()),
+        Level::Mine => return Some(p.access.mine.clone()).filter(|m| m.enter),
         Level::Friend => p.access.friends.clone(),
         Level::Guest => p.access.guests.clone(),
     };
+    if !e.enter {
+        return None;
+    }
     if let Some(o) = p.access_ex.get(user) {
         if o.blocked {
             return None;
@@ -1354,6 +1405,12 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
         }
         if let Some(d) = &o.denied {
             e.denied = d.clone();
+        }
+        if let Some(w) = &o.week {
+            e.week = Some(w.clone());
+        } else if o.schedule.is_some() || o.days.is_some() || o.daily_min.is_some() {
+            // (excepción antigua: su horario manda sobre el del nivel)
+            e.week = None;
         }
     }
     Some(e)
@@ -1654,5 +1711,39 @@ mod favoritos_tests {
         assert_eq!(c.favorites(), ["Iron Tide".to_string(), String::new(), "Ashfall".to_string()]);
         c.set_favorite(0, String::new());
         assert_eq!(c.fav_game, "Ashfall", "las versiones viejas ven el primero no vacío");
+    }
+}
+
+// ---------------------------------------------------------------- juegos de mis otros PCs
+
+/// Juegos que tiene cada uno de mis PCs (por su ID), vistos la última vez que me conecté:
+/// (nombre, segundos jugados). Sirve para saber en qué PCs está un juego.
+pub fn pc_games() -> HashMap<String, Vec<(String, u64)>> {
+    std::fs::read(base().join("juegos_pcs.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+pub fn set_pc_games(pc: &str, games: Vec<(String, u64)>) {
+    let mut all = pc_games();
+    if all.get(pc) == Some(&games) {
+        return;
+    }
+    all.insert(pc.to_string(), games);
+    if let Ok(d) = serde_json::to_vec(&all) {
+        let _ = std::fs::create_dir_all(base());
+        let _ = std::fs::write(base().join("juegos_pcs.json"), d);
+    }
+}
+
+/// Puestos del ranking vistos la última vez (por pestaña): usuario → puesto.
+pub fn rank_seen(kind: &str) -> HashMap<String, u64> {
+    let all: HashMap<String, HashMap<String, u64>> = std::fs::read(base().join("ranking_visto.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    all.get(kind).cloned().unwrap_or_default()
+}
+
+pub fn set_rank_seen(kind: &str, pos: HashMap<String, u64>) {
+    let mut all: HashMap<String, HashMap<String, u64>> = std::fs::read(base().join("ranking_visto.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    all.insert(kind.to_string(), pos);
+    if let Ok(d) = serde_json::to_vec(&all) {
+        let _ = std::fs::write(base().join("ranking_visto.json"), d);
     }
 }

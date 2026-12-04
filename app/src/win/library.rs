@@ -1224,6 +1224,18 @@ pub fn launch(id: &str) {
 }
 
 /// Abre un juego; `remote` = lo pide un PC1 (se cerrará al terminar su sesión).
+/// Dónde está instalado un juego (el .exe si se sabe; si no, su carpeta).
+pub fn path_of(id: &str) -> String {
+    let (_, all) = entries();
+    all.into_iter()
+        .find(|e| e.game.id == id)
+        .and_then(|e| match &e.launch {
+            Launch::Exe { path, .. } => Some(path.display().to_string()),
+            _ => e.dir.map(|d| d.display().to_string()),
+        })
+        .unwrap_or_default()
+}
+
 pub fn launch_from(id: &str, remote: bool) {
     let (_, all) = entries();
     let mut st = STATE.lock().unwrap();

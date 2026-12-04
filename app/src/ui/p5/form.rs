@@ -20,6 +20,12 @@ pub enum Row {
     Note { title: String, help: String },
     /// Solo texto (p. ej. un dato), sin interacción.
     Info { title: String, value: String },
+    /// Barras (t_juego #med): (etiqueta, 0-100).
+    Meters(Vec<(String, u8)>),
+    /// Deslizador de rombos (u_pc #pista): ← → se mueve sin dar la vuelta.
+    Track { help: String, opts: Vec<String>, cur: usize },
+    /// Lecturas (u_pc #lect): (etiqueta, valor).
+    Readout(Vec<(String, String)>),
 }
 
 impl Row {
@@ -29,15 +35,20 @@ impl Row {
             Row::Group(t) => (t, ""),
             Row::Text { title, help, .. } | Row::Password { title, help, .. } | Row::Button { title, help, .. } | Row::Danger { title, help, .. } | Row::Switch { title, help, .. } | Row::Chips { title, help, .. } | Row::Note { title, help } => (title, help),
             Row::Info { title, .. } => (title, ""),
+            Row::Meters(_) | Row::Readout(_) => ("", ""),
+            Row::Track { help, .. } => ("", help),
         }
     }
 
     fn interactive(&self) -> bool {
-        !matches!(self, Row::Group(_) | Row::Info { .. })
+        !matches!(self, Row::Group(_) | Row::Info { .. } | Row::Meters(_) | Row::Readout(_))
     }
     fn height(&self) -> f32 {
         match self {
             Row::Group(_) => 46.0,
+            Row::Meters(_) => 40.0,
+            Row::Track { .. } => 112.0,
+            Row::Readout(_) => 66.0,
             Row::Text { help, .. } | Row::Password { help, .. } | Row::Button { help, .. } | Row::Danger { help, .. } | Row::Switch { help, .. } | Row::Chips { help, .. } | Row::Note { help, .. } if !help.is_empty() => 62.0,
             _ => 46.0,
         }
@@ -96,6 +107,14 @@ impl Form {
             }
             let (left, right, enter) = (k(Key::ArrowLeft) > 0, k(Key::ArrowRight) > 0, k(Key::Enter) > 0 || k(Key::Space) > 0);
             match &mut rows[self.sel] {
+                Row::Track { opts, cur, .. } if left || right => {
+                    let nc = if right { (*cur + 1).min(opts.len() - 1) } else { cur.saturating_sub(1) };
+                    if nc != *cur {
+                        *cur = nc;
+                        sfx::play("interruptor");
+                        out = Some((self.sel, Ev::Changed));
+                    }
+                }
                 Row::Chips { opts, cur, .. } if left || right => {
                     let n = opts.len();
                     *cur = if right { (*cur + 1) % n } else { (*cur + n - 1) % n };
@@ -181,6 +200,78 @@ impl Form {
                 Row::Note { title, help } => {
                     if setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid).clicked() {
                         self.sel = i;
+                    }
+                }
+                Row::Track { help, opts, cur } => {
+                    let resp = setting_row(ui, &p, l, x, ry, w, rh, "", "", on, &rid);
+                    if resp.clicked() {
+                        self.sel = i;
+                    }
+                    let n = opts.len().max(2) as f32;
+                    let (x0r, x1r) = (x + 40.0, x + w - 40.0);
+                    let sx = |j: f32| x0r + (x1r - x0r) * j / (n - 1.0);
+                    let rail_y = ry + 30.0;
+                    p.rect_filled(egui::Rect::from_min_max(l.p(x0r, rail_y - 2.0), l.p(x1r, rail_y + 2.0)), 0.0, if on { Color32::from_rgb(0xB4, 0xB4, 0xBA) } else { Color32::from_rgb(0x2A, 0x2A, 0x2E) });
+                    let diamond = |c: Pos2, r: f32| vec![c + l.v(0.0, -r), c + l.v(r, 0.0), c + l.v(0.0, r), c + l.v(-r, 0.0)];
+                    for (j, o) in opts.iter().enumerate() {
+                        let c = l.p(sx(j as f32), rail_y);
+                        let s = j == *cur;
+                        let (fill, stroke) = match (on, s) {
+                            (false, true) => (B, B),
+                            (false, false) => (N, Color32::from_rgb(0x3A, 0x3A, 0x40)),
+                            (true, true) => (N, N),
+                            (true, false) => (B, Color32::from_rgb(0x9A, 0x9A, 0xA0)),
+                        };
+                        p.add(Shape::convex_polygon(diamond(c, 12.0), fill, l.stroke(3.0, stroke)));
+                        let col = match (on, s) { (false, true) => B, (false, false) => G4, (true, true) => N, (true, false) => Color32::from_rgb(0x77, 0x77, 0x7F) };
+                        let hit = egui::Rect::from_center_size(c + l.v(0.0, 20.0), l.v((x1r - x0r) / (n - 1.0), 60.0));
+                        let rc = ui.interact(hit, ui.id().with((&rid, "st", j)), egui::Sense::click());
+                        hover_own(&rc);
+                        if rc.clicked() && !s {
+                            self.sel = i;
+                            *cur = j;
+                            sfx::play("interruptor");
+                            out = Some((i, Ev::Changed));
+                        }
+                        let (tx_, al) = if j == 0 { (sx(0.0) - 24.0, Align2::LEFT_CENTER) } else if j + 1 == opts.len() { (sx(j as f32) + 24.0, Align2::RIGHT_CENTER) } else { (sx(j as f32), Align2::CENTER_CENTER) };
+                        text(&p, l, tx_, rail_y + 36.0, al, o, bc(), 17.0, 0.0, col);
+                    }
+                    // marcador: rombo hueco que se desliza (0,45 s)
+                    let mk = ctx.animate_value_with_time(egui::Id::new((&rid, "mk")), *cur as f32, 0.45);
+                    let c = l.p(sx(mk), rail_y);
+                    p.add(Shape::closed_line(diamond(c, 24.0), l.stroke(4.0, if on { N } else { B })));
+                    if !help.is_empty() {
+                        let g = galley(&p, l, help, super::inter(), 15.0, 0.0, if on { G3 } else { G4 });
+                        let pc = p.with_clip_rect(l.r(x, ry, w, rh).intersect(p.clip_rect()));
+                        pc.galley(l.p(x + 18.0, ry + rh - 26.0), g, G4);
+                    }
+                }
+                Row::Readout(vs) => {
+                    let n = vs.len().max(1) as f32;
+                    let gap = 10.0;
+                    let bw = (w - 10.0 - gap * (n - 1.0)) / n;
+                    for (k, (lab, v)) in vs.iter().enumerate() {
+                        let bx = x + 10.0 + k as f32 * (bw + gap);
+                        let br = l.r(bx, ry + 2.0, bw, rh - 6.0);
+                        p.add(Shape::convex_polygon(skew_quad(br, -8.0).to_vec(), Color32::from_rgb(0x14, 0x14, 0x16), Stroke::NONE));
+                        text(&p, l, bx + 14.0, ry + 16.0, Align2::LEFT_CENTER, lab, mono(), 12.0, 2.0, G4);
+                        let pc = p.with_clip_rect(br.intersect(p.clip_rect()));
+                        text(&pc, l, bx + 14.0, ry + 42.0, Align2::LEFT_CENTER, v, bc(), 28.0, 0.0, B);
+                    }
+                }
+                Row::Meters(ms) => {
+                    let n = ms.len().max(1) as f32;
+                    let gap = 26.0;
+                    let bw = (w - 32.0 - gap * (n - 1.0)) / n;
+                    for (k, (lab, v)) in ms.iter().enumerate() {
+                        let bx = x + 16.0 + k as f32 * (bw + gap);
+                        text(&p, l, bx, ry + 8.0, Align2::LEFT_CENTER, lab, mono(), 12.0, 2.0, G4);
+                        text(&p, l, bx + bw, ry + 8.0, Align2::RIGHT_CENTER, &v.to_string(), mono(), 12.0, 2.0, B);
+                        let vv = ctx.animate_value_with_time(egui::Id::new((&rid, "m", k)), *v as f32, 0.6);
+                        let br = l.r(bx, ry + 18.0, bw, 10.0);
+                        geom::fill(&p, &skew_quad(br, -20.0), Color32::from_rgb(0x1F, 0x1F, 0x22));
+                        let fr = l.r(bx, ry + 18.0, bw * vv / 100.0, 10.0);
+                        geom::fill(&p, &skew_quad(fr, -20.0), B);
                     }
                 }
                 Row::Info { title, value } => {

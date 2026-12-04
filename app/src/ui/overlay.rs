@@ -508,10 +508,11 @@ impl App {
         self.set_overlay(ctx, true);
     }
 
-    /// Placa fija «◀ VOLVER A LA PARTIDA» arriba a la izquierda mientras se usa la app con la partida abierta.
+    /// Placa «◀ VOLVER A LA PARTIDA» (en la barra del HUD) mientras se usa la app con la partida abierta.
     pub(super) fn volver_partida_placa(&mut self, ctx: &egui::Context) {
         let muestra = std::env::var_os("PUENTE_P5_PLACA").is_some();
         if self.overlay || !p5_style() {
+            p5::set_hud_placa(false);
             return;
         }
         let local = self.host.as_ref().is_some_and(|h| h.local_id().is_some());
@@ -520,31 +521,11 @@ impl App {
             if !(playing || local) {
                 self.p5_ov_local = None;
             }
+            p5::set_hud_placa(false);
             return;
         }
-        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
-        let screen = ctx.content_rect();
-        let l = p5::Lienzo::fit(screen);
-        let label = t("◀ VOLVER A LA PARTIDA", "◀ BACK TO THE GAME");
-        let keys = "CTRL + MAYÚS + O";
-        let mut go = false;
-        egui::Area::new(egui::Id::new("p5_volver_partida")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let p = ui.painter().clone();
-            let g = p5::galley(&p, &l, &label, p5::bcb(), 20.0, 0.0, p5::N);
-            let k = p5::galley(&p, &l, keys, p5::mono(), 11.0, 2.0, p5::N);
-            let w = (g.size().x + k.size().x) / l.scale + 58.0;
-            let r = l.r(92.0, 10.0, w, 34.0);
-            let q = p5::skew_quad(r, -10.0).to_vec();
-            p.add(egui::Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), p5::G3, egui::Stroke::NONE));
-            p.add(egui::Shape::convex_polygon(q, p5::B, egui::Stroke::NONE));
-            p.galley(l.p(112.0, 27.0) - egui::vec2(0.0, g.size().y / 2.0), g.clone(), p5::N);
-            p.galley(l.p(112.0, 27.0) + egui::vec2(g.size().x + l.s(16.0), -k.size().y / 2.0), k, p5::N);
-            let resp = ui.interact(r, egui::Id::new("p5_volver_partida_btn"), egui::Sense::click());
-            if resp.hovered() {
-                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            go = resp.clicked();
-        });
+        p5::set_hud_placa(true);
+        let mut go = p5::hud_placa_clicked();
         if ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(egui::Key::O)) {
             go = true;
         }

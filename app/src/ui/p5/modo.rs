@@ -75,7 +75,7 @@ impl Modo {
             let p = ui.painter_at(screen);
             // velo: lo de detrás muy oscuro (brightness .35)
             let va = (el / 0.2).clamp(0.0, 1.0);
-            p.rect_filled(screen, 0.0, Color32::from_black_alpha((190.0 * va) as u8));
+            p.rect_filled(screen, 0.0, Color32::from_black_alpha((222.0 * va) as u8));
             // (se come los clics de debajo)
             let _ = ui.interact(screen, ui.id().with("zx_velo"), egui::Sense::click());
             let base = Af { a: l.scale, b: 0.0, c: 0.0, d: l.scale, e: l.origin.x, f: l.origin.y };
@@ -144,7 +144,8 @@ impl Modo {
                 let (l1, l2) = if i == 0 { (tx("JUGAR", "PLAY"), tx("SOLO", "ALONE")) } else { (tx("CREAR UNA", "CREATE A"), tx("SESIÓN", "SESSION")) };
                 put(&l1, bc(), 72.0, 0.0, ink, 30.0, 50.0);
                 put(&l2, bc(), 72.0, 0.0, ink, 30.0, 115.0);
-                let desc = if i == 0 { tx(&format!("Entras directo a los juegos de {}. Nadie más puede unirse mientras juegas.", d.pc), &format!("You go straight to {}'s games. Nobody else can join while you play.", d.pc)) } else { tx(&format!("Abres una sala en {}: invitas a amigos, compartís chat y mandos, y elegís el juego juntos.", d.pc), &format!("You open a room on {}: invite friends, share chat and controllers, and pick the game together.", d.pc)) };
+                let pcu = d.pc.to_uppercase();
+                let desc = if i == 0 { tx(&format!("Entras directo a los juegos de {}. Nadie más puede unirse mientras juegas.", pcu), &format!("You go straight to {}'s games. Nobody else can join while you play.", pcu)) } else { tx(&format!("Abres una sala en {}: invitas a amigos, compartís chat y mandos, y elegís el juego juntos.", pcu), &format!("You open a room on {}: invite friends, share chat and controllers, and pick the game together.", pcu)) };
                 let job = egui::text::LayoutJob::simple(desc, l.font(inter(), 18.0 * sc), sub, l.s(540.0 * sc));
                 let g = p.layout_job(job);
                 p.add(egui::epaint::TextShape::new(m.t(30.0, 200.0), g, sub).with_angle(ang));

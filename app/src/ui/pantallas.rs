@@ -61,6 +61,27 @@ fn pending_count() -> usize {
     crate::account::invites().len() + info.as_ref().map(|i| i.requests_in.len() + i.link_requests.len()).unwrap_or(0)
 }
 
+/// (muestra) la pregunta de ZX se abre una sola vez.
+static MUESTRA_MODO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// «LIBRE · IRON TIDE ABIERTO» / «2 JUGANDO · IRON TIDE»… (ZX).
+fn pc_state_line(pc: &crate::account::MyPc) -> String {
+    let en = p5::en();
+    let game = pc.game.trim();
+    if pc.local {
+        return if en { "OWNER PLAYING THERE".into() } else { "SU DUEÑO ESTÁ JUGANDO".into() };
+    }
+    if pc.players > 0 {
+        return if en { format!("{} PLAYING · {}", pc.players, game) } else { format!("{} JUGANDO · {}", pc.players, game) };
+    }
+    match (game.is_empty(), en) {
+        (true, false) => "LIBRE".into(),
+        (true, true) => "FREE".into(),
+        (false, false) => format!("LIBRE · {game} ABIERTO"),
+        (false, true) => format!("FREE · {game} OPEN"),
+    }
+}
+
 impl App {
     /// Avisos pendientes (puntito de la foto y «Mi perfil»).
     /// Solo cuentan los que no se han visto aún en «Mi perfil».
@@ -420,6 +441,8 @@ impl App {
             history,
             access,
             notices: self.notice_count(),
+            who: (self.prof.room_friends, self.prof.room_codes),
+            max: self.prof.room_max.clamp(2, 4),
         };
         let input = self.p5_prev == Screen::Clients && self.p5_sweep.is_none();
         let scr = self.p5_comp.get_or_insert_with(|| Box::new(p5::compartir::Compartir::new(&ctx)));
@@ -442,6 +465,15 @@ impl App {
                 } else if muestra {
                     *MUESTRA_SALA.lock().unwrap() = Some(std::time::Instant::now());
                 }
+            }
+            Some(Action::Who(f, c)) => {
+                self.prof.room_friends = f;
+                self.prof.room_codes = c;
+                let _ = profile::save_profile(&self.prof);
+            }
+            Some(Action::Max(n)) => {
+                self.prof.room_max = n;
+                let _ = profile::save_profile(&self.prof);
             }
             Some(Action::EndRoom) => {
                 if let Some(h) = &self.host {
@@ -527,7 +559,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         let found = crate::account::my_pcs().into_iter().find(|p| p.id == id).or_else(|| {
-            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| crate::account::MyPc { id: id.into(), label: "PC-Salón".into(), online: true, join: None, game: "Iron Tide".into(), players: 1, macs: vec![], local: false, away: false, wake: true, closed: false, ..Default::default() })
+            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| crate::account::MyPc { id: id.into(), label: "PC-Salón".into(), online: true, join: None, game: "Iron Tide".into(), players: 1, macs: vec![], local: false, away: false, wake: true, closed: false, gpu: "RTX 4070".into(), cpu: "Ryzen 7 7800X3D".into(), res: "2560×1440 · 144 Hz".into(), boot: Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) - 15120), ..Default::default() })
         });
         let Some(pc) = found else {
             self.screen = Screen::Hosts;
@@ -561,13 +593,25 @@ impl App {
             tags.push(tg);
         };
         push(Row::Group(t("CALIDAD PARA ESTE PC", "QUALITY FOR THIS PC")), Tag::None);
-        push(Row::Chips { title: t("Calidad", "Quality"), help: preset_help, opts: vec![t("COMO EN AJUSTES", "LIKE SETTINGS"), "WI-FI".into(), t("CABLE", "CABLE"), t("DATOS", "MOBILE"), t("A MANO", "MANUAL")], cur: q.preset as usize }, Tag::Preset);
+        // u_pc #pista + #lect: deslizador de rombos y lo que pide cada opción
+        push(Row::Track { help: preset_help, opts: vec![t("COMO EN AJUSTES", "LIKE SETTINGS"), "WI-FI".into(), t("CABLE", "CABLE"), t("DATOS MÓVILES", "MOBILE DATA"), t("A MANO", "MANUAL")], cur: q.preset as usize }, Tag::Preset);
+        {
+            let here = t("LA DE ESTA PANTALLA", "THIS SCREEN'S");
+            let (r, f, m) = match q.preset {
+                0 => ("AUTO".to_string(), "AUTO".to_string(), "AUTO".to_string()),
+                1 => (here, "60 FPS".into(), "15".into()),
+                2 => (here, "60 FPS".into(), "30".into()),
+                3 => ("1280×720".into(), "30 FPS".into(), "6".into()),
+                _ => (q.res.map(|(w, h)| format!("{w}×{h}")).unwrap_or(here), format!("{} FPS", q.fps), q.mbps.to_string()),
+            };
+            push(Row::Readout(vec![(t("RESOLUCIÓN", "RESOLUTION"), r), (t("FOTOGRAMAS", "FRAME RATE"), f), (t("MBPS MÁXIMOS", "MAX MBPS"), m)]), Tag::None);
+        }
         if q.preset == 4 {
             push(Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: String::new(), opts: mbps_opts.iter().map(|m| m.to_string()).collect(), cur: mbps_opts.iter().position(|m| *m >= q.mbps).unwrap_or(3) }, Tag::Mbps);
             push(Row::Chips { title: t("Fotogramas", "Frame rate"), help: String::new(), opts: fps_opts.iter().map(|f| format!("{f} FPS")).collect(), cur: fps_opts.iter().position(|f| *f == q.fps).unwrap_or(1) }, Tag::Fps);
             push(Row::Chips { title: t("Resolución", "Resolution"), help: String::new(), opts: vec![t("ESTA PANTALLA", "THIS SCREEN"), "1080P".into(), "900P".into(), "720P".into()], cur: res_opts.iter().position(|r| *r == q.res).unwrap_or(0) }, Tag::Res);
-            push(Row::Chips { title: t("Códec", "Codec"), help: t("HEVC da mejor imagen si tu gráfica lo soporta; H.264 funciona en todas.", "HEVC looks better if your GPU supports it; H.264 works everywhere."), opts: vec![t("AUTO", "AUTO"), "HEVC".into(), "H.264".into(), "AV1".into()], cur: codecs.iter().position(|c| *c == q.codec).unwrap_or(0) }, Tag::Codec);
         }
+        push(Row::Chips { title: t("Códec", "Codec"), help: if q.preset == 0 { t("Con «Como en Ajustes» manda el de Ajustes; con otra calidad, este.", "With «Like Settings» the one in Settings rules; with any other quality, this one.") } else { t("HEVC da mejor imagen si tu gráfica lo soporta; H.264 funciona en todas.", "HEVC looks better if your GPU supports it; H.264 works everywhere.") }, opts: vec![t("AUTO", "AUTO"), "HEVC".into(), "H.264".into(), "AV1".into()], cur: codecs.iter().position(|c| *c == q.codec).unwrap_or(0) }, Tag::Codec);
         push(Row::Group(t("RATÓN", "MOUSE")), Tag::None);
         // ajuste fino: ← → de 0,1 en 0,1 (0,2×-5×)
         push(Row::Chips { title: t("Sensibilidad", "Sensitivity"), help: if (sens - 1.0).abs() < 0.01 { t("Igual que en este PC. ← → de 0,1 en 0,1 (0,2×-5×).", "Same as on this PC. ← → in steps of 0.1 (0.2×-5×).") } else { t("← → de 0,1 en 0,1 (0,2×-5×).", "← → in steps of 0.1 (0.2×-5×).") }, opts: vec!["−".into(), format!("{sens:.1}×"), "+".into()], cur: 1 }, Tag::Sens);
@@ -609,6 +653,18 @@ impl App {
             can_play: pc.online && pc.join.is_some() && !pc.away && matches!(self.conn, Conn::Idle),
             notices: self.notice_count(),
             server_msg: crate::account::message(),
+            gpu: pc.gpu.clone(),
+            cpu: pc.cpu.clone(),
+            screens: pc.res.clone(),
+            on_since: match (pc.online, pc.boot) {
+                (false, _) => t("apagado", "off"),
+                (true, Some(b)) => {
+                    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(b);
+                    t(&format!("desde hace {}", profile::duration_text(s)), &format!("for {}", profile::duration_text(s)))
+                }
+                (true, None) => "—".into(),
+            },
+            mon_fill: [mon == 0 || mon == crate::net::VIEW_ALL, mon == 1 || mon == crate::net::VIEW_ALL],
         };
         let scr = self.p5_pc.get_or_insert_with(|| Box::new(p5::pc::PcScreen::new(&ctx, id)));
         if scr.id != id {
@@ -618,7 +674,7 @@ impl App {
         let mut nq = q.clone();
         if let Some((i, e)) = ev {
             match (tags[i], &rows[i], e) {
-                (Tag::Preset, Row::Chips { cur, .. }, _) => nq.preset = *cur as u8,
+                (Tag::Preset, Row::Track { cur, .. }, _) => nq.preset = *cur as u8,
                 (Tag::Mbps, Row::Chips { cur, .. }, _) => nq.mbps = mbps_opts[*cur],
                 (Tag::Fps, Row::Chips { cur, .. }, _) => nq.fps = fps_opts[*cur],
                 (Tag::Res, Row::Chips { cur, .. }, _) => nq.res = res_opts[*cur],
@@ -779,14 +835,26 @@ impl App {
         let mut code = std::mem::take(&mut self.f_code);
         let mut code_pw = std::mem::take(&mut self.f_code_pw);
         let con = self.p5_con.get_or_insert_with(|| Box::new(p5::conectar::Conectar::new(&ctx)));
-        let act = con.ui(ui, p5::conectar::Data { pcs: list, notices, msg, busy, code: &mut code, code_pw: &mut code_pw, server_msg, my_code: self.my_code.clone().or_else(|| std::env::var_os("PUENTE_P5_MUESTRA").map(|_| "BG-7Q4-K2M".into())) }, input);
+        let modo_open = self.p5_modo.is_some();
+        let act = con.ui(ui, p5::conectar::Data { pcs: list, notices, msg, busy, code: &mut code, code_pw: &mut code_pw, server_msg, my_code: self.my_code.clone().or_else(|| std::env::var_os("PUENTE_P5_MUESTRA").map(|_| "BG-7Q4-K2M".into())), toggles: [backend::virtual_display(), !backend::stream_muted(), crate::pads::SEND.load(std::sync::atomic::Ordering::Relaxed)] }, input && !modo_open);
+        let act = if modo_open { None } else { act };
         self.f_code = code;
         self.f_code_pw = code_pw;
         let mut go = self.wake_poll(&ctx, &pcs, busy);
         match act {
             None => {}
             Some(Action::Back) => self.screen = Screen::Menu,
-            Some(Action::Connect(id)) => go = pcs.iter().find(|p| p.id == id).cloned(),
+            Some(Action::Connect(id)) => {
+                let pc = pcs.iter().find(|p| p.id == id).cloned();
+                match self.prof.pc_mode.get(&id).copied() {
+                    Some(m) if pc.as_ref().is_some_and(|p| p.join.is_some()) => {
+                        self.p5_solo = (m == 1).then_some(false);
+                        go = pc;
+                    }
+                    _ if pc.as_ref().is_some_and(|p| p.join.is_some()) => self.p5_modo = Some(p5::modo::Modo::new(&id)),
+                    _ => go = pc,
+                }
+            }
             Some(Action::Wake(id)) => {
                 if let Some(pc) = pcs.iter().find(|p| p.id == id).cloned() {
                     self.wake_pc(&pc);
@@ -795,7 +863,18 @@ impl App {
             Some(Action::StopWaking) => self.waking = None,
             Some(Action::Settings(id)) => self.screen = Screen::PcCfg(id),
             Some(Action::Add) => self.screen = Screen::AddPc,
-            Some(Action::JoinCode) => self.join_by_code(),
+            Some(Action::JoinCode) => {
+                self.p5_solo = None;
+                self.join_by_code();
+            }
+            Some(Action::Toggle(k)) => match k {
+                0 => backend::set_virtual_display(!backend::virtual_display()),
+                1 => backend::set_stream_muted(!backend::stream_muted()),
+                _ => {
+                    let s = &crate::pads::SEND;
+                    s.store(!s.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+                }
+            },
             Some(Action::Quality(id, k)) => {
                 let mut q = profile::pc_quality(&self.prof, &id);
                 if k == 0 {
@@ -808,6 +887,37 @@ impl App {
                 }
                 self.prof.pc_quality.insert(id, q);
                 let _ = profile::save_profile(&self.prof);
+            }
+        }
+        // ZX · jugar solo o crear una sesión
+        if std::env::var_os("PUENTE_P5_MODO").is_some() && self.p5_modo.is_none() && !MUESTRA_MODO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.p5_modo = pcs.first().map(|p| p5::modo::Modo::new(&p.id));
+        }
+        let modo_pc = self.p5_modo.as_ref().map(|m| m.pc_id.clone());
+        if let Some(id) = modo_pc {
+            match pcs.iter().find(|p| p.id == id).cloned() {
+                None => self.p5_modo = None,
+                Some(pc) => {
+                    let st = pc_state_line(&pc);
+                    let screen = ctx.content_rect();
+                    let choice = self.p5_modo.as_mut().and_then(|m| m.ui(&ctx, screen, &p5::modo::Data { pc: pc.label.clone(), state: st }));
+                    if let Some(c) = choice {
+                        let m = self.p5_modo.take().unwrap();
+                        let mode = match c {
+                            p5::modo::Choice::Solo => 1,
+                            p5::modo::Choice::Session => 2,
+                            p5::modo::Choice::Cancel => 0,
+                        };
+                        if mode != 0 {
+                            if m.remember {
+                                self.prof.pc_mode.insert(id.clone(), mode);
+                                let _ = profile::save_profile(&self.prof);
+                            }
+                            self.p5_solo = (mode == 1).then_some(false);
+                            go = Some(pc);
+                        }
+                    }
+                }
             }
         }
         if let Some(pc) = go {
@@ -855,6 +965,15 @@ impl App {
                 opts: vec![format!("{} ({auto})", t("AUTO", "AUTO")), t("COMPETITIVO", "COMPETITIVE"), t("NORMAL", "NORMAL"), t("TRANQUILO", "CALM")],
                 cur: kinds.iter().position(|k| *k == qcur).unwrap_or(0),
             },
+            // (t_juego #med: lo que prima cada perfil)
+            Row::Meters({
+                let v: [u8; 3] = match qcur {
+                    Kind::Competitive => [95, 55, 95],
+                    Kind::Calm => [45, 95, 45],
+                    _ => [70, if qcur == Kind::Normal { 70 } else { 60 }, 70],
+                };
+                vec![("FPS".into(), v[0]), (t("NITIDEZ", "SHARPNESS"), v[1]), (t("RESPUESTA", "RESPONSE"), v[2])]
+            }),
             Row::Group(t("AVANZADO", "ADVANCED")),
             Row::Text { title: t("Argumentos de inicio", "Launch arguments"), help: t("Solo si sabes lo que haces: sustituyen a los del launcher.", "Only if you know what you're doing: they replace the launcher's."), value: c.args.clone(), hint: t("ninguno", "none") },
             Row::Switch { title: t("Abrir como administrador", "Run as administrator"), help: t("Windows pedirá permiso cada vez.", "Windows will ask for permission every time."), on: c.admin },
@@ -867,12 +986,39 @@ impl App {
         if jg.id != id {
             **jg = p5::juego::Juego::new(&ctx, id);
         }
-        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices };
+        // ZZ2 ?p=1 · en qué PCs está el juego (este y los que vi al conectarme)
+        let mine = crate::account::my_pcs();
+        let mut pcs: Vec<(String, String, bool, Option<String>)> = vec![(crate::account::my_label(), format!("{} · {} H", t("ESTE PC", "THIS PC"), g.played / 3600), false, None)];
+        for (pc, list) in profile::pc_games() {
+            if let Some((_, secs)) = list.iter().find(|(n, _)| n.eq_ignore_ascii_case(&g.name) || n.eq_ignore_ascii_case(&shown)) {
+                if let Some(m) = mine.iter().find(|m| m.id == pc) {
+                    let off = m.join.is_none();
+                    let sub = if off { t("APAGADO · SE GUARDA", "OFF · SAVED") } else { format!("{} · {} H", t("OTRO PC", "OTHER PC"), secs / 3600) };
+                    pcs.push((m.label.clone(), sub, off, Some(pc.clone())));
+                }
+            }
+        }
+        if std::env::var_os("PUENTE_P5_MUESTRA").is_some() && pcs.len() == 1 {
+            pcs[0].0 = "PC-Salón".into();
+            pcs.push(("PC-Estudio".into(), "OTRO PC · 3 H".into(), false, None));
+            pcs.push(("Portátil".into(), "APAGADO · SE GUARDA".into(), true, None));
+        }
+        let sel = jg.pc_sel.min(pcs.len() - 1);
+        let path = jg.path.get_or_insert_with(|| if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "C:\\Juegos\\Iron Tide\\IronTide.exe".into() } else { backend::game_path(&g.id) }).clone();
+        // (otro PC: lo de la ficha y lo avanzado se cambia allí; aquí, controles y calidad)
+        let map: Vec<usize> = if sel > 0 { vec![usize::MAX, 6, 7, 8, 9, 10] } else { (0..rows.len()).collect() };
+        if sel > 0 {
+            let full = std::mem::take(&mut rows);
+            rows.push(Row::Note { title: t(&format!("Ajustes del juego en {}", pcs[sel].0), &format!("Game settings on {}", pcs[sel].0)), help: t("El nombre, la carátula y lo avanzado se cambian en ese PC. Desde aquí: controles y calidad. «Jugar» se conecta a ese PC y abre el juego.", "Name, cover and advanced settings are changed on that PC. From here: controls and quality. «Play» connects to that PC and opens the game.") });
+            rows.extend(full.into_iter().skip(6).take(5));
+        }
+        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices, pcs: pcs.iter().map(|(a, b, c, _)| (a.clone(), b.clone(), *c)).collect(), pc_sel: sel, path: if sel == 0 { path } else { String::new() } };
         let (act, ev) = jg.ui(ui, &data, &mut rows, input);
         let mut nc = c.clone();
         let mut cover_changed = false;
-        if let Some((i, e)) = ev {
-            match (&rows[i], e) {
+        if let Some((si, e)) = ev.filter(|(si, _)| map.get(*si).is_some_and(|o| *o != usize::MAX)) {
+            let i = map[si];
+            match (&rows[si], e) {
                 (Row::Text { value, .. }, _) if i == 1 => nc.name = if value.trim().is_empty() || *value == g.name { None } else { Some(value.clone()) },
                 (_, Ev::Pressed) if i == 2 => {
                     if let Some(d) = pick_image() {
@@ -899,9 +1045,9 @@ impl App {
                     }
                     let _ = profile::save_profile(&self.prof);
                 }
-                (Row::Text { value, .. }, _) if i == 11 => nc.args = value.clone(),
-                (Row::Switch { on, .. }, _) if i == 12 => nc.admin = *on,
-                (Row::Switch { on, .. }, _) if i == 13 => nc.virtual_display = *on,
+                (Row::Text { value, .. }, _) if i == 12 => nc.args = value.clone(),
+                (Row::Switch { on, .. }, _) if i == 13 => nc.admin = *on,
+                (Row::Switch { on, .. }, _) if i == 14 => nc.virtual_display = *on,
                 _ => {}
             }
         }
@@ -920,7 +1066,24 @@ impl App {
         }
         match act {
             Some(p5::juego::Action::Back) => self.screen = Screen::Home,
+            Some(p5::juego::Action::Play) if sel > 0 => {
+                match pcs[sel].3.clone() {
+                    Some(_) if pcs[sel].2 => self.msg = t("Ese PC está apagado", "That PC is off"),
+                    Some(id) => {
+                        self.p5_launch_after = Some(g.name.clone());
+                        self.p5_solo = None;
+                        self.connect_own_click(id);
+                    }
+                    None => {}
+                }
+            }
             Some(p5::juego::Action::Play) => backend::launch_local(&g.id),
+            Some(p5::juego::Action::Pc(i)) => {
+                if let Some(jg) = self.p5_juego.as_mut() {
+                    jg.pc_sel = i;
+                    jg.form.sel = 0;
+                }
+            }
             None => {}
         }
     }
@@ -932,14 +1095,35 @@ impl App {
         self.game_filter = tab;
         let filter = self.search.to_lowercase();
         let cfg = profile::games_cfg();
+        // juegos de mis otros PCs (los vistos la última vez que me conecté a cada uno)
+        let mine = crate::account::my_pcs();
+        let mut others: Vec<(String, String, bool, Vec<(String, u64)>)> = profile::pc_games()
+            .into_iter()
+            .filter_map(|(id, list)| mine.iter().find(|m| m.id == id).map(|m| (m.label.clone(), id, m.join.is_some(), list)))
+            .collect();
+        others.sort_by(|a, b| a.0.cmp(&b.0));
+        let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
+        if others.is_empty() && muestra {
+            others.push(("PC-Estudio".into(), "m-estudio".into(), true, ["Neon Drift", "Grid Zero", "Paper Moon", "North Wire", "Static Bloom"].iter().map(|n| (n.to_string(), 3 * 3600)).collect()));
+        }
+        let on_of = |name: &str| -> Vec<(String, String, bool)> {
+            others.iter().filter(|o| o.3.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))).map(|o| (o.0.clone(), o.1.clone(), o.2)).collect()
+        };
+        let pc_tabs: Vec<String> = if others.is_empty() { Vec::new() } else { std::iter::once(if muestra { "PC-Salón".to_string() } else { crate::account::my_label() }).chain(others.iter().map(|o| o.0.clone())).collect() };
+        let tab = if tab >= 3 && tab as usize - 3 >= pc_tabs.len() { 0 } else { tab };
         let mut games: Vec<Game> = if tab == 2 {
             self.local_all.iter().filter(|(_, c)| c.hidden).map(|(g, c)| Game { name: c.name.clone().unwrap_or_else(|| g.name.clone()), ..g.clone() }).collect()
+        } else if tab >= 4 {
+            Vec::new()
         } else {
-            self.local.iter().filter(|g| tab == 0 || g.fav).cloned().collect()
+            self.local.iter().filter(|g| tab != 1 || g.fav).cloned().collect()
         };
+        if muestra && self.local.is_empty() && tab != 2 && tab < 4 {
+            games = ["Iron Tide", "Neon Drift", "Hollow Peaks", "Grid Zero", "Ashfall", "Paper Moon"].iter().enumerate().map(|(i, n)| Game { id: format!("m{i}"), name: n.to_string(), source: if i % 2 == 0 { "Steam".into() } else { "Epic".into() }, fav: i == 1, played: 3600 * (42 - i as u64 * 3), ..Default::default() }).filter(|g| tab != 1 || g.fav).collect();
+        }
         games.retain(|g| filter.is_empty() || g.name.to_lowercase().contains(&filter));
         crate::library::sort_games(&mut games, self.sort_by);
-        let items: Vec<p5::biblioteca::Item> = games
+        let mut items: Vec<p5::biblioteca::Item> = games
             .iter()
             .map(|g| p5::biblioteca::Item {
                 id: g.id.clone(),
@@ -950,18 +1134,23 @@ impl App {
                 played: g.played,
                 last: if g.last > 0 { profile::ago(g.last) } else { String::new() },
                 tex: self.local_tex(&ctx, &g.id),
+                here: true,
+                on: on_of(&g.name),
             })
             .collect();
-        // (muestra para capturas de prueba)
-        let items = if items.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
-            ["Iron Tide", "Neon Drift", "Hollow Peaks", "Grid Zero", "Ashfall", "Paper Moon", "Static Bloom", "North Wire", "Void Harbor", "Ember Line"]
-                .iter()
-                .enumerate()
-                .map(|(i, n)| p5::biblioteca::Item { id: format!("m{i}"), name: n.to_string(), source: if i % 2 == 0 { "Steam".into() } else { "Epic".into() }, fav: i == 1, hidden: false, played: 3600 * (42 - i as u64 * 3), last: "hace 2 h".into(), tex: None })
-                .collect()
-        } else {
-            items
-        };
+        // todos: también los que solo están en otros PCs; pestaña de un PC: sus juegos
+        if tab == 0 || tab >= 4 {
+            let only: Vec<usize> = if tab == 0 { (0..others.len()).collect() } else { vec![tab as usize - 4] };
+            for oi in only {
+                let Some(o) = others.get(oi) else { continue };
+                for (n, secs) in &o.3 {
+                    if items.iter().any(|i| i.name.eq_ignore_ascii_case(n)) || !(filter.is_empty() || n.to_lowercase().contains(&filter)) {
+                        continue;
+                    }
+                    items.push(p5::biblioteca::Item { id: format!("pc:{}:{n}", o.1), name: n.clone(), source: o.0.clone(), fav: false, hidden: false, played: *secs, last: String::new(), tex: None, here: false, on: on_of(n) });
+                }
+            }
+        }
         let input = self.p5_prev == Screen::Home && self.p5_sweep.is_none();
         let msg = self.msg.clone();
         let total = self.local.len();
@@ -973,7 +1162,7 @@ impl App {
             b.tab = tab;
             b
         });
-        let act = bib.ui(ui, p5::biblioteca::Data { items, total, notices, msg, search: &mut search, sort }, input);
+        let act = bib.ui(ui, p5::biblioteca::Data { items, pc_tabs, total, notices, msg, search: &mut search, sort }, input);
         self.search = search;
         use p5::biblioteca::Action;
         match act {
@@ -982,6 +1171,15 @@ impl App {
                 self.screen = Screen::Menu;
             }
             Some(Action::Play(id)) => backend::launch_local(&id),
+            Some(Action::PlayOn(pc, name)) => {
+                if crate::account::my_pcs().iter().any(|m| m.id == pc && m.join.is_some()) {
+                    self.p5_launch_after = Some(name);
+                    self.p5_solo = None;
+                    self.connect_own_click(pc);
+                } else {
+                    self.msg = if p5::en() { "That PC is off: turn it on from Connect".into() } else { "Ese PC está apagado: enciéndelo desde Conectar".into() };
+                }
+            }
             Some(Action::Settings(id)) => self.screen = Screen::GameCfg(id),
             Some(Action::Controls(name)) => self.open_controls(&name),
             Some(Action::Add) => self.add_game_dialog(),
@@ -2146,7 +2344,16 @@ impl App {
             info.requests_in = vec!["Kai".into()];
             info.groups = vec![("Los del finde".into(), vec!["Ana".into(), "Marcos".into()])];
         }
+        let hist = profile::room_history();
+        let invs = crate::account::invites();
         let friend_entry = |f: &puente_proto::FriendInfo| -> Entry {
+            let low = f.name.to_lowercase();
+            let mine: Vec<&profile::RoomRec> = hist.iter().filter(|r| r.players.iter().any(|p| p.to_lowercase() == low || p.to_lowercase().starts_with(&format!("{low}-")))).collect();
+            let mut together = (mine.iter().map(|r| r.end.saturating_sub(r.start)).sum::<u64>(), mine.len());
+            if together.1 == 0 && std::env::var_os("PUENTE_P5_MUESTRA").is_some() && f.name == "Ana" {
+                together = (46 * 3600, 31);
+            }
+            let invite = invs.iter().find(|i| i.from.eq_ignore_ascii_case(&f.name)).map(|i| i.token.clone());
             let online = f.devices.iter().any(|d| d.online);
             let mut game = String::new();
             let mut badge = String::new();
@@ -2169,7 +2376,7 @@ impl App {
                 })
                 .collect();
             let sub = if !game.is_empty() { t(&format!("jugando · {game}"), &format!("playing · {game}")) } else if online { t("en línea", "online") } else { t("desconectado", "offline") };
-            Entry { name: f.name.clone(), sub, badge, kind: Kind::Friend { online, game, devices } }
+            Entry { name: f.name.clone(), sub, badge, kind: Kind::Friend { online, game, devices, together, invite } }
         };
         let mut friends = info.friends.clone();
         friends.sort_by_key(|f| (!f.devices.iter().any(|d| d.online), f.name.to_lowercase()));
@@ -2226,7 +2433,10 @@ impl App {
             Some(Action::Ignore(tok)) => crate::account::dismiss_invite(&tok),
             Some(Action::Wake(dev)) => crate::account::send(AccReq::Wake { device: dev, delay_secs: 0 }),
             Some(Action::Add) => {
-                crate::account::send(AccReq::FriendAdd { name: self.f_friend.trim().to_string() });
+                // (se pega «TU CÓDIGO · usuario» entero o solo el usuario)
+                let raw = self.f_friend.trim();
+                let name = raw.rsplit('·').next().unwrap_or(raw).trim().trim_start_matches('@').to_string();
+                crate::account::send(AccReq::FriendAdd { name });
                 self.f_friend.clear();
             }
             Some(Action::SetGroup(g, m)) => {

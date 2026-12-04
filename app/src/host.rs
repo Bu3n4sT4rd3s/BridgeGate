@@ -507,6 +507,13 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         info!("«{}» no puede unirse: {why}", c.shown_name());
                         return Some(why);
                     }
+                    // quién puede entrar en las salas (Compartir): con código / amigos (mis PCs siempre)
+                    if guest.is_some() && !prof.room_codes {
+                        return Some("en este PC no se entra con código ahora".into());
+                    }
+                    if guest.is_none() && crate::account::owner(key).is_none() && !prof.room_friends {
+                        return Some("en este PC ahora solo se entra con código".into());
+                    }
                     // (por invitación ya está aprobado por quien invitó)
                     // (por invitación, o si es uno de mis PCs, sin aprobación)
                     let direct = guest.as_ref().is_some_and(|g| g.invited) || (crate::account::owner(key).is_some() && prof.own_pcs_direct);
@@ -898,6 +905,22 @@ fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
     }
     let off = local_offset_secs();
     let local = now as i64 + off;
+    if let Some(w) = c.week.as_ref().filter(|w| w.len() == 7) {
+        let day = &w[store::weekday(local) as usize];
+        let minute = (local.rem_euclid(86_400) / 60) as u16;
+        if !day.open_at(minute) {
+            let today = if day.slots.is_empty() { "hoy no".to_string() } else { day.slots.iter().map(|(a, b)| format!("{}–{}", store::hhmm(*a), store::hhmm(*b))).collect::<Vec<_>>().join(", ") };
+            return Some(format!("este PC no admite visitas ahora (hoy: {today})"));
+        }
+        if let Some(limit) = day.limit {
+            let day_start = (local - local.rem_euclid(86_400) - off).max(0) as u64;
+            let used: u64 = crate::profile::history().iter().filter(|r| r.key == c.noise_public && r.end > day_start).map(|r| r.end - r.start.max(day_start)).sum::<u64>() + session_secs;
+            if used >= limit as u64 * 60 {
+                return Some(format!("ya has jugado tus {limit} min de hoy"));
+            }
+        }
+        return None;
+    }
     if !c.days.is_empty() && !c.days.contains(&store::weekday(local)) {
         const N: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
         let list: Vec<&str> = c.days.iter().filter_map(|d| N.get(*d as usize).copied()).collect();
@@ -1148,6 +1171,7 @@ pub fn migrate_legacy_clients() {
                 days: (!c.days.is_empty()).then(|| c.days.clone()),
                 daily_min: Some(c.daily_limit_min),
                 denied: (!c.denied_games.is_empty()).then(|| c.denied_games.clone()),
+                week: c.week.clone(),
             },
         );
         moved += 1;
@@ -1184,6 +1208,7 @@ fn peer_cfg(key: &str) -> Option<store::PairedClient> {
         power: p.power,
         clipboard: p.clipboard,
         files: p.files,
+        week: p.week,
     };
     // uno de mis PCs (misma cuenta), antes que un emparejamiento antiguo del mismo PC
     if let Some((user, device, _)) = crate::account::owner(key) {

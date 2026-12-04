@@ -129,7 +129,8 @@ impl App {
             pc: to.clone(),
             time,
             role,
-            stats,
+            stats: if stats.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() { vec!["RETRASO 14 MS · FPS 60".into(), "MBPS 24 · PÉRDIDA 0,1 %".into(), "CALIDAD AUTOMÁTICA · 1080P".into()] } else { stats },
+            code: sh.lock().unwrap().room_code.clone().or_else(|| std::env::var_os("PUENTE_P5_MUESTRA").map(|_| "BG-704K".into())),
             status: room.as_ref().map(|r| r.status.clone()).unwrap_or_default(),
             closed: room.as_ref().is_some_and(|r| r.closed),
             max: room.as_ref().map(|r| r.max).unwrap_or(4),
@@ -286,6 +287,14 @@ impl App {
                     "perfil" => Screen::Profile,
                     "conectar" => Screen::Hosts,
                     "compartir" => Screen::Clients,
+                    "juego" => Screen::GameCfg("custom:0".into()),
+                    "amigos" => Screen::Friends,
+                    "pc" => Screen::PcCfg(crate::account::my_pcs().first().map(|p| p.id.clone()).unwrap_or_else(|| "muestra".into())),
+                    "avisos" => {
+                        self.p5_avisos = true;
+                        Screen::Menu
+                    }
+                    s if s.starts_with("ajustes:") => Screen::Settings(s[8..].parse().unwrap_or(0)),
                     _ => Screen::Home,
                 };
                 // como una navegación normal: la pantalla nueva se crea a mitad de la transición
@@ -417,6 +426,7 @@ impl App {
             time: String::new(),
             role: t("TÚ TIENES EL TECLADO · ERES EL DUEÑO", "YOU HAVE THE KEYBOARD · YOU'RE THE OWNER"),
             stats: Vec::new(),
+            code: self.my_code.clone(),
             status: room.as_ref().map(|r| r.status.clone()).unwrap_or_default(),
             closed: room.as_ref().is_some_and(|r| r.closed),
             max: room.as_ref().map(|r| r.max).unwrap_or(4),

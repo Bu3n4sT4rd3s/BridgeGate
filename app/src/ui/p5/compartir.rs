@@ -28,6 +28,10 @@ pub struct Data {
     pub history: Vec<(String, String, String, String)>,
     pub access: String,
     pub notices: usize,
+    /// Quién puede entrar en las salas de este PC: amigos, con código.
+    pub who: (bool, bool),
+    /// Plazas de jugador.
+    pub max: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,6 +46,9 @@ pub enum Action {
     MoreSettings,
     Disconnect,
     FixOld,
+    /// Quién puede entrar: (amigos, con código).
+    Who(bool, bool),
+    Max(u8),
 }
 
 pub struct Compartir {
@@ -185,6 +192,8 @@ impl Compartir {
         } else {
             tx(&format!("COMPARTIR :: {} sin compartir", d.pc), &format!("SHARE :: {} not shared", d.pc))
         };
+        // (la caja de estado empieza a la derecha del panel negro, como en el diseño)
+        set_hud_status_from(490.0 + off);
         let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
         if clicks.sfx {
             sfx::set_on(!sfx::on());
@@ -441,6 +450,52 @@ impl Compartir {
         let (rl, _) = button_light(ui, &app, &l, gx + 190.0, 864.0, &tx("BIBLIOTECA DEL PC [B]", "PC LIBRARY [B]"), true, 24.0, "comp_bib");
         if rl.clicked() {
             act = Some(Action::Library);
+        }
+        // quién puede entrar y plazas (n4_compartir)
+        {
+            let cx = gx + 770.0;
+            let small = |app: &Painter, x: f32, y: f32, label: &str, on: bool, id: (&str, u8)| -> (f32, bool) {
+                let g = galley(app, &l, label, bc(), 19.0, 0.0, if on { B } else { INK });
+                let w = g.size().x / l.scale + 26.0;
+                let r = l.r(x, y, w, 30.0);
+                let q = skew_quad(r, -10.0).to_vec();
+                if on {
+                    app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
+                    app.add(Shape::convex_polygon(q, INK, Stroke::NONE));
+                } else {
+                    app.add(Shape::closed_line(q, l.stroke(2.0, INK)));
+                }
+                app.galley(r.center() - g.size() / 2.0, g, INK);
+                let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
+                hover_own(&resp);
+                if resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                (x + w + 10.0, resp.clicked())
+            };
+            text(&app, &l, cx, 747.0, Align2::LEFT_CENTER, &tx("QUIÉN PUEDE ENTRAR · VARIAS", "WHO CAN COME IN · SEVERAL"), mono(), 14.0, 4.0, Color32::from_gray(120));
+            let (fx, cf) = small(&app, cx, 768.0, &format!("{}{}", if d.who.0 { "✓ " } else { "" }, tx("AMIGOS", "FRIENDS")), d.who.0, ("comp_who", 0));
+            let (_, cc) = small(&app, fx, 768.0, &format!("{}{}", if d.who.1 { "✓ " } else { "" }, tx("CON CÓDIGO", "WITH A CODE")), d.who.1, ("comp_who", 1));
+            // (siempre queda al menos una: tus propios PCs entran igual)
+            if cf && (d.who.1 || !d.who.0) {
+                act = Some(Action::Who(!d.who.0, d.who.1));
+                sfx::play("interruptor");
+            }
+            if cc && (d.who.0 || !d.who.1) {
+                act = Some(Action::Who(d.who.0, !d.who.1));
+                sfx::play("interruptor");
+            }
+            text(&app, &l, cx, 828.0, Align2::LEFT_CENTER, &tx("PLAZAS", "SEATS"), mono(), 14.0, 4.0, Color32::from_gray(120));
+            let mut x = cx;
+            for n in 2..=4u8 {
+                let on = d.max == n;
+                let (nx, c) = small(&app, x, 848.0, &format!("{}{n}", if on { "✓ " } else { "" }), on, ("comp_max", n));
+                if c && !on {
+                    act = Some(Action::Max(n));
+                    sfx::play("mover");
+                }
+                x = nx;
+            }
         }
         keys_help(&app, &l, &[("ESPACIO", &tx("compartir", "share")), ("ENTER", &tx("sala", "room")), ("B", &tx("biblioteca", "library")), ("ESC", &tx("volver", "back"))]);
 

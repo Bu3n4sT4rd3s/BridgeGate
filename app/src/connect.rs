@@ -480,6 +480,7 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
         power: false,
         clipboard: false,
         files: false,
+        week: None,
     });
     ctx.store.save_clients(&clients)?;
     s.send(&sec.seal(&Ctrl::Paired)?);

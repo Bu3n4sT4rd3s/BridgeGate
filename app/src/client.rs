@@ -2423,6 +2423,16 @@ pub fn set_virtual_display(on: bool) {
     VIEW_VIRTUAL.store(on as u8, Ordering::SeqCst);
 }
 
+/// Sonido del otro PC silenciado.
+pub fn stream_muted() -> bool {
+    STREAM_MUTED.load(Ordering::SeqCst)
+}
+
+pub fn set_stream_muted(on: bool) {
+    STREAM_MUTED.store(on, Ordering::SeqCst);
+    crate::win::audio::GAIN.store(if on { 0 } else { STREAM_VOLUME.load(Ordering::SeqCst) }, Ordering::SeqCst);
+}
+
 /// Mandar el micrófono al otro PC.
 pub fn mic() -> bool {
     MIC_ON.load(Ordering::SeqCst)

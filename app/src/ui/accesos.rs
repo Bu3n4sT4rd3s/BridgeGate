@@ -2,7 +2,7 @@
 //! (mis PCs, amigos, invitados con código) con excepciones por persona. Los aplica host::peer_cfg.
 
 use super::*;
-use crate::profile::{Level, Perms, PermsOver};
+use crate::profile::{effective, Level, Perms, PermsOver};
 
 const AMBER: Color32 = Color32::from_rgb(230, 180, 80);
 
@@ -14,6 +14,7 @@ fn help(ui: &mut egui::Ui, text: String) {
 /// (campo, texto, explicación) de cada permiso sí/no, en orden.
 fn perm_rows() -> Vec<(&'static str, String, String)> {
     vec![
+        ("enter", tx!("Puede entrar en este PC", "Can come into this PC"), tx!("Si lo quitas, ese nivel no puede entrar nunca.", "If off, that level can never come in.")),
         ("multi", tx!("Unirse a una partida en curso", "Join a game in progress"), tx!("Entrar como un jugador más cuando ya hay alguien jugando.", "Come in as one more player when someone is already playing.")),
         ("desktop", tx!("Ver y controlar el escritorio", "See and control the desktop"), tx!("⚠ Podrá ver todo lo que hay en tu pantalla, no solo el juego.", "⚠ They'll see everything on your screen, not just the game.")),
         ("locked", tx!("Entrar con el PC bloqueado o encenderlo", "Come in while locked or turn it on"), tx!("Usar el PC aunque esté bloqueado o apagado (si está preparado).", "Use the PC even if it's locked or off (if set up).")),
@@ -26,6 +27,7 @@ fn perm_rows() -> Vec<(&'static str, String, String)> {
 
 fn get(p: &Perms, k: &str) -> bool {
     match k {
+        "enter" => p.enter,
         "multi" => p.multi,
         "desktop" => p.desktop,
         "locked" => p.locked,
@@ -38,6 +40,7 @@ fn get(p: &Perms, k: &str) -> bool {
 
 fn set(p: &mut Perms, k: &str, v: bool) {
     match k {
+        "enter" => p.enter = v,
         "multi" => p.multi = v,
         "desktop" => p.desktop = v,
         "locked" => p.locked = v,
@@ -257,7 +260,7 @@ impl App {
         });
         if !o.blocked {
             ui.add_space(6.0);
-            for (k, t, h) in perm_rows() {
+            for (k, t, h) in perm_rows().into_iter().filter(|r| r.0 != "enter") {
                 tri(ui, ("p", k), &t, over(&mut o, k), get(&base, k));
                 help(ui, h);
             }
@@ -351,14 +354,14 @@ impl App {
         let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
         const SCHED: [Option<(u8, u8)>; 5] = [None, Some((17, 21)), Some((16, 22)), Some((18, 23)), Some((10, 22))];
         const LIMIT: [Option<u32>; 7] = [None, Some(30), Some(60), Some(90), Some(120), Some(180), Some(240)];
-        let keys = ["ask", "multi", "schedule", "limit", "games", "desktop", "locked", "power", "clipboard", "files"];
+        let keys = ["enter", "ask", "multi", "schedule", "limit", "games", "desktop", "locked", "power", "clipboard", "files"];
         let levels = [self.prof.access.mine.clone(), self.prof.access.friends.clone(), self.prof.access.guests.clone()];
         let yes = t("SÍ", "YES");
         let rows_text: Vec<(String, String)> = perm_rows().into_iter().map(|(k, a, b)| (k.to_string(), format!("{a}\u{1}{b}"))).collect();
         let title_help = |k: &str| -> (String, String) {
             match k {
-                "schedule" => (t("Horario", "Schedule"), t("Fuera de ese horario no puede entrar. Enter cambia entre horarios.", "Outside those hours they can't come in. Enter cycles the schedules.")),
-                "limit" => (t("Límite al día", "Daily limit"), t("Minutos al día como mucho. Enter cambia el límite.", "Minutes per day at most. Enter changes the limit.")),
+                "schedule" => (t("Horario", "Schedule"), t("Fuera de ese horario no puede entrar. Enter abre el horario por días.", "Outside those hours they can't come in. Enter opens the schedule by day.")),
+                "limit" => (t("Límite al día", "Daily limit"), t("Tiempo al día como mucho. Enter abre el horario por días.", "Time per day at most. Enter opens the schedule by day.")),
                 "games" => (t("Juegos que puede abrir", "Games they can open"), t("Enter abre la lista de juegos de este PC.", "Enter opens this PC's game list.")),
                 _ => rows_text.iter().find(|(kk, _)| kk == k).map(|(_, v)| {
                     let mut it = v.split('\u{1}');
@@ -372,8 +375,8 @@ impl App {
             let cells: [Cell; 3] = std::array::from_fn(|c| {
                 let p = &levels[c];
                 match *k {
-                    "schedule" => Cell { text: p.schedule.map(|(a, b)| format!("{a:02}:00 - {b:02}:00")).unwrap_or_else(|| t("A CUALQUIER HORA", "ANY TIME")), on: None, na: false },
-                    "limit" => Cell { text: p.daily_min.map(|m| format!("{m} MIN")).unwrap_or_else(|| t("SIN LÍMITE", "NO LIMIT")), on: None, na: false },
+                    "schedule" => Cell { text: week_text(&p.week_view()), on: None, na: false },
+                    "limit" => Cell { text: limit_text(&p.week_view()), on: None, na: false },
                     "games" => Cell { text: if p.denied.is_empty() { t("TODOS", "ALL") } else { t(&format!("TODOS MENOS {}", p.denied.len()), &format!("ALL BUT {}", p.denied.len())) }, on: None, na: false },
                     "ask" if c == 0 => Cell { text: String::new(), on: None, na: true },
                     _ => {
@@ -384,7 +387,7 @@ impl App {
             });
             let group = match i {
                 0 => Some(t("ENTRADA", "ENTRY")),
-                5 => Some(t("CONTROL DEL PC", "PC CONTROL")),
+                6 => Some(t("CONTROL DEL PC", "PC CONTROL")),
                 _ => None,
             };
             rows.push(MRow { group, title, help, cells });
@@ -412,7 +415,35 @@ impl App {
         let data = super::p5::accesos::Data { pc: if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "PC-Salón".into() } else { crate::account::my_label() }, summary, rows, people, notices: self.notice_count(), games };
         let input = self.p5_prev == Screen::Access && self.p5_sweep.is_none();
         let scr = self.p5_acc.get_or_insert_with(|| Box::new(super::p5::accesos::Accesos::new(&ctx)));
-        let act = scr.ui(ui, &data, input || self.p5_acc_games.is_some());
+        if std::env::var_os("PUENTE_P5_HORARIO").is_some() && self.p5_horario.is_none() && !MUESTRA_HORARIO.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            use crate::store::DaySched;
+            let d = |s: &[(u16, u16)], l: Option<u32>| DaySched { slots: s.to_vec(), limit: l };
+            let wk = |h: u16| (h * 60);
+            let f = vec![d(&[(wk(17), wk(21))], Some(120)), d(&[(wk(17), wk(21))], Some(120)), d(&[(wk(17), wk(21))], Some(120)), d(&[(wk(17), wk(21))], Some(120)), d(&[(wk(17), 23 * 60 + 30)], Some(180)), d(&[(wk(10), wk(14)), (wk(16), wk(20)), (21 * 60 + 30, 1440)], Some(240)), d(&[(wk(10), wk(22))], None)];
+            let a = &self.prof.access;
+            self.p5_horario = Some(super::p5::horario::Horario::new(0, [f, a.guests.week_view(), a.mine.week_view(), a.friends.week_view()], Some("Ana".into())));
+        }
+        let horario_open = self.p5_horario.is_some();
+        let act = scr.ui(ui, &data, (input || self.p5_acc_games.is_some()) && !horario_open);
+        let act = if horario_open { None } else { act };
+        if horario_open {
+            let screen = ctx.content_rect();
+            let pc = data.pc.clone();
+            if let Some(o) = self.p5_horario.as_mut().and_then(|h| h.ui(&ctx, screen, &super::p5::horario::Data { pc })) {
+                if let super::p5::horario::Out::Save(list) = o {
+                    for (tab, w) in list {
+                        match tab {
+                            0 => self.prof.access.friends.week = Some(w),
+                            1 => self.prof.access.guests.week = Some(w),
+                            2 => self.prof.access.mine.week = Some(w),
+                            _ => {}
+                        }
+                    }
+                    let _ = profile::save_profile(&self.prof);
+                }
+                self.p5_horario = None;
+            }
+        }
         let mut changed = true;
         match act {
             None => changed = false,
@@ -445,13 +476,14 @@ impl App {
             Some(Action::Toggle(r, c)) => {
                 let p = level_mut(&mut self.prof.access, c);
                 match keys[r] {
-                    "schedule" => {
-                        let i = SCHED.iter().position(|s| *s == p.schedule).map(|i| (i + 1) % SCHED.len()).unwrap_or(0);
-                        p.schedule = SCHED[i];
-                    }
-                    "limit" => {
-                        let i = LIMIT.iter().position(|s| *s == p.daily_min).map(|i| (i + 1) % LIMIT.len()).unwrap_or(0);
-                        p.daily_min = LIMIT[i];
+                    "schedule" | "limit" => {
+                        changed = false;
+                        // (columna 0 mis PCs, 1 amigos, 2 con código → pestañas amigos, código, mis PCs)
+                        let tab = [2, 0, 1][c.min(2)];
+                        let a = &self.prof.access;
+                        let w = [a.friends.week_view(), a.guests.week_view(), a.mine.week_view(), a.friends.week_view()];
+                        self.p5_horario = Some(super::p5::horario::Horario::new(tab, w, None));
+                        super::p5::sfx::play("abrir");
                     }
                     "games" => {
                         changed = false;
@@ -471,6 +503,33 @@ impl App {
     }
 }
 
+/// (muestra) el horario se abre una sola vez.
+static MUESTRA_HORARIO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Texto de la tabla para el horario por días.
+fn week_text(w: &[crate::store::DaySched]) -> String {
+    let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
+    if w.iter().all(|d| d.slots == w[0].slots) {
+        match w[0].slots.as_slice() {
+            [] => t("NUNCA", "NEVER"),
+            [(0, 1440)] => t("A CUALQUIER HORA", "ANY TIME"),
+            [(a, b)] => format!("{} - {}", crate::store::hhmm(*a), crate::store::hhmm(*b)),
+            s => t(&format!("{} TRAMOS", s.len()), &format!("{} SLOTS", s.len())),
+        }
+    } else {
+        t("POR DÍAS", "BY DAY")
+    }
+}
+
+fn limit_text(w: &[crate::store::DaySched]) -> String {
+    let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
+    if w.iter().all(|d| d.limit == w[0].limit) {
+        w[0].limit.map(|m| format!("{m} MIN")).unwrap_or_else(|| t("SIN LÍMITE", "NO LIMIT"))
+    } else {
+        t("POR DÍAS", "BY DAY")
+    }
+}
+
 fn level_mut(a: &mut crate::profile::Access, c: usize) -> &mut Perms {
     match c {
         0 => &mut a.mine,
@@ -485,8 +544,6 @@ impl App {
         use super::p5::form::{Ev, Row};
         let ctx = ui.ctx().clone();
         let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
-        const SCHED: [(u8, u8); 4] = [(17, 21), (16, 22), (18, 23), (10, 22)];
-        const LIMIT: [u32; 6] = [30, 60, 90, 120, 180, 240];
         let friend = crate::account::info().is_some_and(|i| i.friends.iter().any(|f| f.name == user));
         let base = if friend { self.prof.access.friends.clone() } else { self.prof.access.guests.clone() };
         let mut o = self.prof.access_ex.get(user).cloned().unwrap_or_default();
@@ -501,20 +558,18 @@ impl App {
         let games = self.local_all.clone();
         if !o.blocked {
             add("", Row::Group(t("PERMISOS", "PERMISSIONS")));
-            for (k, title, help) in perm_rows() {
+            for (k, title, help) in perm_rows().into_iter().filter(|r| r.0 != "enter") {
                 let lv = if get(&base, k) { t("COMO SU NIVEL (SÍ)", "AS LEVEL (YES)") } else { t("COMO SU NIVEL (NO)", "AS LEVEL (NO)") };
                 let cur = match *over(&mut o, k) { None => 0, Some(true) => 1, Some(false) => 2 };
                 add(&format!("p:{k}"), Row::Chips { title, help: help.replace('⚠', "").trim().to_string(), opts: vec![lv, t("SÍ", "YES"), "NO".into()], cur });
             }
             add("", Row::Group(t("CUÁNDO Y CUÁNTO", "WHEN AND HOW LONG")));
-            let mut sopts = vec![t("COMO SU NIVEL", "AS LEVEL"), t("A CUALQUIER HORA", "ANY TIME")];
-            sopts.extend(SCHED.iter().map(|(a, b)| format!("{a}-{b} H")));
-            let scur = match o.schedule { None => 0, Some(None) => 1, Some(Some(s)) => 2 + SCHED.iter().position(|x| *x == s).unwrap_or(0) };
-            add("sched", Row::Chips { title: t("Horario", "Schedule"), help: t("Fuera de ese horario no puede entrar.", "Outside those hours they can't come in."), opts: sopts, cur: scur });
-            let mut lopts = vec![t("COMO SU NIVEL", "AS LEVEL"), t("SIN LÍMITE", "NO LIMIT")];
-            lopts.extend(LIMIT.iter().map(|m| format!("{m} MIN")));
-            let lcur = match o.daily_min { None => 0, Some(None) => 1, Some(Some(m)) => 2 + LIMIT.iter().position(|x| *x >= m).unwrap_or(LIMIT.len() - 1) };
-            add("limit", Row::Chips { title: t("Límite al día", "Daily limit"), help: String::new(), opts: lopts, cur: lcur });
+            let own = o.week.is_some() || o.schedule.is_some() || o.daily_min.is_some() || o.days.is_some();
+            add("week", Row::Chips { title: t("Horario y límite", "Schedule and limit"), help: t("Por días: varios tramos y un límite cada día. «Propio» abre su horario.", "By day: several slots and a limit each day. «Own» opens their schedule."), opts: vec![t("COMO SU NIVEL", "AS LEVEL"), t("PROPIO", "OWN")], cur: own as usize });
+            if own {
+                let w = effective(&self.prof, if friend { Level::Friend } else { Level::Guest }, user).map(|p| p.week_view()).unwrap_or_default();
+                add("week_edit", Row::Button { title: week_text(&w), help: limit_text(&w), label: t("EDITAR HORARIO", "EDIT SCHEDULE") });
+            }
             add("", Row::Group(t("JUEGOS", "GAMES")));
             add("own", Row::Switch { title: t("Elegir sus juegos", "Choose their games"), help: t("Si no, puede abrir los de su nivel.", "Otherwise they can open their level's."), on: o.denied.is_some() });
             if let Some(den) = &o.denied {
@@ -526,7 +581,7 @@ impl App {
         if !o.is_empty() {
             add("clear", Row::Button { title: t("Quitar sus excepciones", "Remove their exceptions"), help: t("Vuelve a seguir su nivel en todo.", "Back to following their level in everything."), label: t("QUITAR", "REMOVE") });
         }
-        let changes = [o.multi, o.desktop, o.locked, o.power, o.clipboard, o.files, o.ask].iter().filter(|x| x.is_some()).count() + o.schedule.is_some() as usize + o.daily_min.is_some() as usize + o.denied.is_some() as usize;
+        let changes = [o.multi, o.desktop, o.locked, o.power, o.clipboard, o.files, o.ask].iter().filter(|x| x.is_some()).count() + (o.schedule.is_some() || o.week.is_some()) as usize + o.daily_min.is_some() as usize + o.denied.is_some() as usize;
         let history: Vec<(String, String, String)> = profile::room_history().into_iter().filter(|r| r.players.iter().any(|p| p.contains(user))).rev().take(8).map(|r| (profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.games.join(", "))).collect();
         let avatar = self.user_avatar_tex(&ctx, user).map(|t| t.id());
         let data = super::p5::persona::Data { user: user.to_string(), level: if friend { t("Amigos", "Friends") } else { t("Con código", "With a code") }, blocked: o.blocked, changes, history, avatar, notices: self.notice_count() };
@@ -535,14 +590,22 @@ impl App {
         if scr.user != user {
             **scr = super::p5::persona::Persona::new(&ctx, user);
         }
-        let (back, ev) = scr.ui(ui, &data, &mut rows, input);
+        let horario_open = self.p5_horario.is_some();
+        let (back, ev) = scr.ui(ui, &data, &mut rows, input && !horario_open);
+        let (back, ev) = if horario_open { (false, None) } else { (back, ev) };
+        let mut open_week = false;
         if let Some((i, e)) = ev {
             let key = keys[i].clone();
             match (&rows[i], key.as_str()) {
                 (Row::Switch { on, .. }, "blocked") => o.blocked = !on,
                 (Row::Chips { cur, .. }, k) if k.starts_with("p:") => *over(&mut o, &k[2..]) = match cur { 1 => Some(true), 2 => Some(false), _ => None },
-                (Row::Chips { cur, .. }, "sched") => o.schedule = match cur { 0 => None, 1 => Some(None), c => Some(Some(SCHED[c - 2])) },
-                (Row::Chips { cur, .. }, "limit") => o.daily_min = match cur { 0 => None, 1 => Some(None), c => Some(Some(LIMIT[c - 2])) },
+                (Row::Chips { cur: 0, .. }, "week") => {
+                    o.week = None;
+                    o.schedule = None;
+                    o.days = None;
+                    o.daily_min = None;
+                }
+                (Row::Chips { .. }, "week") | (_, "week_edit") => open_week = true,
                 (Row::Switch { on, .. }, "own") => o.denied = on.then(|| base.denied.clone()),
                 (Row::Switch { on, .. }, k) if k.starts_with("g:") => {
                     if let Some(d) = o.denied.as_mut() {
@@ -555,6 +618,36 @@ impl App {
                 }
                 (_, "clear") if e == Ev::Pressed => o = PermsOver::default(),
                 _ => {}
+            }
+        }
+        if open_week {
+            let lv = if friend { Level::Friend } else { Level::Guest };
+            let mine = o.week.clone().unwrap_or_else(|| effective(&self.prof, lv, user).map(|p| p.week_view()).unwrap_or_default());
+            let a = &self.prof.access;
+            self.p5_horario = Some(super::p5::horario::Horario::new(3, [a.friends.week_view(), a.guests.week_view(), a.mine.week_view(), mine], Some(user.to_string())));
+            super::p5::sfx::play("abrir");
+        }
+        if horario_open {
+            let screen = ctx.content_rect();
+            let pc = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "PC-Salón".into() } else { crate::account::my_label() };
+            if let Some(out) = self.p5_horario.as_mut().and_then(|h| h.ui(&ctx, screen, &super::p5::horario::Data { pc })) {
+                if let super::p5::horario::Out::Save(list) = out {
+                    for (tab, w) in list {
+                        match tab {
+                            0 => self.prof.access.friends.week = Some(w),
+                            1 => self.prof.access.guests.week = Some(w),
+                            2 => self.prof.access.mine.week = Some(w),
+                            _ => {
+                                o.week = Some(w);
+                                o.schedule = None;
+                                o.days = None;
+                                o.daily_min = None;
+                            }
+                        }
+                    }
+                    let _ = profile::save_profile(&self.prof);
+                }
+                self.p5_horario = None;
             }
         }
         if o != before {

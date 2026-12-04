@@ -18,6 +18,9 @@ use tracing::{info, warn};
 
 type Gamepad = *mut c_void;
 
+/// Mandar los mandos al otro PC (Conectar › MANDOS). Si no, el otro PC los ve desconectados.
+pub static SEND: AtomicBool = AtomicBool::new(true);
+
 #[allow(non_snake_case)]
 struct Sdl {
     SDL_SetHint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
@@ -236,6 +239,15 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                             s.rumble_dirty = false;
                         }
                         let mut st = PadState { slot: i as u8, connected: true, ..Default::default() };
+                        if !SEND.load(Ordering::Relaxed) {
+                            st.connected = false;
+                            if st != s.last || s.sent_at.elapsed() > Duration::from_millis(1000) {
+                                send(&st);
+                                s.last = st;
+                                s.sent_at = Instant::now();
+                            }
+                            continue;
+                        }
                         for (b, bit) in BUTTONS {
                             if (sdl.SDL_GetGamepadButton)(s.pad, b) {
                                 st.buttons |= bit;

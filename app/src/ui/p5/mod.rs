@@ -28,6 +28,11 @@ pub mod primera;
 pub mod ranking;
 pub mod sala;
 pub mod salon;
+pub mod modo;
+pub mod horario;
+pub mod controles;
+pub mod recorte;
+pub mod marco;
 pub mod sesion;
 pub mod tareas;
 pub mod tickets;
@@ -507,6 +512,26 @@ pub fn hover_own(resp: &egui::Response) {
     }
 }
 
+/// Con una partida abierta, la caja de estado del HUD es la placa «◀ VOLVER A LA PARTIDA».
+static HUD_PLACA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Se ha pulsado la placa del HUD (lo recoge la app).
+static HUD_PLACA_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// La caja de estado del HUD empieza como pronto en esta x del lienzo (0 = justo tras el logo); solo para la próxima llamada a `hud`.
+static HUD_MIN_X: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_hud_status_from(x: f32) {
+    HUD_MIN_X.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn set_hud_placa(on: bool) {
+    HUD_PLACA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn hud_placa_clicked() -> bool {
+    HUD_PLACA_CLICK.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Zona del HUD para arrastrar la ventana (la deja `hud` en esta pasada).
 static HUD_DRAG: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
 
@@ -696,11 +721,35 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     }
     let r = text(p, l, right, cy, egui::Align2::RIGHT_CENTER, &format!("( {} / {:02} / {:02} )", now.0, now.1, now.2), mono(), 15.0, 1.0, G5);
     right = l.inv(r.left_top()).x - 20.0;
+    let x = x.max(f32::from_bits(HUD_MIN_X.swap(0, std::sync::atomic::Ordering::Relaxed)));
+    let placa = HUD_PLACA.load(std::sync::atomic::Ordering::Relaxed) && right - x > 60.0;
     if chrome().is_some() {
-        *HUD_DRAG.lock().unwrap() = Some(l.r(x0, cy - 20.0, (right - x0).max(10.0), 40.0));
+        // (con la placa, se arrastra solo por el logo: la placa es un botón)
+        let w = if placa { x - 10.0 - x0 } else { right - x0 };
+        *HUD_DRAG.lock().unwrap() = Some(l.r(x0, cy - 20.0, w.max(10.0), 40.0));
     }
-    // caja de estado (lo que queda en medio)
-    if right - x > 60.0 {
+    if placa {
+        // placa blanca inclinada «◀ VOLVER A LA PARTIDA» en el sitio de la caja de estado
+        let b = l.r(x + 4.0, cy - 17.0, right - x - 8.0, 34.0);
+        let resp = ui.interact(b, egui::Id::new("hud_placa"), egui::Sense::click());
+        hover_own(&resp);
+        let q = skew_quad(b, -10.0).to_vec();
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
+        p.add(Shape::convex_polygon(q, if resp.hovered() { Color32::WHITE } else { B }, Stroke::NONE));
+        let t = ui.ctx().input(|i| i.time) as f32;
+        let a = if reduce_motion() { 1.0 } else { 0.75 + 0.25 * (t * std::f32::consts::PI).cos() };
+        let ga = text(p, l, x + 22.0, cy, egui::Align2::LEFT_CENTER, "◀", bcb(), 20.0, 0.0, N.gamma_multiply(a));
+        let gx = l.inv(ga.right_top()).x + 10.0;
+        let gl = text(p, l, gx, cy, egui::Align2::LEFT_CENTER, if en() { "BACK TO THE GAME" } else { "VOLVER A LA PARTIDA" }, bcb(), 20.0, 0.0, N);
+        text(p, l, l.inv(gl.right_top()).x + 16.0, cy + 1.0, egui::Align2::LEFT_CENTER, if en() { "CTRL + SHIFT + O" } else { "CTRL + MAYÚS + O" }, mono(), 11.0, 2.0, G3);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            HUD_PLACA_CLICK.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    } else if right - x > 60.0 {
         let b = l.r(x, cy - 17.0, right - x, 34.0);
         p.rect_stroke(b, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
         let g = galley(p, l, h.status, mono(), 15.0, 1.0, G5);
@@ -1376,4 +1425,39 @@ pub fn button_light(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labe
 pub fn focus_field(ctx: &egui::Context, id: &str) {
     ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, .. } | egui::Event::Text(_))));
     ctx.memory_mut(|m| m.request_focus(egui::Id::new(("p5tf", id))));
+}
+
+/// Logo de una plataforma (los SVG de `zs_plataformas.html`, ya pasados a `plataformas.png`):
+/// fila de arriba sobre fondo claro; `inv` = la de abajo, para la fila elegida (fondo oscuro).
+pub fn plat_logo(ctx: &egui::Context, p: &Painter, r: Rect, name: &str, inv: bool) {
+    static TEX: std::sync::OnceLock<Option<egui::TextureHandle>> = std::sync::OnceLock::new();
+    let tex = TEX.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../../../assets/p5/plataformas.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            ctx.load_texture("p5_plataformas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+        })
+    });
+    let Some(t) = tex else { return };
+    let n = name.to_lowercase();
+    let i = if n.contains("steam") {
+        0
+    } else if n.contains("epic") {
+        1
+    } else if n == "ea" || n.starts_with("ea ") {
+        2
+    } else if n.contains("ubisoft") {
+        3
+    } else if n.contains("retro") || n == "ra" {
+        5
+    } else if n.contains("gog") {
+        6
+    } else if n.contains("battle") {
+        7
+    } else if n.contains("xbox") {
+        8
+    } else {
+        4
+    };
+    let (u, v) = (i as f32 / 9.0, if inv { 0.5 } else { 0.0 });
+    p.image(t.id(), r, Rect::from_min_max(pos2(u, v), pos2(u + 1.0 / 9.0, v + 0.5)), Color32::WHITE);
 }

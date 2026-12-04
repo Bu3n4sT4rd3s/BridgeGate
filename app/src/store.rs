@@ -99,6 +99,36 @@ pub struct PairedClient {
     /// Puede enviarme archivos (van a Descargas\Puente).
     #[serde(default)]
     pub files: bool,
+    /// Horario por días (sustituye a `schedule`, `days` y `daily_limit_min` si está).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<Vec<DaySched>>,
+}
+
+/// Un día del horario: tramos en minutos desde las 00:00 (`(17*60, 21*60)`; 1440 = medianoche)
+/// y el límite de ese día. Sin tramos = ese día no se puede entrar.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct DaySched {
+    #[serde(default)]
+    pub slots: Vec<(u16, u16)>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+impl DaySched {
+    pub fn all_day() -> Self {
+        Self { slots: vec![(0, 1440)], limit: None }
+    }
+    pub fn open_at(&self, minute: u16) -> bool {
+        self.slots.iter().any(|(a, b)| minute >= *a && minute < *b)
+    }
+    pub fn minutes(&self) -> u32 {
+        self.slots.iter().map(|(a, b)| b.saturating_sub(*a) as u32).sum()
+    }
+}
+
+/// «17:00» / «23:30» / «24:00».
+pub fn hhmm(m: u16) -> String {
+    format!("{:02}:{:02}", m / 60, m % 60)
 }
 
 /// ¿Está una hora dentro de un horario? (admite horarios que pasan la medianoche: 22 → 2).

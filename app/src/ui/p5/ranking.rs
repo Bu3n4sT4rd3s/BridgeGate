@@ -14,6 +14,8 @@ pub struct RRow {
     pub rank: usize,
     pub me: bool,
     pub hidden: bool,
+    /// Desde la última vez que lo miré: 1 sube, -1 baja, 0 igual o nuevo.
+    pub trend: i8,
 }
 
 pub struct Data {
@@ -62,7 +64,7 @@ impl Ranking {
         sfx::keys(&ctx);
         let rows: &[RRow] = d.rows.as_deref().unwrap_or(&[]);
         let rest = rows.len().saturating_sub(3);
-        const VIS: usize = 7;
+        const VIS: usize = 9;
         if input && !ctx.text_edit_focused() {
             let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count()) as isize;
             let n = k(Key::E) + k(Key::Tab) - k(Key::Q);
@@ -155,7 +157,9 @@ impl Ranking {
         // ---- lista
         let me = rows.iter().position(|r| r.me);
         let mut list: Vec<Option<&RRow>> = rows.iter().skip(3 + self.scroll).take(VIS).map(Some).collect();
-        let shown_me = me.is_some_and(|m| m < 3 || (m >= 3 + self.scroll && m < 3 + self.scroll + VIS));
+        // (yo con mis vecinos cabemos sin saltos de puesto en lo que se ve)
+        let contiguous = |a: usize, b: usize| rows.get(a).zip(rows.get(b)).is_some_and(|(x, y)| y.pos.saturating_sub(x.pos) as usize == b - a);
+        let shown_me = me.is_some_and(|m| m < 3 || (m >= 3 + self.scroll && m + 1 < 3 + self.scroll + VIS && contiguous(3 + self.scroll, m)));
         if let (Some(m), false) = (me, shown_me) {
             list.truncate(VIS - 4);
             list.push(None);
@@ -164,13 +168,14 @@ impl Ranking {
             }
         }
         for (i, r) in list.iter().enumerate() {
-            let y = 256.0 + i as f32 * 74.0;
+            let y = 250.0 + i as f32 * 64.0;
             let x = 934.0 + 300.0 * (1.0 - t) * (1.0 + i as f32 * 0.2);
             let Some(r) = r else {
                 text(&app, &l, 1366.0, y + 30.0, Align2::CENTER_CENTER, "·  ·  ·", bc(), 26.0, 0.0, G4);
                 continue;
             };
-            let rr = l.r(x, y, 870.0, 64.0);
+            let rr = l.r(x, y, 870.0, 56.0);
+            let y = y - 4.0;
             let q = skew_quad(rr, -3.0).to_vec();
             app.add(Shape::convex_polygon(q, if r.me { B } else { Color32::from_rgb(0x15, 0x15, 0x18) }, Stroke::NONE));
             let fg = if r.me { N } else { B };
@@ -187,6 +192,9 @@ impl Ranking {
             text(&app, &l, x + 612.0, y + 33.0, Align2::RIGHT_CENTER, &format!("NV {}", r.level), bc(), 22.0, 0.0, fg);
             let gx = text(&app, &l, x + 786.0, y + 33.0, Align2::RIGHT_CENTER, &thousands(r.xp), bc(), 30.0, 0.0, fg);
             text(&app, &l, l.inv(gx.right_center()).x + 6.0, y + 40.0, Align2::LEFT_CENTER, "xp", mono(), 11.0, 0.0, dim);
+            // tendencia desde la última vez
+            let arrow = match r.trend { 1 => "▲", -1 => "▼", _ => "·" };
+            text(&app, &l, x + 840.0, y + 33.0, Align2::CENTER_CENTER, arrow, bc(), 16.0, 0.0, if r.trend == 0 { G3 } else { dim });
             let resp = ui.interact(rr, ui.id().with(("rk_row", r.pos)), egui::Sense::click());
             if resp.hovered() && !r.me {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -196,7 +204,7 @@ impl Ranking {
             }
         }
         if rest > VIS {
-            text(&app, &l, 934.0, 820.0, Align2::LEFT_CENTER, &format!("// {}-{} / {} · ↑ ↓", 4 + self.scroll, (3 + self.scroll + VIS).min(rows.len()), rows.len()), mono(), 13.0, 3.0, G4);
+            text(&app, &l, 934.0, 840.0, Align2::LEFT_CENTER, &format!("// {}-{} / {} · ↑ ↓", 4 + self.scroll, (3 + self.scroll + VIS).min(rows.len()), rows.len()), mono(), 13.0, 3.0, G4);
         }
         let _ = unit;
         if switch(ui, &app, &l, 934.0, 980.0, d.hide, "rk_hide") {

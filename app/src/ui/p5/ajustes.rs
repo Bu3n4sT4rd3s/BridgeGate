@@ -13,7 +13,7 @@ pub const TABS: [(&str, &str, &str, &str); 7] = [
     ("COMPARTIR", "SHARE", "ESTE PC", "THIS PC"),
     ("ATAJOS", "SHORTCUTS", "TECLADO", "KEYBOARD"),
     ("AVISOS", "NOTICES", "NOTIFIC.", "NOTIFIC."),
-    ("AYUDA", "HELP", "SOPORTE", "SUPPORT"),
+    ("AVANZADO", "ADVANCED", "AYUDA", "HELP"),
 ];
 
 pub struct Data<'a> {
@@ -115,8 +115,24 @@ impl Ajustes {
             let on = i == d.tab;
             let g = galley(&app, &l, if en() { a_en } else { a_es }, bc(), 24.0, 0.0, if on { N } else { G4 });
             let sub = format!("{:02} · {}", i + 1, if en() { b_en } else { b_es });
-            let gs = galley(&app, &l, &sub, mono(), 11.0, 3.0, if on { G3 } else { G3 });
+            let gs = galley(&app, &l, &sub, mono(), 11.0, 3.0, G3);
             let w = (if on { g.size().x.max(gs.size().x) } else { g.size().x }) / l.scale + 34.0;
+            // (en las no elegidas: sin número y sin cortar; si no cabe entero, solo la primera palabra)
+            let gs = if on {
+                gs
+            } else {
+                let full = if en() { b_en } else { b_es };
+                let g2 = galley(&app, &l, full, mono(), 11.0, 1.0, G4);
+                // (si no cabe: se quitan palabras del principio, «EN OTRO PC» → «OTRO PC»)
+                let words: Vec<&str> = full.split_whitespace().collect();
+                let mut g2 = g2;
+                let mut k = 0;
+                while g2.size().x > l.s(w - 24.0) && k + 1 < words.len() {
+                    k += 1;
+                    g2 = galley(&app, &l, &words[k..].join(" "), mono(), 11.0, 1.0, G4);
+                }
+                g2
+            };
             let r = l.r(x, if on { 158.0 } else { 152.0 }, w, if on { 56.0 } else { 48.0 });
             let q = skew_quad(r, -8.0).to_vec();
             if on {
@@ -126,9 +142,8 @@ impl Ajustes {
                 app.line_segment([l.p(x, 200.0), l.p(x + w, 200.0)], l.stroke(3.0, G3));
             }
             app.galley(pos2(r.left() + l.s(16.0), r.top() + l.s(6.0)), g, N);
-            if on {
-                app.galley(pos2(r.left() + l.s(14.0), r.top() + l.s(34.0)), gs, N);
-            }
+            // (subtítulo pequeño también en las no elegidas, como en el diseño)
+            app.galley(pos2(r.left() + l.s(14.0), r.top() + l.s(if on { 34.0 } else { 36.0 })), gs, N);
             let resp = ui.interact(r, ui.id().with(("aj_tab", i)), egui::Sense::click());
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);

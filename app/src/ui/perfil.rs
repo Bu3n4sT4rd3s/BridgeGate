@@ -20,6 +20,9 @@ pub(super) struct CropEdit {
     busy: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
 
+/// (muestra) el recorte se abre una sola vez.
+static MUESTRA_RECORTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const GREEN: Color32 = Color32::from_rgb(90, 200, 120);
 
 fn help(ui: &mut egui::Ui, text: String) {
@@ -110,7 +113,11 @@ fn gradient_fill(p: &egui::Painter, r: Rect, top: f32, colors: &[Color32]) {
 fn card_ui(ui: &mut egui::Ui, c: &CardData) {
     let accent = accent_of(&c.json);
     // marco del perfil: degradado con los colores de la foto (o su color, si lo ha elegido o no hay foto)
-    let colors: Vec<Color32> = if c.json["frame"].as_u64() == Some(1) || c.palette.is_empty() {
+    let colors: Vec<Color32> = if c.json["frame"].as_u64() == Some(2) {
+        vec![Color32::from_gray(60), Color32::from_gray(60)]
+    } else if c.json["frame"].as_u64() == Some(3) {
+        vec![Color32::from_gray(235), Color32::from_gray(150)]
+    } else if c.json["frame"].as_u64() == Some(1) || c.palette.is_empty() {
         vec![accent, accent.gamma_multiply(0.6)]
     } else {
         c.palette.iter().map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect()
@@ -304,7 +311,17 @@ impl App {
     /// El editor (como el de Discord): la imagen entera, arrastrar para moverla, rueda o barra para
     /// el zoom, y al lado cómo quedará en el perfil.
     pub(super) fn crop_window(&mut self, ctx: &egui::Context) {
-        let Some(mut c) = self.crop.take() else { return };
+        if self.crop.is_none() {
+            if let Some(path) = std::env::var_os("PUENTE_P5_RECORTE").filter(|_| !MUESTRA_RECORTE.swap(true, std::sync::atomic::Ordering::Relaxed)) {
+                if let Ok(d) = std::fs::read(path) {
+                    self.open_crop(d, false);
+                }
+            }
+        }
+        let Some(mut c) = self.crop.take() else {
+            self.p5_crop = None;
+            return;
+        };
         // (guardando: en otro hilo, los GIF tardan un poco)
         if let Some(rx) = &c.busy {
             match rx.try_recv() {
@@ -337,6 +354,47 @@ impl App {
         };
         clamp(&mut c);
         let tex = self.bytes_tex(ctx, c.key.clone(), &c.bytes.clone());
+        if p5_style() {
+            use p5::recorte::Act;
+            let level = super::perfil_p5::xp_of("").and_then(|x| x["level"].as_u64()).unwrap_or(1);
+            let data = p5::recorte::Data { banner: c.banner, tex: tex.as_ref(), size: (iw, ih), base: (bw, bh), zoom: c.zoom, center: c.center, gif: profile::is_animated_gif(&c.bytes), busy: c.busy.is_some(), name: if self.prof.name.is_empty() || std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "JUGADOR".into() } else { self.prof.name.clone() }, level, other: None };
+            let view = self.p5_crop.get_or_insert_with(p5::recorte::Recorte::new);
+            match view.ui(ctx, ctx.content_rect(), &data) {
+                None => {}
+                Some(Act::Move(x, y)) => c.center = (x, y),
+                Some(Act::Zoom(z)) => c.zoom = z,
+                Some(Act::Center) => {
+                    c.center = (iw / 2.0, ih / 2.0);
+                    c.zoom = 1.0;
+                }
+                Some(Act::Other) => {
+                    if let Some(d) = pick_image() {
+                        self.p5_crop = None;
+                        self.open_crop(d, c.banner);
+                        return;
+                    }
+                }
+                Some(Act::Close) => {
+                    self.p5_crop = None;
+                    return;
+                }
+                Some(Act::Save) if c.busy.is_none() => {
+                    let (cw, ch) = (bw / c.zoom, bh / c.zoom);
+                    let crop = [(c.center.0 - cw / 2.0) / iw, (c.center.1 - ch / 2.0) / ih, cw / iw, ch / ih];
+                    let (bytes, banner) = (c.bytes.clone(), c.banner);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let r = if banner { profile::set_banner_crop(&bytes, Some(crop)) } else { profile::set_avatar_crop(&bytes, Some(crop)) };
+                        let _ = tx.send(r.map_err(|e| format!("{e:#}")));
+                    });
+                    c.busy = Some(rx);
+                }
+                Some(Act::Save) => {}
+            }
+            clamp(&mut c);
+            self.crop = Some(c);
+            return;
+        }
         let mut open = true;
         let (mut ok, mut cancel) = (false, false);
         egui::Window::new(if c.banner { tx!("Ajustar el fondo", "Adjust the banner") } else { tx!("Ajustar la foto", "Adjust the photo") })

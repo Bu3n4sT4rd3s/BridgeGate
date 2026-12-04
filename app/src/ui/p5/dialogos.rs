@@ -95,7 +95,10 @@ pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
         let job = egui::text::LayoutJob::simple(s.title.to_string(), l.font(inter(), 40.0), N, l.s(w - 110.0));
         let tg = p.layout_job(job);
         let th = tg.size().y / l.scale;
-        p.galley(l.p(x0 + 52.0, y0 + 56.0), tg, N);
+        // (negrita como en el diseño: Inter se pinta varias veces desplazada medio píxel)
+        for k in 0..=3 {
+            p.galley(l.p(x0 + 52.0 + 0.4 * k as f32, y0 + 56.0), tg.clone(), N);
+        }
         let mut y = y0 + 64.0 + th + 10.0;
         if let Some(code) = s.code {
             let mut x = x0 + 54.0;
