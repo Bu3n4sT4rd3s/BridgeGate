@@ -50,7 +50,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
-fn reg_str(root: HKEY, key: &str, value: &str) -> Option<String> {
+pub(crate) fn reg_str(root: HKEY, key: &str, value: &str) -> Option<String> {
     let (k, v) = (wide(key), wide(value));
     let mut len = 0u32;
     unsafe {

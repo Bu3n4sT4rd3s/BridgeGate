@@ -78,6 +78,9 @@ pub struct PairedClient {
     /// Horario permitido (hora local): de `.0` a `.1` (p. ej. 17 → 21). None = siempre.
     #[serde(default)]
     pub schedule: Option<(u8, u8)>,
+    /// Días de la semana en que puede entrar (0 = lunes … 6 = domingo). Vacío = todos.
+    #[serde(default)]
+    pub days: Vec<u8>,
     /// Minutos al día como mucho. None = sin límite.
     #[serde(default)]
     pub daily_limit_min: Option<u32>,
@@ -101,6 +104,12 @@ pub struct PairedClient {
 /// ¿Está una hora dentro de un horario? (admite horarios que pasan la medianoche: 22 → 2).
 fn yes() -> bool {
     true
+}
+
+/// Día de la semana (0 = lunes) de un instante en segundos locales.
+pub fn weekday(local_secs: i64) -> u8 {
+    // el 1-1-1970 fue jueves
+    ((local_secs.div_euclid(86_400) + 3).rem_euclid(7)) as u8
 }
 
 pub fn in_schedule(hour: u8, (from, to): (u8, u8)) -> bool {
@@ -304,6 +313,9 @@ mod horario_tests {
         assert!(in_schedule(18, (17, 21)));
         assert!(!in_schedule(21, (17, 21)));
         assert!(in_schedule(23, (22, 2)) && in_schedule(1, (22, 2)) && !in_schedule(3, (22, 2)));
+        // 4-12-2026 (viernes) a mediodía
+        assert_eq!(super::weekday(1_796_385_600), 4);
+        assert_eq!(super::weekday(0), 3);
     }
 }
 

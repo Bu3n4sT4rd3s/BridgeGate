@@ -284,6 +284,8 @@ impl App {
                     "anadir" => Screen::AddPc,
                     "ajustes" => Screen::Settings(0),
                     "perfil" => Screen::Profile,
+                    "conectar" => Screen::Hosts,
+                    "compartir" => Screen::Clients,
                     _ => Screen::Home,
                 };
                 // como una navegación normal: la pantalla nueva se crea a mitad de la transición

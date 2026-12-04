@@ -305,6 +305,7 @@ impl Inicio {
             let an = word_w * 1.14 + 230.0;
             let hit = Rect::from_min_max(l.p(left - 30.0, top), l.p(left - 30.0 + an.max(word_w + 80.0), top + 104.0));
             let resp = ui.interact(hit, ui.id().with(("p5op", i)), egui::Sense::click());
+            hover_own(&resp);
             if input && resp.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                 self.select(i);
             }
@@ -528,9 +529,11 @@ impl Inicio {
             p.galley(c - g.size() / 2.0, g, B);
         }
         cx += av;
-        let tm = m.then(Af::translate(cx, 10.0));
+        // (las dos líneas, centradas en vertical en la placa)
+        let (hh, hs) = (gh.size().y / l.scale, gs.size().y / l.scale);
+        let tm = m.then(Af::translate(cx, (h - hh - hs) / 2.0));
         text_rot_at(p, l, &tm, 0.0, 0.0, gh, N);
-        text_rot_at(p, l, &tm, 0.0, 28.0, gs, G3);
+        text_rot_at(p, l, &tm, 0.0, hh, gs, G3);
         cx += text_w + 16.0;
         // punto que late
         let beat = 0.62 + 0.38 * (self.started.elapsed().as_secs_f32() * std::f32::consts::TAU / 1.2).cos();
@@ -567,9 +570,11 @@ impl Inicio {
         let pl = vec![sk.t(0.0, 0.0), sk.t(tw, 0.0), sk.t(tw, h), sk.t(0.0, h)];
         fill(p, &pl, N);
         super::geom::line(p, &pl, true, l.stroke(3.0, B));
-        text_rot_at(p, l, &m, 80.0, 8.0, gt, B);
+        let (ht, hsub) = (gt.size().y / l.scale, gs.size().y / l.scale);
+        let ty0 = (h - ht - hsub) / 2.0;
+        text_rot_at(p, l, &m, 80.0, ty0, gt, B);
         p.circle_filled(m.t(84.0, 47.0), l.s(4.0), B.gamma_multiply(beat));
-        text_rot_at(p, l, &m, 96.0, 40.0, gs, G5);
+        text_rot_at(p, l, &m, 96.0, ty0 + ht, gs, G5);
         // tecla R
         let gk = galley(p, l, "R", bc(), 15.0, 0.0, N);
         let kx = 60.0 + tw - 4.0;
@@ -669,7 +674,8 @@ fn letter_w(p: &Painter, l: &Lienzo, lt: &Letter) -> f32 {
 fn text_rot_at(p: &Painter, l: &Lienzo, m: &Af, x: f32, y: f32, g: std::sync::Arc<egui::Galley>, c: Color32) {
     let pos = m.t(x, y);
     let ang = m.b.atan2(m.a);
-    p.add(egui::epaint::TextShape::new(l.p(pos.x, pos.y), g, c).with_angle(ang));
+    let _ = l;
+    p.add(egui::epaint::TextShape::new(pos, g, c).with_angle(ang));
 }
 
 /// Iconos propios de la vista previa (viewBox 100, negro sobre blanco).

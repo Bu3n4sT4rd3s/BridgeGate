@@ -518,7 +518,7 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         let found = crate::account::my_pcs().into_iter().find(|p| p.id == id).or_else(|| {
-            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| crate::account::MyPc { id: id.into(), label: "PC-Salón".into(), online: true, join: None, game: "Iron Tide".into(), players: 1, macs: vec![], local: false, away: false, wake: true, closed: false })
+            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| crate::account::MyPc { id: id.into(), label: "PC-Salón".into(), online: true, join: None, game: "Iron Tide".into(), players: 1, macs: vec![], local: false, away: false, wake: true, closed: false, ..Default::default() })
         });
         let Some(pc) = found else {
             self.screen = Screen::Hosts;
@@ -534,8 +534,6 @@ impl App {
             crate::net::VIEW_ALL => t("TODAS", "ALL"),
             i => format!("{} {}", t("PANTALLA", "SCREEN"), i + 1),
         };
-        let sens_opts = [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
-        let sens_cur = sens_opts.iter().enumerate().min_by(|a, b| (a.1 - sens).abs().total_cmp(&(b.1 - sens).abs())).map(|x| x.0).unwrap_or(2);
         let mbps_opts = [5u32, 10, 15, 20, 30, 50, 80];
         let fps_opts = [30u32, 60, 120, 144];
         let res_opts: [Option<(u32, u32)>; 4] = [None, Some((1920, 1080)), Some((1600, 900)), Some((1280, 720))];
@@ -562,7 +560,8 @@ impl App {
             push(Row::Chips { title: t("Códec", "Codec"), help: t("HEVC da mejor imagen si tu gráfica lo soporta; H.264 funciona en todas.", "HEVC looks better if your GPU supports it; H.264 works everywhere."), opts: vec![t("AUTO", "AUTO"), "HEVC".into(), "H.264".into(), "AV1".into()], cur: codecs.iter().position(|c| *c == q.codec).unwrap_or(0) }, Tag::Codec);
         }
         push(Row::Group(t("RATÓN", "MOUSE")), Tag::None);
-        push(Row::Chips { title: t("Sensibilidad", "Sensitivity"), help: if (sens - 1.0).abs() < 0.01 { t("Igual que en este PC.", "Same as on this PC.") } else { format!("{sens:.2}×") }, opts: sens_opts.iter().map(|k| format!("{k}×")).collect(), cur: sens_cur }, Tag::Sens);
+        // ajuste fino: ← → de 0,1 en 0,1 (0,2×-5×)
+        push(Row::Chips { title: t("Sensibilidad", "Sensitivity"), help: if (sens - 1.0).abs() < 0.01 { t("Igual que en este PC. ← → de 0,1 en 0,1 (0,2×-5×).", "Same as on this PC. ← → in steps of 0.1 (0.2×-5×).") } else { t("← → de 0,1 en 0,1 (0,2×-5×).", "← → in steps of 0.1 (0.2×-5×).") }, opts: vec!["−".into(), format!("{sens:.1}×"), "+".into()], cur: 1 }, Tag::Sens);
         push(Row::Group(t("PANTALLA PREFERIDA", "PREFERRED SCREEN")), Tag::None);
         push(Row::Chips { title: t("Pantalla", "Screen"), help: t("Al ver el escritorio de un PC con varios monitores.", "When viewing the desktop of a PC with several monitors."), opts: mons.iter().map(|m| match *m { crate::net::VIEW_DEFAULT => t("AUTO", "AUTO"), crate::net::VIEW_ALL => t("TODAS", "ALL"), i => format!("{}", i + 1) }).collect(), cur: mons.iter().position(|m| *m == mon).unwrap_or(0) }, Tag::Mon);
         push(Row::Group(t("ENCENDIDO A DISTANCIA", "REMOTE POWER-ON")), Tag::None);
@@ -615,7 +614,10 @@ impl App {
                 (Tag::Fps, Row::Chips { cur, .. }, _) => nq.fps = fps_opts[*cur],
                 (Tag::Res, Row::Chips { cur, .. }, _) => nq.res = res_opts[*cur],
                 (Tag::Codec, Row::Chips { cur, .. }, _) => nq.codec = codecs[*cur].to_string(),
-                (Tag::Sens, Row::Chips { cur, .. }, _) => set_pc_sensitivity(id, sens_opts[*cur]),
+                (Tag::Sens, Row::Chips { cur, .. }, _) if *cur != 1 => {
+                    let k = ((sens + if *cur == 0 { -0.1 } else { 0.1 }) * 10.0).round() / 10.0;
+                    set_pc_sensitivity(id, k.clamp(0.2, 5.0));
+                }
                 (Tag::Mon, Row::Chips { cur, .. }, _) => set_pc_monitor(id, mons[*cur]),
                 (Tag::Name, Row::Text { value, .. }, Ev::Changed) => self.renaming = Some((id.to_string(), value.clone())),
                 (Tag::Name, Row::Text { value, .. }, Ev::Pressed) => {
@@ -679,9 +681,45 @@ impl App {
         }
         let mut pcs = crate::account::my_pcs();
         if pcs.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
-            let mk = |id: &str, label: &str, online: bool, game: &str, local: bool, away: bool, closed: bool| crate::account::MyPc { id: id.into(), label: label.into(), online, join: None, game: game.into(), players: if game.is_empty() { 0 } else { 1 }, macs: vec![], local, away, wake: !online, closed };
+            let mk = |id: &str, label: &str, online: bool, game: &str, local: bool, away: bool, closed: bool| crate::account::MyPc { id: id.into(), label: label.into(), online, join: None, game: game.into(), players: if game.is_empty() { 0 } else { 1 }, macs: vec![], local, away, wake: !online, closed, ..Default::default() };
             pcs = vec![mk("a1", "PC-Salón", true, "Iron Tide", false, false, false), mk("b2", "PC-Estudio", false, "", false, false, false), mk("c3", "PC-Ana", true, "", true, false, false), mk("d4", "Portátil", true, "", false, false, true), mk("e5", "PC-Marcos", true, "", false, true, false)];
+            // (muestra: datos del equipo y ping de mentira)
+            let hw = [("RTX 4070", "Ryzen 7 7800X3D", "2560×1440 · 144 Hz", "192.168.1.20", 15), ("RTX 5070 Ti", "Core i7-14700", "1920×1080 · 240 Hz", "", 20), ("RX 7800 XT", "Ryzen 5 7600", "1920×1080 · 165 Hz", "", 30), ("RTX 4060 Laptop", "Core i7-13620H", "1920×1200 · 120 Hz", "192.168.1.31", 15), ("RTX 3080", "Ryzen 9 5900X", "2560×1440 · 165 Hz", "", 40)];
+            let now = crate::store::now_secs();
+            for (pc, (g, c, r, lan, srv)) in pcs.iter_mut().zip(hw) {
+                pc.gpu = g.into();
+                pc.cpu = c.into();
+                pc.res = r.into();
+                pc.lan = lan.into();
+                pc.srv = Some(srv);
+                pc.boot = pc.online.then_some(now - 15_120);
+            }
         }
+        // PCs de amigos que se pueden encender a distancia (encender un PC de un amigo: solo aquí)
+        let mut owners: std::collections::HashMap<String, String> = Default::default();
+        for f in crate::account::info().map(|i| i.friends).unwrap_or_default() {
+            for d in f.devices.iter().filter(|d| d.wake) {
+                owners.insert(d.id.clone(), f.name.clone());
+                let v: serde_json::Value = serde_json::from_str(&d.status).unwrap_or_default();
+                let game = v["game"].as_str().unwrap_or("").to_string();
+                pcs.push(crate::account::MyPc { id: d.id.clone(), label: d.label.clone(), online: d.online, join: None, game, players: v["players"].as_u64().unwrap_or(0), wake: true, ..Default::default() });
+            }
+        }
+        // ping: por la red local, eco UDP; por internet, lo que tardamos los dos en llegar al servidor
+        let my_lan = crate::latencia::local_ip().unwrap_or_default();
+        let my_srv = crate::latencia::server_rtt();
+        let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
+        let net_of = |pc: &crate::account::MyPc| -> (Option<u32>, String) {
+            if !pc.online || pc.closed && pc.lan.is_empty() {
+                return (None, String::new());
+            }
+            if !pc.lan.is_empty() && (crate::latencia::same_lan(&my_lan, &pc.lan) || muestra) {
+                let ms = if muestra { Some(pc.srv.unwrap_or(10) / 5) } else { crate::latencia::lan_ping(&pc.id, &pc.lan) };
+                return (ms, "LAN".into());
+            }
+            let ms = if muestra { pc.srv.map(|s| s + 15) } else { my_srv.zip(pc.srv).map(|(a, b)| a + b) };
+            (ms, "INTERNET".into())
+        };
         let busy = matches!(self.conn, Conn::Connecting(_));
         let list: Vec<Pc> = pcs
             .iter()
@@ -706,6 +744,23 @@ impl App {
                 can_join: pc.join.is_some() || std::env::var_os("PUENTE_P5_MUESTRA").is_some(),
                 can_wake: pc.wake || !pc.macs.is_empty(),
                 waking: self.waking.as_ref().filter(|(id, _)| *id == pc.id).map(|(_, t)| t.elapsed().as_secs()),
+                owner: owners.get(&pc.id).cloned().unwrap_or_default(),
+                ping: net_of(pc).0,
+                net: net_of(pc).1,
+                gpu: pc.gpu.clone(),
+                cpu: pc.cpu.clone(),
+                res: pc.res.clone(),
+                up: pc.boot.filter(|_| pc.online).map(crate::latencia::since),
+                quality: {
+                    let q = profile::pc_quality(&self.prof, &pc.id);
+                    match (q.preset, q.res) {
+                        (0, _) => 0,
+                        (4, Some((_, 720))) => 1,
+                        (4, Some((_, 1080))) => 2,
+                        (4, Some((_, 1440))) => 3,
+                        _ => usize::MAX,
+                    }
+                },
             })
             .collect();
         let input = self.p5_prev == Screen::Hosts && self.p5_sweep.is_none();
@@ -715,7 +770,7 @@ impl App {
         let mut code = std::mem::take(&mut self.f_code);
         let mut code_pw = std::mem::take(&mut self.f_code_pw);
         let con = self.p5_con.get_or_insert_with(|| Box::new(p5::conectar::Conectar::new(&ctx)));
-        let act = con.ui(ui, p5::conectar::Data { pcs: list, notices, msg, busy, code: &mut code, code_pw: &mut code_pw, server_msg }, input);
+        let act = con.ui(ui, p5::conectar::Data { pcs: list, notices, msg, busy, code: &mut code, code_pw: &mut code_pw, server_msg, my_code: self.my_code.clone().or_else(|| std::env::var_os("PUENTE_P5_MUESTRA").map(|_| "BG-7Q4-K2M".into())) }, input);
         self.f_code = code;
         self.f_code_pw = code_pw;
         let mut go = self.wake_poll(&ctx, &pcs, busy);
@@ -732,6 +787,19 @@ impl App {
             Some(Action::Settings(id)) => self.screen = Screen::PcCfg(id),
             Some(Action::Add) => self.screen = Screen::AddPc,
             Some(Action::JoinCode) => self.join_by_code(),
+            Some(Action::Quality(id, k)) => {
+                let mut q = profile::pc_quality(&self.prof, &id);
+                if k == 0 {
+                    q.preset = 0;
+                } else {
+                    let (res, mbps) = [((1280, 720), 10), ((1920, 1080), 20), ((2560, 1440), 35)][(k - 1).min(2)];
+                    q.preset = 4;
+                    q.res = Some(res);
+                    q.mbps = mbps;
+                }
+                self.prof.pc_quality.insert(id, q);
+                let _ = profile::save_profile(&self.prof);
+            }
         }
         if let Some(pc) = go {
             if pc.join.is_some() {

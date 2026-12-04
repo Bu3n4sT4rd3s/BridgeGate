@@ -473,6 +473,7 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
         locked: false,
         multi: true,
         schedule: None,
+        days: Vec::new(),
         daily_limit_min: None,
         expires_at: store::NEXT_PAIR_EXPIRES.lock().unwrap().take(),
         ask_each_time: false,

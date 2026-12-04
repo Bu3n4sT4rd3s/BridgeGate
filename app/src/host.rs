@@ -550,6 +550,8 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         // lo que ven mis amigos: a qué se juega aquí y cuántos hay
         let active = active.clone();
         let identity_for_status = identity.clone();
+        // (eco para que mis otros PCs midan el ping por la red local)
+        crate::latencia::start_echo();
         std::thread::Builder::new().name("estado".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
             let st = win::library::status();
@@ -566,7 +568,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() };
             // (datos para que mis otros PCs se conecten, y las MACs para encenderlo)
             let join = crate::account::JoinInfo::new(&identity_for_status, &crate::account::my_label(), &game).ok().and_then(|j| serde_json::to_string(&j).ok()).unwrap_or_default();
-            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs(), "local": local, "away": away, "cerrado": win::desktop::is_agent() && win::service::watch_mode() }).to_string();
+            let json = serde_json::json!({ "pc": crate::account::my_label(), "game": game, "players": n, "max": prof.room_max, "who": labels, "join": join, "macs": my_macs(), "local": local, "away": away, "cerrado": win::desktop::is_agent() && win::service::watch_mode(), "hw": win::hw::status(), "lan": crate::latencia::local_ip(), "srv": crate::latencia::server_rtt() }).to_string();
             crate::account::publish_status(&json);
         })?;
     }
@@ -896,6 +898,11 @@ fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
     }
     let off = local_offset_secs();
     let local = now as i64 + off;
+    if !c.days.is_empty() && !c.days.contains(&store::weekday(local)) {
+        const N: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+        let list: Vec<&str> = c.days.iter().filter_map(|d| N.get(*d as usize).copied()).collect();
+        return Some(format!("hoy no se puede jugar (solo: {})", list.join(", ")));
+    }
     if let Some(sch) = c.schedule {
         let hour = (local.rem_euclid(86_400) / 3600) as u8;
         if !store::in_schedule(hour, sch) {
@@ -1138,6 +1145,7 @@ pub fn migrate_legacy_clients() {
                 files: Some(c.files),
                 ask: Some(c.ask_each_time),
                 schedule: Some(c.schedule),
+                days: (!c.days.is_empty()).then(|| c.days.clone()),
                 daily_min: Some(c.daily_limit_min),
                 denied: (!c.denied_games.is_empty()).then(|| c.denied_games.clone()),
             },
@@ -1169,6 +1177,7 @@ fn peer_cfg(key: &str) -> Option<store::PairedClient> {
         locked: p.locked,
         multi: p.multi,
         schedule: p.schedule,
+        days: p.days,
         daily_limit_min: p.daily_min,
         expires_at: None,
         ask_each_time: p.ask,

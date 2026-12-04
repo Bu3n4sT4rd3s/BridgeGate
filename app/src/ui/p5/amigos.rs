@@ -365,12 +365,7 @@ impl Amigos {
                 for dv in devices.iter().take(4) {
                     let st = if dv.online { dv.status.clone() } else { tx("APAGADO", "OFF") };
                     text(p, l, x, y + 14.0, Align2::LEFT_CENTER, &format!("{}  ·  {}", dv.label.to_uppercase(), st.to_uppercase()), mono(), 15.0, 2.0, if dv.online { B } else { G4 });
-                    if !dv.online && dv.wake {
-                        let (r, _) = button(ui, p, l, x + 440.0, y, &tx("ENCENDER", "TURN ON"), false, 16.0, ("am_wake", &dv.id));
-                        if r.clicked() {
-                            act = Some(Action::Wake(dv.id.clone()));
-                        }
-                    }
+                    // (encenderlo: desde Conectar)
                     y += 34.0;
                 }
                 let by = 920.0;

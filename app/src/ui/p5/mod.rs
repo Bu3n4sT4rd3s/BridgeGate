@@ -256,6 +256,13 @@ pub struct Lienzo {
 
 impl Lienzo {
     pub fn fit(screen: Rect) -> Self {
+        // ventana propia (§13): el marco (1800×980 en (60, 50)) ocupa toda la ventana
+        if let Some((win, _)) = chrome() {
+            if (win.min - screen.min).length() < 0.5 && (win.size() - screen.size()).length() < 0.5 {
+                let scale = (screen.width() / 1800.0).min(screen.height() / 980.0);
+                return Self { origin: screen.center() - vec2(960.0, 540.0) * scale, scale };
+            }
+        }
         let scale = (screen.width() / 1920.0).min(screen.height() / 1080.0);
         let size = vec2(1920.0, 1080.0) * scale;
         Self { origin: screen.center() - size / 2.0, scale }
@@ -374,6 +381,18 @@ pub fn hash(x: u64) -> u64 {
 // ------------------------------------------------------------------ piezas (§3)
 /// Fondo exterior con rejilla de 48 px y el marco redondeado de la app (1800×980 en (60, 50)).
 pub fn frame(p: &Painter, l: &Lienzo, screen: Rect) {
+    if let Some((win, maxd)) = chrome().filter(|c| c.0 == screen) {
+        // ventana propia: solo el marco, sin rejilla ni margen
+        let base = Lienzo::fit(win);
+        let r = app_rect(&base).translate(l.origin - base.origin);
+        if maxd {
+            p.rect_filled(r, 0.0, N);
+        } else {
+            p.rect(r, l.s(34.0), N, l.stroke(4.0, B), egui::StrokeKind::Middle);
+        }
+        *FRAME_PASS.lock().unwrap() = Some(base);
+        return;
+    }
     p.rect_filled(screen, 0.0, NEGRO);
     let grid = Color32::from_rgba_unmultiplied(255, 255, 255, 8);
     let step = l.s(48.0);
@@ -421,10 +440,25 @@ static FRAME_PASS: std::sync::Mutex<Option<Lienzo>> = std::sync::Mutex::new(None
 /// Al final de la pasada: tapa lo que se haya salido por las esquinas redondeadas y vuelve a
 /// pintar el borde del marco encima de todo el contenido.
 pub fn frame_over(ctx: &egui::Context) {
-    let Some(l) = FRAME_PASS.lock().unwrap().take() else { return };
+    let pass = FRAME_PASS.lock().unwrap().take();
+    if chrome().is_some() || FRAMED.load(std::sync::atomic::Ordering::Relaxed) != pass.is_some() {
+        // la barra de Windows solo cuando una pantalla no pinta el marco propio
+        let was = FRAMED.swap(pass.is_some(), std::sync::atomic::Ordering::Relaxed);
+        if was != pass.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(pass.is_none()));
+        }
+    }
+    let Some(l) = pass else { return };
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("p5_marco_encima")));
     let r = app_rect(&l);
     let rad = l.s(34.0);
+    if let Some((win, maxd)) = chrome() {
+        if !maxd {
+            p.rect_stroke(r, rad, l.stroke(4.0, B), egui::StrokeKind::Middle);
+        }
+        window_controls(ctx, &l, win, maxd);
+        return;
+    }
     let n = 12;
     for (corner, center, a0) in [
         (r.left_top(), r.left_top() + vec2(rad, rad), std::f32::consts::PI),
@@ -446,9 +480,166 @@ pub fn frame_over(ctx: &egui::Context) {
     p.rect_stroke(r, rad, l.stroke(4.0, B), egui::StrokeKind::Middle);
 }
 
-/// Caja de la app (dentro del marco).
+/// Caja de la app (dentro del marco). Con la ventana propia, la ventana entera.
 pub fn app_rect(l: &Lienzo) -> Rect {
+    if let Some((win, maxd)) = chrome() {
+        let w = Lienzo::fit(win);
+        if (w.origin - l.origin).length() < 0.5 && (w.scale - l.scale).abs() < 1e-4 {
+            return if maxd { win } else { win.shrink(l.s(2.0)) };
+        }
+    }
     l.r(60.0, 50.0, 1800.0, 980.0)
+}
+
+// ------------------------------------------------------------------ ventana propia (spec-egui §13)
+/// (ventana, ¿maximizada?) mientras se pinta la ventana principal con el marco propio.
+static CHROME: std::sync::Mutex<Option<(Rect, bool)>> = std::sync::Mutex::new(None);
+/// ¿La pasada anterior pintó el marco? (si no, la ventana vuelve a tener la barra de Windows)
+static FRAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Widgets que ya pintan su propio estado con el ratón encima (esta pasada).
+static HOVER_OWN: std::sync::Mutex<Vec<egui::Id>> = std::sync::Mutex::new(Vec::new());
+
+/// Marca un widget que ya se resalta solo (no lleva las esquinas genéricas).
+pub fn hover_own(resp: &egui::Response) {
+    if resp.hovered() {
+        HOVER_OWN.lock().unwrap().push(resp.id);
+    }
+}
+
+/// Zona del HUD para arrastrar la ventana (la deja `hud` en esta pasada).
+static HUD_DRAG: std::sync::Mutex<Option<Rect>> = std::sync::Mutex::new(None);
+
+pub fn chrome() -> Option<(Rect, bool)> {
+    *CHROME.lock().unwrap()
+}
+
+/// Al empezar la pasada de la ventana principal.
+pub fn chrome_begin(ctx: &egui::Context) {
+    let on = FRAMED.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("PUENTE_VENTANA_WINDOWS").is_none();
+    let maxd = ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false));
+    *CHROME.lock().unwrap() = on.then(|| (ctx.content_rect(), maxd));
+    *HUD_DRAG.lock().unwrap() = None;
+    HOVER_OWN.lock().unwrap().clear();
+}
+
+/// Al acabar la pasada (antes de las otras ventanas, que no cambian).
+pub fn chrome_end() {
+    *CHROME.lock().unwrap() = None;
+}
+
+/// Pasada sin marco propio (cliente portátil con el juego en la ventana): barra de Windows.
+pub fn chrome_skip(ctx: &egui::Context) {
+    *CHROME.lock().unwrap() = None;
+    *FRAME_PASS.lock().unwrap() = None;
+    if FRAMED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+    }
+}
+
+/// Ancho (lienzo) que el HUD deja a la derecha para los botones de la ventana.
+pub fn chrome_buttons_w() -> f32 {
+    if chrome().is_some() { 3.0 * 40.0 + 14.0 } else { 0.0 }
+}
+
+/// Botones (minimizar, maximizar, cerrar), arrastre desde el HUD y bordes para redimensionar.
+fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("p5_ventana")));
+    let area = |id: &str, r: Rect, sense: egui::Sense| -> egui::Response {
+        egui::Area::new(egui::Id::new(("p5_ventana", id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(r.min)
+            .constrain(false)
+            .show(ctx, |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), sense))
+            .inner
+    };
+    // botones: tres chips inclinados de 34×26 al final del HUD
+    let cy = 70.0 + 22.0;
+    let right = 1830.0;
+    let mut x = right - 34.0;
+    for (i, kind) in [2usize, 1, 0].iter().enumerate() {
+        let _ = i;
+        let r = l.r(x, cy - 13.0, 34.0, 26.0);
+        let resp = area(&format!("b{kind}"), r, egui::Sense::click());
+        let hot = resp.hovered();
+        hover_own(&resp);
+        let close = *kind == 2;
+        let (bg, fg) = match (close, hot) {
+            (true, false) | (false, true) => (B, N),
+            _ => (N, B),
+        };
+        let q = skew_quad(r, -10.0).to_vec();
+        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(3.0, 3.0)).collect(), G3, Stroke::NONE));
+        p.add(Shape::convex_polygon(q, bg, l.stroke(2.0, if close && hot { N } else { B })));
+        let c = r.center();
+        let st = l.stroke(2.5, fg);
+        match kind {
+            0 => {
+                p.line_segment([c + l.v(-6.0, 4.0), c + l.v(6.0, 4.0)], st);
+            }
+            1 => {
+                if maxd {
+                    p.rect_stroke(Rect::from_center_size(c + l.v(-1.5, 1.5), l.v(9.0, 8.0)), 0.0, st, egui::StrokeKind::Middle);
+                    p.line_segment([c + l.v(-1.5, -5.0), c + l.v(5.5, -5.0)], st);
+                    p.line_segment([c + l.v(5.5, -5.0), c + l.v(5.5, 1.0)], st);
+                } else {
+                    p.rect_stroke(Rect::from_center_size(c, l.v(12.0, 10.0)), 0.0, st, egui::StrokeKind::Middle);
+                }
+            }
+            _ => {
+                p.line_segment([c + l.v(-5.0, -5.0), c + l.v(5.0, 5.0)], st);
+                p.line_segment([c + l.v(5.0, -5.0), c + l.v(-5.0, 5.0)], st);
+            }
+        }
+        if hot {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            sfx::nav("mover");
+            match kind {
+                0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxd)),
+                _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+        x -= 40.0;
+    }
+    // arrastrar: la barra del HUD (o la franja de arriba si la pantalla no tiene HUD)
+    let drag = HUD_DRAG.lock().unwrap().take().unwrap_or_else(|| l.r(60.0, 50.0, x + 34.0 - 60.0 - 10.0, 64.0));
+    let resp = area("arrastrar", drag, egui::Sense::click_and_drag());
+    if resp.double_clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxd));
+    } else if resp.drag_started() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    // redimensionar: franja de 6 px por dentro de los bordes
+    if !maxd {
+        use egui::viewport::ResizeDirection as D;
+        let e = 6.0;
+        let c = 14.0;
+        let (w0, w1) = (win.min, win.max);
+        let zones = [
+            ("n", Rect::from_min_max(pos2(w0.x + c, w0.y), pos2(w1.x - c, w0.y + e)), D::North, egui::CursorIcon::ResizeVertical),
+            ("s", Rect::from_min_max(pos2(w0.x + c, w1.y - e), pos2(w1.x - c, w1.y)), D::South, egui::CursorIcon::ResizeVertical),
+            ("w", Rect::from_min_max(pos2(w0.x, w0.y + c), pos2(w0.x + e, w1.y - c)), D::West, egui::CursorIcon::ResizeHorizontal),
+            ("e", Rect::from_min_max(pos2(w1.x - e, w0.y + c), pos2(w1.x, w1.y - c)), D::East, egui::CursorIcon::ResizeHorizontal),
+            ("nw", Rect::from_min_max(w0, w0 + vec2(c, c)), D::NorthWest, egui::CursorIcon::ResizeNwSe),
+            ("se", Rect::from_min_max(w1 - vec2(c, c), w1), D::SouthEast, egui::CursorIcon::ResizeNwSe),
+            ("ne", Rect::from_min_max(pos2(w1.x - c, w0.y), pos2(w1.x, w0.y + c)), D::NorthEast, egui::CursorIcon::ResizeNeSw),
+            ("sw", Rect::from_min_max(pos2(w0.x, w1.y - c), pos2(w0.x + c, w1.y)), D::SouthWest, egui::CursorIcon::ResizeNeSw),
+        ];
+        for (id, r, dir, cur) in zones {
+            let resp = area(id, r, egui::Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(cur);
+            }
+            if resp.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+            }
+        }
+    }
+    // Windows: esquinas redondeadas de verdad (región de la ventana)
+    #[cfg(windows)]
+    crate::win::ventana::round_corners(if maxd { 0.0 } else { l.s(34.0) * ctx.pixels_per_point() }, win.size() * ctx.pixels_per_point());
 }
 
 /// Lo que enseña el HUD de arriba.
@@ -481,6 +672,7 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     x = l.inv(r.right_top()).x + 20.0;
     // de derecha a izquierda: reloj, SFX, avisos, fecha
     let now = chrono_now();
+    let x1 = x1 - chrome_buttons_w();
     let r = text(p, l, x1, cy, egui::Align2::RIGHT_CENTER, &format!("{:02}:{:02}", now.3, now.4), mono(), 15.0, 1.0, G5);
     let mut right = l.inv(r.left_top()).x - 20.0;
     let chip_sfx = chip(ui, p, l, right, cy, if h.sfx_on { "SFX ON" } else { "SFX OFF" }, false, "hud_sfx");
@@ -493,6 +685,9 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     }
     let r = text(p, l, right, cy, egui::Align2::RIGHT_CENTER, &format!("( {} / {:02} / {:02} )", now.0, now.1, now.2), mono(), 15.0, 1.0, G5);
     right = l.inv(r.left_top()).x - 20.0;
+    if chrome().is_some() {
+        *HUD_DRAG.lock().unwrap() = Some(l.r(x0, cy - 20.0, (right - x0).max(10.0), 40.0));
+    }
     // caja de estado (lo que queda en medio)
     if right - x > 60.0 {
         let b = l.r(x, cy - 17.0, right - x, 34.0);
@@ -508,11 +703,12 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
 /// Devuelve (borde izquierdo en el lienzo, ¿pulsado?).
 #[allow(clippy::too_many_arguments)]
 pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: &str, filled: bool, id: &str) -> (f32, bool) {
-    let (fg, bg) = if filled { (N, B) } else { (B, N) };
-    let g = galley(p, l, label, bc(), 20.0, 0.0, fg);
-    let w = g.size().x / l.scale + 24.0;
+    let w = galley(p, l, label, bc(), 20.0, 0.0, B).size().x / l.scale + 24.0;
     let r = l.r(right - w, cy - 16.0, w, 32.0);
     let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
+    hover_own(&resp);
+    let (fg, bg) = if filled != resp.hovered() { (N, B) } else { (B, N) };
+    let g = galley(p, l, label, bc(), 20.0, 0.0, fg);
     let sh = l.v(3.0, 3.0);
     p.rect_filled(r.translate(sh), 0.0, G3);
     p.rect(r, 0.0, bg, l.stroke(2.0, B), egui::StrokeKind::Inside);
@@ -521,6 +717,54 @@ pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (right - w, resp.clicked())
+}
+
+/// Botón con el ratón encima: un poco más grande (prototipos: `#bini:hover{scale(1.07)}`).
+pub fn grow(q: Vec<Pos2>, on: bool) -> Vec<Pos2> {
+    if !on {
+        return q;
+    }
+    let c = q.iter().fold(Vec2::ZERO, |a, v| a + v.to_vec2()) / q.len() as f32;
+    q.into_iter().map(|v| (c + (v.to_vec2() - c) * 1.07).to_pos2()).collect()
+}
+
+/// ¿El ratón acaba de moverse encima de `resp`? (en el diseño, pasar el ratón por una lista = elegir)
+pub fn hover_pick(ui: &egui::Ui, resp: &egui::Response) -> bool {
+    resp.hovered() && ui.ctx().input(|i| i.pointer.delta() != egui::Vec2::ZERO)
+}
+
+/// Al final de la pasada: sonido «mover» al entrar con el ratón en algo clicable (mano).
+pub fn hover_sound(ctx: &egui::Context) {
+    static LAST: std::sync::Mutex<Option<egui::Id>> = std::sync::Mutex::new(None);
+    // lo que se puede pulsar (clic, no arrastre): mano y sonido, aunque la pantalla no lo pida
+    let hov = ctx.interaction_snapshot(|s| s.hovered.iter().next().copied());
+    let clickable = hov.and_then(|id| ctx.read_response(id)).is_some_and(|r| r.sense.senses_click() && !r.sense.senses_drag() && r.enabled());
+    if clickable && ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Default {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // lo que no se resalta solo: esquinas de cursor alrededor (como la carátula o la celda elegidas)
+    if clickable && FRAMED.load(std::sync::atomic::Ordering::Relaxed) {
+        let id = hov.unwrap();
+        if !HOVER_OWN.lock().unwrap().contains(&id) {
+            if let Some(r) = ctx.read_response(id).map(|r| r.rect) {
+                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("p5_hover")));
+                let r = r.expand(4.0);
+                let k = (r.width().min(r.height()) * 0.3).clamp(6.0, 18.0);
+                let st = Stroke::new(3.0, B);
+                for (c, sx, sy) in [(r.left_top(), 1.0, 1.0), (r.right_top(), -1.0, 1.0), (r.left_bottom(), 1.0, -1.0), (r.right_bottom(), -1.0, -1.0)] {
+                    p.line_segment([c, c + vec2(k * sx, 0.0)], st);
+                    p.line_segment([c, c + vec2(0.0, k * sy)], st);
+                }
+            }
+        }
+    }
+    let hand = clickable || ctx.output(|o| o.cursor_icon) == egui::CursorIcon::PointingHand;
+    let now = if hand { hov } else { None };
+    let mut last = LAST.lock().unwrap();
+    if now.is_some() && now != *last && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+        sfx::hover();
+    }
+    *last = now;
 }
 
 /// (año, mes, día, hora, minuto) en hora local.
@@ -569,7 +813,11 @@ pub fn plate(p: &Painter, l: &Lienzo, r: Rect, skew_deg: f32, selected: bool) {
 #[allow(clippy::too_many_arguments)]
 pub fn row(ui: &egui::Ui, p: &Painter, l: &Lienzo, r: Rect, label: &str, data: &str, selected: bool, id: egui::Id) -> egui::Response {
     let resp = ui.interact(r, id, egui::Sense::click());
+    hover_own(&resp);
     plate(p, l, r, -12.0, selected);
+    if !selected && resp.hovered() {
+        p.add(Shape::closed_line(skew_quad(r, -12.0).to_vec(), l.stroke(2.0, B)));
+    }
     let (fg, dim) = if selected { (N, N) } else { (B, G4) };
     let g = galley(p, l, label, bc(), 25.0, 0.0, fg);
     p.galley(pos2(r.left() + l.s(26.0), r.center().y - g.size().y / 2.0), g, fg);
@@ -602,7 +850,12 @@ pub fn tabs(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labels: &[&s
         let g = galley(p, l, lab, bc(), 22.0, 0.0, if on { N } else { G5 });
         let w = g.size().x / l.scale + 36.0;
         let r = l.r(cx, y, w, h);
+        let resp = ui.interact(r, ui.id().with(("tab", i, lab)), egui::Sense::click());
+        hover_own(&resp);
         let q = skew_quad(r, -12.0).to_vec();
+        if !on && resp.hovered() {
+            p.add(Shape::convex_polygon(q.clone(), G3, l.stroke(2.0, B)));
+        }
         if on {
             p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
             p.add(Shape::convex_polygon(q, B, l.stroke(2.0, B)));
@@ -610,7 +863,7 @@ pub fn tabs(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labels: &[&s
             p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, G3)));
         }
         p.galley(r.center() - g.size() / 2.0, g, if on { N } else { G5 });
-        if ui.interact(r, ui.id().with(("tab", i, lab)), egui::Sense::click()).clicked() {
+        if resp.clicked() {
             clicked = Some(i);
         }
         cx += w + 10.0;
@@ -816,11 +1069,12 @@ pub fn back_button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label
     let g = galley(p, l, label, bc(), 22.0, 0.0, N);
     let w = g.size().x / l.scale + 28.0;
     let r = l.r(x, y, w, 32.0);
-    let q = skew_quad(r, -12.0).to_vec();
+    let resp = ui.interact(r, ui.id().with(("p5back", label)), egui::Sense::click());
+    hover_own(&resp);
+    let q = grow(skew_quad(r, -12.0).to_vec(), resp.hovered());
     p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
     p.add(Shape::convex_polygon(q, B, Stroke::NONE));
     p.galley(r.center() - g.size() / 2.0, g, N);
-    let resp = ui.interact(r, ui.id().with(("p5back", label)), egui::Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -843,9 +1097,10 @@ pub fn button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &st
     let w = g.size().x / l.scale + pre + 52.0;
     let h = px * 1.55;
     let r = l.r(x, y, w, h);
-    let q = skew_quad(r, -12.0).to_vec();
     let resp = ui.interact(r, ui.id().with(("p5btn", id)), egui::Sense::click());
+    hover_own(&resp);
     let hover = resp.hovered();
+    let q = grow(skew_quad(r, -12.0).to_vec(), hover && primary);
     if primary {
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(10.0, 10.0)).collect(), Color32::BLACK, Stroke::NONE));
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
@@ -869,7 +1124,16 @@ pub fn dashed_button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, lab
     let g = galley(p, l, label, bc(), 22.0, 0.0, B);
     let w = g.size().x / l.scale + 40.0;
     let r = l.r(x, y, w, 36.0);
+    let resp = ui.interact(r, ui.id().with(("p5dash", id)), egui::Sense::click());
+    hover_own(&resp);
     let q = skew_quad(r, -12.0);
+    if resp.hovered() {
+        // (#addpc:hover: blanco, texto negro, borde continuo)
+        p.add(Shape::convex_polygon(q.to_vec(), B, l.stroke(2.0, B)));
+        p.galley(r.center() - g.size() / 2.0, galley(p, l, label, bc(), 22.0, 0.0, N), N);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        return resp.clicked();
+    }
     let st = l.stroke(2.0, G5);
     for k in 0..4 {
         let (a, b) = (q[k], q[(k + 1) % 4]);
@@ -882,10 +1146,6 @@ pub fn dashed_button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, lab
         }
     }
     p.galley(r.center() - g.size() / 2.0, g, B);
-    let resp = ui.interact(r, ui.id().with(("p5dash", id)), egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
     resp.clicked()
 }
 
@@ -927,7 +1187,7 @@ pub fn cover(p: &Painter, l: &Lienzo, center: Pos2, w: f32, h: f32, rot: f32, bo
             job.append(name, 0.0, egui::text::TextFormat { font_id: l.font(cormorant(), (w / 7.0).clamp(14.0, 40.0)), color: Color32::from_gray((240.0 * dim.max(0.4)) as u8), ..Default::default() });
             let g = p.layout_job(job);
             let pos = m.t(-w / 2.0 + border + 8.0, h / 2.0 - border - 8.0 - g.size().y / l.scale);
-            p.add(egui::epaint::TextShape::new(l.p(pos.x, pos.y), g, B).with_angle(rot.to_radians()));
+            p.add(egui::epaint::TextShape::new(pos, g, B).with_angle(rot.to_radians()));
         }
     }
 }
@@ -943,16 +1203,18 @@ pub fn tag(p: &Painter, l: &Lienzo, x: f32, y: f32, label: &str, fam: FontFamily
     geom::fill(p, &rect(border), if filled { N } else { B });
     geom::fill(p, &rect(0.0), bg);
     let pos = m.t(9.0, 2.0);
-    p.add(egui::epaint::TextShape::new(l.p(pos.x, pos.y), g, fg).with_angle(rot.to_radians()));
+    p.add(egui::epaint::TextShape::new(pos, g, fg).with_angle(rot.to_radians()));
 }
 
 /// Interruptor (cajita con cuadrado: a la derecha y blanco = sí).
 pub fn switch(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, on: bool, id: impl std::hash::Hash + std::fmt::Debug) -> bool {
     let r = l.r(x, y, 66.0, 30.0);
-    p.rect_stroke(r, 0.0, l.stroke(3.0, if on { B } else { G4 }), egui::StrokeKind::Inside);
-    let k = if on { l.r(x + 34.0, y + 7.0, 24.0, 12.0) } else { l.r(x + 8.0, y + 7.0, 24.0, 12.0) };
-    p.rect_filled(k, 0.0, if on { B } else { G4 });
     let resp = ui.interact(r, ui.id().with(("p5sw", id)), egui::Sense::click());
+    hover_own(&resp);
+    let hc = if on || resp.hovered() { B } else { G4 };
+    p.rect_stroke(r, 0.0, l.stroke(3.0, hc), egui::StrokeKind::Inside);
+    let k = if on { l.r(x + 34.0, y + 7.0, 24.0, 12.0) } else { l.r(x + 8.0, y + 7.0, 24.0, 12.0) };
+    p.rect_filled(k, 0.0, hc);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -998,10 +1260,15 @@ pub fn text_field(ui: &mut egui::Ui, l: &Lienzo, x: f32, y: f32, w: f32, label: 
 pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, h: f32, title: &str, help: &str, selected: bool, id: impl std::hash::Hash + std::fmt::Debug) -> egui::Response {
     let r = l.r(x, y, w, h);
     let resp = ui.interact(r, ui.id().with(("p5set", id)), egui::Sense::click());
+    hover_own(&resp);
     let q = skew_quad(r, -4.0).to_vec();
     if selected {
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
         p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+    } else if resp.hovered() {
+        // ratón encima: fila más clara con la marca blanca a la izquierda
+        p.add(Shape::convex_polygon(q, Color32::from_rgb(0x22, 0x22, 0x27), Stroke::NONE));
+        p.rect_filled(Rect::from_min_size(r.min, vec2(l.s(4.0), r.height())), 0.0, B);
     } else {
         p.add(Shape::convex_polygon(q, FILA, Stroke::NONE));
     }
@@ -1046,14 +1313,15 @@ pub fn chips_select_on(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, y: f3
     let mut out = None;
     for (i, g) in gs.into_iter().enumerate() {
         let r = l.r(x, y, ws[i], 28.0);
+        let resp = ui.interact(r, ui.id().with(("p5chip", id, i)), egui::Sense::click());
+        hover_own(&resp);
         let q = skew_quad(r, -12.0).to_vec();
         if i == cur {
             p.add(Shape::convex_polygon(q, act_bg, Stroke::NONE));
         } else {
-            p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, off_line)));
+            p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, if resp.hovered() { act_bg } else { off_line })));
         }
         p.galley(r.center() - g.size() / 2.0, g, if i == cur { act_fg } else { off_fg });
-        let resp = ui.interact(r, ui.id().with(("p5chip", id, i)), egui::Sense::click());
         if resp.clicked() {
             out = Some(i);
             sfx::play("interruptor");
@@ -1077,8 +1345,9 @@ pub fn button_light(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labe
     let g = galley(p, l, label, bc(), px, 0.0, if filled { B } else { N });
     let w = g.size().x / l.scale + 44.0;
     let r = l.r(x, y, w, px * 1.6);
-    let q = skew_quad(r, -12.0).to_vec();
     let resp = ui.interact(r, ui.id().with(("p5btnl", id)), egui::Sense::click());
+    hover_own(&resp);
+    let q = grow(skew_quad(r, -12.0).to_vec(), filled && resp.hovered());
     if filled {
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
         p.add(Shape::convex_polygon(q, N, Stroke::NONE));

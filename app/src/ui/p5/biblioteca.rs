@@ -219,7 +219,7 @@ impl Biblioteca {
         let el = self.enter.start.elapsed().as_secs_f32();
         let fi = if reduce_motion() { 1.0 } else { ease(((el - 0.15) / 0.35).clamp(0.0, 1.0)) };
         let fy = 80.0 * (1.0 - fi);
-        let (fx, ftw, title_px) = if self.list { (900.0, 560.0, 64.0) } else { (106.0, 1100.0, 104.0) };
+        let (fx, ftw, title_px) = if self.list { (900.0, 560.0, 64.0) } else { (106.0, 1100.0, 92.0) };
         let fy0 = if self.list { 300.0 } else { 320.0 } + fy;
         // chip «● EN ESTE PC · STEAM»
         let chip_t = format!("●  {} · {}", tx("EN ESTE PC", "ON THIS PC"), g.source.to_uppercase());
@@ -230,13 +230,30 @@ impl Biblioteca {
         app.galley(pos2(cr.left() + l.s(12.0), cr.center().y - gc.size().y / 2.0), gc.clone(), N);
         app.galley(pos2(cr.left() + l.s(12.6), cr.center().y - gc.size().y / 2.0), gc, N);
         // título enorme (Inter engordada), recortado al ancho de la ficha
-        let gt = galley(&app, &l, &g.name.to_uppercase(), inter(), title_px, -3.0, B);
-        let tclip = app.with_clip_rect(l.r(fx - 10.0, fy0 + 30.0, ftw, title_px * 1.4).intersect(app.clip_rect()));
+        // (l2_biblioteca #ftit: 92 px, 10 px bajo la etiqueta; si no cabe se reduce y, como mucho, en dos líneas)
+        let name = g.name.to_uppercase();
+        let fit = |px: f32| galley(&app, &l, &name, inter(), px, -3.0, B).size().x / l.scale <= ftw - 10.0;
+        let mut px = title_px;
+        while px > title_px * 0.6 && !fit(px) {
+            px -= 2.0;
+        }
+        let gt = if fit(px) {
+            galley(&app, &l, &name, inter(), px, -3.0, B)
+        } else {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = l.s(ftw - 10.0);
+            job.wrap.max_rows = 2;
+            job.append(&name, 0.0, egui::text::TextFormat { font_id: l.font(inter(), px), color: B, extra_letter_spacing: l.s(-3.0), line_height: Some(l.s(px * 0.98)), ..Default::default() });
+            app.layout_job(job)
+        };
+        let th = gt.size().y / l.scale;
+        let ty = fy0 + 34.0;
+        let tclip = app.with_clip_rect(l.r(fx - 10.0, ty - 6.0, ftw + 20.0, th + 12.0).intersect(app.clip_rect()));
         for k in 0..=5 {
-            tclip.galley(l.p(fx + 0.6 * k as f32, fy0 + 40.0), gt.clone(), B);
+            tclip.galley(l.p(fx + 0.6 * k as f32, ty), gt.clone(), B);
         }
         // horas jugadas en letras recortadas + descripción
-        let hy = fy0 + 40.0 + title_px * 1.15;
+        let hy = ty + th - px * 0.1;
         let hours = format!("{}H", g.played / 3600);
         let hw = cut_title(&app, &l, fx, hy + 70.0, &hours, 66.0, 7 + g.played % 13);
         text(&app, &l, fx + hw + 10.0, hy + 66.0, Align2::LEFT_BOTTOM, &tx("JUGADAS", "PLAYED"), mono(), 15.0, 2.0, G4);
@@ -288,7 +305,9 @@ impl Biblioteca {
             app.rect_filled(l.r(106.0, ty, 1708.0, 4.0), 0.0, B);
             let sorts = [tx("orden: favoritos", "sort: favorites"), tx("orden: recientes", "sort: recent"), tx("orden: más jugados", "sort: most played")];
             text(&app, &l, 106.0, ty - 8.0, Align2::LEFT_BOTTOM, &format!("// {:02} / {:02} · ← → · {} [O]", self.sel + 1, n, sorts[d.sort as usize % 3]), mono(), 15.0, 3.0, G4);
-            self.strip(ui, &app, &l, &d.items, &ctx);
+            if let Some(id) = self.strip(ui, &app, &l, &d.items, &ctx) {
+                act = Some(Action::Play(id));
+            }
         }
 
         // ---- menú «más opciones»
@@ -296,6 +315,8 @@ impl Biblioteca {
             act = Some(a);
         }
         keys_help(&app, &l, &[(if self.list { "↑↓" } else { "← →" }, &tx("elegir", "pick")), ("ENTER", &tx("jugar", "play")), ("A", &tx("ajustes", "settings")), ("L", &tx("vista", "view")), ("ESC", &tx("volver", "back"))]);
+        // (lo elegido con el ratón en esta pasada manda en la siguiente)
+        self.last_id = d.items.get(self.sel).map(|g| g.id.clone());
         if !self.enter.done() {
             ctx.request_repaint();
         }
@@ -306,7 +327,8 @@ impl Biblioteca {
     }
 
     /// Tira de carátulas (la elegida a la izquierda, con las esquinas del cursor).
-    fn strip(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, items: &[Item], ctx: &egui::Context) {
+    fn strip(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, items: &[Item], ctx: &egui::Context) -> Option<String> {
+        let mut play = None;
         // desplazamiento suave hacia la elegida
         let target = self.sel as f32;
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
@@ -339,12 +361,11 @@ impl Biblioteca {
             }
             let r = Rect::from_center_size(l.p(c.x, c.y), l.v(w, h));
             let resp = ui.interact(r, ui.id().with(("bib_car", i)), egui::Sense::click());
-            if resp.clicked() {
-                if on {
-                    // (segundo clic en la elegida: nada; Enter o «Jugar aquí» la abren)
-                } else {
-                    self.select(i, items.len());
-                }
+            if resp.double_clicked() || (resp.clicked() && on) {
+                // segundo clic (o doble clic) en la elegida = jugar, como Enter
+                play = Some(g.id.clone());
+            } else if resp.clicked() {
+                self.select(i, items.len());
             }
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -373,6 +394,7 @@ impl Biblioteca {
         m.add_triangle(0, 1, 2);
         m.add_triangle(0, 2, 3);
         p.add(Shape::mesh(m));
+        play
     }
 
     /// Vista de lista (L): filas negras con muesca; la elegida, blanca y desplazada.

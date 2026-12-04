@@ -124,6 +124,9 @@ static LAST_KEY: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// Suena `name` (con retraso opcional en segundos y volumen relativo).
 pub fn play_ex(name: &str, delay: f32, vol: f32) {
+    if name == "mover" {
+        *LAST_MOVER.lock().unwrap() = Some(Instant::now());
+    }
     if !on() {
         return;
     }
@@ -139,6 +142,16 @@ pub fn play_ex(name: &str, delay: f32, vol: f32) {
 
 pub fn play(name: &str) {
     play_ex(name, 0.0, 1.0)
+}
+
+static LAST_MOVER: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// «mover» al pasar el ratón por algo clicable, salvo que la pantalla ya lo haya tocado (al elegir).
+pub fn hover() {
+    if LAST_MOVER.lock().unwrap().is_some_and(|t| t.elapsed().as_millis() < 120) {
+        return;
+    }
+    play("mover");
 }
 
 /// Sonido de navegación disparado por una tecla (flechas, Enter, Esc, Q/E…).

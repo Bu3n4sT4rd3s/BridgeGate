@@ -18,6 +18,8 @@ pub struct Ticket {
     pub status: String,
     pub when: String,
     pub msgs: Vec<Msg>,
+    /// (admin) marcado para que lo revise Claude.
+    pub claude: bool,
 }
 
 pub struct Data<'a> {
@@ -31,6 +33,8 @@ pub struct Data<'a> {
     pub diag: &'a mut bool,
     /// Soporte (admin): los tickets de todos; N envía el elegido a Claude.
     pub admin: bool,
+    /// (admin) se enseñan también los cerrados.
+    pub show_closed: bool,
 }
 
 pub enum Action {
@@ -41,6 +45,14 @@ pub enum Action {
     Seen(String),
     /// (admin) marcarlo para que lo revise Claude; la respuesta escrita va como nota.
     Claude(String),
+    /// (admin) quitarle la marca de Claude.
+    Unclaude(String),
+    /// (admin) reabrir un ticket cerrado.
+    Reopen(String),
+    /// (admin) pedir la lista otra vez.
+    Refresh,
+    /// (admin) ver también los cerrados / ocultarlos.
+    ToggleClosed,
 }
 
 pub struct Tickets {
@@ -101,8 +113,19 @@ impl Tickets {
             }
             if k(Key::N) > 0 && d.admin {
                 if let Some(t) = d.list.get(self.sel) {
-                    act = Some(Action::Claude(t.id.clone()));
+                    act = Some(if t.claude { Action::Unclaude(t.id.clone()) } else { Action::Claude(t.id.clone()) });
                     sfx::play("confirmar");
+                }
+            }
+            if d.admin && k(Key::R) > 0 {
+                act = Some(Action::Refresh);
+            }
+            if d.admin && k(Key::V) > 0 {
+                act = Some(Action::ToggleClosed);
+            }
+            if d.admin && k(Key::O) > 0 {
+                if let Some(t) = d.list.get(self.sel).filter(|t| t.status == "cerrado") {
+                    act = Some(Action::Reopen(t.id.clone()));
                 }
             } else if k(Key::N) > 0 {
                 self.new = Some(Anim::new(0.25));
@@ -132,11 +155,22 @@ impl Tickets {
         let open = d.list.iter().filter(|t| t.status == "abierto").count();
         text(&app, &l, 124.0, 216.0, Align2::LEFT_CENTER, &if d.admin { tx(&format!("TICKETS DE TODOS · {open} SIN RESPONDER", ), &format!("EVERYONE'S TICKETS · {open} UNANSWERED")) } else { tx("HABLA CON SOPORTE · TE AVISAMOS AL RESPONDER", "TALK TO SUPPORT · WE NOTIFY YOU WHEN WE ANSWER") }, mono(), 14.0, 5.0, G4);
         text(&app, &l, 1804.0, 174.0, Align2::RIGHT_CENTER, &tx("ESC · VOLVER A AJUSTES", "ESC · BACK TO SETTINGS"), bcb(), 16.0, 0.0, G4);
-        let (rn, _) = button(ui, &app, &l, 124.0, 256.0, &if d.admin { tx("ENVIAR A CLAUDE [N]", "SEND TO CLAUDE [N]") } else { tx("+ NUEVO TICKET [N]", "+ NEW TICKET [N]") }, true, 22.0, "tk_new");
+        let sel_claude = d.admin && d.list.get(self.sel).is_some_and(|t| t.claude);
+        let (rn, wn) = button(ui, &app, &l, 124.0, 256.0, &if sel_claude { tx("QUITAR DE CLAUDE [N]", "REMOVE FROM CLAUDE [N]") } else if d.admin { tx("ENVIAR A CLAUDE [N]", "SEND TO CLAUDE [N]") } else { tx("+ NUEVO TICKET [N]", "+ NEW TICKET [N]") }, true, 22.0, "tk_new");
+        if d.admin {
+            let (rr, wr) = button(ui, &app, &l, 124.0 + wn + 18.0, 256.0, &tx("ACTUALIZAR [R]", "REFRESH [R]"), false, 22.0, "tk_refresh");
+            if rr.clicked() && free {
+                act = Some(Action::Refresh);
+            }
+            let (rv, _) = button(ui, &app, &l, 124.0 + wn + wr + 36.0, 256.0, &if d.show_closed { tx("OCULTAR CERRADOS [V]", "HIDE CLOSED [V]") } else { tx("VER CERRADOS [V]", "SHOW CLOSED [V]") }, false, 22.0, "tk_closed");
+            if rv.clicked() && free {
+                act = Some(Action::ToggleClosed);
+            }
+        }
         if rn.clicked() && free {
             if d.admin {
                 if let Some(t) = d.list.get(self.sel) {
-                    act = Some(Action::Claude(t.id.clone()));
+                    act = Some(if t.claude { Action::Unclaude(t.id.clone()) } else { Action::Claude(t.id.clone()) });
                 }
             } else {
                 self.new = Some(Anim::new(0.25));
@@ -270,6 +304,12 @@ impl Tickets {
                 }
             } else {
                 text(&app, &l, sx + 34.0, 948.0, Align2::LEFT_CENTER, &tx("Marcado como resuelto.", "Marked as solved."), inter(), 18.0, 0.0, G3);
+                if d.admin {
+                    let (ro, _) = button_light(ui, &app, &l, sx + 644.0, 926.0, &tx("REABRIR [O]", "REOPEN [O]"), true, 22.0, "tk_reopen");
+                    if ro.clicked() {
+                        act = Some(Action::Reopen(tk.id.clone()));
+                    }
+                }
                 if let Some(a) = &self.solved_at {
                     stamp(&app, &l, l.p(sx + 820.0, 300.0), &tx("RESUELTO", "SOLVED"), a);
                     a.tick(&ctx);

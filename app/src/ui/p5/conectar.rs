@@ -28,6 +28,19 @@ pub struct Pc {
     pub can_wake: bool,
     /// Encendiéndose: segundos desde que se pidió.
     pub waking: Option<u64>,
+    /// De un amigo (su nombre); vacío si es tuyo. Solo se puede encender: se entra con su invitación.
+    pub owner: String,
+    /// Ping (ms) si se sabe; «LAN» o «INTERNET».
+    pub ping: Option<u32>,
+    pub net: String,
+    /// Lo que publica de su equipo (vacío si no se sabe).
+    pub gpu: String,
+    pub cpu: String,
+    pub res: String,
+    /// «4 h 12 min» encendido (si está encendido y se sabe).
+    pub up: Option<String>,
+    /// Calidad de este PC: 0 auto · 1 720 · 2 1080 · 3 1440 · otro valor = a mano.
+    pub quality: usize,
 }
 
 pub struct Data<'a> {
@@ -39,6 +52,8 @@ pub struct Data<'a> {
     pub code_pw: &'a mut String,
     /// Mensaje del servidor (texto, ¿error?).
     pub server_msg: Option<(String, bool)>,
+    /// Código de sala creado en «Compartir este PC» (si hay).
+    pub my_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +65,7 @@ pub enum Action {
     Settings(String),
     Add,
     JoinCode,
+    Quality(String, usize),
 }
 
 pub struct Conectar {
@@ -59,6 +75,38 @@ pub struct Conectar {
     code: Option<Anim>,
     logo: Option<egui::TextureHandle>,
     start: std::time::Instant,
+    /// Cuándo se eligió el PC actual (ficha, guía y nombre que se descifra).
+    sel_t: std::time::Instant,
+    sel_pos: Option<Pos2>,
+    /// Ruido que deja el barrido: (x, y, nacido).
+    noise: Vec<(f32, f32, f32)>,
+    seed: u32,
+    passed: Vec<bool>,
+    glow: Option<std::time::Instant>,
+}
+
+fn lerp_col(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// Línea discontinua (stroke-dasharray / dashoffset, en píxeles).
+fn dashed(p: &Painter, a: Pos2, b: Pos2, on: f32, off: f32, offset: f32, st: Stroke) {
+    let len = a.distance(b);
+    if len <= 0.0 || on + off <= 0.0 {
+        return;
+    }
+    let dir = (b - a) / len;
+    let per = on + off;
+    let mut s = -offset.rem_euclid(per);
+    while s < len {
+        let (s0, s1) = (s.max(0.0), (s + on).min(len));
+        if s1 > s0 {
+            p.line_segment([a + dir * s0, a + dir * s1], st);
+        }
+        s += per;
+    }
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -93,16 +141,18 @@ impl Conectar {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        Self { enter: Anim::new(0.6), sel: 0, sel_id: None, code: None, logo, start: std::time::Instant::now() }
+        Self { enter: Anim::new(0.6), sel: 0, sel_id: None, code: None, logo, start: std::time::Instant::now(), sel_t: std::time::Instant::now(), sel_pos: None, noise: Vec::new(), seed: 12345, passed: Vec::new(), glow: None }
     }
 
     pub fn reenter(&mut self) {
         self.enter = Anim::new(0.6);
+        self.sel_t = std::time::Instant::now();
     }
 
     fn select(&mut self, i: usize, n: usize) {
         if n > 0 && i.min(n - 1) != self.sel {
             self.sel = i.min(n - 1);
+            self.sel_t = std::time::Instant::now();
             sfx::nav("mover");
         }
     }
@@ -149,7 +199,7 @@ impl Conectar {
                 if k(Key::Enter) > 0 {
                     act = self.primary(pc, d.busy);
                 }
-                if k(Key::A) > 0 {
+                if k(Key::A) > 0 && pc.owner.is_empty() {
                     act = Some(Action::Settings(pc.id.clone()));
                 }
             }
@@ -176,17 +226,26 @@ impl Conectar {
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.6).clamp(0.0, 1.0)) };
         self.title(&app, &l);
-        let blips = self.radar(ui, &app, &l, &d.pcs, t);
-        if let Some(i) = blips {
+        if let Some(i) = self.radar(ui, &app, &l, &d.pcs, t) {
             self.select(i, n);
         }
         if back_button(ui, &app, &l, 96.0, 974.0, &tx("[<] VOLVER", "[<] BACK")) {
             act = Some(Action::Back);
         }
+        // «TU CÓDIGO» (solo si hay uno creado)
+        if let Some(c) = &d.my_code {
+            let gc = galley(&app, &l, c, mono(), 15.0, 2.0, B);
+            let w = gc.size().x / l.scale + 24.0;
+            let r = l.r(1814.0 - w, 128.0, w, 26.0);
+            app.rect_stroke(r, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
+            app.galley(r.center() - gc.size() / 2.0, gc, B);
+            text(&app, &l, 1814.0 - w - 10.0, 141.0, Align2::RIGHT_CENTER, &tx("TU CÓDIGO", "YOUR CODE"), mono(), 15.0, 2.0, G4);
+        }
 
         // ---- derecha
         let rx = 1184.0 + 300.0 * (1.0 - t);
         if let Some(pc) = d.pcs.get(self.sel) {
+            self.guide(&app, &l, rx);
             if let Some(a) = self.card(ui, &app, &l, rx, pc, d.busy) {
                 act = Some(a);
             }
@@ -196,23 +255,31 @@ impl Conectar {
             job.append(&tx("Aún no tienes otros PCs en tu cuenta. Instala Bridge;Gate en otro PC y añádelo con N, o entra en la partida de alguien con un código (C).", "You don't have other PCs in your account yet. Install Bridge;Gate on another PC and add it with N, or join someone's game with a code (C)."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 24.0), color: G5, line_height: Some(l.s(34.0)), ..Default::default() });
             app.galley(l.p(rx, 230.0), app.layout_job(job), G5);
         }
-        // lista
-        let ly = 614.0;
+        // lista (#lst: al pasar el ratón elige, como en el prototipo)
+        let ly = 612.0;
+        let sel_el = self.sel_t.elapsed().as_secs_f32();
         for (i, pc) in d.pcs.iter().enumerate().take(5) {
-            let y = ly + i as f32 * 32.0;
-            let r = l.r(rx, y, 600.0, 30.0);
-            if i == self.sel {
-                app.rect_filled(r, 0.0, Color32::from_rgb(0x1A, 0x1A, 0x1E));
-                app.rect_filled(l.r(rx, y, 3.0, 30.0), 0.0, B);
-            }
-            let c = if i == self.sel { B } else { G5 };
-            text(&app, &l, rx + 24.0, y + 15.0, Align2::LEFT_CENTER, &pc.label.to_uppercase(), mono(), 15.0, 2.0, c);
-            text(&app, &l, rx + 180.0, y + 15.0, Align2::LEFT_CENTER, &state_text(pc.state), mono(), 15.0, 2.0, if i == self.sel { B } else { G4 });
-            let extra = if pc.game.is_empty() { String::new() } else { pc.game.to_uppercase() };
-            let clip = app.with_clip_rect(l.r(rx + 400.0, y, 190.0, 30.0));
-            text(&clip, &l, rx + 585.0, y + 15.0, Align2::RIGHT_CENTER, &extra, mono(), 14.0, 1.0, G4);
+            let y = ly + i as f32 * 33.0;
+            let r = l.r(rx - 4.0, y, 600.0, 32.0);
             let resp = ui.interact(r, ui.id().with(("con_fila", i)), egui::Sense::click());
-            if resp.clicked() {
+            hover_own(&resp);
+            let s = i == self.sel;
+            let pad = if s { 12.0 + 10.0 * if reduce_motion() { 1.0 } else { ease((sel_el / 0.35).clamp(0.0, 1.0)) } } else { 12.0 };
+            if s {
+                app.rect_filled(r, 0.0, Color32::from_rgb(0x18, 0x18, 0x19));
+                app.rect_filled(l.r(rx - 4.0, y, 3.0, 32.0), 0.0, B);
+            }
+            let (cn, cs) = if s { (B, B) } else if resp.hovered() { (B, G5) } else { (G5, G4) };
+            text(&app, &l, rx - 4.0 + pad, y + 16.0, Align2::LEFT_CENTER, &pc.label.to_uppercase(), mono(), 16.0, 1.0, cn);
+            text(&app, &l, rx - 4.0 + pad + 164.0, y + 16.0, Align2::LEFT_CENTER, &state_text(pc.state), mono(), 16.0, 1.0, cs);
+            let extra = match pc.ping {
+                Some(ms) => format!("{ms} ms"),
+                None if pc.state == State::Off => "--".into(),
+                None => pc.game.to_uppercase(),
+            };
+            let clip = app.with_clip_rect(l.r(rx + 390.0, y, 196.0, 32.0));
+            text(&clip, &l, rx + 584.0, y + 16.0, Align2::RIGHT_CENTER, &extra, mono(), 15.0, 1.0, cs);
+            if hover_pick(ui, &resp) || resp.clicked() {
                 self.select(i, n);
             }
             if resp.double_clicked() {
@@ -220,24 +287,66 @@ impl Conectar {
             }
         }
         if n > 5 {
-            text(&app, &l, rx + 24.0, ly + 5.0 * 32.0 + 12.0, Align2::LEFT_CENTER, &format!("+{} · ↑↓", n - 5), mono(), 14.0, 2.0, G4);
+            text(&app, &l, rx + 8.0, ly + 5.0 * 33.0 + 10.0, Align2::LEFT_CENTER, &format!("+{} · ↑↓", n - 5), mono(), 14.0, 2.0, G4);
         }
-        if dashed_button(ui, &app, &l, rx, 806.0, &tx("+ AÑADIR UN PC [N]", "+ ADD A PC [N]"), "con_add") {
+        if dashed_button(ui, &app, &l, rx, 802.0, &tx("+ AÑADIR UN PC [N]", "+ ADD A PC [N]"), "con_add") {
             act = Some(Action::Add);
         }
-        let (rc, _) = button(ui, &app, &l, rx + 300.0, 804.0, &tx("ENTRAR CON UN CÓDIGO [C]", "JOIN WITH A CODE [C]"), false, 22.0, "con_cod");
-        if rc.clicked() {
-            self.code = Some(Anim::new(0.25));
-            sfx::play("abrir");
+        // #codbtn: relleno blanco
+        {
+            let g = galley(&app, &l, &tx("ENTRAR CON UN CÓDIGO [C]", "JOIN WITH A CODE [C]"), bc(), 22.0, 0.0, N);
+            let w = g.size().x / l.scale + 36.0;
+            let r = l.r(rx + 300.0, 802.0, w, 36.0);
+            let resp = ui.interact(r, ui.id().with("con_cod"), egui::Sense::click());
+            hover_own(&resp);
+            let q = grow(skew_quad(r, -12.0).to_vec(), resp.hovered());
+            p.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            app.galley(r.center() - g.size() / 2.0, g, N);
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.code = Some(Anim::new(0.25));
+                sfx::play("abrir");
+            }
         }
         if let Some((m, err)) = &d.server_msg {
-            text(&app, &l, rx, 880.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
+            text(&app, &l, rx, 874.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
         }
-        keys_help(&app, &l, &[("↑↓", &tx("elegir", "pick")), ("ENTER", &tx("conectar", "connect")), ("A", &tx("ajustes", "settings")), ("ESC", &tx("volver", "back"))]);
+        // #cons: calidad de este PC (pantalla virtual, audio y mandos no existen por PC: no se enseñan)
+        if let Some(pc) = d.pcs.get(self.sel).filter(|p| p.owner.is_empty()) {
+            app.line_segment([l.p(rx - 4.0, 944.0), l.p(1800.0, 944.0)], l.stroke(2.0, G3));
+            let r = text(&app, &l, rx - 4.0, 975.0, Align2::LEFT_CENTER, &tx("CALIDAD", "QUALITY"), mono(), 15.0, 1.0, G5);
+            let opts = [tx("AUTO", "AUTO"), "720".to_string(), "1080".to_string(), "1440".to_string()];
+            let gs: Vec<_> = opts.iter().map(|o| galley(&app, &l, o, bc(), 20.0, 0.0, B)).collect();
+            let ws: Vec<f32> = gs.iter().map(|g| g.size().x / l.scale + 24.0).collect();
+            let mut x = l.inv(r.right_center()).x + 22.0;
+            let total: f32 = ws.iter().sum();
+            app.add(Shape::closed_line(skew_quad(l.r(x, 961.0, total, 28.0), -12.0).to_vec(), l.stroke(2.0, G3)));
+            for (k, _) in gs.into_iter().enumerate() {
+                let cr = l.r(x, 961.0, ws[k], 28.0);
+                let resp = ui.interact(cr, ui.id().with(("con_cal", k)), egui::Sense::click());
+                hover_own(&resp);
+                let s = pc.quality == k;
+                if s {
+                    app.add(Shape::convex_polygon(skew_quad(cr, -12.0).to_vec(), B, Stroke::NONE));
+                }
+                let col = if s { N } else if resp.hovered() { B } else { G5 };
+                let g = galley(&app, &l, &opts[k], bc(), 20.0, 0.0, col);
+                app.galley(cr.center() - g.size() / 2.0, g, col);
+                if resp.clicked() && !s {
+                    sfx::play("interruptor");
+                    act = Some(Action::Quality(pc.id.clone(), k));
+                }
+                x += ws[k];
+            }
+        }
 
         if let Some(a) = self.code_dialog(ui, &l, screen, d.code, d.code_pw) {
             act = Some(a);
         }
+        // (lo elegido con el ratón en esta pasada manda en la siguiente)
+        self.sel_id = d.pcs.get(self.sel).map(|p| p.id.clone());
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
         if !input {
             return None;
@@ -253,7 +362,7 @@ impl Conectar {
                 sfx::play("error");
                 None
             }
-            _ if pc.can_join && !busy => Some(Action::Connect(pc.id.clone())),
+            _ if pc.can_join && !busy && pc.owner.is_empty() => Some(Action::Connect(pc.id.clone())),
             _ => None,
         }
     }
@@ -290,194 +399,430 @@ impl Conectar {
         }
     }
 
-    /// Radar: anillos, marcas, barrido que gira, tú en el centro y un rombo por PC.
-    /// Devuelve el PC pulsado.
-    fn radar(&self, ui: &egui::Ui, p: &Painter, l: &Lienzo, pcs: &[Pc], t: f32) -> Option<usize> {
+    /// Radar (m3 · `radar()` + `bucle`): fondo radial, ondas, anillos, marcas que giran despacio,
+    /// barrido con estela, ruido que deja el barrido, líneas a cada PC (la elegida fluye),
+    /// halo al pasar el barrido, pulso en el elegido y la esquirla «TÚ» que brilla.
+    fn radar(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, pcs: &[Pc], t: f32) -> Option<usize> {
         let (cx, cy) = C;
         let c = l.p(cx, cy);
         let rr = R * (0.6 + 0.4 * t);
-        p.circle_filled(c, l.s(rr), Color32::from_rgb(0x0C, 0x0C, 0x0E));
+        let k = rr / 420.0; // unidades del SVG (880) → lienzo
+        let rm = reduce_motion();
+        let now = self.start.elapsed().as_secs_f32();
+        let u = |v: f32| l.s(v * k);
+        // fondo radial #1a1a1d → #0B0B0C
+        for j in 0..12 {
+            let f = j as f32 / 12.0;
+            let g = (0x0B as f32 + (0x1A - 0x0B) as f32 * f) as u8;
+            p.circle_filled(c, l.s(rr) * (1.0 - f), Color32::from_rgb(g, g, g + 2));
+        }
+        // ondas
+        if !rm {
+            for j in 0..3 {
+                let ph = ((now + j as f32 * 1.2) / 3.6).fract();
+                let e = 1.0 - (1.0 - ph).powf(2.4);
+                p.circle_stroke(c, l.s(rr) * (0.05 + 0.95 * e), Stroke::new(u(2.0), B.gamma_multiply(0.5 * (1.0 - ph))));
+            }
+        }
+        // anillos (el del medio, discontinuo y girando)
         let g2 = Color32::from_rgb(0x2C, 0x2C, 0x31);
-        for k in [0.25f32, 0.5, 0.75] {
-            p.circle_stroke(c, l.s(rr * k), l.stroke(1.5, g2));
+        let g4b = Color32::from_rgb(0x4A, 0x4A, 0x50);
+        for (j, rad) in [105.0f32, 210.0, 315.0].into_iter().enumerate() {
+            if j == 1 {
+                let per = 14.0 / rad;
+                let rot = if rm { 0.0 } else { now / 40.0 * std::f32::consts::TAU };
+                let mut a = 0.0;
+                while a < std::f32::consts::TAU {
+                    let (a0, a1) = (a + rot, a + rot + 5.0 / rad);
+                    p.line_segment([c + vec2(a0.cos(), a0.sin()) * u(rad), c + vec2(a1.cos(), a1.sin()) * u(rad)], Stroke::new(u(2.0), g2));
+                    a += per;
+                }
+            } else {
+                p.circle_stroke(c, u(rad), Stroke::new(u(2.0), g2));
+            }
+            // (distancias del anillo: el radio va por ping, como en el diseño)
+            if pcs.iter().any(|p| p.ping.is_some()) {
+                let lp = c + vec2(u(6.0), -u(rad + 6.0));
+                let g = galley(p, l, &format!("{} ms", [10, 25, 40][j]), mono(), 13.0 * k / 0.93, 0.0, g4b);
+                p.galley(lp - vec2(0.0, g.size().y), g, g4b);
+            }
         }
-        p.circle_stroke(c, l.s(rr * 0.12), l.stroke(1.0, g2));
-        p.line_segment([l.p(cx - rr, cy), l.p(cx + rr, cy)], l.stroke(1.5, g2));
-        p.line_segment([l.p(cx, cy - rr), l.p(cx, cy + rr)], l.stroke(1.5, g2));
-        // barrido
-        let a0 = if reduce_motion() { 30.0 } else { self.start.elapsed().as_secs_f32() * 60.0 % 360.0 };
-        for k in 0..24 {
-            let a = (a0 - k as f32 * 1.5).to_radians();
-            let b = (a0 - (k + 1) as f32 * 1.5).to_radians();
-            let alpha = (60.0 * (1.0 - k as f32 / 24.0)) as u8;
-            let col = Color32::from_rgba_unmultiplied(220, 220, 225, alpha);
-            p.add(Shape::convex_polygon(vec![c, c + vec2(a.cos(), a.sin()) * l.s(rr), c + vec2(b.cos(), b.sin()) * l.s(rr)], col, Stroke::NONE));
+        p.line_segment([c - vec2(u(420.0), 0.0), c + vec2(u(420.0), 0.0)], Stroke::new(u(2.0), g2));
+        p.line_segment([c - vec2(0.0, u(420.0)), c + vec2(0.0, u(420.0))], Stroke::new(u(2.0), g2));
+        // marcas (giran al revés, una vuelta cada 90 s)
+        let mrot = if rm { 0.0 } else { -now / 90.0 * 360.0 };
+        let g4 = Color32::from_rgb(0x4A, 0x4A, 0x50);
+        for j in 0..72 {
+            let a = (j as f32 * 5.0 + mrot).to_radians();
+            let big = j % 6 == 0;
+            let len = if big { 22.0 } else { 10.0 };
+            let dir = vec2(a.cos(), a.sin());
+            p.line_segment([c + dir * u(420.0), c + dir * u(420.0 - len)], Stroke::new(u(if big { 3.0 } else { 2.0 }), if big { B } else { g4 }));
+            if j % 18 == 0 {
+                let g = galley(p, l, &format!("{}°", (j * 5 + 90) % 360), mono(), 14.0 * k / 0.93, 0.0, G4);
+                text_rot(p, c + dir * u(450.0), g, mrot, G4);
+            }
         }
-        let a = a0.to_radians();
-        p.line_segment([c, c + vec2(a.cos(), a.sin()) * l.s(rr)], l.stroke(2.0, Color32::from_gray(180)));
-        // borde y marcas
-        p.circle_stroke(c, l.s(rr), l.stroke(4.0, B));
-        for k in 0..36 {
-            let a = (k as f32 * 10.0).to_radians();
-            let len = if k % 3 == 0 { 22.0 } else { 10.0 };
-            let (u, v) = (vec2(a.cos(), a.sin()), rr);
-            p.line_segment([c + u * l.s(v - len), c + u * l.s(v)], l.stroke(if k % 9 == 0 { 3.0 } else { 2.0 }, B));
-        }
-        for (lab, dx, dy) in [("0°", 0.0, -rr - 22.0), ("90°", rr + 30.0, 0.0), ("180°", 0.0, rr + 26.0), ("270°", -rr - 34.0, 0.0)] {
-            text(p, l, cx + dx, cy + dy, Align2::CENTER_CENTER, lab, mono(), 14.0, 1.0, G4);
-        }
-        text(p, l, 214.0, 157.0, Align2::LEFT_CENTER, &format!("{} {:03}° · {} {}", tx("AZIMUT", "AZIMUTH"), (a0 as i32 + 90) % 360, tx("EQUIPOS", "DEVICES"), pcs.len()), mono(), 14.0, 3.0, G4);
-        // tú
-        let star = |r1: f32, r2: f32| -> Vec<Pos2> {
-            (0..10).map(|i| {
-                let a = (i as f32 * 36.0 - 90.0).to_radians();
-                let r = if i % 2 == 0 { r1 } else { r2 };
-                c + vec2(a.cos(), a.sin()) * l.s(r)
-            }).collect()
+        // ruido que deja el barrido
+        let rot = if rm { 30.0 } else { (now / 5.0 * 360.0) % 360.0 };
+        let mut rnd = || {
+            self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (self.seed >> 8) as f32 / 16777216.0
         };
-        geom::fill(p, &star(30.0, 13.0), Color32::from_rgb(0x55, 0x55, 0x5B));
-        geom::line(p, &star(30.0, 13.0), true, l.stroke(3.0, Color32::BLACK));
-        text(p, l, cx, cy + 52.0, Align2::CENTER_CENTER, &tx("TÚ", "YOU"), mono(), 14.0, 2.0, B);
+        if !rm && rnd() < 0.12 {
+            let a = (rot - 4.0).to_radians();
+            let dd = 60.0 + rnd() * 340.0;
+            self.noise.push((cx + a.cos() * dd * k, cy + a.sin() * dd * k, now));
+        }
+        self.noise.retain(|n| now - n.2 < 1.8);
+        for (x, y, b) in &self.noise {
+            let o = 0.8 * (1.0 - (now - b) / 1.8).powf(1.5);
+            p.rect_filled(Rect::from_center_size(l.p(*x, *y), vec2(u(4.0), u(4.0))), 0.0, Color32::from_rgb(0xB4, 0xB4, 0xBA).gamma_multiply(o));
+        }
+        // barrido: cuña de 0,6 rad que se apaga hacia el borde + línea
+        {
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(c, B.gamma_multiply(0.22));
+            let steps = 18;
+            for j in 0..=steps {
+                let a = (rot - 34.4 * j as f32 / steps as f32).to_radians();
+                mesh.colored_vertex(c + vec2(a.cos(), a.sin()) * l.s(rr), Color32::TRANSPARENT);
+            }
+            for j in 0..steps as u32 {
+                mesh.add_triangle(0, j + 1, j + 2);
+            }
+            p.add(Shape::mesh(mesh));
+            let a = rot.to_radians();
+            p.line_segment([c, c + vec2(a.cos(), a.sin()) * l.s(rr)], Stroke::new(u(2.0), B.gamma_multiply(0.6)));
+        }
+        // borde
+        p.circle_stroke(c, l.s(rr), Stroke::new(u(4.0), B));
+        text(p, l, 210.0, 146.0, Align2::LEFT_CENTER, &format!("{} {:03}° · {} {}", tx("AZIMUT", "AZIMUTH"), (rot as i32 + 90) % 360, tx("EQUIPOS", "DEVICES"), pcs.len()), mono(), 14.0, 2.0, G4);
+
+        // posiciones
+        let pos_of = |pc: &Pc| -> Pos2 {
+            let ang = (hash01(&pc.id) * 360.0).to_radians();
+            // (anillos: 10 ms → 105, 25 → 210, 40 → 315; sin ping, 330 como en el diseño)
+            let d = match pc.ping {
+                Some(ms) => (35.0 + 7.0 * ms as f32).clamp(60.0, 360.0),
+                None => match pc.state {
+                    State::Off => 330.0,
+                    State::Free | State::Playing => 150.0,
+                    State::InUse => 220.0,
+                    State::Closed => 270.0,
+                    State::Away => 310.0,
+                },
+            } * k;
+            pos2(cx + ang.cos() * d, cy + ang.sin() * d)
+        };
+        // líneas a ti
+        for (i, pc) in pcs.iter().enumerate() {
+            let pp = l.p(pos_of(pc).x, pos_of(pc).y);
+            let s = i == self.sel;
+            if pc.state == State::Off {
+                dashed(p, c, pp, u(3.0), u(9.0), 0.0, Stroke::new(u(2.0), if s { B } else { Color32::from_rgb(0x2F, 0x2F, 0x35) }));
+            } else if s {
+                let off = if rm { 0.0 } else { -(now / 0.8 * 22.0) % 22.0 };
+                dashed(p, c, pp, u(12.0), u(10.0), u(off), Stroke::new(u(5.0), B));
+            } else {
+                p.line_segment([c, pp], Stroke::new(u(2.0), Color32::from_rgb(0x2F, 0x2F, 0x35)));
+            }
+        }
         // PCs
         let mut clicked = None;
+        self.passed.resize(pcs.len(), false);
         for (i, pc) in pcs.iter().enumerate() {
-            let ang = (hash01(&pc.id) * 360.0).to_radians();
-            let dist = match pc.state {
-                State::Free | State::Playing => 0.35,
-                State::InUse => 0.55,
-                State::Closed => 0.7,
-                State::Away => 0.8,
-                State::Off => 0.88,
-            } * rr;
-            let pos = pos2(cx + ang.cos() * dist, cy + ang.sin() * dist);
+            let pos = pos_of(pc);
             let pp = l.p(pos.x, pos.y);
-            let on = i == self.sel;
-            let d = l.s(if on { 14.0 } else { 12.0 });
-            let dia = vec![pp + vec2(0.0, -d), pp + vec2(d, 0.0), pp + vec2(0.0, d), pp + vec2(-d, 0.0)];
+            let s = i == self.sel;
             let off = pc.state == State::Off;
-            if on {
-                // línea a ti, círculo y esquinas
-                let n_seg = 12;
-                for k in (0..n_seg).step_by(2) {
-                    let a = c + (pp - c) * (k as f32 / n_seg as f32);
-                    let b = c + (pp - c) * ((k + 1) as f32 / n_seg as f32);
-                    p.line_segment([a, b], l.stroke(4.0, B));
+            let ang = (pos.y - cy).atan2(pos.x - cx).to_degrees().rem_euclid(360.0);
+            let dif = (rot - ang).rem_euclid(360.0);
+            let v = if dif < 70.0 && !rm { 1.0 - dif / 70.0 } else { 0.0 };
+            if dif < 8.0 && !self.passed[i] {
+                self.passed[i] = true;
+                self.glow = Some(std::time::Instant::now());
+            }
+            if dif > 30.0 {
+                self.passed[i] = false;
+            }
+            let op = if s { 1.0 } else { 0.55 + v * 0.45 };
+            if v > 0.0 {
+                p.circle_filled(pp, u(26.0), B.gamma_multiply(v * 0.35));
+            }
+            if s && !off && !rm {
+                let ph = (now / 1.6).fract();
+                p.circle_stroke(pp, u(16.0) * (0.4 + 2.2 * ease(ph)), Stroke::new(u(3.0), B.gamma_multiply(0.9 * (1.0 - ph))));
+            }
+            let d = u(11.0 * std::f32::consts::SQRT_2);
+            let dia = vec![pp + vec2(0.0, -d), pp + vec2(d, 0.0), pp + vec2(0.0, d), pp + vec2(-d, 0.0)];
+            let dim = Color32::from_rgb(0x77, 0x77, 0x7F);
+            if off {
+                p.add(Shape::convex_polygon(dia.clone(), N, Stroke::NONE));
+                for j in 0..4 {
+                    dashed(p, dia[j], dia[(j + 1) % 4], u(4.0), u(3.0), 0.0, Stroke::new(u(3.0), dim.gamma_multiply(op)));
                 }
-                p.circle_stroke(pp, l.s(22.0), l.stroke(3.0, G5));
-                let s = 34.0;
-                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    let corner = pp + l.v(sx * s, sy * s);
-                    p.line_segment([corner, corner - l.v(sx * 12.0, 0.0)], l.stroke(4.0, B));
-                    p.line_segment([corner, corner - l.v(0.0, sy * 12.0)], l.stroke(4.0, B));
-                }
-                p.add(Shape::convex_polygon(dia.clone(), B, l.stroke(3.0, Color32::BLACK)));
-            } else if off {
-                geom::line(p, &dia, true, l.stroke(2.0, G4));
             } else {
-                p.add(Shape::convex_polygon(dia.clone(), Color32::from_gray(120), l.stroke(2.0, Color32::BLACK)));
+                let fill = if matches!(pc.state, State::Closed | State::Away) { dim } else { B };
+                p.add(Shape::convex_polygon(dia.clone(), fill.gamma_multiply(op), Stroke::new(u(3.0), N)));
+            }
+            if s {
+                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let corner = pp + vec2(sx * u(34.0), sy * u(34.0));
+                    p.line_segment([corner, corner - vec2(sx * u(12.0), 0.0)], Stroke::new(u(4.0), B));
+                    p.line_segment([corner, corner - vec2(0.0, sy * u(12.0))], Stroke::new(u(4.0), B));
+                }
+                self.sel_pos = Some(pos);
             }
             let right = pos.x >= cx;
-            let (lx, al) = if right { (pos.x + 28.0, Align2::LEFT_BOTTOM) } else { (pos.x - 28.0, Align2::RIGHT_BOTTOM) };
-            let col = if on { B } else if off { G3 } else { G4 };
-            text(p, l, lx, pos.y - 4.0, al, &pc.label.to_uppercase(), inter(), 20.0, 0.0, col);
-            let sub = if let Some(s) = pc.waking { format!("{} {}:{:02}", tx("ENCENDIENDO", "TURNING ON"), s / 60, s % 60) } else if off { tx("SIN SEÑAL", "NO SIGNAL") } else { state_text(pc.state) };
+            let side = if right { 1.0 } else { -1.0 };
+            let lx = pos.x + side * (if s { 58.0 } else { 26.0 }) * k;
+            let col = if s { B } else if off { g4 } else { Color32::from_rgb(0x9A, 0x9A, 0x9A) };
+            let al = if right { Align2::LEFT_BOTTOM } else { Align2::RIGHT_BOTTOM };
+            let lab = pc.label.to_uppercase();
+            let px = if s { 24.0 } else { 19.0 } * k / 0.93;
+            for b in 0..3 {
+                text(p, l, lx + b as f32 * 0.35, pos.y - 13.0 * k, al, &lab, inter(), px, 0.0, col.gamma_multiply(op));
+            }
+            let sub = if let Some(sec) = pc.waking { format!("{} {}:{:02}", tx("ENCENDIENDO", "TURNING ON"), sec / 60, sec % 60) } else if off { tx("SIN SEÑAL", "NO SIGNAL") } else if let Some(ms) = pc.ping { format!("{ms} ms") } else { state_text(pc.state) };
             let al2 = if right { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
-            text(p, l, lx, pos.y + 2.0, al2, &sub, mono(), 12.0, 1.0, if on { G5 } else { G3 });
+            text(p, l, lx, pos.y - 8.0 * k, al2, &sub, mono(), 13.0 * k / 0.93, 1.0, dim.gamma_multiply(op));
             let hit = Rect::from_center_size(pp, l.v(60.0, 60.0));
             let resp = ui.interact(hit, ui.id().with(("con_blip", i)), egui::Sense::click());
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() {
+            hover_own(&resp);
+            if hover_pick(ui, &resp) || resp.clicked() {
                 clicked = Some(i);
             }
         }
+        // tú: esquirla (YO=2), se ilumina cuando el barrido pasa por un PC
+        let gl = self.glow.map(|g| g.elapsed().as_secs_f32()).filter(|e| *e < 0.9 && !rm);
+        let sc = gl.map(|e| if e < 0.225 { 1.0 + 0.02 * e / 0.225 } else { 1.02 - 0.02 * (e - 0.225) / 0.675 }).unwrap_or(1.0);
+        let pts: Vec<Pos2> = [(0.0, -46.0), (9.0, -12.0), (40.0, -18.0), (14.0, 4.0), (30.0, 38.0), (2.0, 16.0), (-22.0, 34.0), (-12.0, 6.0), (-44.0, -4.0), (-10.0, -10.0)].iter().map(|(x, y)| c + vec2(*x, *y) * 0.68 * sc * l.s(k)).collect();
+        geom::fill(p, &pts.iter().map(|v| *v + vec2(u(4.0), u(4.0))).collect::<Vec<_>>(), Color32::from_rgb(0x2A, 0x2A, 0x2F));
+        let body = match gl {
+            Some(e) if e < 0.18 => lerp_col(Color32::from_rgb(0x6A, 0x6A, 0x70), Color32::from_rgb(0xD8, 0xD7, 0xD2), e / 0.18),
+            Some(e) => lerp_col(Color32::from_rgb(0xD8, 0xD7, 0xD2), Color32::from_rgb(0x6A, 0x6A, 0x70), (e - 0.18) / 0.72),
+            None => Color32::from_rgb(0x6A, 0x6A, 0x70),
+        };
+        geom::fill(p, &pts, body);
+        geom::line(p, &pts, true, Stroke::new(u(3.0), N));
+        geom::fill(p, &[c + vec2(u(-4.0), u(-5.0)), c + vec2(u(5.0), u(-3.0)), c + vec2(u(1.0), u(5.0))], N);
+        text(p, l, cx, cy + 62.0 * k, Align2::CENTER_BOTTOM, &tx("TÚ", "YOU"), mono(), 15.0 * k / 0.93, 3.0, B);
         clicked
     }
 
-    /// Ficha blanca del PC elegido.
+    /// Línea guía (#guia) del PC elegido a la ficha, trazándose en 0,6 s.
+    fn guide(&self, p: &Painter, l: &Lienzo, rx: f32) {
+        let Some(s) = self.sel_pos else { return };
+        // (prototipo: sube por x=1100 y acaba con su punto en el borde de la ficha, 1120)
+        let ax = rx - 24.0;
+        let end = rx - 9.0;
+        let pts = [pos2(s.x + 30.0, s.y - 30.0), pos2(s.x + 70.0, s.y - 70.0), pos2(ax, s.y - 70.0), pos2(ax, 310.0), pos2(end, 310.0)];
+        let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+        let f = if reduce_motion() { 1.0 } else { ease((self.sel_t.elapsed().as_secs_f32() / 0.6).clamp(0.0, 1.0)) };
+        let mut left = total * f;
+        for w in pts.windows(2) {
+            let d = w[0].distance(w[1]);
+            if left <= 0.0 {
+                break;
+            }
+            let e = w[0] + (w[1] - w[0]) * (left / d).min(1.0);
+            p.line_segment([l.p(w[0].x, w[0].y), l.p(e.x, e.y)], l.stroke(2.0, B));
+            left -= d;
+        }
+        if f >= 1.0 {
+            p.circle_filled(l.p(end, 310.0), l.s(5.0), B);
+        }
+    }
+
+    /// Ficha blanca del PC elegido (#obj › #lam): nombre que se descifra, estado, datos reales,
+    /// nota y botones; entra recortándose de izquierda a derecha («lock»).
     fn card(&self, ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, pc: &Pc, busy: bool) -> Option<Action> {
         let mut act = None;
-        // «■ OBJETIVO FIJADO»
-        let tr = text(p, l, x + 30.0, 188.0, Align2::LEFT_CENTER, &format!("■ {}", tx("OBJETIVO FIJADO", "TARGET LOCKED")), mono(), 15.0, 4.0, B);
-        p.rect_stroke(tr.expand2(l.v(12.0, 6.0)), 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
-        let (x0, y0, w, h) = (x - 4.0, 216.0, 600.0, 350.0);
+        let rm = reduce_motion();
+        let el = self.sel_t.elapsed().as_secs_f32();
+        // «■ OBJETIVO FIJADO» (el cuadrado parpadea)
+        let tr = text(p, l, x + 46.0, 188.0, Align2::LEFT_CENTER, &tx("OBJETIVO FIJADO", "TARGET LOCKED"), mono(), 16.0, 3.0, B);
+        let sq = l.r(x + 30.0, 183.5, 9.0, 9.0);
+        if rm || self.start.elapsed().as_secs_f32() % 1.0 < 0.5 {
+            p.rect_filled(sq, 0.0, B);
+        }
+        p.rect_stroke(tr.union(sq).expand2(l.v(12.0, 6.0)), 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
+        // (alto según lo que lleva: filas de datos y nota)
+        let blocked = matches!(pc.state, State::Closed | State::Away | State::InUse);
+        let n_rows = (!pc.net.is_empty()) as usize + 1 + (pc.state == State::Off || pc.up.is_some()) as usize + if blocked { 0 } else { (!pc.gpu.is_empty() || !pc.cpu.is_empty()) as usize + (!pc.res.is_empty()) as usize };
+        let has_nota = blocked || (pc.state == State::Off && !pc.can_wake);
+        let h = (166.0 + n_rows as f32 * 24.0 + if has_nota { 70.0 } else { 6.0 } + 76.0).max(350.0);
+        let (x0, y0, w) = (x - 4.0, 216.0, 600.0);
         let poly = |dx: f32, dy: f32| vec![l.p(x0 + dx, y0 + 8.0 + dy), l.p(x0 + w - 36.0 + dx, y0 - 10.0 + dy), l.p(x0 + w + dx, y0 + 14.0 + dy), l.p(x0 + w + 6.0 + dx, y0 + h - 12.0 + dy), l.p(x0 + 10.0 + dx, y0 + h + dy)];
-        geom::fill(p, &poly(14.0, 14.0), Color32::from_rgb(0x5A, 0x5A, 0x60));
-        geom::fill(p, &poly(0.0, 0.0), B);
-        // nombre (Inter engordada, recortado)
-        let gt = galley(p, l, &pc.label.to_uppercase(), inter(), 66.0, -3.0, N);
-        let clip = p.with_clip_rect(l.r(x0 + 20.0, y0 + 20.0, w - 40.0, 90.0).intersect(p.clip_rect()));
-        for k in 0..=5 {
-            clip.galley(l.p(x0 + 28.0 + 0.6 * k as f32, y0 + 26.0), gt.clone(), N);
+        geom::fill(p, &poly(14.0, 14.0), Color32::from_rgb(0x4A, 0x4A, 0x50));
+        let kx = if rm { 1.0 } else { ease((el / 0.5).clamp(0.0, 1.0)) };
+        let cp = p.with_clip_rect(Rect::from_min_max(l.p(x0 - 10.0, y0 - 20.0), l.p(x0 - 10.0 + (w + 30.0) * kx, y0 + h + 20.0)).intersect(p.clip_rect()));
+        geom::fill(&cp, &poly(0.0, 0.0), B);
+        // nombre: se descifra letra a letra (cifra, 30 ms por letra)
+        let name: Vec<char> = pc.label.to_uppercase().chars().collect();
+        let px = if name.len() > 8 { 54.0 } else { 74.0 };
+        let shown = if rm { name.len() + 1 } else { (el / 0.03) as usize };
+        let sym: Vec<char> = "#$%&@!?*".chars().collect();
+        let mut job = egui::text::LayoutJob::default();
+        for (i, ch) in name.iter().enumerate() {
+            let (c, col) = if i < shown {
+                (*ch, N)
+            } else if i == shown {
+                (sym[((el * 33.0) as usize + i * 5) % sym.len()], Color32::from_rgb(0x77, 0x77, 0x7F))
+            } else {
+                (*ch, Color32::from_rgb(0x3A, 0x3A, 0x40))
+            };
+            job.append(&c.to_string(), 0.0, egui::text::TextFormat { font_id: l.font(inter(), px), color: col, extra_letter_spacing: l.s(-3.0), ..Default::default() });
         }
-        // estado
-        let st = state_text(pc.state);
-        let gs = galley(p, l, &st, bc(), 20.0, 0.0, B);
-        let sr = l.r(x0 + 30.0, y0 + 112.0, gs.size().x / l.scale + 24.0, 30.0);
-        p.rect_filled(sr, 0.0, N);
-        p.galley(sr.center() - gs.size() / 2.0, gs, B);
-        // datos
+        let gt = cp.layout_job(job);
+        let ny = if px > 60.0 { y0 + 24.0 } else { y0 + 38.0 };
+        let nclip = cp.with_clip_rect(l.r(x0 + 20.0, y0 + 14.0, w - if pc.ping.is_some() || pc.state != State::Off { 190.0 } else { 40.0 }, 96.0).intersect(cp.clip_rect()));
+        for b in 0..=5 {
+            nclip.galley(l.p(x0 + 28.0 + 0.6 * b as f32, ny), gt.clone(), N);
+        }
+        // ping grande (#oping): letras recortadas, como el título
+        if pc.ping.is_some() || pc.state != State::Off {
+            let txt = pc.ping.map(|m| format!("{m}MS")).unwrap_or_else(|| "--".into());
+            let mut sd: u64 = pc.ping.unwrap_or(7) as u64 * 17 + 3;
+            let mut r = || {
+                sd = (sd * 9301 + 49297) % 233280;
+                sd as f32 / 233280.0
+            };
+            let fams = [bc(), cormorant(), bc(), inter(), bcb()];
+            let parts: Vec<(String, egui::FontFamily, f32, bool, f32)> = txt.chars().enumerate().map(|(i, c)| {
+                let ch: String = if i > 0 && r() < 0.45 { c.to_lowercase().collect() } else { c.to_string() };
+                let fi = ((r() * 5.0).floor() as usize).min(4);
+                let size = (50.0 * if i == 0 { 1.1 } else { 0.82 + r() * 0.3 }).round();
+                let inv = r() < 0.25;
+                let rot = (r() - 0.5) * 8.0;
+                (ch, fams[fi].clone(), size, inv, rot)
+            }).collect();
+            let mut xr = x0 + w - 30.0;
+            text(&cp, l, xr, y0 + 32.0, Align2::RIGHT_CENTER, "PING", mono(), 13.0, 2.0, Color32::from_rgb(0x6A, 0x6A, 0x70));
+            for (ch, fam, size, inv, rot) in parts.into_iter().rev() {
+                let (fg, bg) = if inv { (B, Some(N)) } else { (N, None) };
+                let g = galley(&cp, l, &ch, fam, size, 0.0, fg);
+                let cw = g.size().x / l.scale + 4.0;
+                let center = l.p(xr - cw / 2.0, y0 + 74.0);
+                if let Some(bg) = bg {
+                    let m = geom::Af::translate(center.x, center.y).then(geom::Af::rotate(rot));
+                    let (hw, hh) = (l.s(cw) / 2.0, l.s(size * 0.9) / 2.0);
+                    geom::fill(&cp, &[m.t(-hw, -hh), m.t(hw, -hh), m.t(hw, hh), m.t(-hw, hh)], bg);
+                }
+                text_rot(&cp, center, g, rot, fg);
+                xr -= cw;
+            }
+        }
+        // estado (#oest; gris si no se puede entrar ya)
+        let grey = matches!(pc.state, State::Off | State::Closed | State::Away);
+        let (sbg, sfg) = if grey { (Color32::from_rgb(0x8A, 0x8A, 0x90), N) } else { (N, B) };
+        let st = if pc.owner.is_empty() { state_text(pc.state) } else { format!("{} · {} {}", state_text(pc.state), tx("DE", "OF"), pc.owner.to_uppercase()) };
+        let gs = galley(&cp, l, &st, bc(), 20.0, 0.0, sfg);
+        let sr = l.r(x0 + 30.0, y0 + 112.0, gs.size().x / l.scale + 28.0, 30.0);
+        cp.add(Shape::convex_polygon(skew_quad(sr, -8.0).to_vec(), sbg, Stroke::NONE));
+        cp.galley(sr.center() - gs.size() / 2.0, gs, sfg);
+        // datos (#odat): solo lo que se sabe de verdad
         let mut rows: Vec<(String, String)> = Vec::new();
-        if !pc.game.is_empty() {
-            rows.push((tx("JUGANDO", "PLAYING"), pc.game.clone()));
+        if !pc.net.is_empty() {
+            rows.push((tx("RED", "NETWORK"), pc.net.clone()));
         }
-        if pc.players > 0 {
-            rows.push((tx("JUGADORES", "PLAYERS"), pc.players.to_string()));
+        rows.push((tx("JUGANDO", "PLAYING"), if pc.game.is_empty() { "—".into() } else if pc.players > 1 { format!("{} · {} {}", pc.game, pc.players, tx("jugadores", "players")) } else { pc.game.clone() }));
+        if pc.state == State::Off {
+            rows.push((tx("ESTADO", "STATUS"), match pc.waking {
+                Some(sec) => format!("{} {}:{:02}", tx("encendiéndose", "turning on"), sec / 60, sec % 60),
+                None => tx("apagado", "off"),
+            }));
+        } else if let Some(u) = &pc.up {
+            rows.push((tx("ENCENDIDO", "ON FOR"), u.clone()));
         }
-        rows.push((tx("SE ABRE", "OPENS"), match pc.state {
-            State::Closed => tx("al conectar", "when you connect"),
-            State::Off if pc.can_wake => tx("lo encendemos a distancia", "we turn it on remotely"),
-            State::Off => tx("enciéndelo a mano", "turn it on by hand"),
-            State::Away => tx("cuando deje el otro PC", "when it leaves the other PC"),
-            State::InUse => tx("como un jugador más", "as one more player"),
-            _ => tx("ya", "now"),
-        }));
-        for (k, (a, b)) in rows.iter().enumerate() {
-            let yy = y0 + 166.0 + k as f32 * 24.0;
-            text(p, l, x0 + 32.0, yy, Align2::LEFT_CENTER, a, mono(), 14.0, 2.0, G3);
-            text(p, l, x0 + 170.0, yy, Align2::LEFT_CENTER, b, mono(), 15.0, 1.0, N);
+        // (como en el diseño: sin equipo ni pantalla si no se puede entrar ya o lo está usando otro)
+        if !matches!(pc.state, State::Closed | State::Away | State::InUse) {
+            let hw: Vec<&str> = [pc.gpu.as_str(), pc.cpu.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+            if !hw.is_empty() {
+                rows.push((tx("GPU / CPU", "GPU / CPU"), hw.join(" · ")));
+            }
+            if !pc.res.is_empty() {
+                rows.push((tx("PANTALLA", "SCREEN"), pc.res.clone()));
+            }
+        }
+        let lw = rows.iter().map(|(a, _)| galley(&cp, l, a, mono(), 16.0, 1.0, N).size().x / l.scale).fold(0.0, f32::max);
+        let mut yy = y0 + 166.0;
+        for (a, b) in &rows {
+            text(&cp, l, x0 + 32.0, yy, Align2::LEFT_CENTER, a, mono(), 16.0, 1.0, Color32::from_rgb(0x6A, 0x6A, 0x70));
+            text(&cp, l, x0 + 32.0 + lw + 18.0, yy, Align2::LEFT_CENTER, b, mono(), 16.0, 1.0, N);
+            yy += 24.0;
+        }
+        // nota (#nota)
+        let nota = match pc.state {
+            State::Closed => Some((tx("SE ABRE AL CONECTAR", "OPENS WHEN YOU CONNECT"), tx("El PC está encendido pero Bridge;Gate está cerrado. Se abre solo al conectar.", "The PC is on but Bridge;Gate is closed. It opens by itself when you connect."))),
+            State::Away => Some((tx("AHORA NO", "NOT NOW"), tx("Este PC está jugando desde otro PC. Vuelve a intentarlo cuando acabe.", "This PC is playing from another PC. Try again when it's done."))),
+            State::InUse => Some((
+                if pc.game.is_empty() { tx("ALGUIEN ESTÁ JUGANDO", "SOMEONE IS PLAYING") } else { format!("{} {}", tx("ESTÁN JUGANDO A", "PLAYING"), pc.game.to_uppercase()) },
+                tx("Puedes entrar como jugador con tu mando o teclado. El dueño decide si te deja.", "You can join as a player with your pad or keyboard. The owner decides."),
+            )),
+            State::Off if !pc.can_wake => Some((tx("ENCIÉNDELO A MANO", "TURN IT ON BY HAND"), tx("Este PC no está preparado para encenderlo a distancia.", "This PC isn't set up to be turned on remotely."))),
+            _ => None,
+        };
+        if let Some((tt, body)) = nota {
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = l.s(w - 100.0);
+            job.wrap.max_rows = 2;
+            job.append(&body, 0.0, egui::text::TextFormat { font_id: l.font(inter(), 13.0), color: G5, line_height: Some(l.s(17.0)), ..Default::default() });
+            let gb = cp.layout_job(job);
+            let nh = 30.0 + gb.size().y / l.scale + 6.0;
+            let nr = l.r(x0 + 30.0, yy - 4.0, w - 70.0, nh);
+            cp.add(Shape::convex_polygon(skew_quad(nr, -6.0).to_vec(), Color32::from_rgb(0x15, 0x15, 0x17), Stroke::NONE));
+            cp.add(Shape::convex_polygon(skew_quad(Rect::from_min_size(nr.min, vec2(l.s(6.0), nr.height())), -6.0).to_vec(), B, Stroke::NONE));
+            text(&cp, l, x0 + 48.0, yy + 9.0, Align2::LEFT_CENTER, &tt, bc(), 17.0, 0.5, B);
+            cp.galley(l.p(x0 + 48.0, yy + 20.0), gb, G5);
         }
         // botones
         let label = match pc.state {
             State::Off if pc.waking.is_some() => tx("DEJAR DE ESPERAR", "STOP WAITING"),
-            State::Off => tx("ENCENDER Y JUGAR", "TURN ON AND PLAY"),
+            State::Off => tx("ENCENDER Y CONECTAR", "TURN ON AND CONNECT"),
+            _ if !pc.owner.is_empty() => tx("ESPERA SU INVITACIÓN", "WAIT FOR THEIR INVITE"),
             State::InUse => tx("UNIRME COMO JUGADOR", "JOIN AS A PLAYER"),
             State::Away => tx("NO DISPONIBLE", "UNAVAILABLE"),
             _ => tx("CONECTAR", "CONNECT"),
         };
         let enabled = match pc.state {
             State::Off => pc.can_wake || pc.waking.is_some(),
+            _ if !pc.owner.is_empty() => false,
             State::Away => false,
             _ => pc.can_join && !busy,
         };
-        let by = y0 + h - 78.0;
-        let pre = galley(p, l, "[>] ", mono(), 18.0, 0.0, B);
-        let gl = galley(p, l, &label, bc(), 26.0, 0.0, if enabled { B } else { G4 });
+        let by = y0 + h - 66.0;
+        let pre = galley(&cp, l, "[>] ", mono(), 18.0, 0.0, B);
+        let gl = galley(&cp, l, &label, bc(), 26.0, 0.0, if enabled { B } else { G4 });
         let bw = gl.size().x / l.scale + pre.size().x / l.scale + 44.0;
-        let br = l.r(x0 + 30.0, by, bw, 46.0);
-        let q = skew_quad(br, -12.0).to_vec();
-        p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
-        p.add(Shape::convex_polygon(q, if enabled { N } else { G5 }, Stroke::NONE));
-        p.galley(pos2(br.left() + l.s(20.0), br.center().y - pre.size().y / 2.0), pre.clone(), B);
-        p.galley(pos2(br.left() + l.s(20.0) + pre.size().x, br.center().y - gl.size().y / 2.0), gl, B);
+        let br = l.r(x0 + 30.0, by, bw, 44.0);
         let r1 = ui.interact(br, ui.id().with("con_conectar"), egui::Sense::click());
+        hover_own(&r1);
+        let q = grow(skew_quad(br, -12.0).to_vec(), r1.hovered() && enabled);
+        cp.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), Color32::from_rgb(0x8A, 0x8A, 0x90), Stroke::NONE));
+        cp.add(Shape::convex_polygon(q, if enabled { N } else { G5 }, Stroke::NONE));
+        cp.galley(pos2(br.left() + l.s(20.0), br.center().y - pre.size().y / 2.0), pre, B);
+        cp.galley(pos2(br.left() + l.s(20.0) + l.s(bw - 44.0) - gl.size().x, br.center().y - gl.size().y / 2.0), gl, B);
         if r1.hovered() && enabled {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if r1.clicked() {
             act = self.primary(pc, busy);
         }
-        let ga = galley(p, l, &tx("AJUSTES [A]", "SETTINGS [A]"), bc(), 22.0, 0.0, N);
-        let ar = l.r(x0 + 30.0 + bw + 24.0, by + 4.0, ga.size().x / l.scale + 30.0, 40.0);
-        p.add(Shape::convex_polygon(skew_quad(ar, -12.0).to_vec(), Color32::TRANSPARENT, l.stroke(3.0, N)));
-        p.galley(ar.center() - ga.size() / 2.0, ga, N);
-        let r2 = ui.interact(ar, ui.id().with("con_ajustes"), egui::Sense::click());
-        if r2.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if r2.clicked() {
-            act = Some(Action::Settings(pc.id.clone()));
+        if pc.state != State::Away && pc.owner.is_empty() {
+            let ga = galley(&cp, l, &tx("AJUSTES [A]", "SETTINGS [A]"), bc(), 17.0, 0.0, N);
+            let ar = l.r(x0 + 30.0 + bw + 14.0, by + 6.0, ga.size().x / l.scale + 20.0, 32.0);
+            let r2 = ui.interact(ar, ui.id().with("con_ajustes"), egui::Sense::click());
+            hover_own(&r2);
+            cp.add(Shape::convex_polygon(skew_quad(ar, -12.0).to_vec(), if r2.hovered() { Color32::from_gray(210) } else { Color32::TRANSPARENT }, l.stroke(3.0, N)));
+            cp.galley(ar.center() - ga.size() / 2.0, ga, N);
+            if r2.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if r2.clicked() {
+                act = Some(Action::Settings(pc.id.clone()));
+            }
         }
         act
     }

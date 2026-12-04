@@ -22,6 +22,7 @@ mod connect;
 mod ice;
 mod controls;
 mod keypad;
+mod latencia;
 mod library;
 mod net;
 mod pacer;
