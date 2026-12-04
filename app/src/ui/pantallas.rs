@@ -418,6 +418,15 @@ impl App {
             return;
         }
         self.p5_salon_closed = false;
+        // (mientras la sala se está abriendo, aquí siguen los portones y el negro: si la sala tarda
+        // unos fotogramas en existir, no se ve Compartir con las puertas abiertas por debajo)
+        {
+            let l = p5::Lienzo::fit(ui.max_rect());
+            p5::compartir::gates_overlay(&ctx, &l);
+            if p5::compartir::CRT_AT.lock().unwrap().is_some() {
+                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("crt_espera"))).rect_filled(p5::app_rect(&l), 0.0, egui::Color32::BLACK);
+            }
+        }
         // «abrir sala»: primero la transición tapa Compartir y a mitad se abre la sala de verdad
         // (antes saltaba de golpe a la sala)
         static OPEN_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
