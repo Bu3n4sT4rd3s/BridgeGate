@@ -330,7 +330,7 @@ impl Medallas {
                 let on = d.rank > i;
                 let c = l.p(cx, cy);
                 if on {
-                    atlas.rank(&app, &l, c, 200.0, i + 1, false);
+                    atlas.rank_anim(&app, &l, c, 185.0, i + 1, false, el - 0.3 - i as f32 * 0.08);
                 } else {
                     app.circle_stroke(c, l.s(38.0), Stroke::new(l.s(3.0), G3));
                     text(&app, &l, cx, cy + 2.0, Align2::CENTER_CENTER, "?", bc(), 40.0, 0.0, G3);
@@ -353,7 +353,7 @@ impl Medallas {
             let top = [l.p(sx, 198.0), l.p(sx + 594.0, 210.0), l.p(sx + 586.0, 560.0), l.p(sx - 7.0, 540.0)];
             super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&top)), &l, &top, Color32::from_rgb(0xDD, 0xDD, 0xDA), 40.0);
             if on {
-                atlas.rank(&app, &l, l.p(sx + 296.0, 380.0), 380.0, i + 1, true);
+                atlas.rank_anim(&app, &l, l.p(sx + 296.0, 380.0), 350.0, i + 1, true, self.sel_at.start.elapsed().as_secs_f32());
             } else {
                 app.circle_stroke(l.p(sx + 296.0, 380.0), l.s(70.0), Stroke::new(l.s(4.0), G4));
                 text(&app, &l, sx + 296.0, 382.0, Align2::CENTER_CENTER, "?", bc(), 70.0, 0.0, G4);

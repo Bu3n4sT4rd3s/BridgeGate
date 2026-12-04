@@ -40,8 +40,30 @@ pub fn family(id: &str) -> usize {
     }
 }
 
+/// Sagas en el orden de `assets/p5/sagas.png` (símbolos propios de diseño, 8 por fila, 128 px).
+const SAGAS: &[&str] = &["FIFA / EA FC", "Persona", "Shin Megami Tensei", "Final Fantasy", "Call of Duty", "Assassin's Creed", "Resident Evil", "GTA", "The Elder Scrolls", "Fallout", "Battlefield", "Far Cry", "Yakuza", "FromSoftware", "Kingdom Hearts", "Metal Gear", "Tomb Raider", "Batman Arkham", "Dragon Ball", "Need for Speed", "Total War", "Civilization", "Monster Hunter", "Tales of", "Mass Effect", "Borderlands", "Hitman", "Sonic", "Star Wars", "LEGO", "Los Sims", "Diablo", "Trails / Kiseki", "Dragon Quest", "Silent Hill", "Devil May Cry", "Halo", "Pokémon", "Zelda", "Mario", "Metroid", "Crash", "Spyro"];
+
+/// Índice del símbolo de una saga por su nombre (sin distinguir mayúsculas ni acentos básicos).
+fn saga_index(name: &str) -> Option<usize> {
+    let norm = |s: &str| s.to_lowercase().replace(['é', 'è'], "e").replace(['á'], "a").replace(['í'], "i").replace(['ó'], "o").replace(['ú'], "u");
+    let n = norm(name);
+    // (nombres del servidor que no coinciden con el del dibujo)
+    let alias = match n.as_str() {
+        "grand theft auto" => Some("GTA"),
+        "yakuza / like a dragon" => Some("Yakuza"),
+        "the legend of heroes" => Some("Trails / Kiseki"),
+        "crash y spyro" => Some("Crash"),
+        _ => None,
+    };
+    if let Some(a) = alias {
+        return SAGAS.iter().position(|s| *s == a);
+    }
+    SAGAS.iter().position(|s| norm(s) == n).or_else(|| SAGAS.iter().position(|s| norm(s).split(" / ").any(|part| part == n || n.contains(part))))
+}
+
 pub struct Atlas {
     tex: Option<egui::TextureHandle>,
+    sagas: Option<egui::TextureHandle>,
 }
 
 impl Atlas {
@@ -50,7 +72,19 @@ impl Atlas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_medallas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..super::TEX })
         });
-        Self { tex }
+        let sagas = image::load_from_memory(include_bytes!("../../../assets/p5/sagas.png")).ok().map(|i| {
+            let i = i.to_rgba8();
+            ctx.load_texture("p5_sagas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..super::TEX })
+        });
+        Self { tex, sagas }
+    }
+
+    /// Símbolo de una saga teñido de `color`; false si no hay dibujo para ese nombre.
+    fn saga(&self, p: &Painter, name: &str, r: Rect, color: Color32) -> bool {
+        let (Some(t), Some(k)) = (&self.sagas, saga_index(name)) else { return false };
+        let uv = Rect::from_min_size(pos2((k % 8) as f32 * 128.0 / 1024.0, (k / 8) as f32 * 128.0 / 768.0), vec2(128.0 / 1024.0, 128.0 / 768.0));
+        p.image(t.id(), r, uv, color);
+        true
     }
 
     fn uv(x: f32, y: f32, s: f32) -> Rect {
@@ -70,6 +104,74 @@ impl Atlas {
         let uv = Self::uv((i % 4) as f32 * 256.0, 768.0 + (i / 4) as f32 * 512.0 + if light { 256.0 } else { 0.0 }, 256.0);
         let h = l.s(size) / 2.0;
         p.image(t.id(), Rect::from_center_size(c, vec2(h * 2.0, h * 2.0)), uv, Color32::WHITE);
+    }
+
+    /// Medalla de rango animada (zz4_perfil): entra en grande girando (0,9 s), luego flota, le cruza
+    /// un brillo cada 3,2 s y detrás gira una corona de rayos finos. `age` = segundos desde que
+    /// apareció; pide repintar (es animación continua).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rank_anim(&self, p: &Painter, l: &Lienzo, c: Pos2, size: f32, rank: usize, light: bool, age: f32) {
+        let Some(t) = &self.tex else { return };
+        let now = p.ctx().input(|i| i.time) as f32;
+        p.ctx().request_repaint();
+        let rm = reduce_motion();
+        // entrada: escala 2,2 → 0,9 → 1 y giro −25° → 6° → 0
+        let e = if rm { 1.0 } else { (age / 0.9).clamp(0.0, 1.0) };
+        if age < 0.0 {
+            return;
+        }
+        let (sc, rot) = if e < 0.6 {
+            let k = ease(e / 0.6);
+            (2.2 + (0.9 - 2.2) * k, -25.0 + 31.0 * k)
+        } else {
+            let k = ease((e - 0.6) / 0.4);
+            (0.9 + 0.1 * k, 6.0 - 6.0 * k)
+        };
+        let alpha = (e * 3.0).min(1.0);
+        // flotar: −6 px y −3° en 4 s
+        let fl = if rm || e < 1.0 { 0.0 } else { ((now % 4.0) / 4.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5 };
+        let c = c + vec2(0.0, -l.s(6.0) * fl * size / 190.0);
+        let rot = rot - 3.0 * fl;
+        let r = l.s(size) / 2.0 * sc;
+        // rayos detrás (blanco 8 %), una vuelta cada 18 s
+        let ra = if rm { 0.0 } else { now / 18.0 * std::f32::consts::TAU };
+        for k in 0..24 {
+            let a = ra + k as f32 / 24.0 * std::f32::consts::TAU;
+            let d = vec2(a.cos(), a.sin());
+            let n = vec2(-d.y, d.x) * r * 0.035;
+            p.add(egui::Shape::convex_polygon(vec![c + d * r * 0.55 + n, c + d * r * 1.25, c + d * r * 0.55 - n], Color32::from_white_alpha((20.0 * alpha) as u8), egui::Stroke::NONE));
+        }
+        // la medalla, girada (malla con la textura)
+        let i = rank.clamp(1, 9) - 1;
+        let uv = Self::uv((i % 4) as f32 * 256.0, 768.0 + (i / 4) as f32 * 512.0 + if light { 256.0 } else { 0.0 }, 256.0);
+        let rt = egui::emath::Rot2::from_angle(rot.to_radians());
+        let col = Color32::from_white_alpha((255.0 * alpha) as u8);
+        let mut mesh = egui::Mesh::with_texture(t.id());
+        for (dx, dy, u, v) in [(-1.0, -1.0, uv.min.x, uv.min.y), (1.0, -1.0, uv.max.x, uv.min.y), (1.0, 1.0, uv.max.x, uv.max.y), (-1.0, 1.0, uv.min.x, uv.max.y)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: c + rt * vec2(dx * r, dy * r), uv: pos2(u, v), color: col });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        p.add(egui::Shape::mesh(mesh));
+        // brillo: franja diagonal (blanco 40 %) que cruza cada 3,2 s, recortada al círculo
+        if !rm && e >= 1.0 {
+            let ph = (now % 3.2) / 3.2;
+            if ph < 0.35 {
+                let center_off = (-1.2 + 2.4 * ph / 0.35) * r * 0.8;
+                let dir = vec2(1.0, -1.0).normalized();
+                let nrm = vec2(1.0, 1.0).normalized();
+                let rc = r * 0.78;
+                for k in -4..=4 {
+                    let s = center_off + k as f32 * r * 0.03;
+                    if s.abs() >= rc {
+                        continue;
+                    }
+                    let half = (rc * rc - s * s).sqrt();
+                    let m = c + nrm * s;
+                    p.line_segment([m - dir * half, m + dir * half], egui::Stroke::new(r * 0.03, Color32::from_white_alpha(40)));
+                }
+            }
+        }
     }
 }
 
@@ -172,7 +274,11 @@ pub fn draw(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, id: &str
     let inner: Vec<Pos2> = pts.iter().map(|q| c + (*q - c) * 0.84).collect();
     geom::line(p, &inner, true, Stroke::new(2.5 * k, ring));
     if fam == 5 {
-        p.text(c + vec2(0.0, -4.0 * k), egui::Align2::CENTER_CENTER, initials(name), l.font(bc(), 30.0 * size / 100.0), ic);
+        // (símbolo propio de la saga; si no hay, las siglas)
+        let r = Rect::from_center_size(c + vec2(0.0, -8.0 * k), vec2(64.0 * k, 64.0 * k));
+        if !atlas.saga(p, name, r, ic) {
+            p.text(c + vec2(0.0, -4.0 * k), egui::Align2::CENTER_CENTER, initials(name), l.font(bc(), 30.0 * size / 100.0), ic);
+        }
     } else {
         let r = Rect::from_center_size(c, vec2(56.0 * k * 1.28, 56.0 * k * 1.28));
         atlas.icon(p, id, r, ic);
