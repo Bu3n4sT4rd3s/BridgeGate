@@ -119,13 +119,15 @@ impl Ranking {
             let x = 124.0 + slot as f32 * 258.0;
             let top = [470.0, 350.0, 490.0][slot] + 400.0 * (1.0 - t) * [1.2, 1.0, 1.4][slot];
             let w = 224.0;
+            // (lo de abajo, nombre y XP, sube con su columna: antes se quedaba quieto)
+            let dy = top - [470.0, 350.0, 490.0][slot];
             let col = [Color32::from_rgb(0xB8, 0xB8, 0xBE), B, Color32::from_rgb(0x9A, 0x9A, 0xA2)][slot];
             let q = [l.p(x + 16.0, top + 84.0), l.p(x + w + 16.0, top + 84.0), l.p(x + w, 954.0), l.p(x, 954.0)];
             geom::fill(&app, &q, col);
             super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&q)), &l, &q, col.gamma_multiply(0.9), 30.0);
             app.rect_filled(l.r(x + 16.0, top + 84.0, w, 14.0), 0.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
             // número gigante de fondo
-            text(&app.with_clip_rect(Rect::from_points(&q).intersect(app.clip_rect())), &l, x + w / 2.0, 880.0, Align2::CENTER_CENTER, &(idx + 1).to_string(), bc(), 200.0, 0.0, col.gamma_multiply(0.8));
+            text(&app.with_clip_rect(Rect::from_points(&q).intersect(app.clip_rect())), &l, x + w / 2.0, 880.0 + dy, Align2::CENTER_CENTER, &(idx + 1).to_string(), bc(), 200.0, 0.0, col.gamma_multiply(0.8));
             let c = l.p(x + w / 2.0 + 8.0, top + 70.0);
             app.circle_filled(c, l.s(76.0), Color32::from_rgb(0x9A, 0x9A, 0xA0));
             app.circle_filled(c, l.s(68.0), Color32::from_rgb(0x2A, 0x2A, 0x2F));
@@ -142,12 +144,12 @@ impl Ranking {
             text(&app, &l, x + w / 2.0 + 4.0, top + 196.0, Align2::CENTER_CENTER, &format!("{}º", idx + 1), bc(), 54.0, 0.0, N);
             atlas.rank(&app, &l, l.p(x + w / 2.0 + 4.0, top + 290.0), 130.0, r.rank, true);
             let nm = galley(&app, &l, &r.user.to_uppercase(), bc(), 28.0, 0.0, N);
-            let clip = app.with_clip_rect(l.r(x + 8.0, 830.0, w, 40.0).intersect(app.clip_rect()));
-            clip.galley(l.p(x + w / 2.0, 856.0) - nm.size() / 2.0, nm, N);
-            text(&app, &l, x + w / 2.0, 882.0, Align2::CENTER_CENTER, rank_name(r.rank), mono(), 11.0, 3.0, G3);
-            let xr = l.r(x + 52.0, 896.0, w - 90.0, 36.0);
+            let clip = app.with_clip_rect(l.r(x + 8.0, 830.0 + dy, w, 40.0).intersect(app.clip_rect()));
+            clip.galley(l.p(x + w / 2.0, 856.0 + dy) - nm.size() / 2.0, nm, N);
+            text(&app, &l, x + w / 2.0, 882.0 + dy, Align2::CENTER_CENTER, rank_name(r.rank), mono(), 11.0, 3.0, G3);
+            let xr = l.r(x + 52.0, 896.0 + dy, w - 90.0, 36.0);
             app.add(Shape::convex_polygon(skew_quad(xr, -10.0).to_vec(), N, Stroke::NONE));
-            text(&app, &l, x + w / 2.0 + 4.0, 914.0, Align2::CENTER_CENTER, &format!("{} XP", thousands(r.xp)), bc(), 26.0, 0.0, B);
+            text(&app, &l, x + w / 2.0 + 4.0, 914.0 + dy, Align2::CENTER_CENTER, &format!("{} XP", thousands(r.xp)), bc(), 26.0, 0.0, B);
             let resp = ui.interact(l.r(x, top, w, 954.0 - top), ui.id().with(("rk_pod", idx)), egui::Sense::click());
             if resp.clicked() && !r.me {
                 act = Some(Action::Profile(r.user.clone()));
@@ -211,7 +213,7 @@ impl Ranking {
             act = Some(Action::Hide(!d.hide));
         }
         let g = text(&app, &l, 1018.0, 995.0, Align2::LEFT_CENTER, &tx("OCULTARME DEL RANKING", "HIDE ME FROM THE RANKING"), bcb(), 19.0, 0.0, B);
-        text(&app, &l, l.inv(g.right_center()).x + 14.0, 995.0, Align2::LEFT_CENTER, &tx("[H] · TU NIVEL Y MEDALLAS SIGUEN EN TU PERFIL", "[H] · YOUR LEVEL AND BADGES STAY ON YOUR PROFILE"), mono(), 12.0, 3.0, G4);
+        let _ = g;
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) {
             act = Some(Action::Back);
         }

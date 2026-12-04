@@ -367,6 +367,22 @@ pub fn text_rot_scaled(p: &Painter, center: Pos2, g: Arc<egui::Galley>, deg: f32
     p.add(egui::Shape::mesh(mesh));
 }
 
+/// Como [`text`] con el tamaño `px * k` animado, sin pedir tamaños de letra nuevos: maqueta a `px`
+/// y escala la malla (ver [`text_rot_scaled`]). Devuelve el rectángulo ocupado.
+#[allow(clippy::too_many_arguments)]
+pub fn text_k(p: &Painter, l: &Lienzo, x: f32, y: f32, align: egui::Align2, s: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, k: f32) -> Rect {
+    let g = galley(p, l, s, fam, px, spacing, color);
+    let size = g.size() * k;
+    let r = align.anchor_size(l.p(x, y), size);
+    text_rot_scaled(p, r.center(), g, 0.0, color, k);
+    r
+}
+
+/// Esc recién pulsado, sin las repeticiones de mantenerlo (mantenerlo abría y cerraba diálogos).
+pub fn esc_once(i: &egui::InputState) -> bool {
+    i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. }))
+}
+
 /// Tamaño de letra animado redondeado a pasos de 2 px del lienzo (pocos tamaños distintos en el atlas).
 pub fn snap_px(px: f32) -> f32 {
     (px * 0.5).round().max(0.5) * 2.0
@@ -1028,7 +1044,13 @@ pub fn progress(p: &Painter, r: Rect, frac: f32, on_white: bool) {
 }
 
 /// Ayuda de teclas abajo a la derecha: chips pequeños con contorno («[tecla] acción»).
+const SHOW_KEYS_HELP: bool = false;
+
 pub fn keys_help(p: &Painter, l: &Lienzo, keys: &[(&str, &str)]) {
+    // (el usuario las quitó: «no sirven para nada»; se deja la función por si vuelven)
+    if !SHOW_KEYS_HELP {
+        return;
+    }
     let (mut right, y) = (1820.0, 1000.0);
     for (k, what) in keys.iter().rev() {
         let gk = galley(p, l, k, mono(), 13.0, 0.0, N);
@@ -1374,7 +1396,10 @@ pub fn text_field(ui: &mut egui::Ui, l: &Lienzo, x: f32, y: f32, w: f32, label: 
         .font(l.font(mono(), 18.0))
         .text_color(B)
         .hint_text(egui::RichText::new(hint).color(G3).font(l.font(mono(), 18.0)))
-        .desired_width(fr.width());
+        .desired_width(fr.width())
+        // (texto centrado en vertical: antes quedaba pegado arriba)
+        .vertical_align(egui::Align::Center)
+        .min_size(fr.size());
     ui.put(fr, te)
 }
 

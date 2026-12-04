@@ -210,7 +210,7 @@ impl Inicio {
         // ---- teclas, rueda y mando
         let typing = ctx.text_edit_focused();
         if !typing && input {
-            let (down, up, enter, v, s, r, esc) = ctx.input(|i| (presses(i, Key::ArrowDown), presses(i, Key::ArrowUp), i.key_pressed(Key::Enter), i.key_pressed(Key::V), i.key_pressed(Key::S), i.key_pressed(Key::R), i.key_pressed(Key::Escape)));
+            let (down, up, enter, v, s, r, esc) = ctx.input(|i| (presses(i, Key::ArrowDown), presses(i, Key::ArrowUp), i.key_pressed(Key::Enter), i.key_pressed(Key::V), i.key_pressed(Key::S), i.key_pressed(Key::R), esc_once(i)));
             for _ in 0..down {
                 self.look_keys = true;
                 self.select(self.sel + 1);
@@ -598,7 +598,9 @@ impl Inicio {
         let a = *a;
         let opts: Vec<String> = if d.sharing { vec![tx_keep(), tx_quit(), tx_cancel()] } else { vec![tx_quit(), tx_cancel()] };
         let nopt = opts.len();
-        let (down, up, enter, esc) = ctx.input(|i| (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowRight), i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let (down, up, enter, esc) = ctx.input(|i| (i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowRight), i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::Enter), esc_once(i)));
+        // (el mismo Esc que lo abrió no lo cierra: antes solo parpadeaba)
+        let esc = esc && a.start.elapsed().as_secs_f32() > 0.2;
         let st = scroll_steps(&ctx, "p5_salir");
         if down || st > 0 {
             *sel = (*sel + 1) % nopt;

@@ -374,7 +374,8 @@ impl Conectar {
         }
         // (lo elegido con el ratón en esta pasada manda en la siguiente)
         self.sel_id = d.pcs.get(self.sel).map(|p| p.id.clone());
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        // (a cada fotograma, como el resto: a 30 fps el barrido se veía a saltos)
+        ctx.request_repaint();
         if !input {
             return None;
         }
@@ -470,8 +471,11 @@ impl Conectar {
             // (distancias del anillo: el radio va por ping, como en el diseño)
             if pcs.iter().any(|p| p.ping.is_some()) {
                 let lp = c + vec2(u(6.0), -u(rad + 6.0));
-                let g = galley(p, l, &format!("{} ms", [10, 25, 40][j]), mono(), 13.0 * k / 0.93, 0.0, g4b);
-                p.galley(lp - vec2(0.0, g.size().y), g, g4b);
+                // (tamaño fijo y se escala la malla: cambiar el tamaño de letra cada fotograma
+                // rasteriza glifos nuevos y el radar iba a tirones al entrar)
+                let g = galley(p, l, &format!("{} ms", [10, 25, 40][j]), mono(), 13.0, 0.0, g4b);
+                let ks = k / 0.93;
+                text_rot_scaled(p, lp + vec2(g.size().x * ks / 2.0, -g.size().y * ks / 2.0), g, 0.0, g4b, ks);
             }
         }
         p.line_segment([c - vec2(u(420.0), 0.0), c + vec2(u(420.0), 0.0)], Stroke::new(u(2.0), g2));
@@ -486,8 +490,8 @@ impl Conectar {
             let dir = vec2(a.cos(), a.sin());
             p.line_segment([c + dir * u(420.0), c + dir * u(420.0 - len)], Stroke::new(u(if big { 3.0 } else { 2.0 }), if big { B } else { g4 }));
             if j % 18 == 0 {
-                let g = galley(p, l, &format!("{}°", (j * 5 + 90) % 360), mono(), 14.0 * k / 0.93, 0.0, G4);
-                text_rot(p, c + dir * u(450.0), g, mrot, G4);
+                let g = galley(p, l, &format!("{}°", (j * 5 + 90) % 360), mono(), 14.0, 0.0, G4);
+                text_rot_scaled(p, c + dir * u(450.0), g, mrot, G4, k / 0.93);
             }
         }
         // ruido que deja el barrido
@@ -607,13 +611,13 @@ impl Conectar {
             let col = if s { B } else if off { g4 } else { Color32::from_rgb(0x9A, 0x9A, 0x9A) };
             let al = if right { Align2::LEFT_BOTTOM } else { Align2::RIGHT_BOTTOM };
             let lab = pc.label.to_uppercase();
-            let px = if s { 24.0 } else { 19.0 } * k / 0.93;
+            let px = if s { 24.0 } else { 19.0 };
             for b in 0..3 {
-                text(p, l, lx + b as f32 * 0.35, pos.y - 13.0 * k, al, &lab, inter(), px, 0.0, col.gamma_multiply(op));
+                text_k(p, l, lx + b as f32 * 0.35, pos.y - 13.0 * k, al, &lab, inter(), px, 0.0, col.gamma_multiply(op), k / 0.93);
             }
             let sub = if let Some(sec) = pc.waking { format!("{} {}:{:02}", tx("ENCENDIENDO", "TURNING ON"), sec / 60, sec % 60) } else if off { tx("APAGADO", "OFF") } else if let Some(ms) = pc.ping { format!("{ms} ms") } else { state_text(pc.state) };
             let al2 = if right { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
-            text(p, l, lx, pos.y - 8.0 * k, al2, &sub, mono(), 13.0 * k / 0.93, 1.0, dim.gamma_multiply(op));
+            text_k(p, l, lx, pos.y - 8.0 * k, al2, &sub, mono(), 13.0, 1.0, dim.gamma_multiply(op), k / 0.93);
             let hit = Rect::from_center_size(pp, l.v(60.0, 60.0));
             let resp = ui.interact(hit, ui.id().with(("con_blip", i)), egui::Sense::click());
             hover_own(&resp);
@@ -634,7 +638,7 @@ impl Conectar {
         geom::fill(p, &pts, body);
         geom::line(p, &pts, true, Stroke::new(u(3.0), N));
         geom::fill(p, &[c + vec2(u(-4.0), u(-5.0)), c + vec2(u(5.0), u(-3.0)), c + vec2(u(1.0), u(5.0))], N);
-        text(p, l, cx, cy + 62.0 * k, Align2::CENTER_BOTTOM, &tx("TÚ", "YOU"), mono(), 15.0 * k / 0.93, 3.0, B);
+        text_k(p, l, cx, cy + 62.0 * k, Align2::CENTER_BOTTOM, &tx("TÚ", "YOU"), mono(), 15.0, 3.0, B, k / 0.93);
         clicked
     }
 

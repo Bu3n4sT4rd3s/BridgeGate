@@ -93,6 +93,15 @@ pub(super) fn xp_of(user: &str) -> Option<serde_json::Value> {
 }
 
 impl App {
+    /// Vuelta de una subpantalla al perfil, con su entrada (antes aparecía de golpe).
+    fn psub_back(&mut self) {
+        self.p5_psub = 0;
+        if let Some(p) = self.p5_perfil.as_mut() {
+            p.replay();
+        }
+        p5::sfx::play("volver");
+    }
+
     /// P-50/51 y subpantallas. `other` = perfil de otra persona.
     pub(super) fn perfil_p5_screen(&mut self, ui: &mut egui::Ui, other: Option<String>) {
         let ctx = ui.ctx().clone();
@@ -415,7 +424,7 @@ impl App {
         let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
         let scr = self.p5_medallas.get_or_insert_with(|| Box::new(p5::medallas::Medallas::new(&ctx, rank)));
         if scr.ui(ui, &d, atlas, input) {
-            self.p5_psub = 0;
+            self.psub_back();
             self.p5_medallas = None;
         }
     }
@@ -453,7 +462,7 @@ impl App {
         match act {
             None | Some(p5::ranking::Action::Tab(_)) => {}
             Some(p5::ranking::Action::Back) => {
-                self.p5_psub = 0;
+                self.psub_back();
                 self.p5_ranking = None;
             }
             Some(p5::ranking::Action::Hide(h)) => crate::xp::command("privacidad", "", "rank", h),
@@ -490,7 +499,7 @@ impl App {
         };
         let scr = self.p5_tareas.get_or_insert_with(|| Box::new(p5::tareas::Tareas::new(&ctx)));
         if scr.ui(ui, &d, input) {
-            self.p5_psub = 0;
+            self.psub_back();
             self.p5_tareas = None;
         }
     }
@@ -572,16 +581,40 @@ impl App {
         let stores = pl["stores"].as_object().cloned().unwrap_or_default();
         for (k, name) in [("Epic", "Epic Games".to_string()), ("EA", "EA app".into()), ("Ubisoft", "Ubisoft".into()), ("GOG", "GOG".into()), ("Battle.net", "Battle.net".into()), ("Xbox", "Xbox".into()), ("Emulador", t("Emuladores", "Emulators"))] {
             let n = stores.get(k).and_then(|v| v.as_u64()).or_else(|| det.as_ref().and_then(|d| d.stores.iter().find(|s| s.0 == k).map(|s| s.1))).unwrap_or(0);
+            // (lo que se sabe en este PC: instalados con sus horas en Bridge;Gate, y en Epic la biblioteca entera)
+            let inst = lib_installed_of(k);
+            let owned = if k == "Epic" { lib_epic_owned() } else { 0 };
+            let mut played: Vec<(String, u64, u64)> = inst.iter().map(|(id, nm)| { let (s, last) = profile::playtime(id); (nm.clone(), s, last) }).collect();
+            played.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let secs: u64 = played.iter().map(|p| p.1).sum();
+            let last = played.iter().map(|p| p.2).max().unwrap_or(0);
+            let mut big = Vec::new();
+            if owned > 0 {
+                big.push((owned.to_string(), t("en tu biblioteca", "in your library")));
+            }
+            if !inst.is_empty() {
+                big.push((inst.len().to_string(), t("instalados", "installed")));
+            } else if n > 0 && owned == 0 {
+                big.push((n.to_string(), t("juegos", "games")));
+            }
+            if secs > 0 {
+                big.push((format!("{}", (secs + 1800) / 3600), t("horas aquí", "hours here")));
+            }
+            let mut rows = vec![(t("Última partida", "Last played"), if last > 0 { profile::ago(last) } else { t("aún no", "not yet") })];
+            for (nm, s2, _) in played.iter().take(5) {
+                rows.push((nm.clone(), if *s2 > 0 { format!("{} h", (s2 + 1800) / 3600) } else { "—".into() }));
+            }
+            let found = n > 0 || owned > 0 || !inst.is_empty();
             items.push(Plat {
                 key: k.into(),
                 name,
-                user: if n > 0 { t(&format!("{n} juegos"), &format!("{n} games")) } else { String::new() },
-                state: if n > 0 { State::Connected } else { State::NotFound },
-                source: t("se cuenta sola: Bridge;Gate lee la tienda en este PC", "counted automatically: Bridge;Gate reads the store on this PC"),
-                big: if n > 0 { vec![(n.to_string(), t("juegos", "games"))] } else { vec![] },
-                rows: vec![(t("Horas", "Hours"), t("cuentan las de cualquier juego mientras usas teclado, ratón o mando", "any game counts while you use keyboard, mouse or controller"))],
-                note: if n > 0 { String::new() } else { t("No se ha encontrado en este PC.", "Not found on this PC.") },
-                buttons: vec![],
+                user: if found { t(&format!("{} juegos", n.max(owned as u64).max(inst.len() as u64)), &format!("{} games", n.max(owned as u64).max(inst.len() as u64))) } else { String::new() },
+                state: if found { State::Connected } else { State::NotFound },
+                source: if k == "Epic" { t("se cuenta sola: biblioteca de la cuenta del launcher de este PC", "counted automatically: the account library from this PC's launcher") } else { t("se cuenta sola: juegos instalados en este PC", "counted automatically: games installed on this PC") },
+                big,
+                rows: if found { rows } else { vec![] },
+                note: if found { if k == "Epic" || inst.is_empty() { String::new() } else { t("Esta tienda no guarda en el PC la lista de lo que tienes comprado: salen los instalados.", "This store doesn't keep your purchases on the PC: installed games are shown.") } } else { t("No se ha encontrado en este PC.", "Not found on this PC.") },
+                buttons: vec![(t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())],
             });
         }
         let hide = x["hide_platforms"].as_bool().unwrap_or(false);
@@ -590,14 +623,28 @@ impl App {
         match scr.ui(ui, &d, input) {
             None => {}
             Some(Action::Back) => {
-                self.p5_psub = 0;
+                self.psub_back();
                 self.p5_plat = None;
             }
             Some(Action::Hide(h)) => crate::xp::command("privacidad", "", "plataformas", h),
             Some(Action::RaLink(u, k)) => crate::xp::command("ra_link", &u, &k, false),
             Some(Action::Button(_, id)) => match id.as_str() {
                 "steam_link" => crate::xp::connect_steam(),
+                "rescan" => {
+                    #[cfg(windows)]
+                    crate::win::library::rescan();
+                    crate::account::set_message(&t("Buscando juegos otra vez…", "Searching for games again…"), false);
+                }
                 "sync" => {
+                    // (una vez cada 15 s: pulsarlo seguido encadenaba sincronizaciones y se colgaba)
+                    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+                    let mut last = LAST.lock().unwrap();
+                    if last.is_some_and(|l| l.elapsed().as_secs() < 15) {
+                        crate::account::set_message(&t("Ya se está sincronizando.", "Already syncing."), false);
+                        return;
+                    }
+                    *last = Some(std::time::Instant::now());
+                    drop(last);
                     crate::xp::command("sincronizar", "", "", false);
                     crate::account::set_message(&t("Sincronizando… tarda unos segundos", "Syncing… it takes a few seconds"), false);
                 }
@@ -631,4 +678,22 @@ fn thousands_dot(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// Juegos instalados de una tienda (solo Windows lee las tiendas).
+fn lib_installed_of(store: &str) -> Vec<(String, String)> {
+    #[cfg(windows)]
+    return crate::win::library::installed_of(store);
+    #[cfg(not(windows))]
+    {
+        let _ = store;
+        Vec::new()
+    }
+}
+
+fn lib_epic_owned() -> usize {
+    #[cfg(windows)]
+    return crate::win::library::epic_owned().len();
+    #[cfg(not(windows))]
+    0
 }

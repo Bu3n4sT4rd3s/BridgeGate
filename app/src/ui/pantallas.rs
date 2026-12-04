@@ -142,7 +142,7 @@ impl App {
         let ctx = ui.ctx().clone();
         // Esc = volver (si no se está escribiendo ni hay otra ventana encima)
         // (en el overlay, Esc ya lo cierra: no además volver atrás)
-        if self.screen != Screen::Menu && !self.overlay && self.ctl.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
+        if self.screen != Screen::Menu && !self.overlay && self.ctl.is_none() && ctx.input(p5::esc_once) && ctx.memory(|m| m.focused().is_none()) {
             self.screen = self.parent_screen();
         }
         ui.horizontal(|ui| {
@@ -240,7 +240,7 @@ impl App {
         let invites = crate::account::invites().len();
         let mut go: Option<Screen> = None;
         // (sin barra de arriba: título y estado aquí)
-        if self.ctl.is_none() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.ctl.is_none() && ui.ctx().input(p5::esc_once) {
             self.exit_confirm = false;
         }
         ui.horizontal(|ui| {
@@ -1337,7 +1337,7 @@ impl App {
                 None
             }
             Action::Open(4) => Some(Screen::Profile),
-            Action::Open(_) => Some(Screen::Settings(0)),
+            Action::Open(_) => Some(Screen::Settings(1)),
             Action::Back => {
                 // (solo con una partida de verdad: la de las capturas de muestra no existe)
                 if matches!(self.conn, Conn::Playing) || self.host.as_ref().is_some_and(|h| h.local_id().is_some()) {

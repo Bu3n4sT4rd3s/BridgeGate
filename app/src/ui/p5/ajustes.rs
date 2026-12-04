@@ -6,6 +6,15 @@ use super::*;
 use eframe::egui;
 use egui::{Align2, Key};
 
+/// Orden en pantalla de las pestañas (índices de [`TABS`]): Interfaz, Jugar, Compartir, Avisos,
+/// Atajos, Cuenta, Avanzado (el usuario no quería empezar por Cuenta).
+pub const ORDER: [usize; 7] = [1, 2, 3, 5, 4, 0, 6];
+
+/// Posición en pantalla (0..7) de la pestaña `tab`.
+pub fn pos_of(tab: usize) -> usize {
+    ORDER.iter().position(|t| *t == tab).unwrap_or(0)
+}
+
 pub const TABS: [(&str, &str, &str, &str); 7] = [
     ("CUENTA", "ACCOUNT", "SEGURIDAD", "SECURITY"),
     ("INTERFAZ", "INTERFACE", "ASPECTO Y SONIDO", "LOOK & SOUND"),
@@ -74,7 +83,7 @@ impl Ajustes {
             let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count()) as isize;
             let n = k(Key::E) - k(Key::Q);
             if n != 0 {
-                let t = (d.tab as isize + n).rem_euclid(7) as usize;
+                let t = ORDER[(pos_of(d.tab) as isize + n).rem_euclid(7) as usize];
                 self.tab_at = Anim::new(0.3);
                 sfx::nav("pestana");
                 trans::settle(0.35);
@@ -112,12 +121,14 @@ impl Ajustes {
             x + r.width() / l.scale
         };
         let mut x = key(tw.max(380.0) + 10.0, "Q") + 14.0;
-        for (i, (a_es, a_en, b_es, b_en)) in TABS.iter().enumerate() {
+        for (pos, &i) in ORDER.iter().enumerate() {
+            let (a_es, a_en, b_es, b_en) = TABS[i];
             let on = i == d.tab;
             let g = galley(&app, &l, if en() { a_en } else { a_es }, bc(), 24.0, 0.0, if on { N } else { G4 });
-            let sub = format!("{:02} · {}", i + 1, if en() { b_en } else { b_es });
+            let sub = format!("{:02} · {}", pos + 1, if en() { b_en } else { b_es });
             let gs = galley(&app, &l, &sub, mono(), 11.0, 3.0, G3);
-            let w = (if on { g.size().x.max(gs.size().x) } else { g.size().x }) / l.scale + 34.0;
+            let full_w = galley(&app, &l, if en() { b_en } else { b_es }, mono(), 11.0, 1.0, G4).size().x;
+            let w = (if on { g.size().x.max(gs.size().x) } else { g.size().x.max(full_w) }) / l.scale + 34.0;
             // (en las no elegidas: sin número y sin cortar; si no cabe entero, solo la primera palabra)
             let gs = if on {
                 gs
@@ -140,11 +151,11 @@ impl Ajustes {
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
                 app.add(Shape::convex_polygon(q, B, Stroke::NONE));
             } else {
-                app.line_segment([l.p(x, 200.0), l.p(x + w, 200.0)], l.stroke(3.0, G3));
+                app.line_segment([l.p(x, 206.0), l.p(x + w, 206.0)], l.stroke(3.0, G3));
             }
             app.galley(pos2(r.left() + l.s(16.0), r.top() + l.s(6.0)), g, N);
             // (subtítulo pequeño también en las no elegidas, como en el diseño)
-            app.galley(pos2(r.left() + l.s(14.0), r.top() + l.s(if on { 34.0 } else { 36.0 })), gs, N);
+            app.galley(pos2(r.left() + l.s(if on { 14.0 } else { 16.0 }), r.top() + l.s(if on { 34.0 } else { 33.0 })), gs, N);
             let resp = ui.interact(r, ui.id().with(("aj_tab", i)), egui::Sense::click());
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -193,7 +204,7 @@ impl Ajustes {
             text(&app, &l, px + 312.0, 600.0, Align2::CENTER_CENTER, &tx("TUS AMIGOS TE AÑADEN CON ESTE NOMBRE", "FRIENDS ADD YOU WITH THIS NAME"), mono(), 13.0, 3.0, G5);
         } else {
             // número de la sección y el ajuste elegido en grande
-            text(&app, &l, px + 40.0, 420.0, Align2::LEFT_CENTER, &format!("{:02}", d.tab + 1), bc(), 170.0, 0.0, G3);
+            text(&app, &l, px + 40.0, 420.0, Align2::LEFT_CENTER, &format!("{:02}", pos_of(d.tab) + 1), bc(), 170.0, 0.0, G3);
             let job = egui::text::LayoutJob::simple(title.to_uppercase(), l.font(bc(), 44.0), B, l.s(540.0));
             app.galley(l.p(px + 44.0, 520.0), app.layout_job(job), B);
             if !d.preview_extra.is_empty() {

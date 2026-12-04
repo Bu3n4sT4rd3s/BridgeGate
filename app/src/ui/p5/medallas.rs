@@ -28,6 +28,19 @@ pub struct Data {
 
 pub const RANKS: [(&str, u64); 9] = [("COJO", 1), ("ALGO ES ALGO", 5), ("NI TAN MAL", 10), ("LE SABES", 20), ("BASADO", 30), ("GAYMER", 45), ("AGARRA LA PALA", 60), ("MADRE EL BICHO", 80), ("NADA MÁS QUE VER", 100)];
 
+/// Descripción de cada rango (en broma, a juego con el nombre).
+const RANK_JOKES: [(&str, &str); 9] = [
+    ("Acabas de llegar y ya se te nota. Tranqui, todos empezamos pulsando el botón equivocado.", "You just got here and it shows. Relax, we all started by pressing the wrong button."),
+    ("No es mucho, pero es trabajo honrado. Tu madre está orgullosa. Más o menos.", "It's not much, but it's honest work. Your mum is proud. Sort of."),
+    ("Ya no das pena. Tampoco das miedo, pero vamos avanzando.", "You're no longer embarrassing. Not scary either, but we're getting there."),
+    ("Se te ve suelto. Ya explicas los controles a otros como si los hubieras inventado tú.", "You look comfortable. You explain the controls to others as if you invented them."),
+    ("Opiniones fuertes, horas fuertes. Tu mando ha visto cosas.", "Strong opinions, strong hours. Your controller has seen things."),
+    ("Silla con luces, auriculares con luces y probablemente un ventilador con luces.", "RGB chair, RGB headset and probably an RGB fan."),
+    ("Toca trabajar… pero antes otra partida. Bueno, dos. Esa pala no se va a agarrar sola.", "Time to work… but one more game first. Fine, two. That shovel won't grab itself."),
+    ("Lo tuyo ya es de estudio. Lo hemos perdido: ya solo sale de casa para comprar mandos nuevos.", "You're a case study now. We've lost them: they only go out to buy new controllers."),
+    ("Has visto todo lo que había que ver. Toca salir a que te dé el sol. O no.", "You've seen everything there is to see. Time to touch grass. Or not."),
+];
+
 pub struct Medallas {
     enter: Anim,
     pub tab: usize,
@@ -308,8 +321,6 @@ impl Medallas {
                         progress(&app, l.r(sx + 330.0, by + 46.0, 190.0, 8.0), b.value as f32 / n.max(1) as f32, false);
                     }
                 }
-                let legend = egui::text::LayoutJob::simple(tx("BRONCE: GRIS OSCURO · PLATA: GRIS CLARO · ORO: BLANCO CON DESTELLO. LAS ÚNICAS SALEN SIEMPRE EN ORO.", "BRONZE: DARK GREY · SILVER: LIGHT GREY · GOLD: WHITE WITH A GLOW. UNIQUE ONES ARE ALWAYS GOLD."), l.font(mono(), 13.0), G4, l.s(530.0));
-                app.galley(l.p(sx + 30.0, by + 100.0), app.layout_job(legend), G4);
             }
         } else {
             // rangos: 3 × 3
@@ -358,7 +369,9 @@ impl Medallas {
                 tx(&format!("Te faltan {left} niveles."), &format!("{left} levels to go."))
             };
             text(&app, &l, sx + 30.0, 690.0, Align2::LEFT_CENTER, &msg, inter(), 22.0, 0.0, G3);
-            let legend = egui::text::LayoutJob::simple(tx("CADA RANGO AÑADE UNA PIEZA AL EMBLEMA: CINTA, CORONA, ALAS, LAUREL… EL ÚLTIMO LLEGA EN UNOS DOS AÑOS DE JUEGO.", "EACH RANK ADDS A PIECE TO THE EMBLEM: RIBBON, CROWN, WINGS, LAUREL… THE LAST ONE TAKES ABOUT TWO YEARS OF PLAY."), l.font(mono(), 13.0), G4, l.s(530.0));
+            let mut legend = egui::text::LayoutJob::default();
+            legend.wrap.max_width = l.s(540.0);
+            legend.append(&tx(RANK_JOKES[i].0, RANK_JOKES[i].1), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 19.0), color: G4, line_height: Some(l.s(27.0)), ..Default::default() });
             app.galley(l.p(sx + 30.0, 740.0), app.layout_job(legend), G4);
         }
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER AL PERFIL", "[<] BACK TO PROFILE")) {
