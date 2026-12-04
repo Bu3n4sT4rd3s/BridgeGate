@@ -411,6 +411,7 @@ impl App {
         if room_on {
             self.salon_p5(ui, true);
             p5::compartir::crt_overlay(&ctx, &p5::Lienzo::fit(ui.max_rect()));
+            p5::compartir::gates_overlay(&ctx, &p5::Lienzo::fit(ui.max_rect()));
             if self.p5_salon_closed {
                 *MUESTRA_SALA.lock().unwrap() = None;
             }
@@ -2545,6 +2546,13 @@ fn pc_lines() -> Vec<(String, String)> {
     let mut v = Vec::new();
     if !gpu.is_empty() {
         v.push((t("GRÁFICA", "GRAPHICS"), gpu.clone()));
+    }
+    #[cfg(windows)]
+    {
+        static CPU: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        if let Some(c) = CPU.get_or_init(|| crate::win::library::reg_str(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|s| s.replace("(R)", "").replace("(TM)", "").replace(" CPU", "").split(" @").next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase())) {
+            v.push((t("PROCESADOR", "PROCESSOR"), c.clone()));
+        }
     }
     if !scr.is_empty() {
         v.push((t("PANTALLA", "SCREEN"), scr.clone()));

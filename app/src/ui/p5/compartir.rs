@@ -101,6 +101,7 @@ pub struct Compartir {
     closing: Option<std::time::Instant>,
     /// «ABRIR Y CREAR SALA» con el PC cerrado: primero se abre y luego se crea.
     create_after_open: Option<std::time::Instant>,
+    closing_started: Option<std::time::Instant>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -111,6 +112,8 @@ const D1: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
 
 /// Cuándo empezó a encenderse la sala (lo pone Compartir al crearla; lo dibuja la sala).
 pub static CRT_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// Cuándo empezaron a cerrarse los portones de búnker al crear la sala.
+pub static GATES_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// «ease» con rebote suave al final (cubic-bezier(.2,.9,.25,1.08) del diseño, aproximado).
 fn ease_back(t: f32) -> f32 {
@@ -126,7 +129,7 @@ impl Compartir {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.5), hist: None, logo, toggle: None, doors: None, closing: None, create_after_open: None }
+        Self { enter: Anim::new(0.5), hist: None, logo, toggle: None, doors: None, closing: None, create_after_open: None, closing_started: None }
     }
 
     /// Apertura de las puertas ahora mismo (0 cerradas … 1 abiertas) y el giro hacia dentro al crear.
@@ -167,7 +170,7 @@ impl Compartir {
             }
         }
         let k = if reduce_motion() { sharing as u8 as f32 } else { cur(&self.doors) };
-        let inward = self.closing.map(|t| ease((t.elapsed().as_secs_f32() / 0.52).clamp(0.0, 1.0))).unwrap_or(0.0);
+        let inward = 0.0;
         let moving = self.doors.is_some_and(|d| d.1.elapsed().as_secs_f32() < 1.3) || self.closing.is_some();
         if moving {
             ctx.request_repaint();
@@ -241,7 +244,7 @@ impl Compartir {
         if create && self.closing.is_none() {
             if d.sharing {
                 self.closing = Some(std::time::Instant::now());
-                sfx::play("cerrar");
+                sfx::play("barrido_vuelta");
             } else if self.create_after_open.is_none() {
                 act = Some(Action::ToggleShare);
                 self.create_after_open = Some(std::time::Instant::now());
@@ -251,23 +254,26 @@ impl Compartir {
             if d.sharing && t0.elapsed().as_secs_f32() > 1.5 && self.closing.is_none() {
                 self.create_after_open = None;
                 self.closing = Some(std::time::Instant::now());
-                sfx::play("cerrar");
+                sfx::play("barrido_vuelta");
             } else if t0.elapsed().as_secs_f32() > 4.0 {
                 self.create_after_open = None; // (no se pudo abrir)
             }
             ctx.request_repaint();
         }
         if let Some(t0) = self.closing {
-            let e = t0.elapsed().as_secs_f32();
-            if e > 0.48 {
-                app.rect_filled(app_rect(&l), 0.0, Color32::BLACK);
+            // portones de búnker (los dibuja [`gates_overlay`]); a los 380 ms, golpe y la sala se
+            // abre detrás (en negro hasta que se encienden las pantallas)
+            if self.closing_started != Some(t0) {
+                self.closing_started = Some(t0);
+                *GATES_AT.lock().unwrap() = if reduce_motion() { None } else { Some(t0) };
             }
-            if e > 0.5 {
+            gates_overlay(&ctx, &l);
+            if t0.elapsed().as_secs_f32() > 0.4 || reduce_motion() {
                 self.closing = None;
-                *CRT_AT.lock().unwrap() = if reduce_motion() { None } else { Some(std::time::Instant::now()) };
-                sfx::play("tele");
+                *CRT_AT.lock().unwrap() = if reduce_motion() { None } else { Some(t0 + std::time::Duration::from_millis(1150)) };
                 return Some(Action::CreateRoom);
             }
+            ctx.request_repaint();
         }
 
         // ---- historial
@@ -300,7 +306,7 @@ impl Compartir {
             });
             if close {
                 self.hist = None;
-                sfx::play("cerrar");
+                sfx::play("barrido_vuelta");
             }
         }
         if !self.enter.done() {
@@ -312,15 +318,16 @@ impl Compartir {
         act
     }
 
-    /// Pantalla con el PC cerrado.
+    /// Pantalla con el PC cerrado (v3): ESTE PC a la izquierda y el interruptor grande a la derecha.
     fn closed_screen(&mut self, ui: &egui::Ui, app: &Painter, l: &Lienzo, d: &Data, t: f32, act: &mut Option<Action>, create: &mut bool) {
         let ctx = ui.ctx().clone();
-        // rayas y «CERRADO» gigante en contorno
         super::perfil::stripes_poly(app, l, &[l.p(60.0, 50.0), l.p(1860.0, 50.0), l.p(1860.0, 1030.0), l.p(60.0, 1030.0)], Color32::from_white_alpha(4), 36.0);
+        // «CERRADO» gigante en contorno, abajo a la derecha
         {
-            let g = galley(app, l, &tx("CERRADO", "CLOSED"), bc(), 110.0, -2.0, B);
+            let g = galley(app, l, &tx("CERRADO", "CLOSED"), bc(), 93.0, -2.0, B);
             let k = 3.0;
-            let c = l.p(960.0, 430.0);
+            let sz = g.size() * k / l.scale;
+            let c = l.p(1890.0 - sz.x / 2.0, 1080.0 - sz.y * 0.32);
             let o = l.s(3.0);
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
                 text_rot_scaled(app, c + vec2(dx * o, dy * o), g.clone(), 0.0, Color32::from_white_alpha(13), k);
@@ -328,7 +335,6 @@ impl Compartir {
             text_rot_scaled(app, c, g, 0.0, N, k);
         }
         let off = -60.0 * (1.0 - t);
-        // título
         text(app, l, 108.0 + off, 172.0, Align2::LEFT_CENTER, &tx("COMPARTIR", "SHARE"), bc(), 84.0, 0.0, B);
         let sub = if let Some((e, _)) = &d.error { tx(&format!("No se puede compartir: {e}"), &format!("Can't share: {e}")) } else { tx("Tu PC está cerrado: nadie puede verlo ni usarlo.", "Your PC is closed: nobody can see or use it.") };
         text(app, l, 110.0 + off, 232.0, Align2::LEFT_CENTER, &sub, inter(), 18.0, 0.0, if d.error.is_some() { B } else { G5 });
@@ -345,43 +351,56 @@ impl Compartir {
             r
         };
         // ---- izquierda: ESTE PC
-        let (lx, lw) = (108.0 + off, 440.0);
-        let rs = head(lx, 280.0, lw, &tx("ESTE PC", "THIS PC"), &tx("AJUSTES [S]", "SETTINGS [S]"));
+        let (lx, lw) = (108.0 + off, 620.0);
+        let rs = head(lx, 278.0, lw, &tx("ESTE PC", "THIS PC"), &tx("AJUSTES [S]", "SETTINGS [S]"));
         if ui.interact(rs, ui.id().with("comp_aj"), egui::Sense::click()).clicked() {
             *act = Some(Action::MoreSettings);
         }
-        let nclip = app.with_clip_rect(l.r(lx, 300.0, lw, 60.0).intersect(app.clip_rect()));
-        text(&nclip, l, lx, 330.0, Align2::LEFT_CENTER, &d.pc.to_uppercase(), bc(), 52.0, 0.0, B);
+        let nclip = app.with_clip_rect(l.r(lx, 296.0, lw, 72.0).intersect(app.clip_rect()));
+        text(&nclip, l, lx, 334.0, Align2::LEFT_CENTER, &d.pc.to_uppercase(), bc(), 64.0, 0.0, B);
         for (i, (k, v)) in d.pc_lines.iter().enumerate() {
-            let y = 380.0 + i as f32 * 26.0;
-            text(app, l, lx, y, Align2::LEFT_CENTER, k, mono(), 15.0, 1.0, G4);
-            let c = app.with_clip_rect(l.r(lx + 150.0, y - 12.0, lw - 150.0, 24.0).intersect(app.clip_rect()));
-            text(&c, l, lx + 150.0, y, Align2::LEFT_CENTER, v, mono(), 15.0, 1.0, B);
+            let y = 392.0 + i as f32 * 31.0;
+            text(app, l, lx, y, Align2::LEFT_CENTER, k, mono(), 17.0, 1.0, G4);
+            let c = app.with_clip_rect(l.r(lx + 170.0, y - 14.0, lw - 170.0, 28.0).intersect(app.clip_rect()));
+            text(&c, l, lx + 170.0, y, Align2::LEFT_CENTER, v, mono(), 17.0, 1.0, B);
         }
-        let ly = 380.0 + d.pc_lines.len() as f32 * 26.0 + 22.0;
+        let ly = 392.0 + d.pc_lines.len() as f32 * 31.0 + 18.0;
         let rh = head(lx, ly, lw, &tx("LAS ÚLTIMAS VECES", "THE LAST TIMES"), &tx("HISTORIAL [H]", "HISTORY [H]"));
         if ui.interact(rh, ui.id().with("comp_hist"), egui::Sense::click()).clicked() {
             self.hist = Some(Anim::new(0.25));
             sfx::play("abrir");
         }
         if d.history.is_empty() {
-            text(app, l, lx, ly + 44.0, Align2::LEFT_CENTER, &tx("Nadie ha jugado aquí todavía.", "Nobody has played here yet."), inter(), 15.0, 0.0, G5);
+            text(app, l, lx, ly + 46.0, Align2::LEFT_CENTER, &tx("Nadie ha jugado aquí todavía.", "Nobody has played here yet."), inter(), 16.0, 0.0, G5);
         }
-        for (i, (when, dur, who, games)) in d.history.iter().take(2).enumerate() {
-            let y = ly + 44.0 + i as f32 * 44.0;
+        let rows = d.history.len().min(4);
+        for (i, (when, dur, who, games)) in d.history.iter().take(4).enumerate() {
+            let y = ly + 46.0 + i as f32 * 48.0;
             let first = who.split(',').next().unwrap_or("").trim().to_string();
             app.circle_filled(l.p(lx + 14.0, y), l.s(14.0), B);
             text(app, l, lx + 14.0, y + 1.0, Align2::CENTER_CENTER, &first.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default(), bc(), 16.0, 0.0, N);
-            let line = if games.is_empty() { tx(&format!("{} entró", first.to_uppercase()), &format!("{} joined", first.to_uppercase())) } else { tx(&format!("{} jugó a {}", first.to_uppercase(), games.split(',').next().unwrap_or("").trim()), &format!("{} played {}", first.to_uppercase(), games.split(',').next().unwrap_or("").trim())) };
-            let c = app.with_clip_rect(l.r(lx + 40.0, y - 14.0, lw - 170.0, 28.0).intersect(app.clip_rect()));
-            text(&c, l, lx + 40.0, y, Align2::LEFT_CENTER, &line, inter(), 15.0, 0.0, G5);
+            let game = games.split(',').next().unwrap_or("").trim().to_string();
+            let line = if game.is_empty() { tx(&format!("{} entró", first.to_uppercase()), &format!("{} joined", first.to_uppercase())) } else { tx(&format!("{} jugó a {game}", first.to_uppercase()), &format!("{} played {game}", first.to_uppercase())) };
+            let c = app.with_clip_rect(l.r(lx + 40.0, y - 14.0, lw - 200.0, 28.0).intersect(app.clip_rect()));
+            text(&c, l, lx + 40.0, y, Align2::LEFT_CENTER, &line, inter(), 16.0, 0.0, G5);
             text(app, l, lx + lw, y, Align2::RIGHT_CENTER, &format!("{} · {}", when.to_uppercase(), dur.to_uppercase()), mono(), 12.0, 2.0, G4);
-            app.line_segment([l.p(lx, y + 22.0), l.p(lx + lw, y + 22.0)], l.stroke(1.0, G3));
+            app.line_segment([l.p(lx, y + 24.0), l.p(lx + lw, y + 24.0)], l.stroke(1.0, G3));
+        }
+        let by = ly + 46.0 + rows.max(1) as f32 * 48.0 + 14.0;
+        let (ra, wa) = button(ui, app, l, lx, by, &tx("ACCESOS A ESTE PC [A]", "ACCESS TO THIS PC [A]"), false, 22.0, "comp_acc");
+        let (rh2, _) = button(ui, app, l, lx + wa + 14.0, by, &tx("HISTORIAL [H]", "HISTORY [H]"), false, 22.0, "comp_hist2");
+        if ra.clicked() {
+            *act = Some(Action::Access);
+        }
+        if rh2.clicked() {
+            self.hist = Some(Anim::new(0.25));
+            sfx::play("abrir");
         }
 
-        // ---- centro: interruptor grande, duración y ABRIR Y CREAR SALA
-        let cx = 960.0;
-        let sr = l.r(cx - 260.0, 290.0 - 30.0 * (1.0 - t), 520.0, 180.0);
+        // ---- derecha: interruptor grande, duración, ABRIR Y CREAR SALA, nota y autoarranque
+        let cx = 1308.0;
+        let sy = 290.0 - 30.0 * (1.0 - t);
+        let sr = l.r(cx - 340.0, sy, 680.0, 240.0);
         let sq = skew_quad(sr, -10.0).to_vec();
         app.add(Shape::convex_polygon(sq.iter().map(|v| *v + l.v(16.0, 16.0)).collect(), G3, Stroke::NONE));
         app.add(Shape::convex_polygon(sq.clone(), D1, l.stroke(5.0, B)));
@@ -397,30 +416,31 @@ impl Compartir {
             ctx.request_repaint();
         }
         let pos = from + (d.sharing as u8 as f32 - from) * kt;
-        let sy = l.inv(sr.min).y;
-        text(app, l, cx - 260.0 + 54.0 + 60.0, sy + 90.0, Align2::CENTER_CENTER, "OFF", bc(), 76.0, 0.0, G3);
-        text(app, l, cx + 260.0 - 54.0 - 50.0, sy + 90.0, Align2::CENTER_CENTER, "ON", bc(), 76.0, 0.0, G3);
-        let kr = l.r(cx - 260.0 + 14.0 + 256.0 * pos, sy + 14.0, 236.0, 152.0);
+        text(app, l, cx - 340.0 + 60.0 + 70.0, sy + 120.0, Align2::CENTER_CENTER, "OFF", bc(), 90.0, 0.0, G3);
+        text(app, l, cx + 340.0 - 60.0 - 60.0, sy + 120.0, Align2::CENTER_CENTER, "ON", bc(), 90.0, 0.0, G3);
+        let kr = l.r(cx - 340.0 + 14.0 + 338.0 * pos, sy + 14.0, 310.0, 212.0);
         let kq = skew_quad(kr, -10.0).to_vec();
         if rt.hovered() {
             app.add(Shape::convex_polygon(grow(kq.clone(), true), Color32::from_white_alpha(34), Stroke::NONE));
-        }
-        app.add(Shape::convex_polygon(kq, B, Stroke::NONE));
-        text(app, l, l.inv(kr.center()).x, sy + 90.0, Align2::CENTER_CENTER, if pos > 0.5 { "ON" } else { "OFF" }, bc(), 84.0, 0.0, N);
-        if rt.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        app.add(Shape::convex_polygon(kq, B, Stroke::NONE));
+        text(app, l, l.inv(kr.center()).x, sy + 120.0, Align2::CENTER_CENTER, if pos > 0.5 { "ON" } else { "OFF" }, bc(), 110.0, 0.0, N);
         if rt.clicked() && self.closing.is_none() {
             *act = Some(Action::ToggleShare);
         }
-        text(app, l, cx, sy + 222.0, Align2::CENTER_CENTER, &tx("ESPACIO · ABRIR TU PC", "SPACE · OPEN YOUR PC"), mono(), 15.0, 4.0, G5);
-        // duración
+        text(app, l, cx, sy + 290.0, Align2::CENTER_CENTER, &tx("ESPACIO · ABRIR TU PC", "SPACE · OPEN YOUR PC"), mono(), 15.0, 4.0, G5);
+        // ABIERTO + duración
         let modes = [tx("HASTA QUE LO CIERRE", "UNTIL I CLOSE IT"), tx("1 HORA", "1 HOUR"), tx("SOLO ESTA PARTIDA", "THIS GAME ONLY")];
-        let ws: Vec<f32> = modes.iter().map(|m| galley(app, l, m, bc(), 17.0, 0.0, N).size().x / l.scale + 24.0).collect();
-        let mut mx = cx - (ws.iter().sum::<f32>() + 10.0 * 2.0) / 2.0;
+        let ws: Vec<f32> = modes.iter().map(|m| galley(app, l, m, bc(), 19.0, 0.0, N).size().x / l.scale + 28.0).collect();
+        let lab_w = galley(app, l, &tx("ABIERTO", "OPEN"), mono(), 15.0, 4.0, G4).size().x / l.scale;
+        let total = lab_w + 16.0 + ws.iter().sum::<f32>() + 10.0 * 2.0;
+        let my = sy + 336.0;
+        text(app, l, cx - total / 2.0, my, Align2::LEFT_CENTER, &tx("ABIERTO", "OPEN"), mono(), 15.0, 4.0, G4);
+        let mut mx = cx - total / 2.0 + lab_w + 16.0;
         for (i, m) in modes.iter().enumerate() {
             let on = d.mode == i as u8;
-            let r = l.r(mx, sy + 252.0, ws[i], 28.0);
+            let r = l.r(mx, my - 16.0, ws[i], 32.0);
             let q = skew_quad(r, -12.0).to_vec();
             let resp = ui.interact(r, ui.id().with(("comp_modo", i)), egui::Sense::click());
             hover_own(&resp);
@@ -429,7 +449,7 @@ impl Compartir {
             } else {
                 app.add(Shape::closed_line(q, l.stroke(2.0, if resp.hovered() { B } else { G3 })));
             }
-            text(app, l, mx + ws[i] / 2.0, sy + 266.0, Align2::CENTER_CENTER, m, bc(), 17.0, 0.0, if on { N } else { G5 });
+            text(app, l, mx + ws[i] / 2.0, my, Align2::CENTER_CENTER, m, bc(), 19.0, 0.0, if on { N } else { G5 });
             if resp.clicked() && !on {
                 *act = Some(Action::Mode(i as u8));
                 sfx::play("mover");
@@ -437,182 +457,30 @@ impl Compartir {
             mx += ws[i] + 10.0;
         }
         if let Some(s) = d.mode_left {
-            text(app, l, cx, sy + 300.0, Align2::CENTER_CENTER, &tx(&format!("SE CIERRA SOLO EN {}:{:02}", s / 60, s % 60), &format!("CLOSES BY ITSELF IN {}:{:02}", s / 60, s % 60)), mono(), 12.0, 3.0, G4);
+            text(app, l, cx, my + 32.0, Align2::CENTER_CENTER, &tx(&format!("SE CIERRA SOLO EN {}:{:02}", s / 60, s % 60), &format!("CLOSES BY ITSELF IN {}:{:02}", s / 60, s % 60)), mono(), 12.0, 3.0, G4);
         }
         let lab = tx("ABRIR Y CREAR SALA [ENTER]", "OPEN AND CREATE ROOM [ENTER]");
-        let bw = galley(app, l, &lab, bc(), 28.0, 0.0, N).size().x / l.scale + 52.0;
-        let (rb, _) = button(ui, app, l, cx - bw / 2.0, sy + 326.0, &lab, true, 28.0, "comp_ya");
+        let bw = galley(app, l, &lab, bc(), 38.0, 0.0, N).size().x / l.scale + 72.0;
+        let (rb, _) = button(ui, app, l, cx - bw / 2.0, my + 54.0, &lab, true, 38.0, "comp_ya");
         if rb.clicked() {
             *create = true;
         }
-
-        // ---- derecha: PODRÁN ENTRAR
-        let (rx, rw) = (1348.0 - off, 440.0);
-        let ra = head(rx, 280.0, rw, &tx("PODRÁN ENTRAR", "WHO CAN COME IN"), &tx("ACCESOS [A]", "ACCESS [A]"));
-        if ui.interact(ra, ui.id().with("comp_acc_h"), egui::Sense::click()).clicked() {
-            *act = Some(Action::Access);
-        }
-        for (i, (who, what, st)) in d.levels.iter().enumerate() {
-            let y = 306.0 + i as f32 * 64.0;
-            let r = l.r(rx, y, rw, 56.0);
-            app.add(Shape::convex_polygon(skew_quad(r, -6.0).to_vec(), D1, Stroke::NONE));
-            text(app, l, rx + 16.0, y + 28.0, Align2::LEFT_CENTER, who, bc(), 24.0, 0.0, B);
-            let c = app.with_clip_rect(l.r(rx + 156.0, y, rw - 270.0, 56.0).intersect(app.clip_rect()));
-            text(&c, l, rx + 156.0, y + 28.0, Align2::LEFT_CENTER, what, mono(), 14.0, 2.0, G5);
-            let yes = st == "SÍ" || st == "YES";
-            let g = galley(app, l, st, bc(), 14.0, 0.0, N);
-            let tw = g.size().x / l.scale + 16.0;
-            let tr = l.r(rx + rw - 16.0 - tw, y + 17.0, tw, 22.0);
-            if yes {
-                app.rect_filled(tr, 0.0, B);
-            } else {
-                app.rect_stroke(tr, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
-            }
-            text(app, l, l.inv(tr.center()).x, y + 28.0, Align2::CENTER_CENTER, st, bc(), 14.0, 0.0, if yes { N } else { G4 });
-        }
-        let by = 306.0 + d.levels.len() as f32 * 64.0 + 14.0;
-        let half = (rw - 12.0) / 2.0;
-        for (k, (lab, a)) in [(tx("ACCESOS [A]", "ACCESS [A]"), Action::Access), (tx("INVITAR AMIGO [I]", "INVITE A FRIEND [I]"), Action::Invite)].into_iter().enumerate() {
-            let r = l.r(rx + k as f32 * (half + 12.0), by, half, 38.0);
-            let q = skew_quad(r, -12.0).to_vec();
-            let resp = ui.interact(r, ui.id().with(("comp_bt", k)), egui::Sense::click());
-            hover_own(&resp);
-            app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
-            app.add(Shape::convex_polygon(q, if resp.hovered() { B } else { N }, l.stroke(2.0, B)));
-            text(app, l, rx + k as f32 * (half + 12.0) + half / 2.0, by + 19.0, Align2::CENTER_CENTER, &lab, bc(), 20.0, 0.0, if resp.hovered() { N } else { B });
-            if resp.clicked() {
-                *act = Some(a);
-            }
-        }
+        text(app, l, cx, my + 150.0, Align2::CENTER_CENTER, &tx("Quién entra, el sonido, la voz y los mandos se eligen al crear la sala.", "Who comes in, sound, voice and controllers are chosen when you create the room."), inter(), 15.0, 0.0, G4);
         // abrirlo solo al encender el PC
-        let ay = by + 66.0;
-        let ar = l.r(rx, ay, rw, 40.0);
+        let ay = my + 186.0;
+        let aw = 420.0;
+        let ax = cx - aw / 2.0;
+        let ar = l.r(ax, ay, aw, 40.0);
         let aresp = ui.interact(ar, ui.id().with("comp_auto"), egui::Sense::click());
         hover_own(&aresp);
-        let swr = l.r(rx, ay + 6.0, 60.0, 28.0);
-        let swq = skew_quad(swr, -10.0).to_vec();
-        let sc = if d.always { B } else if aresp.hovered() { B } else { G5 };
-        app.add(Shape::closed_line(swq, l.stroke(3.0, sc)));
-        app.rect_filled(l.r(rx + if d.always { 32.0 } else { 6.0 }, ay + 12.0, 22.0, 16.0), 0.0, if d.always { B } else { G5 });
-        text(app, l, rx + 76.0, ay + 12.0, Align2::LEFT_CENTER, &tx("Abrirlo solo al encender el PC", "Open it by itself when the PC starts"), bc(), 19.0, 0.0, B);
-        text(app, l, rx + 76.0, ay + 33.0, Align2::LEFT_CENTER, &tx("ÚTIL SI LO USAS SIEMPRE DESDE FUERA · PIDE PERMISO", "HANDY IF YOU ALWAYS USE IT REMOTELY · ASKS FOR ADMIN"), mono(), 11.0, 2.0, G4);
+        let swr = l.r(ax, ay + 6.0, 60.0, 28.0);
+        app.add(Shape::closed_line(skew_quad(swr, -10.0).to_vec(), l.stroke(3.0, if d.always || aresp.hovered() { B } else { G5 })));
+        app.rect_filled(l.r(ax + if d.always { 32.0 } else { 6.0 }, ay + 12.0, 22.0, 16.0), 0.0, if d.always { B } else { G5 });
+        text(app, l, ax + 76.0, ay + 12.0, Align2::LEFT_CENTER, &tx("Abrirlo solo al encender el PC", "Open it by itself when the PC starts"), bc(), 19.0, 0.0, B);
+        text(app, l, ax + 76.0, ay + 33.0, Align2::LEFT_CENTER, &tx("ÚTIL SI LO USAS SIEMPRE DESDE FUERA", "HANDY IF YOU ALWAYS USE IT REMOTELY"), mono(), 11.0, 2.0, G4);
         if aresp.clicked() {
             *act = Some(Action::Always(!d.always));
             sfx::play("interruptor");
-        }
-
-        // ---- banda de abajo
-        self.band(ui, app, l, d, t, act);
-    }
-
-    /// Banda de abajo: QUÉ PANTALLA VERÁN, SONIDO Y VOZ, MANDOS Y CONTROL.
-    fn band(&mut self, ui: &egui::Ui, app: &Painter, l: &Lienzo, d: &Data, t: f32, act: &mut Option<Action>) {
-        let cards: Vec<u8> = {
-            let mut v = Vec::new();
-            if !d.screens.is_empty() {
-                v.push(9);
-            }
-            for c in [0u8, 1] {
-                if d.band.iter().any(|b| b.card == c) {
-                    v.push(c);
-                }
-            }
-            v
-        };
-        if cards.is_empty() {
-            return;
-        }
-        let (x0, x1, y, h, gap) = (108.0, 1788.0, 712.0 + 40.0 * (1.0 - t), 205.0, 26.0);
-        let weights: Vec<f32> = cards.iter().map(|c| if *c == 9 { 1.3 } else { 1.0 }).collect();
-        let unit = (x1 - x0 - gap * (cards.len() as f32 - 1.0)) / weights.iter().sum::<f32>();
-        let mut x = x0;
-        for (ci, c) in cards.iter().enumerate() {
-            let w = unit * weights[ci];
-            let r = l.r(x, y, w, h);
-            app.add(Shape::convex_polygon(skew_quad(r, -4.0).to_vec(), D1, l.stroke(3.0, G3)));
-            let title = match c {
-                9 => tx("QUÉ PANTALLA VERÁN", "WHICH SCREEN THEY SEE"),
-                0 => tx("SONIDO Y VOZ", "SOUND AND VOICE"),
-                _ => tx("MANDOS Y CONTROL", "CONTROLLERS AND CONTROL"),
-            };
-            text(app, l, x + 22.0, y + 26.0, Align2::LEFT_CENTER, &title, mono(), 14.0, 5.0, G4);
-            if *c == 9 {
-                text(app, l, x + w - 22.0, y + 26.0, Align2::RIGHT_CENTER, &format!("{} / {}", d.screen_sel.map(|i| i + 1).unwrap_or(d.screens.len() + 1), d.screens.len() + 1), mono(), 14.0, 5.0, G4);
-                let n = d.screens.len() + 1;
-                let mw = ((w - 44.0 - 20.0 * (n as f32 - 1.0)) / n as f32).min(190.0);
-                for i in 0..n {
-                    let mx = x + 22.0 + i as f32 * (mw + 20.0);
-                    let sel = if i < d.screens.len() { d.screen_sel == Some(i) } else { d.screen_sel.is_none() };
-                    let sr = l.r(mx, y + 50.0, mw, 104.0 * mw / 190.0);
-                    let resp = ui.interact(l.r(mx, y + 50.0, mw, 150.0), ui.id().with(("comp_mon", i)), egui::Sense::click());
-                    hover_own(&resp);
-                    if sel {
-                        app.rect_filled(sr.translate(l.v(6.0, 6.0)), 0.0, G3);
-                    }
-                    app.rect_filled(sr, 0.0, Color32::from_rgb(0x1C, 0x1C, 0x20));
-                    if i == d.screens.len() {
-                        super::perfil::stripes_poly(app, l, &[sr.left_top(), sr.right_top(), sr.right_bottom(), sr.left_bottom()], Color32::from_rgb(0x26, 0x26, 0x2A), 12.0);
-                    } else {
-                        app.rect_filled(Rect::from_min_size(sr.min + l.v(12.0, 12.0), l.v(70.0 * mw / 190.0, 46.0 * mw / 190.0)), 0.0, Color32::from_rgb(0x3A, 0x3A, 0x40));
-                        app.rect_filled(Rect::from_min_max(pos2(sr.left(), sr.bottom() - l.s(12.0)), sr.max), 0.0, Color32::from_rgb(0x1F, 0x1F, 0x23));
-                    }
-                    app.rect_stroke(sr, 0.0, l.stroke(4.0, if sel || resp.hovered() { B } else { G3 }), egui::StrokeKind::Inside);
-                    let (nm, sub) = if i < d.screens.len() { d.screens[i].clone() } else { (tx("SOLO EL JUEGO", "GAME ONLY"), tx("RECOMENDADO", "RECOMMENDED")) };
-                    let yy = l.inv(sr.max).y;
-                    text(app, l, mx + mw / 2.0, yy + 20.0, Align2::CENTER_CENTER, &nm, bc(), 20.0, 0.0, if sel { B } else { G5 });
-                    text(app, l, mx + mw / 2.0, yy + 40.0, Align2::CENTER_CENTER, &sub, mono(), 11.0, 2.0, G4);
-                    if resp.clicked() && !sel {
-                        *act = Some(Action::Screen(if i < d.screens.len() { Some(i) } else { None }));
-                        sfx::play("mover");
-                    }
-                }
-            } else {
-                let rows: Vec<&Band> = d.band.iter().filter(|b| b.card == *c).collect();
-                for (k, b) in rows.iter().enumerate() {
-                    let ry = y + 50.0 + k as f32 * 48.0;
-                    let has_sub = !b.sub.is_empty();
-                    text(app, l, x + 22.0, ry + if has_sub { 15.0 } else { 23.0 }, Align2::LEFT_CENTER, &b.title, bc(), 21.0, 0.0, B);
-                    if has_sub {
-                        text(app, l, x + 22.0, ry + 36.0, Align2::LEFT_CENTER, &b.sub, mono(), 11.0, 2.0, G4);
-                    }
-                    if k + 1 < rows.len() {
-                        app.line_segment([l.p(x + 22.0, ry + 47.0), l.p(x + w - 22.0, ry + 47.0)], l.stroke(1.0, G3));
-                    }
-                    if let Some(on) = b.on {
-                        let tr = l.r(x + w - 22.0 - 54.0, ry + 11.0, 54.0, 26.0);
-                        let resp = ui.interact(tr.expand(l.s(6.0)), ui.id().with(("comp_tg", b.key)), egui::Sense::click());
-                        hover_own(&resp);
-                        app.add(Shape::closed_line(skew_quad(tr, -10.0).to_vec(), l.stroke(3.0, if on || resp.hovered() { B } else { G5 })));
-                        app.rect_filled(l.r(x + w - 76.0 + if on { 26.0 } else { 4.0 }, ry + 17.0, 20.0, 12.0), 0.0, if on { B } else { G5 });
-                        if resp.clicked() {
-                            *act = Some(Action::Band(b.key, (!on) as usize));
-                            sfx::play("interruptor");
-                        }
-                    } else {
-                        let ws: Vec<f32> = b.opts.iter().map(|o| galley(app, l, o, bc(), 16.0, 0.0, N).size().x / l.scale + 20.0).collect();
-                        let mut ox = x + w - 22.0 - ws.iter().sum::<f32>() - 6.0 * (ws.len() as f32 - 1.0);
-                        for (oi, o) in b.opts.iter().enumerate() {
-                            let r = l.r(ox, ry + 12.0, ws[oi], 24.0);
-                            let resp = ui.interact(r, ui.id().with(("comp_ch", b.key, oi)), egui::Sense::click());
-                            hover_own(&resp);
-                            let on = oi == b.cur;
-                            let q = skew_quad(r, -12.0).to_vec();
-                            if on {
-                                app.add(Shape::convex_polygon(q, B, Stroke::NONE));
-                            } else {
-                                app.add(Shape::closed_line(q, l.stroke(2.0, if resp.hovered() { B } else { G3 })));
-                            }
-                            text(app, l, ox + ws[oi] / 2.0, ry + 24.0, Align2::CENTER_CENTER, o, bc(), 16.0, 0.0, if on { N } else { G5 });
-                            if resp.clicked() && !on {
-                                *act = Some(Action::Band(b.key, oi));
-                                sfx::play("mover");
-                            }
-                            ox += ws[oi] + 6.0;
-                        }
-                    }
-                }
-            }
-            x += w + gap;
         }
     }
 
@@ -765,6 +633,12 @@ fn p_dashed(p: &Painter, a: Pos2, b: Pos2, st: Stroke, dash: f32) {
 /// con líneas de barrido y su etiqueta «[ SALA · SEÑAL 01 ]».
 pub fn crt_overlay(ctx: &egui::Context, l: &Lienzo) {
     let Some(t0) = *CRT_AT.lock().unwrap() else { return };
+    if std::time::Instant::now() < t0 {
+        // (aún no: todo en negro detrás de los portones)
+        ctx.request_repaint();
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("crt_sala"))).rect_filled(app_rect(l), 0.0, Color32::BLACK);
+        return;
+    }
     let e = t0.elapsed().as_secs_f32();
     if e > 1.95 {
         *CRT_AT.lock().unwrap() = None;
@@ -866,6 +740,125 @@ pub fn crt_overlay(ctx: &egui::Context, l: &Lienzo) {
             let at = l.p(regs[*i].1 + 12.0, regs[*i].2 + 12.0);
             p.rect_filled(Rect::from_min_size(at, g.size() + l.v(16.0, 4.0)), 0.0, Color32::BLACK);
             p.galley(at + l.v(8.0, 2.0), g, B);
+        }
+    }
+}
+
+/// Portones de búnker al crear la sala: se cierran desde cada lado (380 ms, acelerando), golpe con
+/// temblor, destello en la junta y luces; cerrados unos 770 ms y se abren (900 ms) mientras detrás
+/// se enciende la sala.
+pub fn gates_overlay(ctx: &egui::Context, l: &Lienzo) {
+    let Some(t0) = *GATES_AT.lock().unwrap() else { return };
+    let e = t0.elapsed().as_secs_f32();
+    if e > 2.1 {
+        *GATES_AT.lock().unwrap() = None;
+        return;
+    }
+    ctx.request_repaint();
+    static SND: std::sync::Mutex<(Option<std::time::Instant>, u8)> = std::sync::Mutex::new((None, 0));
+    {
+        let mut g = SND.lock().unwrap();
+        if g.0 != Some(t0) {
+            *g = (Some(t0), 0);
+        }
+        for (bit, at, name) in [(1u8, 0.38f32, "golpe"), (2, 0.42, "encaje"), (4, 1.15, "barrido")] {
+            if e >= at && g.1 & bit == 0 {
+                g.1 |= bit;
+                sfx::play(name);
+            }
+        }
+    }
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("portones"))).with_clip_rect(app_rect(l));
+    // cerrado: 0 fuera … 1 cerrado
+    let k = if e < 0.38 {
+        let u = e / 0.38;
+        u * u * u
+    } else if e < 1.15 {
+        1.0
+    } else {
+        1.0 - ease(((e - 1.15) / 0.9).clamp(0.0, 1.0))
+    };
+    // temblor (−14/+10/−6 px en 280 ms)
+    let shake = if (0.38..0.66).contains(&e) {
+        let u = (e - 0.38) / 0.28;
+        let keys = [(0.0, 0.0, 0.0), (0.25, -14.0, 6.0), (0.5, 10.0, -8.0), (0.75, -6.0, 4.0), (1.0, 0.0, 0.0)];
+        let i = ((u * 4.0) as usize).min(3);
+        let f = u * 4.0 - i as f32;
+        (keys[i].1 + (keys[i + 1].1 - keys[i].1) * f, keys[i].2 + (keys[i + 1].2 - keys[i].2) * f)
+    } else {
+        (0.0, 0.0)
+    };
+    if (0.38..1.15).contains(&e) {
+        // (detrás, negro: la sala aún no se ve)
+        p.rect_filled(app_rect(l), 0.0, Color32::BLACK);
+    }
+    let lit = (0.38..1.15).contains(&e);
+    let (x0, x1, top, bot) = (60.0, 1860.0, 50.0, 1030.0);
+    let gw = (x1 - x0) * 0.505;
+    for left in [true, false] {
+        let gx = if left { x0 - gw * (1.0 - k) * 1.01 } else { x1 - gw + gw * (1.0 - k) * 1.01 };
+        let gx = gx + shake.0;
+        let r = l.r(gx, top + shake.1, gw, bot - top);
+        // degradado gris
+        let n = 12;
+        for i in 0..n {
+            let a = i as f32 / n as f32;
+            let b = (i + 1) as f32 / n as f32;
+            let tt = if left { a } else { 1.0 - a };
+            let g = if tt < 0.4 { 0x2a as f32 + (0x3c - 0x2a) as f32 * tt / 0.4 } else { 0x3c as f32 - (0x3c - 0x26) as f32 * (tt - 0.4) / 0.6 };
+            let c = Color32::from_rgb(g as u8, g as u8, (g + 4.0) as u8);
+            p.rect_filled(Rect::from_min_max(pos2(r.left() + r.width() * a, r.top()), pos2(r.left() + r.width() * b + 1.0, r.bottom())), 0.0, c);
+        }
+        // nervios cada 120 px
+        let mut yy = top + 118.0;
+        while yy < bot {
+            p.rect_filled(l.r(gx, yy + shake.1, gw, 4.0), 0.0, Color32::from_black_alpha(100));
+            p.rect_filled(l.r(gx, yy + 4.0 + shake.1, gw, 2.0), 0.0, Color32::from_white_alpha(16));
+            yy += 120.0;
+        }
+        p.rect_stroke(r, 0.0, l.stroke(6.0, Color32::from_rgb(0x18, 0x18, 0x1A)), egui::StrokeKind::Inside);
+        // franjas de peligro en el borde que cierra
+        let hx = if left { gx + gw - 70.0 } else { gx };
+        let hz = Rect::from_min_size(l.p(hx, top + shake.1), l.v(70.0, bot - top));
+        p.rect_filled(hz, 0.0, N);
+        let hp = p.with_clip_rect(hz.intersect(p.clip_rect()));
+        let mut s0 = top - 80.0;
+        while s0 < bot + 80.0 {
+            let pts = vec![l.p(hx, s0 + shake.1), l.p(hx + 70.0, s0 - 70.0 + shake.1), l.p(hx + 70.0, s0 - 70.0 + 26.0 * 1.414 + shake.1), l.p(hx, s0 + 26.0 * 1.414 + shake.1)];
+            hp.add(Shape::convex_polygon(pts, B, Stroke::NONE));
+            s0 += 52.0 * 1.414;
+        }
+        // remaches
+        for rx in [if left { gx + gw - 103.0 } else { gx + 103.0 }, if left { gx + 37.0 } else { gx + gw - 37.0 }] {
+            let mut ry = top + 60.0;
+            while ry < bot - 30.0 {
+                p.circle_filled(l.p(rx, ry + shake.1), l.s(5.0), Color32::from_rgb(0x18, 0x18, 0x1A));
+                p.circle_filled(l.p(rx, ry + shake.1), l.s(4.0), Color32::from_rgb(0x77, 0x77, 0x7F));
+                ry += 60.0;
+            }
+        }
+        // placa
+        let px = if left { gx + gw - 140.0 - 260.0 } else { gx + 140.0 };
+        let py = top + (bot - top) * 0.44 + shake.1;
+        let pr = l.r(px, py, 260.0, 120.0);
+        p.rect_filled(pr, 0.0, Color32::from_rgb(0x1F, 0x1F, 0x23));
+        p.rect_stroke(pr, 0.0, l.stroke(4.0, N), egui::StrokeKind::Inside);
+        text(&p, l, px + 130.0, py + 50.0, Align2::CENTER_CENTER, if left { "BRIDGE" } else { "GATE" }, bc(), 44.0, 2.0, Color32::from_rgb(0xB4, 0xB4, 0xBA));
+        text(&p, l, px + 130.0, py + 88.0, Align2::CENTER_CENTER, if left { if en() { "CLOSING · ROOM" } else { "CERRANDO · SALA" } } else { "SALA · 01" }, mono(), 12.0, 3.0, G4);
+        // luz
+        let lc = l.p(if left { gx + gw - 150.0 - 11.0 } else { gx + 150.0 + 11.0 }, top + 131.0 + shake.1);
+        if lit {
+            p.circle_filled(lc, l.s(24.0), Color32::from_white_alpha(40));
+        }
+        p.circle_filled(lc, l.s(14.0), N);
+        p.circle_filled(lc, l.s(11.0), if lit { B } else { G3 });
+    }
+    // destello en la junta
+    if (0.38..0.64).contains(&e) {
+        let a = 1.0 - (e - 0.38) / 0.26;
+        let c = l.p(960.0 + shake.0, 540.0);
+        for (w, al) in [(80.0, 0.15), (40.0, 0.3), (6.0, 1.0)] {
+            p.rect_filled(Rect::from_center_size(c, l.v(w, 980.0)), 0.0, Color32::from_white_alpha((255.0 * al * a) as u8));
         }
     }
 }
