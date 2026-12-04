@@ -10,6 +10,14 @@ use egui::{Align2, Key};
 /// Atajos, Cuenta, Avanzado (el usuario no quería empezar por Cuenta).
 pub const ORDER: [usize; 7] = [1, 2, 3, 5, 4, 0, 6];
 
+/// Frase de la franja de cada pestaña.
+fn tab_desc(tab: usize, sub: &str) -> String {
+    let es = ["Usuario, contraseña y seguridad de la cuenta.", "Tema, idioma y todos los sonidos.", "Cómo se ve y se juega cuando entras en otro PC.", "Quién puede usar este PC y cómo, y las reglas de las partidas.", "Atajos de teclado dentro de la partida.", "Qué avisos te salen en Windows.", "Ayuda, comprobaciones y tickets de soporte."];
+    let en_ = ["Username, password and account security.", "Theme, language and every sound.", "How it looks and plays when you join another PC.", "Who can use this PC and how, and game rules.", "Keyboard shortcuts in a game.", "Which notices Windows shows you.", "Help, checks and support tickets."];
+    let _ = sub;
+    if en() { en_[tab.min(6)].to_string() } else { es[tab.min(6)].to_string() }
+}
+
 /// Posición en pantalla (0..7) de la pestaña `tab`.
 pub fn pos_of(tab: usize) -> usize {
     ORDER.iter().position(|t| *t == tab).unwrap_or(0)
@@ -121,52 +129,51 @@ impl Ajustes {
             x + r.width() / l.scale
         };
         let mut x = key(tw.max(380.0) + 10.0, "Q") + 14.0;
+        // (zz3 ?p=6: número pequeño encima y el nombre; el subtítulo, en una franja debajo)
+        let mut hover_tab: Option<usize> = None;
         for (pos, &i) in ORDER.iter().enumerate() {
-            let (a_es, a_en, b_es, b_en) = TABS[i];
+            let (a_es, a_en, ..) = TABS[i];
             let on = i == d.tab;
-            let g = galley(&app, &l, if en() { a_en } else { a_es }, bc(), 24.0, 0.0, if on { N } else { G4 });
-            let sub = format!("{:02} · {}", pos + 1, if en() { b_en } else { b_es });
-            let gs = galley(&app, &l, &sub, mono(), 11.0, 3.0, G3);
-            let full_w = galley(&app, &l, if en() { b_en } else { b_es }, mono(), 11.0, 1.0, G4).size().x;
-            let w = (if on { g.size().x.max(gs.size().x) } else { g.size().x.max(full_w) }) / l.scale + 34.0;
-            // (en las no elegidas: sin número y sin cortar; si no cabe entero, solo la primera palabra)
-            let gs = if on {
-                gs
-            } else {
-                let full = if en() { b_en } else { b_es };
-                let g2 = galley(&app, &l, full, mono(), 11.0, 1.0, G4);
-                // (si no cabe: se quitan palabras del principio, «EN OTRO PC» → «OTRO PC»)
-                let words: Vec<&str> = full.split_whitespace().collect();
-                let mut g2 = g2;
-                let mut k = 0;
-                while g2.size().x > l.s(w - 24.0) && k + 1 < words.len() {
-                    k += 1;
-                    g2 = galley(&app, &l, &words[k..].join(" "), mono(), 11.0, 1.0, G4);
-                }
-                g2
-            };
-            let r = l.r(x, if on { 158.0 } else { 152.0 }, w, if on { 56.0 } else { 48.0 });
-            let q = skew_quad(r, -8.0).to_vec();
-            if on {
-                app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
-                app.add(Shape::convex_polygon(q, B, Stroke::NONE));
-            } else {
-                app.line_segment([l.p(x, 206.0), l.p(x + w, 206.0)], l.stroke(3.0, G3));
-            }
-            app.galley(pos2(r.left() + l.s(16.0), r.top() + l.s(6.0)), g, N);
-            // (subtítulo pequeño también en las no elegidas, como en el diseño)
-            app.galley(pos2(r.left() + l.s(if on { 14.0 } else { 16.0 }), r.top() + l.s(if on { 34.0 } else { 33.0 })), gs, N);
+            let g = galley(&app, &l, if en() { a_en } else { a_es }, bc(), if on { 27.0 } else { 24.0 }, 0.0, if on { N } else { G5 });
+            let w = g.size().x / l.scale + 36.0;
+            let r = l.r(x, 148.0, w, 62.0);
             let resp = ui.interact(r, ui.id().with(("aj_tab", i)), egui::Sense::click());
+            let hov = resp.hovered() && !on;
             if resp.hovered() {
+                hover_tab = Some(i);
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if resp.clicked() && i != d.tab {
+            let q = skew_quad(r, -12.0).to_vec();
+            if on {
+                app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
+                app.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else {
+                app.line_segment([l.p(x + 10.0, 208.0), l.p(x + w - 10.0, 208.0)], l.stroke(3.0, if hov { G5 } else { G3 }));
+            }
+            text(&app, &l, x + 18.0, 162.0, Align2::LEFT_CENTER, &format!("{:02}", pos + 1), mono(), 12.0, 3.0, if on { G3 } else { G4 });
+            let col = if on { N } else if hov { B } else { G5 };
+            let g = galley(&app, &l, if en() { a_en } else { a_es }, bc(), if on { 27.0 } else { 24.0 }, 0.0, col);
+            app.galley(pos2(r.left() + l.s(16.0), r.top() + l.s(26.0)), g, col);
+            if resp.clicked() && !on {
                 self.tab_at = Anim::new(0.3);
                 sfx::nav("pestana");
                 trans::settle(0.35);
                 act = Some(Action::Tab(i));
             }
-            x += w + 8.0;
+            x += w + 6.0;
+        }
+        // franja con el subtítulo de la elegida (o de la que tiene el ratón)
+        {
+            let ti = hover_tab.unwrap_or(d.tab);
+            let (a_es, a_en, b_es, b_en) = TABS[ti];
+            let sx = tw.max(380.0) + 10.0;
+            app.line_segment([l.p(sx, 222.0), l.p(1800.0, 222.0)], l.stroke(2.0, G3));
+            app.line_segment([l.p(sx, 256.0), l.p(1800.0, 256.0)], l.stroke(2.0, G3));
+            let dc = l.p(sx + 8.0, 239.0);
+            let dd = l.s(5.0);
+            app.add(Shape::convex_polygon(vec![dc + vec2(0.0, -dd), dc + vec2(dd, 0.0), dc + vec2(0.0, dd), dc + vec2(-dd, 0.0)], B, Stroke::NONE));
+            let k = text(&app, &l, sx + 24.0, 239.0, Align2::LEFT_CENTER, &format!("{:02} · {}", pos_of(ti) + 1, if en() { a_en } else { a_es }), mono(), 14.0, 4.0, B);
+            text(&app, &l, l.inv(k.right_center()).x + 18.0, 239.0, Align2::LEFT_CENTER, &tab_desc(ti, if en() { b_en } else { b_es }), inter(), 16.0, 0.0, G5);
         }
         key(x + 6.0, "E");
 

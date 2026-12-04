@@ -593,7 +593,7 @@ impl App {
         let notices = self.notice_count();
         let sending = self.t_sending.load(Ordering::SeqCst);
         let scr = self.p5_tickets.get_or_insert_with(|| Box::new(p5::tickets::Tickets::new(&ctx)));
-        let act = scr.ui(ui, p5::tickets::Data { list, notices, msg: crate::account::message(), sending, reply: &mut reply, subject: &mut subject, body: &mut body, diag: &mut diag, admin, show_closed }, input);
+        let act = scr.ui(ui, p5::tickets::Data { list, notices, msg: crate::account::message(), sending, reply: &mut reply, subject: &mut subject, body: &mut body, diag: &mut diag, admin, show_closed, closed: raw.iter().filter(|t| t["status"] == "cerrado").count() }, input);
         self.t_diag = diag;
         match act {
             None => {}

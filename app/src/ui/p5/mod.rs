@@ -773,16 +773,19 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     // de derecha a izquierda: reloj, SFX, avisos, fecha
     let now = chrono_now();
     let x1 = x1 - chrome_buttons_w();
-    // (placa oscura detrás de fecha y hora: se leen también sobre fondos claros)
-    let plate = |right: f32, s: &str| {
-        let g = galley(p, l, s, mono(), 15.0, 1.0, G5);
-        let w = g.size().x / l.scale;
-        p.rect_filled(l.r(right - w - 6.0, cy - 12.0, w + 12.0, 24.0), 0.0, N);
+    // fecha y hora (zz3 ?p=8): «04 DIC ◆ 17:33», en BC blanco con contorno oscuro de 2 px:
+    // se lee sobre fondo claro, oscuro o mitad y mitad, sin placa
+    let outlined = |x: f32, s: &str, px: f32| -> Rect {
+        let g = galley(p, l, s, bc(), px, 0.5, B);
+        let r = egui::Align2::RIGHT_CENTER.anchor_size(l.p(x, cy), g.size());
+        let o = l.s(2.0);
+        for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+            p.galley_with_override_text_color(r.min + egui::vec2(dx * o, dy * o), g.clone(), N);
+        }
+        p.galley(r.min, g, B);
+        r
     };
-    let clock = format!("{:02}:{:02}", now.3, now.4);
-    plate(x1, &clock);
-    let r = text(p, l, x1, cy, egui::Align2::RIGHT_CENTER, &clock, mono(), 15.0, 1.0, G5);
-    let mut right = l.inv(r.left_top()).x - 20.0;
+    let mut right = x1;
     let chip_sfx = chip(ui, p, l, right, cy, if h.sfx_on { "SFX ON" } else { "SFX OFF" }, false, "hud_sfx");
     out.sfx = chip_sfx.1;
     right = chip_sfx.0 - 20.0;
@@ -791,9 +794,17 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
         out.notices = c.1;
         right = c.0 - 20.0;
     }
-    let date = format!("( {} / {:02} / {:02} )", now.0, now.1, now.2);
-    plate(right, &date);
-    let r = text(p, l, right, cy, egui::Align2::RIGHT_CENTER, &date, mono(), 15.0, 1.0, G5);
+    // hora, rombo y fecha
+    let r = outlined(right, &format!("{:02}:{:02}", now.3, now.4), 22.0);
+    right = l.inv(r.left_top()).x - 12.0;
+    let dc = l.p(right - 5.0, cy);
+    let dd = l.s(5.0);
+    p.add(Shape::convex_polygon(vec![dc + egui::vec2(0.0, -dd - 2.0), dc + egui::vec2(dd + 2.0, 0.0), dc + egui::vec2(0.0, dd + 2.0), dc + egui::vec2(-dd - 2.0, 0.0)], N, Stroke::NONE));
+    p.add(Shape::convex_polygon(vec![dc + egui::vec2(0.0, -dd), dc + egui::vec2(dd, 0.0), dc + egui::vec2(0.0, dd), dc + egui::vec2(-dd, 0.0)], B, Stroke::NONE));
+    right -= 22.0;
+    let months = if en() { ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] } else { ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"] };
+    let date = format!("{:02} {}", now.2, months[(now.1 as usize).clamp(1, 12) - 1]);
+    let r = outlined(right, &date, 17.0);
     right = l.inv(r.left_top()).x - 20.0;
     let x = x.max(f32::from_bits(HUD_MIN_X.swap(0, std::sync::atomic::Ordering::Relaxed)));
     let placa = HUD_PLACA.load(std::sync::atomic::Ordering::Relaxed) && right - x > 60.0;

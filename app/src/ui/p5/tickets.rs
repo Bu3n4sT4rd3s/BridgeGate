@@ -35,6 +35,8 @@ pub struct Data<'a> {
     pub admin: bool,
     /// (admin) se enseñan también los cerrados.
     pub show_closed: bool,
+    /// (admin) cuántos cerrados hay en total (para decir cuántos se ocultan).
+    pub closed: usize,
 }
 
 pub enum Action {
@@ -65,6 +67,8 @@ pub struct Tickets {
     last: Option<(String, usize, bool)>,
     msg_at: Option<std::time::Instant>,
     solved_at: Option<Anim>,
+    /// Aviso corto tras ACTUALIZAR / OCULTAR (si no, no se notaba nada).
+    flash: Option<(String, std::time::Instant)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -85,7 +89,7 @@ impl Tickets {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.45), sel: 0, new: None, logo, last: None, msg_at: None, solved_at: None }
+        Self { enter: Anim::new(0.45), sel: 0, new: None, logo, last: None, msg_at: None, solved_at: None, flash: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: Data, input: bool) -> Option<Action> {
@@ -166,6 +170,14 @@ impl Tickets {
             if rv.clicked() && free {
                 act = Some(Action::ToggleClosed);
             }
+            if let Some((m, t0)) = &self.flash {
+                let e = t0.elapsed().as_secs_f32();
+                if e < 2.5 {
+                    let a = if e < 2.0 { 1.0 } else { (2.5 - e) / 0.5 };
+                    text(&app, &l, 1804.0, 216.0, Align2::RIGHT_CENTER, m, mono(), 14.0, 4.0, B.gamma_multiply(a));
+                    ctx.request_repaint();
+                }
+            }
         }
         if rn.clicked() && free {
             if d.admin {
@@ -177,7 +189,7 @@ impl Tickets {
             }
         }
         if n == 0 {
-            text(&app, &l, 130.0, 360.0, Align2::LEFT_CENTER, &tx("Aún no has abierto ningún ticket.", "You haven't opened any ticket yet."), inter(), 20.0, 0.0, G4);
+            text(&app, &l, 130.0, 360.0, Align2::LEFT_CENTER, &if d.admin && !d.show_closed && d.closed > 0 { tx(&format!("Nada sin cerrar ({} cerrados ocultos).", d.closed), &format!("Nothing open ({} closed hidden).", d.closed)) } else { tx("Aún no has abierto ningún ticket.", "You haven't opened any ticket yet.") }, inter(), 20.0, 0.0, G4);
         }
         let first = self.sel.saturating_sub(4);
         for (i, tk) in d.list.iter().enumerate().skip(first).take(6) {
@@ -188,9 +200,9 @@ impl Tickets {
             let q = skew_quad(r, -4.0).to_vec();
             app.add(Shape::convex_polygon(q, if on { B } else { Color32::from_rgb(0x15, 0x15, 0x18) }, Stroke::NONE));
             let fg = if on { N } else { B };
-            let clip = app.with_clip_rect(l.r(x + 10.0, y, 400.0, 60.0).intersect(app.clip_rect()));
+            let clip = app.with_clip_rect(l.r(x + 10.0, y, 520.0, 46.0).intersect(app.clip_rect()));
             text(&clip, &l, x + 26.0, y + 30.0, Align2::LEFT_CENTER, &tk.subject, bcb(), 26.0, 0.0, fg);
-            text(&app, &l, x + 536.0, y + 34.0, Align2::RIGHT_CENTER, &format!("#{} · {}", tk.id.trim_start_matches('#'), tk.when.to_uppercase()), mono(), 12.0, 3.0, if on { G3 } else { G4 });
+            text(&app, &l, x + 536.0, y + 85.0, Align2::RIGHT_CENTER, &format!("#{} · {}", tk.id.trim_start_matches('#'), tk.when.to_uppercase()), mono(), 12.0, 3.0, if on { G3 } else { G4 });
             if let Some(m) = tk.msgs.last() {
                 let who = if m.mine { tx("Tú", "You") } else { tx("Soporte", "Support") };
                 let s: String = format!("{who}: {}", m.text).chars().take(56).collect();
@@ -220,8 +232,52 @@ impl Tickets {
         // conversación
         let sx = 760.0 + 300.0 * (1.0 - t);
         let sheet = [l.p(sx, 228.0), l.p(sx + 1050.0, 242.0), l.p(sx + 1040.0, 1000.0), l.p(sx - 12.0, 986.0)];
-        geom::fill(&app, &sheet.map(|v| v + l.v(-14.0, 14.0)), G3);
-        geom::fill(&app, &sheet, B);
+        if d.list.get(self.sel).is_none() {
+            geom::fill(&app, &sheet, Color32::from_rgb(0x14, 0x14, 0x16));
+            app.add(Shape::closed_line(sheet.to_vec(), l.stroke(2.0, G3)));
+            // rayas tenues
+            let rc = app.with_clip_rect(l.r(sx, 236.0, 1040.0, 756.0).intersect(app.clip_rect()));
+            for k in 0..40 {
+                let xx = sx - 400.0 + k as f32 * 40.0;
+                rc.line_segment([l.p(xx, 1000.0), l.p(xx + 500.0, 228.0)], l.stroke(1.0, Color32::from_white_alpha(6)));
+            }
+            // billete girado: contorno con muescas y una línea de puntos
+            let cx = sx + 520.0;
+            let cy = 470.0;
+            let rot = egui::emath::Rot2::from_angle((-8.0f32).to_radians());
+            let c = l.p(cx, cy);
+            let tp = |x: f32, y: f32| c + rot * l.v(x - 110.0, y - 80.0);
+            let mut pts = vec![tp(20.0, 30.0), tp(200.0, 30.0)];
+            for i in 0..=8 { let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 8.0; pts.push(tp(200.0 - 18.0 * a.cos(), 80.0 + 18.0 * a.sin())); }
+            pts.extend([tp(200.0, 130.0), tp(20.0, 130.0)]);
+            for i in 0..=8 { let a = std::f32::consts::FRAC_PI_2 - i as f32 * std::f32::consts::PI / 8.0; pts.push(tp(20.0 + 18.0 * a.cos(), 80.0 + 18.0 * a.sin())); }
+            app.add(Shape::closed_line(pts, l.stroke(6.0, B)));
+            for i in 0..6 { app.line_segment([tp(150.0, 34.0 + i as f32 * 16.0), tp(150.0, 42.0 + i as f32 * 16.0)], l.stroke(4.0, G4)); }
+            for (yy, w) in [(66.0, 72.0), (82.0, 56.0), (98.0, 64.0)] { app.line_segment([tp(48.0, yy), tp(48.0 + w, yy)], l.stroke(4.0, G4)); }
+            let empty = d.list.is_empty();
+            text(&app, &l, cx, 612.0, Align2::CENTER_CENTER, &if empty { tx("AÚN NO HAY TICKETS", "NO TICKETS YET") } else { tx("ELIGE UN TICKET", "PICK A TICKET") }, bc(), 54.0, 0.0, B);
+            text(&app, &l, cx, 662.0, Align2::CENTER_CENTER, &if empty { tx("Si algo falla o tienes una idea, abre uno y te respondemos aquí.", "If something breaks or you have an idea, open one and we answer here.") } else { tx("Toca uno de la lista para ver la conversación, o abre uno nuevo.", "Pick one from the list to see the conversation, or open a new one.") }, inter(), 19.0, 0.0, G5);
+            let cnt = |st: &str| d.list.iter().filter(|t| t.status == st).count();
+            for (k, (st, es, en_)) in [("abierto", "ABIERTO", "OPEN"), ("respondido", "RESPONDIDO", "ANSWERED"), ("cerrado", "CERRADO", "CLOSED")].iter().enumerate() {
+                let bx = cx - 270.0 + k as f32 * 180.0;
+                let r = l.r(bx, 700.0, 170.0, 86.0);
+                app.add(Shape::convex_polygon(skew_quad(r, -8.0).to_vec(), Color32::from_rgb(0x1C, 0x1C, 0x20), l.stroke(2.0, G3)));
+                text(&app, &l, bx + 85.0, 732.0, Align2::CENTER_CENTER, &cnt(st).to_string(), bc(), 40.0, 0.0, B);
+                text(&app, &l, bx + 85.0, 768.0, Align2::CENTER_CENTER, &tx(es, en_), mono(), 12.0, 3.0, G4);
+            }
+            if !d.admin {
+                let g = galley(&app, &l, &tx("+ NUEVO TICKET [N]", "+ NEW TICKET [N]"), bc(), 24.0, 0.0, N);
+                let bw = g.size().x / l.scale + 40.0;
+                let (rb, _) = button(ui, &app, &l, cx - bw / 2.0, 820.0, &tx("+ NUEVO TICKET [N]", "+ NEW TICKET [N]"), true, 24.0, "tk_new2");
+                if rb.clicked() && free {
+                    self.new = Some(Anim::new(0.25));
+                }
+            }
+            text(&app, &l, cx, 950.0, Align2::CENTER_CENTER, &tx("↑ ↓ ELEGIR · ENTER ABRIR", "↑ ↓ PICK · ENTER OPEN"), mono(), 13.0, 4.0, G4);
+        } else {
+            geom::fill(&app, &sheet.map(|v| v + l.v(-14.0, 14.0)), G3);
+            geom::fill(&app, &sheet, B);
+        }
         if let Some(tk) = d.list.get(self.sel) {
             let now = (tk.id.clone(), tk.msgs.len(), tk.status == "cerrado");
             if let Some((id, n, closed)) = &self.last {
@@ -376,6 +432,14 @@ impl Tickets {
         }
         if !self.enter.done() {
             ctx.request_repaint();
+        }
+        match &act {
+            Some(Action::Refresh) if input => self.flash = Some((tx("✓ LISTA ACTUALIZADA", "✓ LIST REFRESHED"), std::time::Instant::now())),
+            Some(Action::ToggleClosed) if input => {
+                let m = if d.closed == 0 { tx("NO HAY TICKETS CERRADOS", "NO CLOSED TICKETS") } else if d.show_closed { tx(&format!("{} CERRADOS OCULTOS", d.closed), &format!("{} CLOSED HIDDEN", d.closed)) } else { tx(&format!("{} CERRADOS A LA VISTA", d.closed), &format!("{} CLOSED SHOWN", d.closed)) };
+                self.flash = Some((m, std::time::Instant::now()));
+            }
+            _ => {}
         }
         if input { act } else { None }
     }
