@@ -100,6 +100,63 @@ impl Amigos {
         Self { enter: Anim::new(0.5), tab: 1, sel: 0, sel_at: Anim::new(0.3), dlg: None, confirm: None, logo, copied: None }
     }
 
+    /// Fondo (zz3 ?p=3): banda oscura y rayada abajo a la izquierda, puntos arriba a la derecha que
+    /// se desvanecen, dos rayos, una estrella que gira despacio y el nombre elegido gigante en contorno.
+    fn background(&self, ctx: &egui::Context, p: &Painter, l: &Lienzo, name: &str) {
+        let tt = ctx.input(|i| i.time) as f32;
+        let rot = |cx: f32, cy: f32, w: f32, h: f32, deg: f32| -> Vec<Pos2> {
+            let r = egui::emath::Rot2::from_angle(deg.to_radians());
+            [(-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), (-w / 2.0, h / 2.0)].iter().map(|(x, y)| l.p(cx, cy) + r * l.v(*x, *y)).collect()
+        };
+        // banda oscura y la rayada (girada −12°)
+        geom::fill(p, &rot(450.0, 700.0, 1300.0, 520.0, -12.0), Color32::from_rgb(0x14, 0x14, 0x16));
+        let band = rot(450.0, 830.0, 1300.0, 420.0, -12.0);
+        super::perfil::stripes_poly(p, l, &band, Color32::from_white_alpha(7), 28.0);
+        // puntos arriba a la derecha (más fuertes en la esquina)
+        let mut y: f32 = 54.0;
+        while y < 520.0 {
+            let mut x: f32 = 1020.0;
+            while x < 1900.0 {
+                let f = (((x - 1020.0) / 880.0 + (520.0 - y) / 470.0) / 2.0).clamp(0.0, 1.0);
+                let f = ((f - 0.3) / 0.7).clamp(0.0, 1.0);
+                if f > 0.02 {
+                    p.circle_filled(l.p(x, y), l.s(2.0), Color32::from_white_alpha((20.0 * f) as u8));
+                }
+                x += 18.0;
+            }
+            y += 18.0;
+        }
+        // rayos
+        geom::fill(p, &rot(643.0, 550.0, 6.0, 1500.0, 18.0), Color32::from_white_alpha(20));
+        geom::fill(p, &rot(701.0, 550.0, 2.0, 1500.0, 18.0), Color32::from_white_alpha(30));
+        // estrella que gira (40 s por vuelta)
+        let c = l.p(620.0, 210.0);
+        let a0 = tt / 40.0 * std::f32::consts::TAU;
+        let star: Vec<Pos2> = (0..10).map(|i| {
+            let a = a0 + (i as f32 * 36.0 - 90.0).to_radians();
+            let r = if i % 2 == 0 { 96.0 } else { 38.0 };
+            c + egui::vec2(a.cos(), a.sin()) * l.s(r)
+        }).collect();
+        geom::fill(p, &star, Color32::from_white_alpha(18));
+        // nombre gigante en contorno, girado −8° y a la deriva (26 s ida y vuelta)
+        if !name.is_empty() {
+            let ph = (tt % 52.0) / 26.0;
+            let drift = 160.0 * if ph < 1.0 { ph } else { 2.0 - ph };
+            let k = 4.0;
+            let g = galley(p, l, &name.to_uppercase(), bc(), 108.0, 0.0, B);
+            let size = g.size() * k / l.scale;
+            let cc = l.p(1980.0 - size.x / 2.0 - drift, 180.0 + size.y * 0.4);
+            let o = l.s(3.0);
+            for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
+                text_rot_scaled(p, cc + egui::vec2(dx * o, dy * o), g.clone(), -8.0, Color32::from_white_alpha(16), k);
+            }
+            text_rot_scaled(p, cc, g, -8.0, Color32::from_rgb(0x15, 0x15, 0x18), k);
+        }
+        if !reduce_motion() {
+            ctx.request_repaint();
+        }
+    }
+
     fn open(&mut self, d: Dlg) {
         self.dlg = Some((Anim::new(0.25), d));
         sfx::play("abrir");
@@ -165,6 +222,7 @@ impl Amigos {
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.5).clamp(0.0, 1.0)) };
         // mitad derecha algo más clara, en diagonal
         geom::fill(&app, &[l.p(970.0, 50.0), l.p(1900.0, 50.0), l.p(1900.0, 1040.0), l.p(884.0, 1040.0)], Color32::from_rgb(0x15, 0x15, 0x18));
+        self.background(&ctx, &app, &l, d.tabs[self.tab].get(self.sel).map(|e| e.name.as_str()).unwrap_or(""));
         let online = d.tabs[0].len();
         let status = match list.get(self.sel) {
             Some(e) => tx(&format!("AMIGOS :: {online} en línea · {} seleccionado", e.name.to_lowercase()), &format!("FRIENDS :: {online} online · {} selected", e.name.to_lowercase())),
@@ -185,15 +243,19 @@ impl Amigos {
             let w = g.size().x / l.scale + gc.size().x / l.scale + 34.0;
             let r = l.r(x, 316.0, w, 32.0);
             let q = skew_quad(r, -12.0).to_vec();
+            let tresp = ui.interact(r, ui.id().with(("am_tab", i)), egui::Sense::click());
+            hover_own(&tresp);
             if on {
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), Color32::from_rgb(0x5A, 0x5A, 0x60), Stroke::NONE));
                 app.add(Shape::convex_polygon(q, B, Stroke::NONE));
+            } else if tresp.hovered() {
+                app.add(Shape::convex_polygon(q, Color32::from_rgb(0x22, 0x22, 0x26), l.stroke(2.0, B)));
             } else {
                 app.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, G3)));
             }
             app.galley(pos2(r.left() + l.s(14.0), r.center().y - g.size().y / 2.0), g.clone(), N);
             app.galley(pos2(r.left() + l.s(18.0) + g.size().x, r.center().y - gc.size().y / 2.0 + l.s(2.0)), gc, N);
-            if ui.interact(r, ui.id().with(("am_tab", i)), egui::Sense::click()).clicked() {
+            if tresp.clicked() {
                 self.tab = i;
                 self.sel = 0;
                 trans::tab(&ctx);
@@ -226,6 +288,8 @@ impl Amigos {
             let r = l.r(x0, y0, w, h);
             let q = skew_quad(r, -2.0).to_vec();
             let fg = B.gamma_multiply(fade);
+            let resp = ui.interact(r, ui.id().with(("am_fila", k)), egui::Sense::click());
+            hover_own(&resp);
             if rel == 0 {
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(12.0, 12.0)).collect(), Color32::from_rgb(0x2E, 0x2E, 0x33), Stroke::NONE));
                 app.add(Shape::convex_polygon(q.clone(), N, Stroke::NONE));
@@ -236,7 +300,7 @@ impl Amigos {
                 app.add(Shape::convex_polygon(vec![a + l.v(0.0, -20.0), a + l.v(26.0, 0.0), a + l.v(0.0, 20.0)], B, Stroke::NONE));
             } else {
                 app.add(Shape::convex_polygon(q.clone(), Color32::from_rgb(0x13, 0x13, 0x16), Stroke::NONE));
-                app.add(Shape::closed_line(q, l.stroke(2.0, Color32::from_rgb(0x2A, 0x2A, 0x2E))));
+                app.add(Shape::closed_line(q, if resp.hovered() { l.stroke(3.0, B) } else { l.stroke(2.0, Color32::from_rgb(0x2A, 0x2A, 0x2E)) }));
             }
             let av = if rel == 0 { 42.0 } else { 36.0 };
             let c = l.p(x0 + 30.0 + av, y0 + h / 2.0);
@@ -259,7 +323,6 @@ impl Amigos {
             if !e.badge.is_empty() && rel == 0 {
                 tag(&app, &l, x0 + w - 150.0, y0 + 10.0, &e.badge, bc(), 20.0, 4.0, true, 3.0);
             }
-            let resp = ui.interact(r, ui.id().with(("am_fila", k)), egui::Sense::click());
             if resp.clicked() && !dialog {
                 if rel == 0 {
                     act = self.primary(e);
