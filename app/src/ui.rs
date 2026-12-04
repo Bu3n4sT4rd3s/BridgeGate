@@ -655,7 +655,7 @@ fn add_button(ui: &mut egui::Ui, label: &str) -> bool {
 fn load_tex(ctx: &egui::Context, key: &str, data: &[u8], w: u32, h: u32) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(data).ok()?.thumbnail(w, h).to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
-    Some(ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR))
+    Some(ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), p5::TEX))
 }
 
 fn pick_image() -> Option<Vec<u8>> {
@@ -3296,6 +3296,16 @@ impl App {
             self.capture_step(&ctx);
         }
         EN.store(self.prof.lang == "en", Ordering::Relaxed);
+        // sonido: al empezar se toma del perfil; luego el interruptor (HUD, F9, Ajustes) manda y se guarda
+        {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| p5::sfx::set_on_quiet(!self.prof.sfx_off));
+            if p5::sfx::on() == self.prof.sfx_off {
+                self.prof.sfx_off = !p5::sfx::on();
+                let _ = profile::save_profile(&self.prof);
+            }
+            p5::sfx::apply(self.prof.sfx_vol as f32 / 100.0, self.prof.sfx_ui as f32 / 100.0, !self.prof.sfx_hover_off, !self.prof.sfx_notices_off, self.prof.sfx_nav);
+        }
         let theme = self.prof.theme.clone();
         if self.applied_theme.as_deref() != Some(theme.as_str()) {
             match theme.as_str() {
@@ -3641,7 +3651,8 @@ impl App {
                 ui.add_space(4.0);
             });
         }
-        if backend::offer_install() {
+        // (en las pantallas nuevas no: la barra encogía el lienzo y fuera del marco se veía una franja negra)
+        if backend::offer_install() && !p5_on {
             egui::Panel::bottom("instalar").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tx!("Bridge;Gate no está instalado en este PC (se ejecuta desde esta carpeta).", "Bridge;Gate is not installed on this PC (it runs from this folder)."));
@@ -3750,7 +3761,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::update::upload_logs_background(k);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1080.0, 720.0]).with_min_inner_size([720.0, 480.0]).with_visible(!hidden).with_transparent(!cfg!(windows) && std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
+        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1260.0, 686.0]).with_min_inner_size([900.0, 490.0]).with_visible(!hidden).with_transparent(!cfg!(windows) && std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());

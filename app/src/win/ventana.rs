@@ -1,8 +1,62 @@
 //! Ventana propia (spec-egui.md §13): recorta la ventana principal a un rectángulo redondeado
 //! para que fuera del marco se vea el escritorio.
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SetWindowPos, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_NOSIZE, WINDOWPOS, WM_SIZING, WM_WINDOWPOSCHANGING};
+
+/// Proporción del marco (1800×980 del lienzo): la ventana la mantiene al redimensionarla, para que
+/// no queden franjas vacías arriba y abajo (ni a los lados).
+const ASPECT: f32 = 1800.0 / 980.0;
+
+unsafe extern "system" fn sizing(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if msg == WM_SIZING && lp.0 != 0 {
+        let r = unsafe { &mut *(lp.0 as *mut RECT) };
+        let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        match wp.0 as u32 {
+            // izquierda / derecha: manda el ancho
+            1 | 2 => r.bottom = r.top + (w / ASPECT).round() as i32,
+            // arriba / abajo: manda el alto
+            3 | 6 => r.right = r.left + (h * ASPECT).round() as i32,
+            // esquinas de arriba: manda el ancho y se mueve el borde de arriba
+            4 | 5 => r.top = r.bottom - (w / ASPECT).round() as i32,
+            // esquinas de abajo
+            _ => r.bottom = r.top + (w / ASPECT).round() as i32,
+        }
+        return LRESULT(1);
+    }
+    if msg == WM_WINDOWPOSCHANGING && lp.0 != 0 && !unsafe { IsZoomed(hwnd) }.as_bool() {
+        // (también al encajarla Windows contra un borde de la pantalla: sigue con su forma)
+        let wp_ = unsafe { &mut *(lp.0 as *mut WINDOWPOS) };
+        if (wp_.flags & SWP_NOSIZE).0 == 0 && wp_.cx > 0 {
+            let h = (wp_.cx as f32 / ASPECT).round() as i32;
+            if (h - wp_.cy).abs() > 2 {
+                wp_.cy = h;
+            }
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
+/// Instala (una vez) el ajuste de proporción y corrige el tamaño actual si no la tiene.
+fn keep_aspect(hwnd: HWND) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(sizing), 0x5052, 0);
+        let mut r = RECT::default();
+        if !IsZoomed(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
+            let w = r.right - r.left;
+            let h = (w as f32 / ASPECT).round() as i32;
+            if (h - (r.bottom - r.top)).abs() > 2 {
+                let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+}
 
 static LAST: std::sync::Mutex<Option<(i32, i32, i32)>> = std::sync::Mutex::new(None);
 
@@ -16,6 +70,7 @@ pub fn round_corners(radius: f32, size: eframe::egui::Vec2) {
     let Some(h) = super::overlay_fx::find_window(super::overlay_fx::ui_thread(), "Bridge;Gate") else { return };
     *last = Some(key);
     let hwnd = HWND(h as *mut _);
+    keep_aspect(hwnd);
     unsafe {
         if key.2 <= 0 {
             SetWindowRgn(hwnd, Some(HRGN::default()), true);

@@ -291,7 +291,8 @@ impl Lienzo {
         pos2((p.x - self.origin.x) / self.scale, (p.y - self.origin.y) / self.scale)
     }
     pub fn font(&self, fam: FontFamily, px: f32) -> FontId {
-        FontId::new((px * self.scale).max(1.0), fam)
+        // (en ventana el diseño se dibuja al ~65 %: las letras más pequeñas no bajan de 8,5 pt)
+        FontId::new((px * self.scale).max(if px >= 8.0 { 8.5 } else { 1.0 }), fam)
     }
     pub fn stroke(&self, px: f32, c: Color32) -> Stroke {
         Stroke::new((px * self.scale).max(1.0), c)
@@ -300,6 +301,10 @@ impl Lienzo {
 
 // ------------------------------------------------------------------ texto
 /// Texto con espaciado entre letras (Mono «// PREVIEW», subtítulos…).
+/// Imágenes del rediseño: con mipmaps, para que al dibujarlas más pequeñas (la ventana no ocupa
+/// toda la pantalla) no salgan pixeladas.
+pub const TEX: egui::TextureOptions = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+
 pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Arc<egui::Galley> {
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
@@ -659,23 +664,30 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
         }
         x -= 40.0;
     }
-    // arrastrar: la barra del HUD (o la franja de arriba si la pantalla no tiene HUD)
-    let drag = HUD_DRAG.lock().unwrap().take().unwrap_or_else(|| l.r(60.0, 50.0, x + 34.0 - 60.0 - 10.0, 64.0));
-    let resp = area("arrastrar", drag, egui::Sense::click_and_drag());
-    if resp.double_clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxd));
-    } else if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.press_start_time().is_some_and(|t| i.time - t > 0.15)) {
-        // (como el ejemplo de ventana propia de egui: en cuanto se pulsa y se mueve; con
-        // drag_started llegaba tarde y el sistema ya no veía el botón pulsado)
+    // arrastrar: toda la franja de arriba (margen + HUD) donde no haya nada que se pueda pulsar.
+    // (antes era un área encima de la caja de estado: si la ventana no tenía la proporción del
+    // marco, la caja bajaba y arriba quedaba una franja muerta; y la caja era pequeña)
+    let _ = HUD_DRAG.lock().unwrap().take();
+    let band = Rect::from_min_max(win.min, pos2(l.p(x + 34.0 - 10.0, 0.0).x, l.p(0.0, 50.0 + 64.0 + 8.0).y));
+    let (pressed, dbl, at) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.button_double_clicked(egui::PointerButton::Primary), i.pointer.interact_pos()));
+    if (pressed || dbl) && at.is_some_and(|p| band.contains(p) && win.shrink(8.0).contains(p)) {
+        let top = ctx.interaction_snapshot(|s| s.hovered.iter().next().copied());
+        let busy = top.and_then(|id| ctx.read_response(id)).is_some_and(|r| r.sense.senses_click() || r.sense.senses_drag());
         static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::info!("ventana: arrastrar desde el HUD (maximizada: {maxd})");
+            tracing::info!("ventana: clic en la franja de arriba · encima hay algo pulsable: {busy} (maximizada: {maxd})");
         }
-        if maxd {
-            // (maximizada no se puede arrastrar: primero vuelve a su tamaño)
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+        if !busy {
+            if dbl {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxd));
+            } else {
+                if maxd {
+                    // (maximizada no se puede arrastrar: primero vuelve a su tamaño)
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
     // redimensionar: franja de 6 px por dentro de los bordes
     if !maxd {
@@ -683,22 +695,28 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
         let e = 6.0;
         let c = 14.0;
         let (w0, w1) = (win.min, win.max);
+        // (las esquinas de la ventana están redondeadas: la región recorta los clics del pico, así
+        // que la zona de cada esquina se mete hacia dentro, sobre el arco)
+        let k = l.s(34.0) * 0.4;
+        let corner = |p: Pos2, sx: f32, sy: f32| Rect::from_center_size(p + vec2(sx * k, sy * k), vec2(c * 1.6, c * 1.6));
         let zones = [
             ("n", Rect::from_min_max(pos2(w0.x + c, w0.y), pos2(w1.x - c, w0.y + e)), D::North, egui::CursorIcon::ResizeVertical),
             ("s", Rect::from_min_max(pos2(w0.x + c, w1.y - e), pos2(w1.x - c, w1.y)), D::South, egui::CursorIcon::ResizeVertical),
             ("w", Rect::from_min_max(pos2(w0.x, w0.y + c), pos2(w0.x + e, w1.y - c)), D::West, egui::CursorIcon::ResizeHorizontal),
             ("e", Rect::from_min_max(pos2(w1.x - e, w0.y + c), pos2(w1.x, w1.y - c)), D::East, egui::CursorIcon::ResizeHorizontal),
-            ("nw", Rect::from_min_max(w0, w0 + vec2(c, c)), D::NorthWest, egui::CursorIcon::ResizeNwSe),
-            ("se", Rect::from_min_max(w1 - vec2(c, c), w1), D::SouthEast, egui::CursorIcon::ResizeNwSe),
-            ("ne", Rect::from_min_max(pos2(w1.x - c, w0.y), pos2(w1.x, w0.y + c)), D::NorthEast, egui::CursorIcon::ResizeNeSw),
-            ("sw", Rect::from_min_max(pos2(w0.x, w1.y - c), pos2(w0.x + c, w1.y)), D::SouthWest, egui::CursorIcon::ResizeNeSw),
+            ("nw", corner(w0, 1.0, 1.0), D::NorthWest, egui::CursorIcon::ResizeNwSe),
+            ("se", corner(w1, -1.0, -1.0), D::SouthEast, egui::CursorIcon::ResizeNwSe),
+            ("ne", corner(pos2(w1.x, w0.y), -1.0, 1.0), D::NorthEast, egui::CursorIcon::ResizeNeSw),
+            ("sw", corner(pos2(w0.x, w1.y), 1.0, -1.0), D::SouthWest, egui::CursorIcon::ResizeNeSw),
         ];
         for (id, r, dir, cur) in zones {
             let resp = area(id, r, egui::Sense::drag());
             if resp.hovered() || resp.dragged() {
                 ctx.set_cursor_icon(cur);
             }
-            if resp.drag_started() {
+            // (al pulsar, no al empezar a arrastrar: como con StartDrag, si se espera a que el ratón
+            // se mueva, Windows empieza tarde y el borde se queda atrás)
+            if resp.hovered() && ctx.input(|i| i.pointer.primary_pressed()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
             }
         }

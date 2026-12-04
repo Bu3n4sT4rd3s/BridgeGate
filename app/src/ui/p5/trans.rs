@@ -73,18 +73,10 @@ pub fn start(ctx: &egui::Context) -> f32 {
     kind.secs()
 }
 
-/// Cambio de pestaña dentro de una pantalla: sonido de pestaña y la mitad que destapa.
-pub fn tab(ctx: &egui::Context) {
+/// Cambio de pestaña dentro de una pantalla: solo el sonido de navegación (sin transición: las
+/// transiciones son para cambiar de pantalla; en cada pestaña cansaban y tapaban el contenido).
+pub fn tab(_ctx: &egui::Context) {
     sfx::nav("pestana");
-    if reduce_motion() {
-        return;
-    }
-    let kind = match pick() {
-        Kind::Tele => Kind::Estrella, // (sin captura de la pestaña vieja, TELE no tiene sentido aquí)
-        k => k,
-    };
-    *CUR.lock().unwrap() = Some(State { kind, start: Instant::now() - std::time::Duration::from_secs_f32(kind.secs() / 2.0), snap: None, wants_snap: false });
-    ctx.request_repaint();
 }
 
 /// Lo que le queda a la mitad que destapa (0 si no hay transición o aún está tapando).

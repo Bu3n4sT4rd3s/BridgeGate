@@ -46,7 +46,18 @@ impl App {
                 let th = match self.prof.theme.as_str() { "oscuro" => 1, "claro" => 2, _ => 0 };
                 add("theme", Row::Chips { title: t("Tema", "Theme"), help: t("Las pantallas nuevas siempre son en blanco y negro; esto cambia las clásicas.", "The new screens are always black and white; this changes the classic ones."), opts: vec![t("COMO WINDOWS", "LIKE WINDOWS"), t("OSCURO", "DARK"), t("CLARO", "LIGHT")], cur: th });
                 add("lang", Row::Chips { title: t("Idioma", "Language"), help: String::new(), opts: vec!["ESPAÑOL".into(), "ENGLISH".into()], cur: (self.prof.lang == "en") as usize });
+                add("", Row::Group(t("SONIDO", "SOUND")));
+                let pct = [0u8, 20, 40, 60, 80, 100];
+                let near = |v: u8| pct.iter().enumerate().min_by_key(|(_, p)| (**p as i16 - v as i16).abs()).map(|(i, _)| i).unwrap_or(3);
+                add("sfx_vol", Row::Chips { title: t("Volumen general", "Overall volume"), help: t("Todos los sonidos de Bridge;Gate (no el del juego).", "Every Bridge;Gate sound (not the game's)."), opts: pct.iter().map(|p| format!("{p} %")).collect(), cur: near(self.prof.sfx_vol) });
                 add("sfx", Row::Switch { title: t("Sonidos de la interfaz", "Interface sounds"), help: t("Los efectos al moverte por los menús (también F9).", "The effects when moving through menus (also F9)."), on: p5::sfx::on() });
+                if p5::sfx::on() {
+                    add("sfx_ui", Row::Chips { title: t("Volumen de la interfaz", "Interface volume"), help: t("Respecto al volumen general.", "Relative to the overall volume."), opts: pct.iter().map(|p| format!("{p} %")).collect(), cur: near(self.prof.sfx_ui) });
+                    add("sfx_nav", Row::Chips { title: t("Sonido al navegar", "Navigation sound"), help: t("El que suena al moverte entre opciones y pestañas.", "The one you hear when moving between options and tabs."), opts: vec![t("SUAVE", "SOFT"), t("GRAVE", "LOW"), t("ORIGINAL", "ORIGINAL")], cur: self.prof.sfx_nav.min(2) as usize });
+                    add("sfx_hover", Row::Switch { title: t("Sonar al pasar el ratón", "Sound on mouse hover"), help: t("Un toque al pasar por encima de algo que se puede pulsar.", "A tick when hovering something you can click."), on: !self.prof.sfx_hover_off });
+                }
+                add("sfx_not", Row::Switch { title: t("Sonidos de avisos y mensajes", "Notice and message sounds"), help: t("Avisos, mensajes del chat, medallas y subidas de nivel.", "Notices, chat messages, medals and level-ups."), on: !self.prof.sfx_notices_off });
+                add("sfx_test", Row::Button { title: t("Probar el sonido", "Test the sound"), help: t("Suena un efecto con el volumen elegido.", "Plays an effect at the chosen volume."), label: t("PROBAR", "TEST") });
             }
             2 => {
                 add("", Row::Group(t("AL CONECTAR", "WHEN CONNECTING")));
@@ -268,6 +279,32 @@ impl App {
                     save = true;
                 }
                 (Row::Switch { on, .. }, "sfx") => p5::sfx::set_on(*on),
+                (Row::Chips { cur, .. }, "sfx_vol") => {
+                    self.prof.sfx_vol = [0, 20, 40, 60, 80, 100][*cur];
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "sfx_ui") => {
+                    self.prof.sfx_ui = [0, 20, 40, 60, 80, 100][*cur];
+                    save = true;
+                }
+                (Row::Chips { cur, .. }, "sfx_nav") => {
+                    self.prof.sfx_nav = *cur as u8;
+                    p5::sfx::apply(self.prof.sfx_vol as f32 / 100.0, self.prof.sfx_ui as f32 / 100.0, !self.prof.sfx_hover_off, !self.prof.sfx_notices_off, self.prof.sfx_nav);
+                    p5::sfx::play("mover");
+                    save = true;
+                }
+                (Row::Switch { on, .. }, "sfx_hover") => {
+                    self.prof.sfx_hover_off = !*on;
+                    save = true;
+                }
+                (Row::Switch { on, .. }, "sfx_not") => {
+                    self.prof.sfx_notices_off = !*on;
+                    save = true;
+                }
+                (_, "sfx_test") if e == Ev::Pressed => {
+                    p5::sfx::apply(self.prof.sfx_vol as f32 / 100.0, self.prof.sfx_ui as f32 / 100.0, !self.prof.sfx_hover_off, !self.prof.sfx_notices_off, self.prof.sfx_nav);
+                    p5::sfx::test();
+                }
                 (Row::Chips { cur, .. }, "countdown") => {
                     self.prof.connect_countdown = [0, 3, 5, 10, 15, 30][*cur];
                     save = true;
