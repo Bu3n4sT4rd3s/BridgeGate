@@ -405,7 +405,7 @@ impl App {
         }
         let lvl = |p: &Perms| if p.desktop { t("TODO", "ALL") } else { t("SOLO JUGAR", "PLAY ONLY") };
         let summary = t(
-            &format!("MIS PCS: {} · AMIGOS: {} · CON CÓDIGO: {} · {} EXCEPCIONES", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len()),
+            &format!("MIS PCS: {} · AMIGOS: {} · CON CÓDIGO: {} · {} {}", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len(), if self.prof.access_ex.len() == 1 { "EXCEPCIÓN" } else { "EXCEPCIONES" }),
             &format!("MY PCS: {} · FRIENDS: {} · WITH A CODE: {} · {} EXCEPTIONS", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len()),
         );
         let games = self.p5_acc_games.map(|c| {

@@ -43,6 +43,7 @@ impl App {
                 add("lock", Row::Switch { title: t("Pedir mi contraseña al abrir Bridge;Gate", "Ask for my password when opening Bridge;Gate"), help: t("Útil si este PC lo usa más gente: sin la contraseña no pueden usar tu cuenta.", "Useful if other people use this PC: without the password they can't use your account."), on: self.prof.lock_on_open });
             }
             1 => {
+                add("", Row::Group(t("ASPECTO", "LOOK")));
                 let th = match self.prof.theme.as_str() { "oscuro" => 1, "claro" => 2, _ => 0 };
                 add("theme", Row::Chips { title: t("Tema", "Theme"), help: t("Las pantallas nuevas siempre son en blanco y negro; esto cambia las clásicas.", "The new screens are always black and white; this changes the classic ones."), opts: vec![t("COMO WINDOWS", "LIKE WINDOWS"), t("OSCURO", "DARK"), t("CLARO", "LIGHT")], cur: th });
                 add("lang", Row::Chips { title: t("Idioma", "Language"), help: String::new(), opts: vec!["ESPAÑOL".into(), "ENGLISH".into()], cur: (self.prof.lang == "en") as usize });
@@ -130,7 +131,7 @@ impl App {
                     }
                 }
                 add("", Row::Group(t("REGLAS DE LA PARTIDA (POR DEFECTO)", "GAME RULES (DEFAULT)")));
-                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("El admin puede cambiarlas durante la partida.", "The admin can change them during the game."), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(1, 8) - 1) as usize });
+                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("Lo mismo que «Plazas de jugador» en Compartir. El admin puede cambiarlo durante la partida.", "Same as «Player seats» in Share. The admin can change it during the game."), opts: (2..=4).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(2, 4) - 2) as usize });
                 add("rr_appr", Row::Chips { title: t("Quién deja entrar a una partida en curso", "Who lets people into a game in progress"), help: String::new(), opts: vec![t("EL ADMIN", "THE ADMIN"), t("YO", "ME"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match self.prof.room_approval { 2 => 1, 0 => 2, _ => 0 } });
                 add("rr_own", Row::Switch { title: t("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking"), help: String::new(), on: self.prof.own_pcs_direct });
                 add("rr_spec", Row::Chips { title: t("Espectadores como máximo", "Max spectators"), help: String::new(), opts: RR_SPEC.iter().map(|n| n.to_string()).collect(), cur: RR_SPEC.iter().position(|n| *n >= self.prof.room_spectators).unwrap_or(RR_SPEC.len() - 1) });
@@ -417,7 +418,7 @@ impl App {
                 }
                 (_, "pin_del") => backend::set_unlock_pin(None),
                 (Row::Chips { cur, .. }, "rr_max") => {
-                    self.prof.room_max = *cur as u8 + 1;
+                    self.prof.room_max = *cur as u8 + 2;
                     save = true;
                 }
                 (Row::Chips { cur, .. }, "rr_appr") => {

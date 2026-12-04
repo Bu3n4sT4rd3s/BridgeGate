@@ -611,7 +611,7 @@ impl Conectar {
             for b in 0..3 {
                 text(p, l, lx + b as f32 * 0.35, pos.y - 13.0 * k, al, &lab, inter(), px, 0.0, col.gamma_multiply(op));
             }
-            let sub = if let Some(sec) = pc.waking { format!("{} {}:{:02}", tx("ENCENDIENDO", "TURNING ON"), sec / 60, sec % 60) } else if off { tx("SIN SEÑAL", "NO SIGNAL") } else if let Some(ms) = pc.ping { format!("{ms} ms") } else { state_text(pc.state) };
+            let sub = if let Some(sec) = pc.waking { format!("{} {}:{:02}", tx("ENCENDIENDO", "TURNING ON"), sec / 60, sec % 60) } else if off { tx("APAGADO", "OFF") } else if let Some(ms) = pc.ping { format!("{ms} ms") } else { state_text(pc.state) };
             let al2 = if right { Align2::LEFT_TOP } else { Align2::RIGHT_TOP };
             text(p, l, lx, pos.y - 8.0 * k, al2, &sub, mono(), 13.0 * k / 0.93, 1.0, dim.gamma_multiply(op));
             let hit = Rect::from_center_size(pp, l.v(60.0, 60.0));
@@ -756,10 +756,10 @@ impl Conectar {
         }
         rows.push((tx("JUGANDO", "PLAYING"), if pc.game.is_empty() { "—".into() } else if pc.players > 1 { format!("{} · {} {}", pc.game, pc.players, tx("jugadores", "players")) } else { pc.game.clone() }));
         if pc.state == State::Off {
-            rows.push((tx("ESTADO", "STATUS"), match pc.waking {
-                Some(sec) => format!("{} {}:{:02}", tx("encendiéndose", "turning on"), sec / 60, sec % 60),
-                None => tx("apagado", "off"),
-            }));
+            // (el «apagado» ya lo dice la etiqueta de arriba: aquí solo el encendido en curso)
+            if let Some(sec) = pc.waking {
+                rows.push((tx("ESTADO", "STATUS"), format!("{} {}:{:02}", tx("encendiéndose", "turning on"), sec / 60, sec % 60)));
+            }
         } else if let Some(u) = &pc.up {
             rows.push((tx("ENCENDIDO", "ON FOR"), u.clone()));
         }

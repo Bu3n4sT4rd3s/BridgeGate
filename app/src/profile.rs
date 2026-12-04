@@ -273,7 +273,7 @@ fn default_sfx_vol() -> u8 {
 }
 
 fn default_sfx_ui() -> u8 {
-    70
+    80
 }
 
 fn default_room_max() -> u8 {

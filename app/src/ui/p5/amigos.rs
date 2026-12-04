@@ -407,7 +407,7 @@ impl Amigos {
                 text(p, l, x, y + 10.0, Align2::LEFT_CENTER, &tx("SUS PCS", "THEIR PCS"), mono(), 14.0, 4.0, G4);
                 y += 30.0;
                 for dv in devices.iter().take(4) {
-                    let st = if dv.online { dv.status.clone() } else { tx("APAGADO", "OFF") };
+                    let st = if !dv.online { tx("APAGADO", "OFF") } else if !game.is_empty() && dv.status.to_lowercase().contains(&game.to_lowercase()) { tx("EN PARTIDA", "IN A GAME") } else { dv.status.clone() };
                     text(p, l, x, y + 14.0, Align2::LEFT_CENTER, &format!("{}  ·  {}", dv.label.to_uppercase(), st.to_uppercase()), mono(), 15.0, 2.0, if dv.online { B } else { G4 });
                     // (encenderlo: desde Conectar)
                     y += 34.0;

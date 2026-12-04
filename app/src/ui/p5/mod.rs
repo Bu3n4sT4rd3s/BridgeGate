@@ -757,7 +757,15 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     // de derecha a izquierda: reloj, SFX, avisos, fecha
     let now = chrono_now();
     let x1 = x1 - chrome_buttons_w();
-    let r = text(p, l, x1, cy, egui::Align2::RIGHT_CENTER, &format!("{:02}:{:02}", now.3, now.4), mono(), 15.0, 1.0, G5);
+    // (placa oscura detrás de fecha y hora: se leen también sobre fondos claros)
+    let plate = |right: f32, s: &str| {
+        let g = galley(p, l, s, mono(), 15.0, 1.0, G5);
+        let w = g.size().x / l.scale;
+        p.rect_filled(l.r(right - w - 6.0, cy - 12.0, w + 12.0, 24.0), 0.0, N);
+    };
+    let clock = format!("{:02}:{:02}", now.3, now.4);
+    plate(x1, &clock);
+    let r = text(p, l, x1, cy, egui::Align2::RIGHT_CENTER, &clock, mono(), 15.0, 1.0, G5);
     let mut right = l.inv(r.left_top()).x - 20.0;
     let chip_sfx = chip(ui, p, l, right, cy, if h.sfx_on { "SFX ON" } else { "SFX OFF" }, false, "hud_sfx");
     out.sfx = chip_sfx.1;
@@ -767,7 +775,9 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
         out.notices = c.1;
         right = c.0 - 20.0;
     }
-    let r = text(p, l, right, cy, egui::Align2::RIGHT_CENTER, &format!("( {} / {:02} / {:02} )", now.0, now.1, now.2), mono(), 15.0, 1.0, G5);
+    let date = format!("( {} / {:02} / {:02} )", now.0, now.1, now.2);
+    plate(right, &date);
+    let r = text(p, l, right, cy, egui::Align2::RIGHT_CENTER, &date, mono(), 15.0, 1.0, G5);
     right = l.inv(r.left_top()).x - 20.0;
     let x = x.max(f32::from_bits(HUD_MIN_X.swap(0, std::sync::atomic::Ordering::Relaxed)));
     let placa = HUD_PLACA.load(std::sync::atomic::Ordering::Relaxed) && right - x > 60.0;
@@ -800,7 +810,9 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     } else if right - x > 60.0 {
         let b = l.r(x, cy - 17.0, right - x, 34.0);
         p.rect_stroke(b, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
-        let g = galley(p, l, h.status, mono(), 15.0, 1.0, G5);
+        // (la pantalla, antes de «::», siempre en mayúsculas; el resto tal cual)
+        let st = match h.status.split_once("::") { Some((a, b)) => format!("{}::{}", a.to_uppercase(), b), None => h.status.to_string() };
+        let g = galley(p, l, &st, mono(), 15.0, 1.0, G5);
         let clip = p.with_clip_rect(b.shrink(l.s(4.0)));
         clip.galley(pos2(b.left() + l.s(14.0), b.center().y - g.size().y / 2.0), g, G5);
     }
