@@ -353,7 +353,16 @@ impl App {
         // (muestra: «crear sala» abre una sala de mentira y van entrando jugadores)
         static MUESTRA_SALA: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
         let fake = if muestra { *MUESTRA_SALA.lock().unwrap() } else { None };
-        let room_on = self.host.as_ref().and_then(|h| h.local_id()).is_some() || muestra && (std::env::var_os("PUENTE_P5_SALA").is_some() || fake.is_some());
+        let room_on = self.host.as_ref().and_then(|h| h.local_id()).is_some() || muestra && !self.p5_salon_closed && (std::env::var_os("PUENTE_P5_SALON").is_some() || fake.is_some());
+        // con la sala abierta, su propia pantalla (zw_sala): se entra directamente al crearla
+        if room_on {
+            self.salon_p5(ui, true);
+            if self.p5_salon_closed {
+                *MUESTRA_SALA.lock().unwrap() = None;
+            }
+            return;
+        }
+        self.p5_salon_closed = false;
         let mut slots: Vec<Option<Slot>> = vec![None, None, None, None];
         if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
             for m in view.members.iter().filter(|m| !m.spectator) {
