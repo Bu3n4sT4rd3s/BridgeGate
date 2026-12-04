@@ -185,7 +185,11 @@ impl Ajustes {
             app.circle_filled(l.p(px + 156.0, 444.0), l.s(60.0), B);
             let letter: String = d.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
             text(&app, &l, px + 156.0, 446.0, Align2::CENTER_CENTER, &letter, inter(), 60.0, 0.0, N);
-            text(&app, &l, px + 240.0, 432.0, Align2::LEFT_CENTER, &d.user.to_uppercase(), inter(), 46.0, -1.0, B);
+            // (el nombre se encoge para no salirse de la tarjeta)
+            let name = d.user.to_uppercase();
+            let g = galley(&app, &l, &name, inter(), 46.0, -1.0, B);
+            let fit = (320.0 / (g.size().x / l.scale).max(1.0)).min(1.0);
+            text(&app, &l, px + 240.0, 432.0, Align2::LEFT_CENTER, &name, inter(), 46.0 * fit, -1.0, B);
             text(&app, &l, px + 312.0, 600.0, Align2::CENTER_CENTER, &tx("TUS AMIGOS TE AÑADEN CON ESTE NOMBRE", "FRIENDS ADD YOU WITH THIS NAME"), mono(), 13.0, 3.0, G5);
         } else {
             // número de la sección y el ajuste elegido en grande

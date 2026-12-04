@@ -286,7 +286,7 @@ impl Biblioteca {
         let hours = format!("{}H", g.played / 3600);
         let hw = cut_title(&app, &l, fx, hy + 70.0, &hours, 66.0, 7 + g.played % 13);
         text(&app, &l, fx + hw + 10.0, hy + 66.0, Align2::LEFT_BOTTOM, &tx("JUGADAS", "PLAYED"), mono(), 15.0, 2.0, G4);
-        let desc = if g.last.is_empty() { tx("Aún no lo has jugado con Bridge;Gate.", "Not played with Bridge;Gate yet.") } else { tx(&format!("Última partida {}.", g.last), &format!("Last played {}.", g.last)) };
+        let desc = if g.last.is_empty() && g.played > 0 { tx("Horas de su plataforma. Aún no lo has abierto con Bridge;Gate.", "Hours from its platform. Not opened with Bridge;Gate yet.") } else if g.last.is_empty() { tx("Aún no lo has jugado con Bridge;Gate.", "Not played with Bridge;Gate yet.") } else { tx(&format!("Última partida {}.", g.last), &format!("Last played {}.", g.last)) };
         let dx = if self.list { fx } else { fx + hw + 120.0 };
         let dy = if self.list { hy + 90.0 } else { hy + 20.0 };
         let mut job = egui::text::LayoutJob::default();
@@ -345,7 +345,7 @@ impl Biblioteca {
             cover(&app, &l, hc, 340.0 * hs, 420.0 * hs, hero_rot, 8.0, true, g.tex.as_ref(), &g.name, 0.2 + 0.8 * k);
             tag(&app, &l, hc.x + 70.0, hc.y - 150.0, &g.source.to_uppercase(), bc(), 26.0, -8.0, true, 4.0);
             let num = format!("{:02}", self.sel + 1);
-            big_number(&app, &l, hc.x - 260.0, hc.y - 250.0, &num, 120.0);
+            big_number(&app, &l, hc.x - 330.0, hc.y - 250.0, &num, 120.0);
             // tira y contador
             let ty = 50.0 + 672.0;
             app.rect_filled(l.r(106.0, ty, 1708.0, 4.0), 0.0, B);

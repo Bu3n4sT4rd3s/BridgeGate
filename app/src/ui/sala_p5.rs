@@ -282,6 +282,7 @@ impl App {
                 self.p5_muestra_ir = true;
                 let to = match v.as_str() {
                     "accesos" => Screen::Access,
+                    "menu" => Screen::Menu,
                     "anadir" => Screen::AddPc,
                     "ajustes" => Screen::Settings(0),
                     "perfil" => Screen::Profile,
