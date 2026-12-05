@@ -104,6 +104,7 @@ impl App {
 
     /// P-50/51 y subpantallas. `other` = perfil de otra persona.
     pub(super) fn perfil_p5_screen(&mut self, ui: &mut egui::Ui, other: Option<String>) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         let ctx = ui.ctx().clone();
         self.crop_window(&ctx);
         let me = crate::account::my_name().unwrap_or_else(|| if muestra() { "JUGADOR".into() } else { self.prof.name.clone() });

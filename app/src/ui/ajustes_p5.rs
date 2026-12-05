@@ -16,7 +16,6 @@ const RR_SPEC: &[u8] = &[0, 1, 2, 4, 6, 8, 12, 16];
 
 impl App {
     pub(super) fn ajustes_p5_screen(&mut self, ui: &mut egui::Ui, tab: u8) {
-        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         let ctx = ui.ctx().clone();
         let tab = (tab as usize).min(6);
         let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
