@@ -85,7 +85,8 @@ impl App {
         loop {
             let e = self.orden("nada")?;
             if !e.transicion || t0.elapsed() > Duration::from_secs(8) {
-                std::thread::sleep(Duration::from_millis(250));
+                // (y que acaben las animaciones de entrada de la pantalla: la cortina del perfil dura 0,9 s)
+                std::thread::sleep(Duration::from_millis(700));
                 return self.orden("nada");
             }
             std::thread::sleep(Duration::from_millis(60));
@@ -239,13 +240,16 @@ impl Run<'_> {
     }
 }
 
+static ARRANQUES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn start(out: &Path, env: &[(String, String)]) -> Result<App> {
+    let n = ARRANQUES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let dir = out.join("ui");
     std::fs::create_dir_all(dir.join("fotos"))?;
     let _ = std::fs::remove_file(dir.join("estado.json"));
     let _ = std::fs::remove_file(dir.join("orden.txt"));
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
-    cmd.env("PUENTE_PRUEBA_TOTAL", &dir).env("PUENTE_LOG_NAME", "puente-prueba-total.log").env("PUENTE_PRUEBA", "1").env("PUENTE_P5_FORZAR", "1").env("PUENTE_P5_MUESTRA", "1").env("APPDATA", out.join("appdata")).env("LOCALAPPDATA", out.join("localappdata"));
+    cmd.env("PUENTE_PRUEBA_TOTAL", &dir).env("PUENTE_LOG_NAME", format!("puente-prueba-total-{n:02}.log")).env("PUENTE_PRUEBA", "1").env("PUENTE_P5_FORZAR", "1").env("PUENTE_P5_MUESTRA", "1").env("APPDATA", out.join("appdata")).env("LOCALAPPDATA", out.join("localappdata"));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -332,7 +336,15 @@ pub fn run(out: &Path, partes: &str) -> Result<bool> {
     }
     // errores del registro de Puente
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        if let Ok(t) = std::fs::read_to_string(dir.join("puente-prueba-total.log")) {
+        let mut t = String::new();
+        for i in 1..=ARRANQUES.load(std::sync::atomic::Ordering::Relaxed) {
+            t += &std::fs::read_to_string(dir.join(format!("puente-prueba-total-{i:02}.log"))).unwrap_or_default();
+        }
+        {
+            let lentos: Vec<&str> = t.lines().filter(|l| l.contains("fotograma lento")).take(40).collect();
+            if !lentos.is_empty() {
+                let _ = writeln!(rep.text, "\n# Fotogramas lentos\n\n{}", lentos.iter().map(|l| format!("- {}", l.get(11..).unwrap_or(l))).collect::<Vec<_>>().join("\n"));
+            }
             let malos: Vec<&str> = t.lines().filter(|l| l.contains("panicked") || l.contains(" ERROR ")).take(30).collect();
             let _ = writeln!(rep.text, "\n# Registro\n");
             rep.check("sin pánicos ni errores en el registro", malos.is_empty(), &malos.join("\n  "));

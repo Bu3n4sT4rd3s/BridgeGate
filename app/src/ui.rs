@@ -591,6 +591,11 @@ pub fn wake_ui() {
 }
 
 /// Sin cuenta todavía (y el servidor ya ha contestado): bienvenida.
+/// ¿Se pueden abrir diálogos de archivo de Windows? (en la prueba total no: bloquean la ventana)
+pub(crate) fn dialogos_ok() -> bool {
+    std::env::var_os("PUENTE_PRUEBA_TOTAL").is_none()
+}
+
 fn primera_due() -> bool {
     std::env::var_os("PUENTE_P5_PRIMERA").is_some() || crate::account::info().is_some_and(|i| i.name.is_none())
 }
@@ -666,7 +671,7 @@ fn load_tex(ctx: &egui::Context, key: &str, data: &[u8], w: u32, h: u32) -> Opti
 }
 
 fn pick_image() -> Option<Vec<u8>> {
-    let f = rfd::FileDialog::new().add_filter("Imágenes", &["png", "jpg", "jpeg", "gif"]).pick_file()?;
+    let f = crate::ui::dialogos_ok().then(rfd::FileDialog::new).and_then(|d| d.add_filter("Imágenes", &["png", "jpg", "jpeg", "gif"]).pick_file())?;
     std::fs::read(f).ok()
 }
 

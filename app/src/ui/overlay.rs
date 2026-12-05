@@ -136,7 +136,7 @@ impl App {
             }
             help(ui, tx!("Lo que copies en un PC se puede pegar en el otro (texto).", "What you copy on one PC can be pasted on the other (text)."));
             if ui.button(tx!("📁 Enviar archivo…", "📁 Send file…")).clicked() {
-                if let Some(f) = rfd::FileDialog::new().pick_file() {
+                if let Some(f) = crate::ui::dialogos_ok().then(rfd::FileDialog::new).and_then(|d| d.pick_file()) {
                     self.send(Cmd::SendFile(f));
                 }
             }
@@ -414,7 +414,7 @@ impl App {
                     }
                 }
                 (_, "file") if e == Ev::Pressed => {
-                    if let Some(f) = rfd::FileDialog::new().pick_file() {
+                    if let Some(f) = crate::ui::dialogos_ok().then(rfd::FileDialog::new).and_then(|d| d.pick_file()) {
                         self.send(Cmd::SendFile(f));
                     }
                 }

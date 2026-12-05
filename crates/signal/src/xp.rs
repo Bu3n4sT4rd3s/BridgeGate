@@ -924,7 +924,9 @@ fn all_users() -> Vec<(String, u64, u64, bool)> {
 
 /// Ranking «global», «semanal» o «amigos» (los 100 primeros + mi puesto).
 pub fn ranking(kind: &str, me: &str, friends: &BTreeSet<String>) -> serde_json::Value {
-    let mut v: Vec<(String, u64, u64, bool)> = all_users().into_iter().filter(|u| !u.3 || u.0 == me).collect();
+    // (las cuentas de las pruebas automáticas, «zzprueba-…», solo las ven otras cuentas de prueba)
+    let test = me.starts_with("zzprueba");
+    let mut v: Vec<(String, u64, u64, bool)> = all_users().into_iter().filter(|u| (!u.3 || u.0 == me) && (test || !u.0.starts_with("zzprueba"))).collect();
     if kind == "amigos" {
         v.retain(|u| u.0 == me || friends.contains(&u.0));
     }

@@ -292,7 +292,10 @@ impl Lienzo {
     }
     pub fn font(&self, fam: FontFamily, px: f32) -> FontId {
         // (en ventana el diseño se dibuja al ~65 %: las letras más pequeñas no bajan de 8,5 pt)
-        FontId::new((px * self.scale).max(if px >= 8.0 { 8.5 } else { 1.0 }), fam)
+        // (tamaños redondeados: con cualquier tamaño de ventana salían tamaños nuevos sin fin y egui
+        // rasterizaba todas las letras otra vez: tirones de segundos al cambiar de tamaño)
+        let s = (px * self.scale).max(if px >= 8.0 { 8.5 } else { 1.0 });
+        FontId::new(if s < 24.0 { (s * 2.0).round() / 2.0 } else { s.round() }, fam)
     }
     pub fn stroke(&self, px: f32, c: Color32) -> Stroke {
         Stroke::new((px * self.scale).max(1.0), c)
@@ -328,7 +331,10 @@ pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &
 pub fn text(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Rect {
     let g = galley(p, l, text, fam, px, spacing, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());
-    if TEXT_CHECK.load(std::sync::atomic::Ordering::Relaxed) && color.a() > 20 && !text.trim().is_empty() && !p.clip_rect().expand(2.0).contains_rect(r) {
+    // (solo lo que se ve a medias en horizontal: lo que queda fuera del todo no se ve, y lo cortado por
+    // arriba o abajo suele ser una lista con desplazamiento)
+    let clip = p.clip_rect();
+    if TEXT_CHECK.load(std::sync::atomic::Ordering::Relaxed) && color.a() > 20 && !text.trim().is_empty() && clip.intersects(r) && (r.min.x < clip.min.x - 2.0 || r.max.x > clip.max.x + 2.0) {
         let mut v = TEXT_OUT.lock().unwrap();
         let s = format!("«{}» en ({:.0}, {:.0})", text.chars().take(60).collect::<String>(), x, y);
         if v.len() < 200 && !v.contains(&s) {
