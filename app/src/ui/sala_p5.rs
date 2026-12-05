@@ -261,6 +261,7 @@ impl App {
 
     /// zp_sesion · fin de sesión (en la ventana principal, tras desconectar).
     pub(super) fn sesion_p5(&mut self, ui: &mut egui::Ui) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         let Some(end) = self.p5_end.clone() else { return };
         let ctx = ui.ctx().clone();
         let xp = crate::xp::get("").unwrap_or_default();

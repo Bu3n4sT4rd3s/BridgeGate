@@ -541,6 +541,7 @@ fn level_mut(a: &mut crate::profile::Access, c: usize) -> &mut Perms {
 impl App {
     /// P-33 · Excepciones de una persona (rediseño).
     pub(super) fn persona_p5_screen(&mut self, ui: &mut egui::Ui, user: &str) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         use super::p5::form::{Ev, Row};
         let ctx = ui.ctx().clone();
         let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };

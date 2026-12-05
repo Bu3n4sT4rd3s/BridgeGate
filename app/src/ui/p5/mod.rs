@@ -639,6 +639,22 @@ pub fn chrome() -> Option<(Rect, bool)> {
 }
 
 /// Al empezar la pasada de la ventana principal.
+/// ¿Resaltado? Con el ratón encima o con el foco (el mando o el tabulador lo mueven por la pantalla).
+fn hov(r: &egui::Response) -> bool {
+    r.hovered() || r.has_focus()
+}
+
+/// Esta pantalla no tiene navegación propia con flechas: el mando mueve el foco de egui por sus
+/// botones (llamar en cada fotograma).
+static FOCUS_NAV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn focus_nav() {
+    FOCUS_NAV.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// ¿La pantalla del fotograma anterior pidió el foco por botones? (y se reinicia)
+pub fn take_focus_nav() -> bool {
+    FOCUS_NAV.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn chrome_begin(ctx: &egui::Context) {
     let on = FRAMED.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("PUENTE_VENTANA_WINDOWS").is_none();
     let maxd = ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false));
@@ -871,7 +887,7 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
         hover_own(&resp);
         let q = skew_quad(b, -10.0).to_vec();
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
-        p.add(Shape::convex_polygon(q, if resp.hovered() { Color32::WHITE } else { B }, Stroke::NONE));
+        p.add(Shape::convex_polygon(q, if hov(&resp) { Color32::WHITE } else { B }, Stroke::NONE));
         let t = ui.ctx().input(|i| i.time) as f32;
         let a = if reduce_motion() { 1.0 } else { 0.75 + 0.25 * (t * std::f32::consts::PI).cos() };
         let ga = text(p, l, x + 22.0, cy, egui::Align2::LEFT_CENTER, "◀", bcb(), 20.0, 0.0, N.gamma_multiply(a));
@@ -905,7 +921,7 @@ pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: 
     let r = l.r(right - w, cy - 16.0, w, 32.0);
     let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
     hover_own(&resp);
-    let (fg, bg) = if filled != resp.hovered() { (N, B) } else { (B, N) };
+    let (fg, bg) = if filled != hov(&resp) { (N, B) } else { (B, N) };
     let g = galley(p, l, label, bc(), 20.0, 0.0, fg);
     let sh = l.v(3.0, 3.0);
     p.rect_filled(r.translate(sh), 0.0, G3);
@@ -1017,7 +1033,7 @@ pub fn row(ui: &egui::Ui, p: &Painter, l: &Lienzo, r: Rect, label: &str, data: &
     let resp = ui.interact(r, id, egui::Sense::click());
     hover_own(&resp);
     plate(p, l, r, -12.0, selected);
-    if !selected && resp.hovered() {
+    if !selected && hov(&resp) {
         p.add(Shape::closed_line(skew_quad(r, -12.0).to_vec(), l.stroke(2.0, B)));
     }
     let (fg, dim) = if selected { (N, N) } else { (B, G4) };
@@ -1055,7 +1071,7 @@ pub fn tabs(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labels: &[&s
         let resp = ui.interact(r, ui.id().with(("tab", i, lab)), egui::Sense::click());
         hover_own(&resp);
         let q = skew_quad(r, -12.0).to_vec();
-        if !on && resp.hovered() {
+        if !on && hov(&resp) {
             p.add(Shape::convex_polygon(q.clone(), G3, l.stroke(2.0, B)));
         }
         if on {
@@ -1279,7 +1295,7 @@ pub fn back_button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label
     let r = l.r(x, y, w, 32.0);
     let resp = ui.interact(r, ui.id().with(("p5back", label)), egui::Sense::click());
     hover_own(&resp);
-    let q = grow(skew_quad(r, -12.0).to_vec(), resp.hovered());
+    let q = grow(skew_quad(r, -12.0).to_vec(), hov(&resp));
     p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(4.0, 4.0)).collect(), G3, Stroke::NONE));
     p.add(Shape::convex_polygon(q, B, Stroke::NONE));
     p.galley(r.center() - g.size() / 2.0, g, N);
@@ -1307,7 +1323,7 @@ pub fn button(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, label: &st
     let r = l.r(x, y, w, h);
     let resp = ui.interact(r, ui.id().with(("p5btn", id)), egui::Sense::click());
     hover_own(&resp);
-    let hover = resp.hovered();
+    let hover = hov(&resp);
     let q = grow(skew_quad(r, -12.0).to_vec(), hover && primary);
     if primary {
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(10.0, 10.0)).collect(), Color32::BLACK, Stroke::NONE));
@@ -1419,7 +1435,7 @@ pub fn switch(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, on: bool, 
     let r = l.r(x, y, 66.0, 30.0);
     let resp = ui.interact(r, ui.id().with(("p5sw", id)), egui::Sense::click());
     hover_own(&resp);
-    let hc = if on || resp.hovered() { B } else { G4 };
+    let hc = if on || hov(&resp) { B } else { G4 };
     p.rect_stroke(r, 0.0, l.stroke(3.0, hc), egui::StrokeKind::Inside);
     let k = if on { l.r(x + 34.0, y + 7.0, 24.0, 12.0) } else { l.r(x + 8.0, y + 7.0, 24.0, 12.0) };
     p.rect_filled(k, 0.0, hc);
@@ -1476,7 +1492,7 @@ pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f3
     if selected {
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
         p.add(Shape::convex_polygon(q, B, Stroke::NONE));
-    } else if resp.hovered() {
+    } else if hov(&resp) {
         // ratón encima: fila más clara con la marca blanca a la izquierda
         p.add(Shape::convex_polygon(q, Color32::from_rgb(0x22, 0x22, 0x27), Stroke::NONE));
         p.rect_filled(Rect::from_min_size(r.min, vec2(l.s(4.0), r.height())), 0.0, B);
@@ -1530,7 +1546,7 @@ pub fn chips_select_on(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, y: f3
         if i == cur {
             p.add(Shape::convex_polygon(q, act_bg, Stroke::NONE));
         } else {
-            p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, if resp.hovered() { act_bg } else { off_line })));
+            p.add(Shape::convex_polygon(q, Color32::TRANSPARENT, l.stroke(2.0, if hov(&resp) { act_bg } else { off_line })));
         }
         p.galley(r.center() - g.size() / 2.0, g, if i == cur { act_fg } else { off_fg });
         if resp.clicked() {
@@ -1558,12 +1574,12 @@ pub fn button_light(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labe
     let r = l.r(x, y, w, px * 1.6);
     let resp = ui.interact(r, ui.id().with(("p5btnl", id)), egui::Sense::click());
     hover_own(&resp);
-    let q = grow(skew_quad(r, -12.0).to_vec(), filled && resp.hovered());
+    let q = grow(skew_quad(r, -12.0).to_vec(), filled && hov(&resp));
     if filled {
         p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(5.0, 5.0)).collect(), G3, Stroke::NONE));
         p.add(Shape::convex_polygon(q, N, Stroke::NONE));
     } else {
-        p.add(Shape::convex_polygon(q, if resp.hovered() { Color32::from_gray(210) } else { Color32::TRANSPARENT }, l.stroke(3.0, N)));
+        p.add(Shape::convex_polygon(q, if hov(&resp) { Color32::from_gray(210) } else { Color32::TRANSPARENT }, l.stroke(3.0, N)));
     }
     p.galley(r.center() - g.size() / 2.0, g, N);
     if resp.hovered() {

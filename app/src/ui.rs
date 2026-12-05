@@ -3276,8 +3276,32 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.prueba_total_input(raw_input);
+        // Mando en todo Puente: con la ventana delante, cruceta/stick = flechas, A = Enter,
+        // B = Esc, LB/RB = Q/E. Antes del fotograma, para que egui mueva también el foco.
+        // (con el overlay abierto, las teclas son suyas)
+        // (pantallas sin flechas propias —lo dicen en el fotograma anterior—: el mando mueve el foco por sus botones)
+        let focus_nav = p5::take_focus_nav();
+        if !self.overlay {
+            let nav = crate::pads::take_nav_keys();
+            if !nav.is_empty() && raw_input.focused {
+                use egui::Key;
+                let none_focused = ctx.memory(|m| m.focused().is_none());
+                for k in nav {
+                    let mut key = [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Escape, Key::Q, Key::E][k as usize % 8];
+                    let mut mods = egui::Modifiers::NONE;
+                    if focus_nav && none_focused && k < 4 {
+                        // (aún no hay nada con el foco: el primero o el último botón)
+                        mods = if k == 0 || k == 2 { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+                        key = Key::Tab;
+                    }
+                    for pressed in [true, false] {
+                        raw_input.events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: mods });
+                    }
+                }
+            }
+        }
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -3289,12 +3313,22 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Mando en todo Puente (las teclas se meten en raw_input_hook); sin sesión lo lee el hilo del menú.
+        crate::pads::spawn_menu();
+        let focused = ctx.input(|i| i.focused);
+        crate::pads::FOCUS.store(focused && !self.overlay, Ordering::Relaxed);
+        // (con un mando enchufado y Puente delante, mirar a menudo si se ha pulsado algo)
+        if focused && !self.overlay && !crate::pads::pads().is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
         p5::chrome_begin(&ctx);
         self.prueba_step(&ctx);
         self.prueba_total_step(&ctx);
         self.share_mode_tick(&ctx);
         // Cliente portátil (Mac/Linux): el juego se pinta en esta misma ventana.
         if crate::portatil::ui_hook(ui) {
+            // (el juego se ve en esta ventana: el mando es del juego)
+            crate::pads::FOCUS.store(false, Ordering::Relaxed);
             p5::chrome_skip(&ctx);
             return;
         }

@@ -399,6 +399,7 @@ impl App {
     }
 
     pub(super) fn compartir_screen(&mut self, ui: &mut egui::Ui) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         use p5::compartir::{Action, Slot};
         let ctx = ui.ctx().clone();
         let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
@@ -628,6 +629,7 @@ impl App {
 
     /// P-21 · Ficha de un PC del rediseño.
     pub(super) fn pc_screen(&mut self, ui: &mut egui::Ui, id: &str) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         use p5::form::{Ev, Row};
         #[derive(Clone, Copy, PartialEq)]
         enum Tag {
@@ -1025,6 +1027,7 @@ impl App {
 
     /// P-11 · Ajustes de un juego del rediseño.
     pub(super) fn juego_screen(&mut self, ui: &mut egui::Ui, id: &str) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         use crate::calidad::Kind;
         use p5::form::{Ev, Row};
         let ctx = ui.ctx().clone();
