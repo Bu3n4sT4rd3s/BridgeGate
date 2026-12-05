@@ -2326,7 +2326,7 @@ impl App {
 
     /// «+ Añadir juego»: elegir un .exe.
     pub(super) fn add_game_dialog(&mut self) {
-        if let Some(f) = rfd::FileDialog::new().add_filter("Programa", &["exe"]).pick_file() {
+        if let Some(f) = crate::ui::dialogos_ok().then(rfd::FileDialog::new).and_then(|d| d.add_filter("Programa", &["exe"]).pick_file()) {
             let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             match backend::add_custom(f, name) {
                 Ok(()) => self.reload_local(),

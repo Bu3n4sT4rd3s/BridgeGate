@@ -70,7 +70,11 @@ impl App {
             let p = self.ptotal.as_mut().unwrap();
             p.frame += 1;
             if let Some(t) = p.ultimo {
-                p.tiempos.push_back(t.elapsed().as_secs_f32() * 1000.0);
+                let ms = t.elapsed().as_secs_f32() * 1000.0;
+                if ms > 300.0 {
+                    tracing::warn!("prueba total: fotograma lento {ms:.0} ms (orden {:?}, {:?})", p.actual.as_ref().map(|a| a.1.clone()), self.screen);
+                }
+                p.tiempos.push_back(ms);
                 while p.tiempos.len() > 120 {
                     p.tiempos.pop_front();
                 }
