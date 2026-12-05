@@ -3282,6 +3282,37 @@ impl App {
     }
 }
 
+/// Botón al que salta el mando: el más cercano a `from` en la dirección `dir` (0 arriba,
+/// 1 abajo, 2 izquierda, 3 derecha) entre los que se ven y se pueden pulsar. Sin `from`, el primero
+/// del contenido (arriba a la izquierda, sin la barra de arriba).
+fn pad_target(ctx: &egui::Context, from: Option<egui::Rect>, dir: u8) -> Option<egui::Id> {
+    let scr = ctx.content_rect();
+    let cands: Vec<(egui::Id, egui::Rect)> = ctx.viewport(|v| {
+        v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter()).filter(|w| {
+            let r = w.interact_rect;
+            w.enabled && w.visible && w.sense.senses_click() && r.width() > 6.0 && r.height() > 6.0 && r.width() < scr.width() * 0.9 && r.height() < scr.height() * 0.6 && scr.contains(r.center())
+        }).map(|w| (w.id, w.interact_rect)).collect()
+    });
+    let Some(f) = from else {
+        let top = scr.top() + scr.height() * 0.09;
+        return cands.iter().filter(|(_, r)| r.top() > top).min_by(|a, b| ((a.1.top() / 8.0).floor(), a.1.left()).partial_cmp(&((b.1.top() / 8.0).floor(), b.1.left())).unwrap()).map(|c| c.0);
+    };
+    let c = f.center();
+    cands.iter().filter(|(_, r)| !r.contains(c)).filter_map(|(id, r)| {
+        // distancia de borde a borde en el eje de la dirección, y desvío en el otro
+        let (main, side) = match dir {
+            0 => (f.top() - r.bottom(), (r.center().x - c.x).abs() - (r.width() + f.width()) / 2.0),
+            1 => (r.top() - f.bottom(), (r.center().x - c.x).abs() - (r.width() + f.width()) / 2.0),
+            2 => (f.left() - r.right(), (r.center().y - c.y).abs() - (r.height() + f.height()) / 2.0),
+            _ => (r.left() - f.right(), (r.center().y - c.y).abs() - (r.height() + f.height()) / 2.0),
+        };
+        (main > -4.0).then(|| (id, main.max(0.0) + 3.0 * side.max(0.0)))
+    }).min_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).map(|x| *x.0)
+}
+
+/// La pantalla del fotograma anterior movía el foco por botones con el mando.
+static LAST_FOCUS_NAV: AtomicBool = AtomicBool::new(false);
+
 /// Se está usando el mando (para enseñar el marco del botón con el foco).
 static PAD_MODE: AtomicBool = AtomicBool::new(false);
 
@@ -3293,6 +3324,18 @@ impl eframe::App for App {
         // (con el overlay abierto, las teclas son suyas)
         // (pantallas sin flechas propias —lo dicen en el fotograma anterior—: el mando mueve el foco por sus botones)
         let focus_nav = p5::take_focus_nav();
+        LAST_FOCUS_NAV.store(focus_nav, Ordering::Relaxed);
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(|| {
+            // En las pantallas con su propia selección (Medallas, Ajustes…), egui no debe dar el foco a
+            // un botón al mover la cruceta: si no, A pulsaría ese botón en vez de lo elegido.
+            ctx.on_begin_pass("mando_sin_foco", std::sync::Arc::new(|ui: &mut egui::Ui| {
+                let ctx = ui.ctx();
+                if PAD_MODE.load(Ordering::Relaxed) && !LAST_FOCUS_NAV.load(Ordering::Relaxed) && !ctx.text_edit_focused() {
+                    ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+                }
+            }));
+        });
         // (el marco del foco solo mientras se usa el mando: al mover el ratón, fuera)
         if raw_input.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))) {
             PAD_MODE.store(false, Ordering::Relaxed);
@@ -3310,17 +3353,21 @@ impl eframe::App for App {
                         ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
                         none_focused = true;
                     }
-                    if focus_nav && none_focused && k < 4 {
-                        // (aún no hay nada con el foco: el primer botón del contenido, no los de la barra de arriba)
-                        let top = ctx.content_rect().top() + ctx.content_rect().height() * 0.09;
-                        if let Some(id) = p5::first_target(top) {
-                            ctx.memory_mut(|m| m.request_focus(id));
-                            PAD_MODE.store(true, Ordering::Relaxed);
-                            none_focused = false;
-                            continue;
+                    if focus_nav && k < 4 {
+                        // (el mando salta entre los botones que se ven: el más cercano en esa dirección;
+                        // sin nada con el foco, el primero del contenido, sin contar la barra de arriba)
+                        let from = ctx.memory(|m| m.focused()).and_then(|id| ctx.viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect)));
+                        let t = pad_target(ctx, if none_focused { None } else { from }, k);
+                        if crate::pads::test_script() {
+                            tracing::info!("prueba del mando: foco de {from:?} a {:?}", t.and_then(|id| ctx.viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect))));
                         }
-                        mods = if k == 0 || k == 2 { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
-                        key = Key::Tab;
+                        if let Some(id) = t {
+                            ctx.memory_mut(|m| m.request_focus(id));
+                            none_focused = false;
+                        }
+                        PAD_MODE.store(true, Ordering::Relaxed);
+                        let _ = (&mut key, &mut mods);
+                        continue;
                     }
                     PAD_MODE.store(true, Ordering::Relaxed);
                     for pressed in [true, false] {

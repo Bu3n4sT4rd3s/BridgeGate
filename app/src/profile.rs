@@ -1499,6 +1499,9 @@ pub struct Card {
     /// Enseñar a qué estoy jugando.
     #[serde(default = "default_true")]
     pub show_game: bool,
+    /// Medallas del expositor del perfil (ids, hasta 6; vacío = las más recientes).
+    #[serde(default)]
+    pub showcase: Vec<String>,
 }
 
 impl Card {
@@ -1532,7 +1535,7 @@ fn default_accent() -> [u8; 3] {
 
 impl Default for Card {
     fn default() -> Self {
-        Self { phrase: String::new(), accent: default_accent(), frame: 0, hide: Vec::new(), fav_game: String::new(), favs: Vec::new(), show_game: true }
+        Self { phrase: String::new(), accent: default_accent(), frame: 0, hide: Vec::new(), fav_game: String::new(), favs: Vec::new(), show_game: true, showcase: Vec::new() }
     }
 }
 
@@ -1618,6 +1621,7 @@ pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
         "fav_game": if hidden("fav_game") { "" } else { p.card.fav_game.as_str() },
         "fav_games": if hidden("fav_game") { Vec::new() } else { p.card.favorites().into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>() },
         "show_game": p.card.show_game,
+        "showcase": p.card.showcase.iter().take(6).collect::<Vec<_>>(),
         "hide": p.card.hide,
         "edited": p.edited,
         "playing": if p.card.show_game { playing } else { "" },
