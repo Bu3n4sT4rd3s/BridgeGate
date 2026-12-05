@@ -61,8 +61,8 @@ impl App {
                 } else if !me {
                     sub.push(t("AMIGO", "FRIEND"));
                 }
-                if m.pcs > 1 {
-                    sub.push(m.device.clone());
+                if !m.device.is_empty() && m.device != m.user {
+                    sub.push(m.device.to_uppercase());
                 }
                 if !m.spectator && !m.keyboard && m.slot > 0 {
                     sub.push(t(&format!("MANDO {}", m.slot), &format!("PAD {}", m.slot)));
@@ -200,7 +200,7 @@ impl App {
             }
         }
         crate::library::sort_games(&mut sorted, 1);
-        let game_name = self.p5_salon_game.clone().filter(|g| sorted.iter().any(|x| x.name == *g)).or_else(|| room.as_ref().map(|r| r.game.clone()).filter(|g| !g.is_empty())).or_else(|| (!status_game.is_empty()).then(|| status_game.clone())).unwrap_or_else(|| if muestra { "Iron Tide".into() } else { String::new() });
+        let game_name = self.p5_salon_game.clone().filter(|g| sorted.iter().any(|x| x.name == *g)).or_else(|| room.as_ref().map(|r| r.game.clone()).filter(|g| !g.is_empty())).or_else(|| room.as_ref().map(|r| r.picked.clone()).filter(|g| !g.is_empty() && sorted.iter().any(|x| x.name == *g))).or_else(|| (!status_game.is_empty()).then(|| status_game.clone())).unwrap_or_else(|| if muestra { "Iron Tide".into() } else { String::new() });
         let game_tex = sorted.iter().find(|g| g.name == game_name).map(|g| g.id.clone()).and_then(|id| if host { self.local_tex(&ctx, &id) } else { self.remote_texture(&ctx, &id) });
         let cards: Vec<(String, Option<egui::TextureHandle>)> = sorted.iter().take(120).map(|g| (g.name.clone(), if host { self.local_tex(&ctx, &g.id) } else { self.remote_texture(&ctx, &g.id) })).collect();
         // ---- código (solo quien creó la sala); se crea al abrirla
@@ -260,7 +260,7 @@ impl App {
             games: cards,
             notices: self.notice_count(),
             can_invite: admin || room.as_ref().is_some_and(|r| r.others_invite) || muestra && room.is_none(),
-            notice,
+            notice: PLAY_WARN.lock().unwrap().as_ref().filter(|w| w.1.elapsed().as_secs() < 5).map(|w| w.0.clone()).or(notice),
             solo: solo_pick,
         };
         let input = !self.p5_salon_end && self.ctl.is_none();
@@ -298,6 +298,20 @@ impl App {
         let Some(act) = act else { return };
         match act {
             Action::End => self.p5_salon_end = true,
+            Action::Play if {
+                // (alguien que juega aún no está listo: se avisa y hay que pulsar otra vez)
+                let missing: Vec<String> = room.as_ref().map(|r| r.members.iter().filter(|m| !m.admin && !m.spectator && !m.ready && m.id != r.you).map(|m| m.label()).collect()).unwrap_or_default();
+                let mut w = PLAY_WARN.lock().unwrap();
+                let armed = w.as_ref().is_some_and(|w| w.1.elapsed().as_secs() < 5);
+                if !missing.is_empty() && !armed {
+                    *w = Some((t(&format!("Falta por estar listo: {} · pulsa JUGAR otra vez para empezar igualmente", missing.join(", ")), &format!("Not ready yet: {} · press PLAY again to start anyway", missing.join(", "))), std::time::Instant::now()));
+                    p5::sfx::play("aviso");
+                    true
+                } else {
+                    *w = None;
+                    false
+                }
+            } => {}
             Action::Play => {
                 let g = sorted.iter().find(|g| g.name == game_name).cloned();
                 match g {
@@ -349,6 +363,8 @@ impl App {
             }
             Action::PickGame(name) => {
                 self.p5_salon_game = Some(name.clone());
+                // (que lo vean los demás de la sala)
+                self.salon_cmd(host, RoomCmd::Pick { name: name.clone() });
                 // (ya hay un juego abierto: cambiarlo es abrir el nuevo)
                 let running = self.p5_solo.is_some() || if host { matches!(backend::game_status().state.as_str(), "abriendo" | "jugando") } else { !status_game.is_empty() };
                 if running {
@@ -435,3 +451,6 @@ impl App {
         }
     }
 }
+
+/// Aviso al darle a JUGAR con alguien sin estar listo (y cuándo: la segunda pulsación empieza).
+static PLAY_WARN: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);

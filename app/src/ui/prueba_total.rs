@@ -237,7 +237,7 @@ impl App {
             "juego" => Screen::GameCfg(if arg.is_empty() { self.local.first().map(|g| g.id.clone()).unwrap_or_else(|| "custom:0".into()) } else { arg.to_string() }),
             "pc" => Screen::PcCfg(if arg.is_empty() { crate::account::my_pcs().first().map(|p| p.id.clone()).unwrap_or_else(|| "muestra".into()) } else { arg.to_string() }),
             "sesion" => {
-                self.p5_end = Some(sala_p5::SessionEnd { game: "Juego con un nombre bastante largo".into(), pc: "BUEN4ST4RD3S-CASA".into(), secs: 60, people: Vec::new(), image: "1920x1080 · HEVC_NVENC · 0.1 Mbps de media".into(), since: crate::store::now_secs() });
+                self.p5_end = Some(sala_p5::SessionEnd { game: "Juego con un nombre bastante largo".into(), pc: "BUEN4ST4RD3S-CASA".into(), secs: 60, people: Vec::new(), image: String::new(), games: vec![("Juego con un nombre bastante largo".into(), 0), ("Otro juego".into(), 30)], since: crate::store::now_secs() });
                 Screen::Menu
             }
             _ => {

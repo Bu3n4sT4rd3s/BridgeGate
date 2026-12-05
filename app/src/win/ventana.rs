@@ -36,6 +36,25 @@ unsafe extern "system" fn sizing(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _
             }
         }
     }
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_GETMINMAXINFO && lp.0 != 0 {
+        // Maximizada sin bordes de Windows ocupaba todo el monitor y la barra de tareas tapaba la
+        // parte de abajo (p. ej. «VOLVER AL INICIO» cortado): solo el área de trabajo.
+        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+        let r = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+        unsafe {
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                let mmi = &mut *(lp.0 as *mut windows::Win32::UI::WindowsAndMessaging::MINMAXINFO);
+                let (w, m) = (mi.rcWork, mi.rcMonitor);
+                mmi.ptMaxPosition.x = w.left - m.left;
+                mmi.ptMaxPosition.y = w.top - m.top;
+                mmi.ptMaxSize.x = w.right - w.left;
+                mmi.ptMaxSize.y = w.bottom - w.top;
+            }
+        }
+        return r;
+    }
     if msg == WM_SIZE && !unsafe { IsZoomed(hwnd) }.as_bool() {
         // (la región redondeada se pone ya con el tamaño nuevo, sin esperar al siguiente fotograma
         // de la app: si no, mientras se arrastra el borde la ventana se ve cortada y parpadea)

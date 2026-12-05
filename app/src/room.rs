@@ -158,6 +158,8 @@ pub struct Room {
     pub ready: HashSet<u32>,
     /// Juego en curso (lo pone el host).
     pub game: String,
+    /// Juego escogido por el admin en la sala (aún sin abrir).
+    pub picked: String,
 }
 
 /// Cuánto se guarda el hueco a quien se desconecta.
@@ -189,6 +191,9 @@ pub struct RoomView {
     pub status: String,
     #[serde(default)]
     pub game: String,
+    /// Juego escogido por el admin en la sala (aún sin abrir).
+    #[serde(default)]
+    pub picked: String,
     /// Huecos guardados: (hueco, nombre, segundos que quedan).
     #[serde(default)]
     pub reserved: Vec<(u8, String, u16)>,
@@ -226,11 +231,26 @@ pub struct MemberView {
     /// Es el dueño del PC, jugando delante (no se le puede echar).
     #[serde(default)]
     pub owner: bool,
+    /// Entre los de su mismo usuario, el n.º (1 = el primero): «USUARIO (2)», «(3)»…
+    #[serde(default)]
+    pub nth: u8,
 }
 
 impl MemberView {
+    /// Nombre a mostrar: el usuario (el PC va aparte, debajo); si hay varios del mismo usuario,
+    /// «(2)», «(3)»… desde el segundo.
     pub fn label(&self) -> String {
-        display(&self.user, &self.device, self.pcs as usize)
+        if self.user.is_empty() {
+            return self.device.clone();
+        }
+        if self.nth > 1 {
+            format!("{} ({})", self.user, self.nth)
+        } else if self.nth == 0 {
+            // (un PC2 antiguo no lo manda: como antes)
+            display(&self.user, &self.device, self.pcs as usize)
+        } else {
+            self.user.clone()
+        }
     }
 }
 
@@ -290,6 +310,8 @@ pub enum RoomCmd {
     Deny { id: u32 },
     /// «Estoy listo» (o ya no) en la sala sin juego.
     Ready { on: bool },
+    /// El admin escoge el juego en la sala (antes de abrirlo): lo ven todos.
+    Pick { name: String },
 }
 
 impl Room {
@@ -658,6 +680,7 @@ impl Room {
                     ready: self.ready.contains(&m.id),
                     guest: m.guest,
                     owner: m.peer_key == LOCAL_KEY,
+                    nth: self.members.iter().filter(|o| o.user == m.user && o.id <= m.id).count().min(255) as u8,
                 })
                 .collect(),
             max,
@@ -680,6 +703,7 @@ impl Room {
             last_vote_kind: self.last_vote_kind.clone(),
             status: if self.pads_locked { "menu".into() } else if !self.game.is_empty() { "jugando".into() } else { "esperando".into() },
             game: self.game.clone(),
+            picked: self.picked.clone(),
             reserved: self.reserved.iter().map(|r| (r.1, r.2.clone(), RESERVE_SECS.saturating_sub(r.3.elapsed().as_secs()).min(u16::MAX as u64) as u16)).collect(),
         }
     }
@@ -744,6 +768,11 @@ impl Room {
                 if let Some(m) = self.get_mut(id) {
                     m.wants_keyboard = false;
                 }
+                Applied::Nothing
+            }
+            RoomCmd::Pick { ref name } => {
+                need_admin()?;
+                self.picked = name.chars().take(120).collect();
                 Applied::Nothing
             }
             RoomCmd::Ready { on } => {

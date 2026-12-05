@@ -570,7 +570,7 @@ impl Sala {
             if d.chat.len() > n {
                 self.chat_at = Some(std::time::Instant::now());
                 if d.chat.last().is_some_and(|(f, _)| !f.is_empty() && *f != d.me_label) {
-                    sfx::play("msg_recibido");
+                    sfx::play_ex("msg_recibido", 0.0, 0.45);
                 }
             }
         }
@@ -608,9 +608,14 @@ impl Sala {
                 if !mine {
                     let ar = l.r(cx - 300.0, yy + 18.0, 48.0, 40.0);
                     clip.rect_filled(ar, 0.0, G3);
+                    // (la foto de perfil de quien escribe, si la tiene)
+                    if let Some(t) = d.players.iter().find(|p| p.name == *from || p.user == *from || (!p.user.is_empty() && from.starts_with(&p.user))).and_then(|p| p.avatar.as_ref()) {
+                        clip.image(t.id(), ar, Rect::from_min_max(pos2(0.0, 0.1), pos2(1.0, 0.9)), Color32::WHITE);
+                    } else {
+                        let letter: String = from.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        text(&clip, l, cx - 276.0, yy + 38.0, Align2::CENTER_CENTER, &letter, bcb(), 24.0, 0.0, B);
+                    }
                     clip.rect_stroke(ar, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
-                    let letter: String = from.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                    text(&clip, l, cx - 276.0, yy + 38.0, Align2::CENTER_CENTER, &letter, bcb(), 24.0, 0.0, B);
                 }
             }
             if yy < top + 60.0 {
@@ -639,7 +644,7 @@ impl Sala {
         text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, "CTRL + MAYÚS + T", bcb(), 15.0, 0.0, G4);
         if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
             *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
-            sfx::play("msg_enviado");
+            sfx::play_ex("msg_enviado", 0.0, 0.45);
             resp.request_focus();
         }
 

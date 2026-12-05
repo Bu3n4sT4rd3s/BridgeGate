@@ -11,6 +11,8 @@ pub(super) struct SessionEnd {
     pub secs: u64,
     pub people: Vec<String>,
     pub image: String,
+    /// Juegos jugados durante la sesión (en orden) y a los cuántos segundos empezó cada uno.
+    pub games: Vec<(String, u64)>,
     pub since: u64,
 }
 
@@ -33,16 +35,22 @@ impl App {
                         }
                     }
                 }
-                // (sin el «jugando: JUEGO» del principio: en «IMAGEN» salía el nombre del juego)
-                let st = backend::stats_text().split(" · ").skip_while(|p| p.contains(':')).collect::<Vec<_>>().join(" · ");
-                if !st.is_empty() {
-                    s.4 = st;
+                // juegos jugados (en el 5.º campo, separados por \n)
+                if let Some(sh) = &self.shared {
+                    let st = sh.lock().unwrap().status.clone();
+                    if st.state == "jugando" && !st.name.is_empty() && !s.4.split('\n').any(|g| g.split('\u{1f}').next() == Some(st.name.as_str())) {
+                        if !s.4.is_empty() {
+                            s.4.push('\n');
+                        }
+                        s.4.push_str(&format!("{}\u{1f}{}", st.name, s.0.elapsed().as_secs()));
+                    }
                 }
             }
             (Some(_), false) => {
-                let (t0, since, pc, people, image) = self.p5_sess.take().unwrap();
+                let (t0, since, pc, people, games) = self.p5_sess.take().unwrap();
                 if self.user_quit && t0.elapsed().as_secs() >= 20 && p5_style() {
-                    self.p5_end = Some(SessionEnd { game: self.play_started.as_ref().map(|p| p.0.clone()).unwrap_or_default(), pc, secs: t0.elapsed().as_secs(), people, image, since });
+                    let games: Vec<(String, u64)> = games.split('\n').filter(|g| !g.is_empty()).map(|g| { let mut it = g.split('\u{1f}'); (it.next().unwrap_or_default().to_string(), it.next().and_then(|n| n.parse().ok()).unwrap_or(0)) }).collect();
+                    self.p5_end = Some(SessionEnd { game: self.play_started.as_ref().map(|p| p.0.clone()).unwrap_or_default(), pc, secs: t0.elapsed().as_secs(), people, image: String::new(), games, since });
                     self.p5_end_scr = None;
                 }
             }
@@ -74,7 +82,8 @@ impl App {
                 let players: Vec<Player> = r.members.iter().map(|m| Player {
                     id: m.id,
                     name: m.label(),
-                    sub: if m.id == r.you { t("tú", "you") } else if m.pcs > 1 { m.device.clone() } else { String::new() },
+                    // (el PC va debajo del nombre, no al lado)
+                    sub: if m.id == r.you { format!("{} · {}", t("tú", "you"), m.device) } else { m.device.clone() },
                     user: m.user.clone(),
                     slot: m.slot,
                     admin: m.admin,
@@ -261,7 +270,7 @@ impl App {
             level = (Some(12), Some(5250), Some(5184), Some(6084)); // (sube de nivel en esta sesión)
         }
         let level = match level { (Some(a), Some(b), Some(c), Some(e)) => Some((a as u32, b, c, e)), _ => None };
-        let d = p5::sesion::Data { game: end.game.clone(), level, pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), image: end.image.clone(), xp: lines };
+        let d = p5::sesion::Data { game: end.game.clone(), level, pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), games: end.games.clone(), since: end.since, xp: lines };
         if scr.ui(ui, &d) {
             self.p5_end = None;
             self.p5_end_scr = None;
@@ -275,7 +284,7 @@ impl App {
     pub(super) fn sala_muestra(&mut self, ctx: &egui::Context) -> bool {
         if std::env::var_os("PUENTE_P5_SESION").is_some() && super::muestra_lista() && self.p5_sess.is_none() && self.p5_end.is_none() && !self.p5_muestra_hecha {
             self.p5_muestra_hecha = true;
-            self.p5_end = Some(SessionEnd { game: "Iron Tide".into(), pc: "PC-SALÓN".into(), secs: 8040, people: vec!["LUCÍA".into(), "ANA".into()], image: "1080p · 60 fps · 14 ms".into(), since: crate::store::now_secs() });
+            self.p5_end = Some(SessionEnd { game: "Iron Tide".into(), pc: "PC-SALÓN".into(), secs: 8040, people: vec!["LUCÍA".into(), "ANA".into()], image: String::new(), games: vec![("Iron Tide".into(), 0), ("Neon Drift".into(), 4900)], since: crate::store::now_secs() - 8040 });
         }
         // Muestra (solo con PUENTE_P5_MUESTRA): abrir una pantalla directamente para grabarla.
         if std::env::var_os("PUENTE_P5_MUESTRA").is_some() && !self.p5_muestra_ir && super::muestra_lista() {
@@ -379,7 +388,8 @@ impl App {
         let mut players: Vec<Player> = room.as_ref().map(|r| r.members.iter().map(|m| Player {
             id: m.id,
             name: m.label(),
-            sub: if m.id == r.you { t("tú", "you") } else if m.pcs > 1 { m.device.clone() } else { String::new() },
+            // (el PC va debajo del nombre, no al lado)
+                    sub: if m.id == r.you { format!("{} · {}", t("tú", "you"), m.device) } else { m.device.clone() },
             user: m.user.clone(),
             slot: m.slot,
             admin: m.admin,
