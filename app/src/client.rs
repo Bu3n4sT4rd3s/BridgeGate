@@ -1644,6 +1644,16 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             stats.e2e_n.fetch_add(1, Ordering::Relaxed);
                         }
                         stats.presented.fetch_add(1, Ordering::Relaxed);
+                        // (huecos entre imágenes: los tirones que se notan)
+                        let now = win::now_us();
+                        let prev = LAST_PRESENT_US.swap(now, Ordering::Relaxed);
+                        if prev > 0 {
+                            let gap = now.saturating_sub(prev);
+                            MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
+                            if gap > 100_000 {
+                                FREEZES.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
                     }
                 }
             }
@@ -2280,6 +2290,11 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
     }
 }
 
+/// Para el registro (cada ~10 s): hueco máximo entre imágenes presentadas y huecos de más de 100 ms.
+static LAST_PRESENT_US: AtomicU64 = AtomicU64::new(0);
+static MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
+static FREEZES: AtomicU64 = AtomicU64::new(0);
+
 fn update_title(hwnd: HWND) {
     static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));
     let Some(s) = STATS.lock().unwrap().clone() else { return };
@@ -2381,6 +2396,21 @@ fn update_title(hwnd: HWND) {
         let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
     }
     *LAST_TITLE.lock().unwrap() = text.trim_start_matches("Bridge;Gate — ").to_string();
+    // cada ~10 s, al registro: lo que ve el PC1 (el PC2 apunta lo que envía)
+    static LOG_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut at = LOG_AT.lock().unwrap();
+    if cfg.is_some() && !silent && at.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
+        *at = Some(std::time::Instant::now());
+        let gap = MAX_GAP_US.swap(0, Ordering::Relaxed) as f64 / 1000.0;
+        let fr = FREEZES.swap(0, Ordering::Relaxed);
+        info!(
+            "vídeo recibido: {fps} fps · {mbps:.1} Mbps · latencia {e2e:.0} ms · decod {dec:.1} ms · pérdida {:.1} % · FEC salvó {} · perdidos {} · hueco máx {gap:.0} ms · {fr} tirones (>100 ms) en 10 s · pantalla {} Hz",
+            s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
+            s.fec_recovered.load(Ordering::Relaxed),
+            s.lost.load(Ordering::Relaxed),
+            screen_refresh_hz()
+        );
+    }
 }
 
 // ---------------------------------------------------------------- autoprueba

@@ -608,8 +608,6 @@ impl Salon {
                         let ox = 106.0 + dx;
                         text(&app, &l, ox + 22.0, cy, Align2::LEFT_CENTER, &format!("J{}", i + 1), bc(), 22.0, 0.0, G4);
                         avatar(&app, &l, l.p(ox + 103.0, cy), 50.0, &pl.name, pl.avatar.as_ref(), B, N, 30.0);
-                        text(&app, &l, ox + 143.0, cy - 8.0, Align2::LEFT_CENTER, &pl.name.to_uppercase(), bc(), 24.0, 0.0, B);
-                        text(&app, &l, ox + 143.0, cy + 15.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 12.0, 2.0, G5);
                         // insignias a la derecha
                         let mut badges: Vec<(String, bool)> = Vec::new();
                         if pl.admin {
@@ -639,6 +637,10 @@ impl Salon {
                             }
                             bx -= 6.0;
                         }
+                        // nombre y subtítulo hasta las insignias (con nombres largos se metían debajo)
+                        let tc = app.with_clip_rect(Rect::from_min_max(l.p(ox + 140.0, cy - 30.0), l.p(bx - 8.0, cy + 30.0)).intersect(app.clip_rect()));
+                        text(&tc, &l, ox + 143.0, cy - 8.0, Align2::LEFT_CENTER, &pl.name.to_uppercase(), bc(), 24.0, 0.0, B);
+                        text(&tc, &l, ox + 143.0, cy + 15.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 12.0, 2.0, G5);
                     }
                     if resp.clicked() && self.modal.is_none() {
                         ficha_click = Some((pl.id, l.p(806.0 - 60.0, y - 20.0)));
@@ -789,7 +791,7 @@ impl Salon {
         }
         // opciones
         {
-            let sub = if d.admin { tx("SOLO ADMIN", "ADMIN ONLY") } else { tx(&format!("LAS CAMBIA {} (ADMIN)", d.admin_name.to_uppercase()), &format!("SET BY {} (ADMIN)", d.admin_name.to_uppercase())) };
+            let sub = if d.admin { tx("SOLO ADMIN", "ADMIN ONLY") } else { tx("LAS CAMBIA EL ADMIN", "SET BY THE ADMIN") };
             header(&app, y, &tx("OPCIONES", "OPTIONS"), &sub);
             y += 51.0;
             let dim = if d.admin { 1.0 } else { 0.45 };

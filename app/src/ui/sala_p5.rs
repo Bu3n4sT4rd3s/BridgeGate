@@ -33,7 +33,8 @@ impl App {
                         }
                     }
                 }
-                let st = backend::stats_text();
+                // (sin el «jugando: JUEGO» del principio: en «IMAGEN» salía el nombre del juego)
+                let st = backend::stats_text().split(" · ").skip_while(|p| p.contains(':')).collect::<Vec<_>>().join(" · ");
                 if !st.is_empty() {
                     s.4 = st;
                 }

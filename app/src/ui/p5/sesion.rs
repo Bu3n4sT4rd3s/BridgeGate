@@ -78,7 +78,8 @@ impl Sesion {
         frame(&p, &l, screen);
         let app = p.with_clip_rect(app_rect(&l));
         let k = ease((tt / 0.5).clamp(0.0, 1.0));
-        let white = [l.p(60.0, 50.0), l.p(750.0 - 500.0 * (1.0 - k), 50.0), l.p(500.0 - 500.0 * (1.0 - k), 1040.0), l.p(60.0, 1040.0)];
+        // (la franja blanca del diseño zp_sesion: girada 14°, de x 1165 arriba a 918 abajo)
+        let white = [l.p(60.0, 50.0), l.p(1165.0 - 1100.0 * (1.0 - k), 50.0), l.p(918.0 - 1100.0 * (1.0 - k), 1040.0), l.p(60.0, 1040.0)];
         geom::fill(&app, &white, B);
         let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &format!("{} :: {}", tx("sesión terminada", "session over"), d.pc.to_lowercase()), notices: 0, sfx_on: sfx::on() });
         if clicks.sfx {
@@ -118,7 +119,7 @@ impl Sesion {
             let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
             text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4);
             // (lo que cabe hasta la diagonal del blanco: se achica la letra y, si aún no cabe, se corta)
-            let edge = |yy: f32| 750.0 - 250.0 * (yy - 50.0) / 990.0;
+            let edge = |yy: f32| 1165.0 - 247.0 * (yy - 50.0) / 990.0;
             let room = (edge(y + 20.0) - (160.0 + 208.0) - 18.0).max(80.0);
             let mut px = 38.0;
             let mut shown = v.clone();
@@ -134,7 +135,7 @@ impl Sesion {
             if !extra.is_empty() {
                 text(&app, &l, x + 208.0, y + 24.0, Align2::LEFT_CENTER, &format!("{extra} {}", tx("DE MEDIA", "AVERAGE")), mono(), 11.0, 3.0, G4);
             }
-            app.line_segment([l.p(160.0, y + 36.0), l.p(600.0 - (y - 500.0) * 0.44, y + 36.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
+            app.line_segment([l.p(160.0, y + 36.0), l.p(1165.0 - 247.0 * (y + 36.0 - 50.0) / 990.0 - 60.0, y + 36.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
         }
         // derecha: experiencia
         text(&app, &l, 1174.0, 212.0, Align2::LEFT_CENTER, &tx("EXPERIENCIA", "EXPERIENCE"), mono(), 14.0, 6.0, G4);

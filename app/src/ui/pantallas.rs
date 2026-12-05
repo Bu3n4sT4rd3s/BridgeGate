@@ -936,7 +936,13 @@ impl App {
             Some(Action::Back) => self.screen = Screen::Menu,
             Some(Action::Connect(id)) => {
                 let pc = pcs.iter().find(|p| p.id == id).cloned();
+                // (ese PC ya tiene una sala o una partida: se entra en ella, sin preguntar solo/sesión)
+                let busy_pc = pc.as_ref().is_some_and(|p| p.local || p.players > 0);
                 match self.prof.pc_mode.get(&id).copied() {
+                    _ if busy_pc => {
+                        self.p5_solo = None;
+                        go = pc;
+                    }
                     Some(m) if pc.as_ref().is_some_and(|p| p.join.is_some()) => {
                         self.p5_solo = (m == 1).then_some(false);
                         go = pc;
