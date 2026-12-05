@@ -12,6 +12,10 @@ on:
         description: "Autoprueba con el cliente de Mac (simulado en Windows) en vez de la completa"
         type: boolean
         default: false
+      prueba_total:
+        description: "Prueba total en el PC2 (diseno/spec-pruebas.md): «todo» o partes separadas por comas (pantallas,ventana,transiciones,sala,primera). Vacío = no"
+        type: string
+        default: ""
       overlay_portatil:
         description: "Probar el overlay también en el portátil (gráfica de verdad; usa su pantalla y ratón ~1 min)"
         type: boolean
@@ -194,6 +198,28 @@ jobs:
           Compress-Archive -Path "$base\salida\*" -DestinationPath salida-ov.zip -Force
           gh release create "prueba-overlay-${{ github.run_number }}" salida-ov.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba del overlay ${{ github.run_number }}" --notes "Informe y fotos de la prueba automática del overlay" --prerelease
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba del overlay ha fallado (código $($p.ExitCode))" }
+      # Prueba total (pruebatotal.rs, guiones en app/pruebas): solo a mano, usa la pantalla del PC2.
+      - name: Prueba total
+        if: github.event_name == 'workflow_dispatch' && inputs.prueba_total != ''
+        continue-on-error: true
+        timeout-minutes: 60
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $base = "C:\Users\Public\puente-prueba-total"
+          Remove-Item $base, prueba-total.zip -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$base\bin" | Out-Null
+          Copy-Item dist\puente\* "$base\bin\" -Recurse
+          Set-Content "$base\bin\no-actualizar.txt" "prueba"
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--prueba-total", "$base\salida", "${{ inputs.prueba_total }}" -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(3300000)) { $p.Kill(); Write-Host "::warning::la prueba total no acaba en 55 min" }
+          Get-Content "$base\salida\informe.md" -Tail 5 -ErrorAction SilentlyContinue
+          Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
+          Remove-Item "$base\salida\appdata", "$base\salida\localappdata" -Recurse -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path "$base\salida\*" -DestinationPath prueba-total.zip -Force
+          gh release create "prueba-total-${{ github.run_number }}" prueba-total.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba total ${{ github.run_number }}" --notes "Partes: ${{ inputs.prueba_total }}" --prerelease
+          if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba total tiene fallos (código $($p.ExitCode))" }
       - name: Publicar actualización (Release)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"

@@ -328,8 +328,29 @@ pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &
 pub fn text(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Rect {
     let g = galley(p, l, text, fam, px, spacing, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());
+    if TEXT_CHECK.load(std::sync::atomic::Ordering::Relaxed) && color.a() > 20 && !text.trim().is_empty() && !p.clip_rect().expand(2.0).contains_rect(r) {
+        let mut v = TEXT_OUT.lock().unwrap();
+        let s = format!("«{}» en ({:.0}, {:.0})", text.chars().take(60).collect::<String>(), x, y);
+        if v.len() < 200 && !v.contains(&s) {
+            v.push(s);
+        }
+    }
     p.galley(r.min, g, color);
     r
+}
+
+/// Prueba total: anotar los textos que se salen de su zona de pintado (se cortan).
+static TEXT_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TEXT_OUT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_text_check(on: bool) {
+    TEXT_CHECK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn text_check_list() -> Vec<String> {
+    TEXT_OUT.lock().unwrap().clone()
+}
+pub fn text_check_clear() {
+    TEXT_OUT.lock().unwrap().clear();
 }
 
 /// Texto girado `deg` grados alrededor de su centro.

@@ -1,0 +1,26 @@
+# Fotos a mitad de cada transición (no deben verse pantallas a medias ni negras).
+## Barridos
+ir menu
+quieto
+ir biblioteca
+esperar 120
+foto inicio-biblioteca-a
+esperar 150
+foto inicio-biblioteca-b
+quieto
+ir compartir
+esperar 120
+foto biblioteca-compartir-a
+esperar 150
+foto biblioteca-compartir-b
+quieto
+foto compartir
+ir perfil
+esperar 120
+foto compartir-perfil-a
+quieto
+ir menu
+esperar 120
+foto perfil-inicio-a
+quieto
+foto inicio

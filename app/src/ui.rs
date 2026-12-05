@@ -40,7 +40,7 @@ macro_rules! tx {
     };
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 enum Screen {
     /// P-00 · Menú de inicio.
     Menu,
@@ -89,6 +89,7 @@ mod sala_p5;
 mod salon_p5;
 mod primera_p5;
 mod prueba;
+mod prueba_total;
 
 enum Conn {
     Idle,
@@ -259,6 +260,7 @@ struct App {
     host_hotkeys: bool,
     /// Modo de prueba del overlay (puente --prueba-overlay).
     prueba: Option<prueba::PruebaOv>,
+    ptotal: Option<prueba_total::PruebaTotal>,
     /// La ventana del overlay existe (se crea al abrirlo la primera vez y ya no se quita).
     ov_alive: bool,
     /// Ya se sabe cuál es la ventana nativa del overlay.
@@ -791,6 +793,7 @@ impl App {
             ov_waits: (0, 0, 0, 0),
             host_hotkeys: false,
             prueba: prueba::from_env(),
+            ptotal: prueba_total::from_env(),
             ov_alive: false,
             ov_hwnd: false,
             ov_init_rect: None,
@@ -3221,6 +3224,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.prueba_total_input(raw_input);
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         // siempre opaco: con la ventana transparente, en Windows un fotograma sin fondo se ve blanco
         let mut c = visuals.panel_fill.to_normalized_gamma_f32();
@@ -3232,6 +3239,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         p5::chrome_begin(&ctx);
         self.prueba_step(&ctx);
+        self.prueba_total_step(&ctx);
         self.share_mode_tick(&ctx);
         // Cliente portátil (Mac/Linux): el juego se pinta en esta misma ventana.
         if crate::portatil::ui_hook(ui) {
