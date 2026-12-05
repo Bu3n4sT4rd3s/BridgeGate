@@ -3771,6 +3771,9 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1260.0, 686.0]).with_min_inner_size([900.0, 490.0]).with_visible(!hidden).with_transparent(!cfg!(windows) && std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
+        // suavizado de la tarjeta (MSAA): las formas que pinta la app a mano (inclinadas,
+        // semitransparentes, curvas) no tienen el de egui y salían con escalera
+        multisampling: if std::env::var_os("PUENTE_SIN_MSAA").is_some() { 0 } else { 4 },
         ..Default::default()
     };
     let tray = Arc::new(TrayFlags::default());
@@ -3782,7 +3785,19 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
             Ok(Box::new(App::new(&cc.egui_ctx, tray)))
         }),
     )
-    .map_err(|e| anyhow::anyhow!("ventana: {e}"))
+    .or_else(|e| {
+        // tarjeta sin MSAA: no hay configuración que valga y la ventana no se crea; se vuelve a
+        // abrir la app sin suavizado (en el mismo proceso no se puede: winit no deja otro bucle)
+        if std::env::var_os("PUENTE_SIN_MSAA").is_none() && matches!(e, eframe::Error::NoGlutinConfigs(..)) {
+            tracing::warn!("ventana sin MSAA ({e}): se reabre sin suavizado");
+            if let Ok(exe) = std::env::current_exe() {
+                if std::process::Command::new(exe).args(std::env::args_os().skip(1)).env("PUENTE_SIN_MSAA", "1").env("PUENTE_REABIERTA", "1").spawn().is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+        Err(anyhow::anyhow!("ventana: {e}"))
+    })
 }
 
 #[cfg(windows)]
@@ -4056,7 +4071,7 @@ mod backend {
         };
         use windows::core::w;
         // tras una actualización, la anterior puede tardar un poco en cerrarse
-        let tries = if std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() { 30 } else { 1 };
+        let tries = if std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() || std::env::var_os("PUENTE_REABIERTA").is_some() { 30 } else { 1 };
         for i in 0..tries {
             unsafe {
                 let Ok(m) = CreateMutexW(None, true, w!("Local\\PuenteVentana")) else { return true };

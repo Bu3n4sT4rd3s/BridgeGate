@@ -445,7 +445,8 @@ pub fn frame(p: &Painter, l: &Lienzo, screen: Rect) {
         if maxd {
             p.rect_filled(r, 0.0, N);
         } else {
-            p.rect(r, l.s(34.0), N, l.stroke(4.0, B), egui::StrokeKind::Middle);
+            p.rect_filled(r, l.s(34.0), N);
+            win_border(p, l, r);
         }
         *FRAME_PASS.lock().unwrap() = Some(base);
         return;
@@ -524,7 +525,7 @@ pub fn frame_over(ctx: &egui::Context) {
     let rad = l.s(34.0);
     if let Some((win, maxd)) = chrome() {
         if !maxd {
-            p.rect_stroke(r, rad, l.stroke(4.0, B), egui::StrokeKind::Middle);
+            win_border(&p, &l, r);
         }
         window_controls(ctx, &l, win, maxd);
         return;
@@ -548,6 +549,13 @@ pub fn frame_over(ctx: &egui::Context) {
         p.add(Shape::mesh(m));
     }
     p.rect_stroke(r, rad, l.stroke(4.0, B), egui::StrokeKind::Middle);
+}
+
+/// Borde blanco de la ventana propia: entero por dentro y un poco metido, para que el recorte
+/// redondeado de Windows (que no suaviza) caiga sobre el negro y no parta el blanco en escalera.
+fn win_border(p: &Painter, l: &Lienzo, r: Rect) {
+    let inset = 1.5 / p.pixels_per_point();
+    p.rect_stroke(r.shrink(inset), (l.s(34.0) - inset).max(0.0), l.stroke(4.0, B), egui::StrokeKind::Inside);
 }
 
 /// Caja de la app (dentro del marco). Con la ventana propia, la ventana entera.
