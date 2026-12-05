@@ -102,6 +102,7 @@ pub struct Compartir {
     /// «ABRIR Y CREAR SALA» con el PC cerrado: primero se abre y luego se crea.
     create_after_open: Option<std::time::Instant>,
     closing_started: Option<std::time::Instant>,
+    crear_hover: bool,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -129,7 +130,7 @@ impl Compartir {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.5), hist: None, logo, toggle: None, doors: None, closing: None, create_after_open: None, closing_started: None }
+        Self { enter: Anim::new(0.5), hist: None, logo, toggle: None, doors: None, closing: None, create_after_open: None, closing_started: None, crear_hover: false }
     }
 
     /// Apertura de las puertas ahora mismo (0 cerradas … 1 abiertas) y el giro hacia dentro al crear.
@@ -227,14 +228,14 @@ impl Compartir {
         if open < 0.999 || inward > 0.0 {
             self.closed_screen(ui, &app, &l, d, t, &mut act, &mut create);
         }
-        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
-        if clicks.sfx {
-            sfx::set_on(!sfx::on());
-        }
-
         // ================= puertas
         if open > 0.001 {
             self.doors_ui(ui, &app, &l, d, open, inward, &mut act, &mut create);
+        }
+        // (la barra de arriba, encima de las puertas, como en el diseño)
+        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
+        if clicks.sfx {
+            sfx::set_on(!sfx::on());
         }
         if back_button(ui, &app, &l, 108.0, 990.0, &tx("[<] VOLVER", "[<] BACK")) && !dialog {
             act = Some(Action::Back);
@@ -537,24 +538,24 @@ impl Compartir {
         let f = |c: Color32| c.gamma_multiply(content_a);
         // ---- puerta 1: ESTE PC
         let px = 130.0;
-        text(app, l, px, 150.0, Align2::LEFT_CENTER, &tx("PUERTA 1 · ESTE PC", "DOOR 1 · THIS PC"), mono(), 14.0, 5.0, f(G4));
-        let nclip = app.with_clip_rect(l.r(px, 160.0, w - 120.0, 100.0).intersect(app.clip_rect()));
-        text(&nclip, l, px, 208.0, Align2::LEFT_CENTER, &d.pc.to_uppercase(), bc(), 92.0, 0.0, f(B));
+        text(app, l, px, 170.0, Align2::LEFT_CENTER, &tx("PUERTA 1 · ESTE PC", "DOOR 1 · THIS PC"), mono(), 14.0, 5.0, f(G4));
+        let nclip = app.with_clip_rect(l.r(px, 185.0, w - 120.0, 100.0).intersect(app.clip_rect()));
+        text(&nclip, l, px, 235.0, Align2::LEFT_CENTER, &d.pc.to_uppercase(), bc(), 92.0, 0.0, f(B));
         let people: Vec<(String, String)> = if let Some((who, what)) = &d.remote { vec![(who.clone(), what.to_uppercase())] } else { Vec::new() };
         let desc = if people.is_empty() { tx("Compartido. Tus PCs y tus amigos con permiso pueden entrar. Ahora no hay nadie.", "Shared. Your PCs and friends with permission can come in. Nobody's here right now.") } else { tx(&format!("Compartido. Tus PCs y tus amigos con permiso pueden entrar. Ahora hay {} persona{}.", people.len(), if people.len() == 1 { "" } else { "s" }), &format!("Shared. Your PCs and friends with permission can come in. {} here now.", people.len())) };
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = l.s(560.0);
         job.append(&desc, 0.0, egui::text::TextFormat { font_id: l.font(inter(), 17.0), color: f(G5), line_height: Some(l.s(26.0)), ..Default::default() });
-        app.galley(l.p(px, 270.0), app.layout_job(job), f(G5));
-        let mut y = 350.0;
+        app.galley(l.p(px, 294.0), app.layout_job(job), f(G5));
+        let mut y = 372.0;
         for (who, what) in &people {
-            let r = l.r(px, y, 600.0, 60.0);
+            let r = l.r(px, y, 600.0, 50.0);
             app.rect_filled(r, 0.0, f(D1));
-            app.circle_filled(l.p(px + 34.0, y + 30.0), l.s(20.0), f(B));
-            text(app, l, px + 34.0, y + 31.0, Align2::CENTER_CENTER, &who.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default(), bc(), 22.0, 0.0, f(N));
-            text(app, l, px + 70.0, y + 22.0, Align2::LEFT_CENTER, &who.to_uppercase(), bc(), 24.0, 0.0, f(B));
-            text(app, l, px + 70.0, y + 44.0, Align2::LEFT_CENTER, what, mono(), 12.0, 2.0, f(G4));
-            y += 70.0;
+            app.circle_filled(l.p(px + 30.0, y + 25.0), l.s(16.0), f(B));
+            text(app, l, px + 30.0, y + 26.0, Align2::CENTER_CENTER, &who.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default(), bc(), 19.0, 0.0, f(N));
+            text(app, l, px + 58.0, y + 26.0, Align2::LEFT_CENTER, &who.to_uppercase(), bc(), 22.0, 0.0, f(B));
+            text(app, l, px + 585.0, y + 25.0, Align2::RIGHT_CENTER, what, mono(), 11.0, 3.0, f(G4));
+            y += 58.0;
         }
         if d.remote.is_some() {
             let (r, _) = button(ui, app, l, px + 620.0, 362.0, &tx("DESCONECTAR", "DISCONNECT"), false, 20.0, "comp_desc");
@@ -562,7 +563,7 @@ impl Compartir {
                 *act = Some(Action::Disconnect);
             }
         }
-        let by = y.max(420.0) + 10.0;
+        let by = if people.is_empty() { y } else { y + 16.0 };
         let (ra, wa) = button(ui, app, l, px, by, &tx("ACCESOS [A]", "ACCESS [A]"), false, 22.0, "comp_d_acc");
         let (rh, _) = button(ui, app, l, px + wa + 14.0, by, &tx("HISTORIAL [H]", "HISTORY [H]"), false, 22.0, "comp_d_hist");
         if ra.clicked() {
@@ -578,7 +579,7 @@ impl Compartir {
             text(app, l, px, by + 76.0, Align2::LEFT_CENTER, &tx("SE CIERRA SOLO AL ACABAR LA PARTIDA", "CLOSES BY ITSELF WHEN THE GAME ENDS"), mono(), 13.0, 3.0, f(G4));
         }
         // mini interruptor
-        let my = by + 110.0;
+        let my = by + if d.mode_left.is_some() || d.mode == 2 { 96.0 } else { 56.0 };
         let mr = l.r(px, my, 70.0, 30.0);
         let mresp = ui.interact(l.r(px, my, 520.0, 30.0), ui.id().with("comp_apaga"), egui::Sense::click());
         hover_own(&mresp);
@@ -591,29 +592,42 @@ impl Compartir {
 
         // ---- puerta 2: SALA
         let qx = cxm + 70.0;
-        text(app, l, qx, 150.0, Align2::LEFT_CENTER, &tx("PUERTA 2 · JUGAR JUNTOS", "DOOR 2 · PLAY TOGETHER"), mono(), 14.0, 5.0, f(G4));
-        text(app, l, qx, 208.0, Align2::LEFT_CENTER, &tx("SALA", "ROOM"), bc(), 92.0, 0.0, f(B));
+        text(app, l, qx, 170.0, Align2::LEFT_CENTER, &tx("PUERTA 2 · JUGAR JUNTOS", "DOOR 2 · PLAY TOGETHER"), mono(), 14.0, 5.0, f(G4));
+        text(app, l, qx, 235.0, Align2::LEFT_CENTER, &tx("SALA", "ROOM"), bc(), 92.0, 0.0, f(B));
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = l.s(560.0);
         job.append(&tx("Abre una sala: invitas a amigos, compartís chat y mandos, y elegís el juego juntos.", "Open a room: invite friends, share chat and controllers, and pick the game together."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 17.0), color: f(G5), line_height: Some(l.s(26.0)), ..Default::default() });
-        app.galley(l.p(qx, 270.0), app.layout_job(job), f(G5));
+        app.galley(l.p(qx, 294.0), app.layout_job(job), f(G5));
         let n = d.max.clamp(2, 4) as usize;
         for i in 0..4 {
-            let r = l.r(qx + i as f32 * 164.0, 350.0, 150.0, 180.0);
+            let r = l.r(qx + i as f32 * 164.0, 372.0, 150.0, 178.0);
             let q = skew_quad(r, -6.0);
             let c = if i < n { f(G5) } else { f(G3) };
             for k in 0..4 {
                 let (a, b) = (q[k], q[(k + 1) % 4]);
                 p_dashed(app, a, b, l.stroke(3.0, c), l.s(9.0));
             }
-            text(app, l, qx + i as f32 * 164.0 + 138.0, 506.0, Align2::RIGHT_CENTER, &format!("J{}", i + 1), bc(), 40.0, 0.0, c);
+            text(app, l, qx + i as f32 * 164.0 + 136.0, 520.0, Align2::RIGHT_CENTER, &format!("J{}", i + 1), bc(), 40.0, 0.0, c);
         }
-        text(app, l, qx, 556.0, Align2::LEFT_CENTER, &tx(&format!("{n} PLAZAS DE JUGADOR · SE CAMBIA EN LA SALA"), &format!("{n} PLAYER SEATS · CHANGE IT IN THE ROOM")), mono(), 12.0, 3.0, f(G4));
-        let tt = ctx.input(|i| i.time) as f32;
-        let pulse = 0.5 + 0.5 * (tt * std::f32::consts::TAU / 1.6).sin();
-        let lab = tx("CREAR SALA [ENTER]", "CREATE ROOM [ENTER]");
-        let (rc, _) = button(ui, app, l, qx, 610.0, &lab, true, 60.0, "comp_crear");
-        let _ = pulse;
+        // CREAR SALA: caja blanca inclinada con sombra, título grande y [ENTER] pequeño
+        let big = galley(app, l, &tx("CREAR SALA", "CREATE ROOM"), bc(), 62.0, 0.0, f(N));
+        let small = galley(app, l, "[ENTER]", mono(), 16.0, 4.0, f(G3));
+        let bw = (big.size().x + small.size().x) / l.scale + 40.0 + 18.0 + 40.0;
+        let br = l.r(qx - 6.0, 586.0, bw, 92.0);
+        let rc = ui.interact(br, ui.id().with("comp_crear"), egui::Sense::click());
+        hover_own(&rc);
+        let lift = if rc.hovered() { l.s(-3.0) } else { 0.0 };
+        geom::fill(app, &skew_quad(br.translate(l.v(8.0, 8.0)), -6.0), f(G3));
+        let bq = skew_quad(br.translate(egui::vec2(0.0, lift)), -6.0);
+        geom::fill(app, &bq, f(B));
+        let bx = br.min.x + l.s(40.0);
+        let bcy = br.center().y + lift;
+        app.galley(Pos2::new(bx, bcy - big.size().y / 2.0), big.clone(), f(N));
+        app.galley(Pos2::new(bx + big.size().x + l.s(18.0), bcy - small.size().y / 2.0 + l.s(6.0)), small, f(G3));
+        if rc.hovered() && !self.crear_hover {
+            sfx::play("mover");
+        }
+        self.crear_hover = rc.hovered();
         if rc.clicked() {
             *create = true;
         }
