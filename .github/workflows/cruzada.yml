@@ -38,6 +38,10 @@ jobs:
           $env:Path = "C:\Program Files\GitHub CLI;$env:Path"
           $cfg = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
           $ip = $cfg.IPv4Address.IPAddress | Select-Object -First 1
+          # (si no sale así, la IP con la que este PC sale a internet, o cualquiera de la red local)
+          if (-not $ip) { $ip = (Find-NetRoute -RemoteIPAddress 8.8.8.8 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress } | Select-Object -First 1).IPAddress }
+          if (-not $ip) { $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(192\.168|10\.|172\.)' } | Select-Object -First 1).IPAddress }
+          if (-not $ip) { Get-NetIPConfiguration | Format-List | Out-String | Write-Host; Write-Host "::error::no encuentro la IP del PC2"; exit 1 }
           $b = "${{ inputs.build }}"
           if ($b) { $tag = "upd-$b" } else { $tag = (gh release list --repo "${{ github.repository }}" --limit 40 --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'upd-*' } | Select-Object -First 1) }
           Write-Host "PC2: $ip · $tag"
