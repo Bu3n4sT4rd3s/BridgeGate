@@ -242,7 +242,7 @@ jobs:
           # (la publicación «descargar» ya existe: se cambia el zip y el título)
           gh release upload descargar dist\puente-windows.zip --repo "${{ github.repository }}" --clobber
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          gh release edit descargar --repo "${{ github.repository }}" --title "Bridge;Gate para Windows (última: ${{ github.run_number }})" --latest
+          gh release edit descargar --repo "${{ github.repository }}" --title "Bridge;Gate para Windows - version ${{ github.run_number }}" --latest
       # (el paquete suelto, el último: no debe impedir publicar si GitHub se queda sin espacio)
       - uses: actions/upload-artifact@v4
         continue-on-error: true
