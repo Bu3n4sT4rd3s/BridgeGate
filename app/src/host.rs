@@ -2365,6 +2365,7 @@ fn stream(
     let mut frame_id: u32 = 0;
     let mut stats_t = Instant::now();
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
+    let (mut send_last_us, mut send_gap_max, mut send_freezes) = (0u64, 0u64, 0u32);
     // Bytes realmente enviados desde el último informe (para distinguir "red llena" de "nada que enviar").
     let (mut sent_bytes, mut sent_t) = (0u64, Instant::now());
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
@@ -2754,6 +2755,18 @@ fn stream(
         }
         n_frames += 1;
         enc_us_sum += enc_us as u64;
+        // (huecos entre imágenes enviadas: si hay tirones aquí, no son de la red)
+        {
+            let now = win::now_us() as u64;
+            if send_last_us > 0 {
+                let g = now.saturating_sub(send_last_us);
+                send_gap_max = send_gap_max.max(g);
+                if g > 100_000 {
+                    send_freezes += 1;
+                }
+            }
+            send_last_us = now;
+        }
         if stats_t.elapsed() >= Duration::from_secs(5) {
             let secs = stats_t.elapsed().as_secs_f64();
             info!(
@@ -2768,6 +2781,9 @@ fn stream(
                 net_qd_max / 1000,
                 net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64
             );
+            info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2)", send_gap_max / 1000, send_freezes);
+            send_gap_max = 0;
+            send_freezes = 0;
             stats_t = Instant::now();
             (n_frames, n_bytes, enc_us_sum) = (0, 0, 0);
             (net_qd_max, net_recv, net_lost) = (0, 0, 0);

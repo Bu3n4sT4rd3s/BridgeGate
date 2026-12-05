@@ -1434,6 +1434,20 @@ impl App {
             (g.games.clone(), g.status.clone())
         }).unwrap_or_default();
         if p5_style() {
+            // el mando navega por el overlay (cruceta/stick, A = Enter, B = Esc, LB/RB = Q/E)
+            let nav = crate::pads::take_nav_keys();
+            if !nav.is_empty() {
+                use egui::Key;
+                ctx.input_mut(|i| {
+                    for k in nav {
+                        let key = [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Escape, Key::Q, Key::E][k as usize % 8];
+                        for pressed in [true, false] {
+                            i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+                        }
+                    }
+                });
+                ctx.request_repaint();
+            }
             let esc = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
             self.sala_p5(ctx, &games, &status, close_keys && !esc);
             self.overlay_reveal_step(ctx);
@@ -3550,7 +3564,9 @@ impl App {
             }
         }
         // Overlay: Ctrl+Mayús+O en la ventana del juego abre/cierra este menú encima.
-        if backend::take_overlay_request() {
+        // (el mando navega por el overlay mientras está abierto)
+        crate::pads::NAV.store(self.overlay && !self.overlay_local && matches!(self.conn, Conn::Playing), Ordering::Relaxed);
+        if backend::take_overlay_request() || crate::pads::take_overlay_combo() {
             let focused = backend::overlay_is_foreground();
             tracing::info!("overlay pedido (abierto: {}, delante: {focused}, conectado: {}, local: {})", self.overlay, matches!(self.conn, Conn::Playing), self.overlay_local);
             if matches!(self.conn, Conn::Playing) {
