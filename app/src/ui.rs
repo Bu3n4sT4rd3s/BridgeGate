@@ -144,6 +144,8 @@ struct App {
     p5_amigos: Option<Box<p5::amigos::Amigos>>,
     p5_perfil: Option<Box<p5::perfil::Perfil>>,
     p5_atlas: Option<p5::medalla::Atlas>,
+    /// Clips de la sesión terminada (contados una vez).
+    p5_end_clips: Option<u32>,
     p5_psub: u8,
     p5_medallas: Option<Box<p5::medallas::Medallas>>,
     p5_ranking: Option<Box<p5::ranking::Ranking>>,
@@ -705,6 +707,7 @@ impl App {
             p5_amigos: None,
             p5_perfil: None,
             p5_atlas: None,
+            p5_end_clips: None,
             p5_psub: 0,
             p5_medallas: None,
             p5_ranking: None,

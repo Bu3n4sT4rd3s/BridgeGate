@@ -16,6 +16,10 @@ pub struct Data {
     pub games: Vec<(String, u64)>,
     /// Cuándo empezó (unix, s).
     pub since: u64,
+    /// Clips guardados durante la sesión.
+    pub clips: u32,
+    /// Medallas nuevas: (id, nombre, nivel, niveles).
+    pub medals: Vec<(String, String, u8, u8)>,
     pub xp: Vec<(String, i64)>,
 }
 
@@ -82,7 +86,7 @@ impl Sesion {
     }
 
     /// true = volver al inicio.
-    pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data) -> bool {
+    pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, atlas: &super::medalla::Atlas) -> bool {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
         let l = Lienzo::fit(screen);
@@ -228,17 +232,20 @@ impl Sesion {
             } else {
                 v.push((tx("CON", "WITH"), tx("SOLO", "ALONE"), String::new()));
             }
+            v.push((tx("EN", "ON"), d.pc.to_uppercase(), String::new()));
             if !d.games.is_empty() {
                 let more = if d.games.len() > 2 { format!(" +{}", d.games.len() - 2) } else { String::new() };
                 v.push((tx("JUEGOS", "GAMES"), d.games.iter().take(2).map(|g| g.0.to_uppercase()).collect::<Vec<_>>().join(", ") + &more, String::new()));
             }
-            v.push((tx("EN", "ON"), d.pc.to_uppercase(), String::new()));
+            if d.clips > 0 {
+                v.push((tx("CLIPS", "CLIPS"), d.clips.to_string(), tx("EN CAPTURAS", "IN CAPTURES")));
+            }
             v
         };
         for (i, (k_, v, extra)) in rows.iter().enumerate() {
             let a = ((tt - 0.3 - i as f32 * 0.12) / 0.3).clamp(0.0, 1.0);
             let x = 160.0 - 80.0 * (1.0 - ease(a));
-            let y = 500.0 + i as f32 * 66.0;
+            let y = 470.0 + i as f32 * 62.0;
             let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
             text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4);
             // (lo que cabe hasta la diagonal del blanco: se achica la letra y, si aún no cabe, se corta)
@@ -256,9 +263,36 @@ impl Sesion {
             let vy = if extra.is_empty() { y } else { y - 6.0 };
             text(&app, &l, x + 208.0, vy, Align2::LEFT_CENTER, &shown, bcb(), px, 0.0, col);
             if !extra.is_empty() {
-                text(&app, &l, x + 208.0, y + 24.0, Align2::LEFT_CENTER, &format!("{extra} {}", tx("DE MEDIA", "AVERAGE")), mono(), 11.0, 3.0, G4);
+                text(&app, &l, x + 208.0, y + 24.0, Align2::LEFT_CENTER, extra, mono(), 11.0, 3.0, G4);
             }
             app.line_segment([l.p(160.0, y + 36.0), l.p(1165.0 - 247.0 * (y + 36.0 - 50.0) / 990.0 - 60.0, y + 36.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
+        }
+        // medallas nuevas: al final de la animación, entrando desde la izquierda
+        if !d.medals.is_empty() {
+            let a = ((tt - (total_t - 0.4)) / 0.45).clamp(0.0, 1.0);
+            if a > 0.0 {
+                if a < 1.0 {
+                    ctx.request_repaint();
+                }
+                let x = 160.0 - 120.0 * (1.0 - ease(a));
+                let y = 470.0 + rows.len() as f32 * 62.0 + 10.0;
+                text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, &tx("MEDALLAS", "BADGES"), mono(), 14.0, 5.0, G4);
+                let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
+                let edge = 1165.0 - 247.0 * (y + 20.0 - 50.0) / 990.0 - 30.0;
+                let mut mx = x + 208.0;
+                for (i, (id, name, tier, tiers)) in d.medals.iter().enumerate() {
+                    let nm = name.to_uppercase();
+                    let w = 72.0 + galley(&app, &l, &nm, bcb(), 22.0, 0.0, col).size().x / l.scale + 24.0;
+                    if mx + w > edge {
+                        let left = d.medals.len() - i;
+                        text(&app, &l, mx, y + 14.0, Align2::LEFT_CENTER, &format!("+{left}"), bcb(), 26.0, 0.0, col);
+                        break;
+                    }
+                    super::medalla::draw(&app, &l, atlas, l.p(mx + 32.0, y + 14.0), 64.0, id, name, *tier, *tiers);
+                    text(&app, &l, mx + 72.0, y + 14.0, Align2::LEFT_CENTER, &nm, bcb(), 22.0, 0.0, col);
+                    mx += w;
+                }
+            }
         }
         // derecha: experiencia
         text(&app, &l, 1174.0, 212.0, Align2::LEFT_CENTER, &tx("EXPERIENCIA", "EXPERIENCE"), mono(), 14.0, 6.0, G4);
