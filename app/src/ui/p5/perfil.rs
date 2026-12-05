@@ -513,12 +513,70 @@ impl Perfil {
         // ---- medallas recientes y actividad
         text(&app, &l, 1254.0, 622.0, Align2::LEFT_CENTER, &tx(&format!("// MEDALLAS · {} / {}", d.badge_count.0, d.badge_count.1), &format!("// BADGES · {} / {}", d.badge_count.0, d.badge_count.1)), mono(), 15.0, 3.0, G4);
         text(&app, &l, 1254.0, 752.0, Align2::LEFT_CENTER, &tx("// ACTIVIDAD", "// ACTIVITY"), mono(), 15.0, 3.0, G4);
+        let mut top_badge: Option<(egui::Pos2, f32, &Badge)> = None;
         for i in 0..6 {
             let c = l.p(1292.0 + i as f32 * 88.0, 684.0);
             match d.badges.get(i) {
-                Some(b) => medalla::draw(&app, &l, atlas, c, 62.0, &b.id, &b.name, b.tier, b.tiers),
+                Some(b) => {
+                    // al pasar el ratón o el mando: la animación de la ficha de Medallas (entrada con
+                    // rebote, levitación y halo dorado en las de oro o únicas)
+                    let resp = ui.interact(egui::Rect::from_center_size(c, egui::vec2(l.s(76.0), l.s(76.0))), ui.id().with(("pf_medalla", i)), egui::Sense::click());
+                    let on = hov(&resp);
+                    let key = ui.id().with(("pf_medalla_t", i));
+                    let since: Option<f64> = ctx.data(|m| m.get_temp(key));
+                    let now = ctx.input(|i| i.time);
+                    let since = match (on, since) {
+                        (true, None) => {
+                            ctx.data_mut(|m| m.insert_temp(key, now));
+                            sfx::play_ex("revelar", 0.05, 1.2);
+                            Some(now)
+                        }
+                        (false, Some(_)) => {
+                            ctx.data_mut(|m| m.remove::<f64>(key));
+                            None
+                        }
+                        (_, s) => s,
+                    };
+                    match since.filter(|_| !reduce_motion()) {
+                        // (la animada se dibuja al final, por encima de las de al lado)
+                        Some(t0) => top_badge = Some((c, (now - t0) as f32, b)),
+                        None => medalla::draw(&app, &l, atlas, c, 62.0, &b.id, &b.name, b.tier, b.tiers),
+                    }
+                    super::no_frame(resp.id);
+                    if resp.clicked() && free {
+                        act = Some(Action::Sub(1));
+                    }
+                    if on {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                }
                 None => medalla::draw(&app, &l, atlas, c, 62.0, "kilometros", "", 0, 3),
             }
+        }
+        if let Some((c, e, b)) = top_badge {
+            // animación de la ficha de Medallas: entrada con rebote, levitación, aro que gira y
+            // rombos en las de oro o únicas
+            let k = e / 0.6;
+            let size = 62.0 * if k >= 1.0 { 1.25 } else if k < 0.7 { 0.8 + 0.6 * ease(k / 0.7) } else { 1.4 - 0.15 * ease((k - 0.7) / 0.3) };
+            let cc = c + egui::vec2(0.0, l.s(-6.0 - 5.0 * (e * std::f32::consts::TAU / 2.8).sin()));
+            let n = 28;
+            for j in 0..n {
+                if j % 2 == 0 {
+                    let a0 = -e * 0.6 + j as f32 / n as f32 * std::f32::consts::TAU;
+                    let a1 = a0 + std::f32::consts::TAU / n as f32;
+                    app.line_segment([cc + egui::vec2(a0.cos(), a0.sin()) * l.s(46.0), cc + egui::vec2(a1.cos(), a1.sin()) * l.s(46.0)], l.stroke(2.0, G4));
+                }
+            }
+            if b.tier > 0 && (b.tiers <= 1 || b.tier >= 3) {
+                for j in 0..6 {
+                    let ang = e * 0.6 + j as f32 * std::f32::consts::TAU / 6.0;
+                    let q = cc + egui::vec2(ang.cos(), ang.sin()) * l.s(52.0);
+                    let dd = l.s(4.0);
+                    app.add(Shape::convex_polygon(vec![q + egui::vec2(0.0, -dd), q + egui::vec2(dd, 0.0), q + egui::vec2(0.0, dd), q + egui::vec2(-dd, 0.0)], B, Stroke::NONE));
+                }
+            }
+            medalla::draw(&app, &l, atlas, cc, size, &b.id, &b.name, b.tier, b.tiers);
+            ctx.request_repaint();
         }
         // (el número de medallas va en el título)
         for (i, (when, what)) in d.activity.iter().take(4).enumerate() {

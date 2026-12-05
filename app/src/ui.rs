@@ -3392,7 +3392,7 @@ impl eframe::App for App {
         let focused = ctx.input(|i| i.focused) || crate::pads::test_script();
         crate::pads::FOCUS.store(focused && !self.overlay, Ordering::Relaxed);
         // Marco del botón con el foco (lo mueve el mando o el tabulador): se ve en cualquier pantalla.
-        if let Some(r) = PAD_MODE.load(Ordering::Relaxed).then(|| ctx.memory(|m| m.focused())).flatten().and_then(|id| ctx.read_response(id)).map(|r| r.rect) {
+        if let Some(r) = PAD_MODE.load(Ordering::Relaxed).then(|| ctx.memory(|m| m.focused())).flatten().filter(|id| !p5::own_frame(*id)).and_then(|id| ctx.read_response(id)).map(|r| r.rect) {
             if r.is_positive() && r.width() < ctx.content_rect().width() * 0.9 {
                 let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("marco_foco")));
                 let r = r.expand(4.0);
