@@ -285,10 +285,15 @@ impl App {
         let d = p5::sesion::Data { game: end.game.clone(), level, pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), games: end.games.clone(), since: end.since, clips, medals, xp: lines };
         let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
         if scr.ui(ui, &d, atlas) {
+            let medals = scr.to_medals;
             self.p5_end_clips = None;
             self.p5_end = None;
             self.p5_end_scr = None;
             self.screen = Screen::Menu;
+            if medals {
+                self.screen = Screen::Profile;
+                self.p5_psub = 1;
+            }
         }
     }
 }

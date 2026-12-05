@@ -1694,6 +1694,28 @@ pub fn minimized_game_window() -> Option<HWND> {
 }
 
 /// ¿El juego está minimizado (y no tiene otra ventana normal)?
+/// La ventana del juego y si está minimizado, buscados en otro hilo cada 400 ms: buscarlos
+/// recorre todos los procesos (50-150 ms) y, en el bucle de captura, eso daba tirones.
+pub fn game_window_cached() -> (Option<HWND>, bool) {
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    static H: AtomicIsize = AtomicIsize::new(0);
+    static MIN: AtomicBool = AtomicBool::new(false);
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("ventana del juego".into()).spawn(|| loop {
+            let h = game_window();
+            H.store(h.map(|h| h.0 as isize).unwrap_or(0), Ordering::Relaxed);
+            MIN.store(h.is_none() && minimized_game_window().is_some(), Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        });
+        // (la primera vez, sin esperar al hilo)
+        let h = game_window();
+        H.store(h.map(|h| h.0 as isize).unwrap_or(0), Ordering::Relaxed);
+    });
+    let h = H.load(Ordering::Relaxed);
+    ((h != 0).then(|| HWND(h as *mut _)), MIN.load(Ordering::Relaxed))
+}
+
 pub fn game_minimized() -> bool {
     game_window().is_none() && minimized_game_window().is_some()
 }

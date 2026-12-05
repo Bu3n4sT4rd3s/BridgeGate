@@ -2472,13 +2472,13 @@ fn stream(
         if game_only {
             if last_game_check.elapsed() > Duration::from_millis(500) {
                 last_game_check = Instant::now();
-                let target = win::library::game_window();
+                let (target, game_min) = win::library::game_window_cached();
                 let switch = match (target, cap.is_window()) {
                     (Some(h), Some(cur)) => h != cur || !cap.available(),
                     (Some(_), None) => true,
                     // (minimizado —pantalla completa exclusiva que ha perdido el foco, p. ej. por el overlay—:
                     // se queda la última imagen en vez de negro)
-                    (None, _) => !cap.is_blank() && !win::library::game_minimized(),
+                    (None, _) => !cap.is_blank() && !game_min,
                 };
                 // La captura de la ventana no da imagen (algunos juegos): plan B, recortar el monitor.
                 if !switch && cap.window_stalled() {

@@ -339,8 +339,8 @@ impl Compartir {
     fn closed_screen(&mut self, ui: &egui::Ui, app: &Painter, l: &Lienzo, d: &Data, t: f32, act: &mut Option<Action>, create: &mut bool) {
         let ctx = ui.ctx().clone();
         super::perfil::stripes_poly(app, l, &[l.p(60.0, 50.0), l.p(1860.0, 50.0), l.p(1860.0, 1030.0), l.p(60.0, 1030.0)], Color32::from_white_alpha(4), 36.0);
-        // «CERRADO» gigante en contorno, abajo a la derecha
-        {
+        // («CERRADO»/«ABIERTO» gigante abajo a la derecha: quitado, lo pidió el usuario)
+        if false {
             let g = galley(app, l, &if d.sharing { tx("ABIERTO", "OPEN") } else { tx("CERRADO", "CLOSED") }, bc(), 93.0, -2.0, B);
             let k = 3.0;
             let sz = g.size() * k / l.scale;
