@@ -230,6 +230,9 @@ impl App {
             }
         };
         let mut chat_input = std::mem::take(&mut self.chat_input);
+        // «jugar solo»: mientras no haya juego ni escritorio, solo la lista de juegos
+        let desk_on = self.shared.as_ref().is_some_and(|sh| sh.lock().unwrap().show_video);
+        let solo_pick = !host && self.p5_solo.is_some() && status_game.is_empty() && !desk_on && self.p5_salon_game.is_none();
         let data = p5::salon::Data {
             admin,
             creator: host && !muestra_noadmin,
@@ -258,6 +261,7 @@ impl App {
             notices: self.notice_count(),
             can_invite: admin || room.as_ref().is_some_and(|r| r.others_invite) || muestra && room.is_none(),
             notice,
+            solo: solo_pick,
         };
         let input = !self.p5_salon_end && self.ctl.is_none();
         let scr = self.p5_salon.get_or_insert_with(|| Box::new(p5::salon::Salon::new(&ctx)));
@@ -361,6 +365,12 @@ impl App {
                 if !u.is_empty() {
                     self.open_profile(u);
                 }
+            }
+            Action::Desktop => {
+                if let Some(sh) = &self.shared {
+                    sh.lock().unwrap().show_video = true;
+                }
+                backend::set_desktop_mouse(true);
             }
             Action::Controls => {
                 let g = game_name.clone();

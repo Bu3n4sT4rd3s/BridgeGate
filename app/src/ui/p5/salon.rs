@@ -117,6 +117,8 @@ pub struct Data<'a> {
     pub notices: usize,
     pub can_invite: bool,
     pub notice: Option<String>,
+    /// «Jugar solo»: solo la lista de juegos (sin la sala detrás), con «ver el escritorio».
+    pub solo: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +137,8 @@ pub enum Action {
     PickGame(String),
     Profile(String),
     Controls,
+    /// «Jugar solo» → ver el escritorio de ese PC (si lo permite).
+    Desktop,
 }
 
 enum Modal {
@@ -411,6 +415,9 @@ impl Salon {
         sfx::keys(&ctx);
         let now = Instant::now();
         let typing = ctx.text_edit_focused();
+        if d.solo && !matches!(self.modal, Some(Modal::Games { .. })) {
+            self.modal = Some(Modal::Games { at: now, sel: 0 });
+        }
         if !d.admin && self.ready != d.players.iter().any(|q| q.me && q.ready) {
             self.ready = d.players.iter().any(|q| q.me && q.ready);
         }
@@ -478,6 +485,9 @@ impl Salon {
             } else if k(Key::Escape) {
                 self.modal = None;
                 sfx::play("volver");
+                if d.solo {
+                    act = Some(Action::End);
+                }
             }
         }
 
@@ -905,7 +915,8 @@ impl Salon {
                 ctx.request_repaint();
             }
             let top = ui.painter().clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("zw_modal"))).with_clip_rect(app_rect(&l));
-            top.rect_filled(app_rect(&l), 0.0, Color32::from_black_alpha((187.0 * a) as u8));
+            // («jugar solo»: la sala no se ve, solo la lista)
+            top.rect_filled(app_rect(&l), 0.0, if d.solo { N } else { Color32::from_black_alpha((187.0 * a) as u8) });
             let close = self.modals(ui, &top, &l, &d, &mut act, input);
             if close {
                 self.modal = None;
@@ -1562,7 +1573,7 @@ impl Salon {
                 geom::fill(p, &q, D1.gamma_multiply(a));
                 outline(p, &q, l.s(4.0), B.gamma_multiply(a));
                 inside = Rect::from_points(&q).contains(ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default());
-                heavy_bc(p, l, x + 36.0, y + 20.0, &tx("CAMBIAR JUEGO", "CHANGE GAME"), 56.0);
+                heavy_bc(p, l, x + 36.0, y + 20.0, &if d.solo { tx("¿A QUÉ JUEGAS?", "WHAT ARE YOU PLAYING?") } else { tx("CAMBIAR JUEGO", "CHANGE GAME") }, 56.0);
                 let pages = d.games.len().div_ceil(per).max(1);
                 let more = if pages > 1 { tx(" · RUEDA PARA VER MÁS", " · SCROLL FOR MORE") } else { String::new() };
                 text(p, l, x + w - 36.0, y + 60.0, Align2::RIGHT_CENTER, &tx(&format!("{} JUEGOS{more}", d.games.len()), &format!("{} GAMES{more}", d.games.len())), mono(), 12.0, 3.0, G4);
@@ -1631,8 +1642,24 @@ impl Salon {
                         close = true;
                     }
                 }
+                if d.solo {
+                    // ver el escritorio en vez de un juego (si ese PC no lo permite, lo dice el aviso)
+                    let labd = tx("VER EL ESCRITORIO [D]", "SEE THE DESKTOP [D]");
+                    let gd = galley(p, l, &labd, bc(), 22.0, 0.0, B);
+                    let dw = gd.size().x / l.scale + 28.0;
+                    let (rd, _) = btn(ui, p, l, x + w / 2.0 - dw / 2.0, py, &labd, Btn::Outline, 22.0, "zwgdesk");
+                    if rd.clicked() || input && ctx.input(|i| i.key_pressed(Key::D)) {
+                        *act = Some(Action::Desktop);
+                        sfx::play("confirmar");
+                        close = true;
+                    }
+                }
                 if rc.clicked() {
                     sfx::play("volver");
+                    if d.solo {
+                        // (cancelar «jugar solo» es irse)
+                        *act = Some(Action::End);
+                    }
                     close = true;
                 }
                 if d.games.is_empty() {
