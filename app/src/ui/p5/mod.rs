@@ -641,7 +641,24 @@ pub fn chrome() -> Option<(Rect, bool)> {
 /// Al empezar la pasada de la ventana principal.
 /// ¿Resaltado? Con el ratón encima o con el foco (el mando o el tabulador lo mueven por la pantalla).
 fn hov(r: &egui::Response) -> bool {
-    r.hovered() || r.has_focus()
+    // (has_focus() no vale con el foco que pone el mando: se mira la memoria directamente)
+    r.hovered() || r.ctx.memory(|m| m.focused() == Some(r.id))
+}
+
+/// Este botón ya enseña él mismo que tiene el foco (sin el marco blanco del mando).
+static NO_FRAME: std::sync::Mutex<Vec<egui::Id>> = std::sync::Mutex::new(Vec::new());
+pub fn no_frame(id: egui::Id) {
+    let mut v = NO_FRAME.lock().unwrap();
+    if !v.contains(&id) {
+        v.push(id);
+        if v.len() > 64 {
+            v.remove(0);
+        }
+    }
+}
+/// ¿Este botón dibuja su propio foco? (del fotograma anterior)
+pub fn own_frame(id: egui::Id) -> bool {
+    NO_FRAME.lock().unwrap().contains(&id)
 }
 
 /// Esta pantalla no tiene navegación propia con flechas: el mando mueve el foco de egui por sus
