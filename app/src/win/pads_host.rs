@@ -86,6 +86,7 @@ impl Pads {
             SENT.lock().unwrap()[i] = None;
             WANT.lock().unwrap()[i] = None;
             if let Some(mut t) = self.targets[i].take() {
+                VIRTUAL_XI.lock().unwrap()[i] = None;
                 let r = t.unplug();
                 info!("mando {} retirado ({})", i + 1, if r.is_ok() { "ok".to_string() } else { format!("{r:?}") });
             }
@@ -112,6 +113,7 @@ impl Pads {
                 Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
             }
             self.created += 1;
+            VIRTUAL_XI.lock().unwrap()[i] = t.get_user_index().ok();
             let xi = t.get_user_index().map(|u| format!("XInput {}", u + 1)).unwrap_or_else(|e| format!("XInput ? ({e:?})"));
             let alive = self.targets.iter().filter(|t| t.is_some()).count() + 1;
             info!("mando {} conectado en el PC2 (Xbox 360 virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {})", i + 1, self.created);
@@ -187,6 +189,7 @@ impl Pads {
                         // (muchos fallos seguidos: el mando se ha perdido; quitarlo bien y recrearlo)
                         if self.fails[i] >= 100 {
                             if let Some(mut t) = self.targets[i].take() {
+                                VIRTUAL_XI.lock().unwrap()[i] = None;
                                 let r = t.unplug();
                                 warn!("mandos: el mando {} no responde: se recrea (quitar: {r:?})", i + 1);
                             }
@@ -298,8 +301,18 @@ pub fn xinput_snapshot() -> Vec<(u32, u16, u8, u8, i16)> {
         .collect()
 }
 
+/// Índice XInput de cada mando virtual de Puente (para no confundirlos con los mandos físicos del PC2).
+pub static VIRTUAL_XI: std::sync::Mutex<[Option<u32>; MAX_PADS]> = std::sync::Mutex::new([None; MAX_PADS]);
+
+/// ¿Algún mando físico de este PC (no los virtuales de Puente) tiene SELECT+START pulsados?
+pub fn local_combo() -> bool {
+    let virt = *VIRTUAL_XI.lock().unwrap();
+    xinput_snapshot().iter().any(|(i, b, ..)| !virt.contains(&Some(*i)) && b & 0x0030 == 0x0030)
+}
+
 impl Drop for Pads {
     fn drop(&mut self) {
+        *VIRTUAL_XI.lock().unwrap() = [None; MAX_PADS];
         let (mut sent, mut want) = (SENT.lock().unwrap(), WANT.lock().unwrap());
         for (i, t) in self.targets.iter().enumerate() {
             if t.is_some() {
