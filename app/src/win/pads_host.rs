@@ -13,6 +13,9 @@ use windows::{
     core::{HSTRING, w},
 };
 
+/// Lo mínimo que dura una pulsación en el PC2.
+const MIN_HOLD: std::time::Duration = std::time::Duration::from_millis(50);
+
 const INSTALLER: &str = "ViGEmBus_1.22.0_x64_x86_arm64.exe";
 
 pub struct Pads {
@@ -30,6 +33,10 @@ pub struct Pads {
     /// Mandos creados en esta sesión (para el registro).
     created: u32,
     install_tried: bool,
+    /// Cuándo se pulsó cada botón (para que ninguna pulsación dure menos de `MIN_HOLD`).
+    down_at: [[Option<std::time::Instant>; 16]; MAX_PADS],
+    /// Estado real que llegó mientras se alargaba una pulsación corta (se aplica en `retry`).
+    later: [Option<PadState>; MAX_PADS],
     last_try: Option<std::time::Instant>,
     /// Envía [hueco, motor grande, motor pequeño] al PC1.
     rumble: Arc<dyn Fn([u8; 3]) + Send + Sync>,
@@ -37,7 +44,7 @@ pub struct Pads {
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, last_try: None, rumble: Arc::new(rumble) }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], later: Default::default(), last_try: None, rumble: Arc::new(rumble) }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -109,6 +116,27 @@ impl Pads {
             self.targets[i] = Some(t);
             self.fails[i] = 0;
         }
+        // Si la pulsación y la suelta llegan juntas (un tirón de la red o del PC2), el juego no
+        // vería el botón: se mantiene pulsado al menos MIN_HOLD y la suelta se aplica después.
+        let now = std::time::Instant::now();
+        let prev = WANT.lock().unwrap()[i].unwrap_or(0);
+        let mut buttons = st.buttons;
+        for b in 0..16 {
+            let bit = 1u16 << b;
+            if st.buttons & bit != 0 && prev & bit == 0 {
+                self.down_at[i][b] = Some(now);
+            } else if st.buttons & bit == 0 && prev & bit != 0 {
+                if self.down_at[i][b].is_some_and(|t| now - t < MIN_HOLD) {
+                    buttons |= bit;
+                }
+            }
+        }
+        if buttons != st.buttons {
+            self.later[i] = Some(st.clone());
+        } else {
+            self.later[i] = None;
+        }
+        let st = &PadState { buttons, ..st.clone() };
         let g = XGamepad {
             buttons: XButtons(st.buttons),
             left_trigger: st.lt,
@@ -170,6 +198,15 @@ impl Pads {
 
     /// Reintenta los estados que el driver no aceptó (llamar a menudo).
     pub fn retry(&mut self) {
+        for i in 0..MAX_PADS {
+            if let Some(st) = self.later[i].clone() {
+                let ready = (0..16).all(|b| st.buttons & (1 << b) != 0 || self.down_at[i][b].is_none_or(|t| t.elapsed() >= MIN_HOLD));
+                if ready {
+                    self.later[i] = None;
+                    self.update(&st);
+                }
+            }
+        }
         if self.pending.iter().all(|p| p.is_none()) || self.last_retry.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(15)) {
             return;
         }
@@ -206,6 +243,11 @@ impl Pads {
         for t in self.targets.iter_mut().flatten() {
             let _ = t.update(&XGamepad::default());
         }
+    }
+
+    /// ¿Hay una suelta esperando? (el bucle debe llamar a `retry` pronto)
+    pub fn busy(&self) -> bool {
+        self.later.iter().any(|l| l.is_some())
     }
 
     /// Cuántos mandos virtuales tiene ahora esta sesión.
