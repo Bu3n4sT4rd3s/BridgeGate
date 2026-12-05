@@ -1460,7 +1460,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 dg_work = dg_work.max(dg_start.elapsed());
                 if dg_at.elapsed() > Duration::from_secs(5) {
                     if session.is_some() && dg_pad_last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
-                        info!("PC2 recibiendo: vuelta más larga del bucle {} ms · paquetes del mando: hueco máx {} ms, {} huecos >250 ms en 5 s (si el bucle va rápido y hay huecos, los retiene la red o la Wi-Fi del PC1)", dg_work.as_millis(), dg_pad_gap.as_millis(), dg_pad_gaps);
+                        let stale = session.as_mut().map(|s| std::mem::take(&mut s.pad_stale)).unwrap_or(0);
+                        info!("PC2 recibiendo: vuelta más larga del bucle {} ms · paquetes del mando: hueco máx {} ms, {} huecos >250 ms, {} llegados tarde y descartados en 5 s", dg_work.as_millis(), dg_pad_gap.as_millis(), dg_pad_gaps, stale);
                     }
                     (dg_at, dg_work, dg_pad_gap, dg_pad_gaps) = (Instant::now(), Duration::ZERO, Duration::ZERO, 0);
                 }
@@ -1569,6 +1570,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     pads_locked: false,
                     layout: None,
                     kp_log: Instant::now(),
+                    pad_seq: 0,
+                    pad_stale: 0,
                     who: String::new(),
                     mic: None,
                     shared,
@@ -1704,7 +1707,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
             }
             kind::MIC => s.mic.get_or_insert_with(|| win::audio::Player::spawn(win::audio::Target::VirtualMic)).push(payload),
+            kind::PAD if s.rx.last_seq < s.pad_seq => {
+                s.pad_stale += 1;
+            }
             kind::PAD => {
+                s.pad_seq = s.rx.last_seq;
                 if let Some(t) = dg_pad_last.replace(Instant::now()) {
                     let g = t.elapsed();
                     dg_pad_gap = dg_pad_gap.max(g);
@@ -1963,6 +1970,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
 }
 
 struct Session {
+    /// Número del último paquete del mando aplicado: uno más viejo que llega tarde (la Wi-Fi los
+    /// reordena) traería un estado pasado y pulsaría botones a destiempo. Y cuántos se han tirado.
+    pad_seq: u64,
+    pad_stale: u32,
     /// Ajustes del ratón del PC1 aplicados en este PC mientras dure la sesión.
     mouse: Option<win::mouse::Adopted>,
     /// Partida compartida: última comprobación, versión enviada, permisos de este jugador.
