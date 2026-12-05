@@ -234,20 +234,81 @@ struct Slot {
 }
 
 /// Hilo de mandos: `send(estado)` para cada envío; vibración por `rumble_rx` ([hueco, grande, pequeño]).
+/// La ventana principal de Puente tiene el foco: el mando navega por ella (no va al juego).
+pub static FOCUS: AtomicBool = AtomicBool::new(false);
+/// Hilos de mandos de una sesión en marcha (mientras haya alguno, el del menú se aparta).
+static SESSIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// El hilo del menú tiene los mandos abiertos.
+static MENU_ON: AtomicBool = AtomicBool::new(false);
+
+/// Mando para moverse por Puente sin sesión (Inicio, biblioteca, ajustes…): lee los mandos solo
+/// mientras no haya una sesión (esa ya los lee y navega igual cuando Puente tiene el foco).
+pub fn spawn_menu() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) || std::env::var_os("PUENTE_PRUEBA").is_some() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("mandos (menú)".into()).spawn(|| loop {
+        // (solo con Puente delante: si no, ni se abren los mandos —un juego de este PC los usa—)
+        while SESSIONS.load(Ordering::SeqCst) > 0 || !FOCUS.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let running = Arc::new(AtomicBool::new(true));
+        let r = running.clone();
+        // (se aparta en cuanto empieza una sesión o Puente lleva 3 s sin el foco)
+        std::thread::spawn(move || {
+            let mut away: Option<Instant> = None;
+            while r.load(Ordering::Relaxed) && SESSIONS.load(Ordering::SeqCst) == 0 {
+                if FOCUS.load(Ordering::Relaxed) {
+                    away = None;
+                } else if away.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            r.store(false, Ordering::Relaxed);
+        });
+        let (_tx, rx) = mpsc::channel();
+        MENU_ON.store(true, Ordering::SeqCst);
+        let ok = run(|_| {}, rx, running, true);
+        MENU_ON.store(false, Ordering::SeqCst);
+        if !ok {
+            return; // sin SDL: sin mando en el menú
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    });
+}
+
 pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receiver<[u8; 3]>, running: Arc<AtomicBool>) {
+    SESSIONS.fetch_add(1, Ordering::SeqCst);
     std::thread::Builder::new()
         .name("mandos".into())
         .spawn(move || {
+            // (que el hilo del menú suelte antes los mandos)
+            let t0 = Instant::now();
+            while MENU_ON.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(1) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = run(send, rumble_rx, running, false);
+            SESSIONS.fetch_sub(1, Ordering::SeqCst);
+        })
+        .expect("hilo mandos");
+}
+
+/// Lee los mandos hasta que `running` se apague. Devuelve false si no hay SDL.
+fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Arc<AtomicBool>, menu: bool) -> bool {
+    {
+        {
             let Some(sdl) = Sdl::load() else {
                 info!("mandos: falta SDL3 ({}) → sin mandos", if cfg!(windows) { "SDL3.dll junto a puente.exe" } else { "libSDL3 dentro de Puente.app" });
-                return;
+                return false;
             };
             unsafe {
                 // Que los mandos funcionen aunque la ventana no tenga el foco.
                 (sdl.SDL_SetHint)(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS".as_ptr(), c"1".as_ptr());
                 if !(sdl.SDL_Init)(SDL_INIT_GAMEPAD) {
                     warn!("mandos: SDL_Init: {}", CStr::from_ptr((sdl.SDL_GetError)()).to_string_lossy());
-                    return;
+                    return false;
                 }
             }
             let mut slots: [Option<Slot>; MAX_PADS] = Default::default();
@@ -318,9 +379,13 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                     continue;
                                 }
                                 let name = CStr::from_ptr((sdl.SDL_GetGamepadName)(pad)).to_string_lossy().into_owned();
-                                info!("mando {} conectado: {name}", free + 1);
+                                if !menu { info!("mando {} conectado: {name}", free + 1); }
                                 // luz del mando = número de jugador (si tiene)
-                                (sdl.SDL_SetGamepadPlayerIndex)(pad, free as c_int);
+                                // (en el menú no: cambiar la luz pasa el DualSense a otro modo y
+                                // podría liar a un juego de este PC que lo lea directamente)
+                                if !menu {
+                                    (sdl.SDL_SetGamepadPlayerIndex)(pad, free as c_int);
+                                }
                                 slots[free] = Some(Slot {
                                     id,
                                     pad,
@@ -421,7 +486,7 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                             s.select_at = None;
                         }
                         // con el overlay abierto, el mando navega por él y al juego le llega en reposo
-                        if NAV.load(Ordering::Relaxed) {
+                        if NAV.load(Ordering::Relaxed) || FOCUS.load(Ordering::Relaxed) {
                             nav_from(&st, &mut s.nav_prev, &mut s.nav_rep);
                             st = PadState { slot: i as u8, connected: true, ..Default::default() };
                         } else {
@@ -456,8 +521,9 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                     send(&PadState { slot: i as u8, connected: false, ..Default::default() });
                 }
             }
-        })
-        .expect("hilo mandos");
+        }
+    }
+    true
 }
 
 #[cfg(test)]

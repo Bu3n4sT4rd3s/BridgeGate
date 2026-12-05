@@ -600,6 +600,7 @@ impl App {
     // ------------------------------------------------------------ P-50 · mi perfil
 
     pub(super) fn profile_screen(&mut self, ui: &mut egui::Ui) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         let ctx = ui.ctx().clone();
         self.crop_window(&ctx);
         egui::Frame::group(ui.style()).inner_margin(10.0).show(ui, |ui| {
@@ -787,6 +788,7 @@ impl App {
     // ------------------------------------------------------------ P-51 · perfil de otra persona
 
     pub(super) fn user_profile_screen(&mut self, ui: &mut egui::Ui, user: &str) {
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         let ctx = ui.ctx().clone();
         let p = crate::account::public_profile(user);
         let (json, avatar, banner, palette) = match &p {
