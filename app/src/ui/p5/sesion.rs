@@ -29,6 +29,8 @@ pub struct Sesion {
     snd: bool,
     lv_snd: bool,
     logo: Option<egui::TextureHandle>,
+    /// Al salir: abrir mis medallas (botón «VER MIS MEDALLAS»).
+    pub to_medals: bool,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -82,7 +84,7 @@ impl Sesion {
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
         sfx::play("barrido");
-        Self { enter: Anim::new(0.5), skipped: false, logo, snd: false, lv_snd: false }
+        Self { enter: Anim::new(0.5), skipped: false, logo, snd: false, lv_snd: false, to_medals: false }
     }
 
     /// true = volver al inicio.
@@ -377,10 +379,25 @@ impl Sesion {
             }
         }
         if !(self.skipped || tt > total_t) {
-            text(&app, &l, 1794.0, 950.0, Align2::RIGHT_CENTER, &tx("ENTER · SALTAR ANIMACIONES", "ENTER · SKIP ANIMATIONS"), mono(), 13.0, 5.0, G4);
+            text(&app, &l, 1794.0, 975.0, Align2::RIGHT_CENTER, &tx("ENTER · SALTAR ANIMACIONES", "ENTER · SKIP ANIMATIONS"), mono(), 13.0, 5.0, G4);
         }
-        if back_button(ui, &app, &l, 1180.0, 985.0, &tx("[ENTER] VOLVER AL INICIO", "[ENTER] BACK TO HOME")) && el > 0.3 {
-            back = true;
+        // botones del diseño (abajo a la derecha, al acabar): CONTINUAR [ENTER] y VER MIS MEDALLAS [I]
+        if self.skipped || tt > total_t {
+            let (l1, l2) = (tx("CONTINUAR  ENTER", "CONTINUE  ENTER"), tx("VER MIS MEDALLAS  I", "SEE MY BADGES  I"));
+            let w2 = galley(&app, &l, &l2, bc(), 26.0, 0.0, B).size().x / l.scale + 52.0;
+            let w1 = galley(&app, &l, &l1, bc(), 26.0, 0.0, N).size().x / l.scale + galley(&app, &l, "[>] ", mono(), 26.0 * 0.7, 0.0, N).size().x / l.scale + 52.0;
+            let y = 1030.0 - 50.0 - 26.0 * 1.55;
+            let x2 = 1790.0 - w2;
+            let x1 = x2 - 20.0 - w1;
+            let (r1, _) = button(ui, &app, &l, x1, y, &l1, true, 26.0, "ses_cont");
+            let (r2, _) = button(ui, &app, &l, x2, y, &l2, false, 26.0, "ses_med");
+            if r1.clicked() && el > 0.3 {
+                back = true;
+            }
+            if r2.clicked() || ctx.input(|i| i.key_pressed(Key::I)) {
+                self.to_medals = true;
+                back = true;
+            }
         }
         if tt < total_t + 0.5 {
             ctx.request_repaint();
