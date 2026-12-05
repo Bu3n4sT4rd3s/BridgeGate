@@ -118,7 +118,23 @@ impl Pads {
             thumb_rx: st.rx,
             thumb_ry: st.ry,
         };
-        WANT.lock().unwrap()[i] = Some(st.buttons);
+        {
+            // (registro de pulsaciones: lo que llega del PC1 y se aplica aquí)
+            let mut w = WANT.lock().unwrap();
+            let old = w[i].unwrap_or(0);
+            if old != st.buttons {
+                let (on, off) = (st.buttons & !old, old & !st.buttons);
+                let mut t = String::new();
+                if on != 0 {
+                    t += &format!(" pulsa {}", crate::pads::bit_names(on));
+                }
+                if off != 0 {
+                    t += &format!(" suelta {}", crate::pads::bit_names(off));
+                }
+                crate::pads::pad_log(&format!("mando J{} llega al PC2:{t}", i + 1));
+            }
+            w[i] = Some(st.buttons);
+        }
         if let Some(t) = self.targets[i].as_mut() {
             self.pending[i] = None;
             match t.update(&g) {

@@ -21,6 +21,56 @@ type Gamepad = *mut c_void;
 /// Mandar los mandos al otro PC (Conectar › MANDOS). Si no, el otro PC los ve desconectados.
 pub static SEND: AtomicBool = AtomicBool::new(true);
 
+/// El overlay está abierto: el mando navega por él (no va al juego).
+pub static NAV: AtomicBool = AtomicBool::new(false);
+/// Se ha pulsado SELECT+START (Share+Options en DualSense): abrir/cerrar el overlay.
+static OVERLAY_COMBO: AtomicBool = AtomicBool::new(false);
+/// Teclas de navegación pendientes (para el overlay): 0 ↑, 1 ↓, 2 ←, 3 →, 4 Enter, 5 Esc, 6 Q, 7 E.
+static NAV_KEYS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+pub fn take_overlay_combo() -> bool {
+    OVERLAY_COMBO.swap(false, Ordering::SeqCst)
+}
+
+pub fn take_nav_keys() -> Vec<u8> {
+    std::mem::take(&mut *NAV_KEYS.lock().unwrap())
+}
+
+/// Del estado del mando a teclas del overlay (flancos; las flechas se repiten si se mantienen).
+fn nav_from(st: &PadState, prev: &mut u16, rep_at: &mut Option<(u8, Instant)>) {
+    let mut dir: u16 = st.buttons & 0x000F;
+    // (stick izquierdo como cruceta)
+    if st.ly > 16000 { dir |= 0x1 }
+    if st.ly < -16000 { dir |= 0x2 }
+    if st.lx < -16000 { dir |= 0x4 }
+    if st.lx > 16000 { dir |= 0x8 }
+    let now_b = (st.buttons & 0xFFF0) | dir;
+    let pressed = now_b & !*prev;
+    *prev = now_b;
+    let mut keys = Vec::new();
+    for (bit, k) in [(0x1u16, 0u8), (0x2, 1), (0x4, 2), (0x8, 3), (0x1000, 4), (0x2000, 5), (0x0100, 6), (0x0200, 7)] {
+        if pressed & bit != 0 {
+            keys.push(k);
+            if k < 4 {
+                *rep_at = Some((k, Instant::now() + Duration::from_millis(380)));
+            }
+        }
+    }
+    // repetición de flechas mantenidas
+    if let Some((k, at)) = *rep_at {
+        let bit = 1u16 << k;
+        if dir & bit == 0 {
+            *rep_at = None;
+        } else if Instant::now() >= at {
+            keys.push(k);
+            *rep_at = Some((k, Instant::now() + Duration::from_millis(140)));
+        }
+    }
+    if !keys.is_empty() {
+        NAV_KEYS.lock().unwrap().extend(keys);
+    }
+}
+
 #[allow(non_snake_case)]
 struct Sdl {
     SDL_SetHint: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
@@ -38,6 +88,7 @@ struct Sdl {
     SDL_RumbleGamepad: unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
     SDL_SetGamepadPlayerIndex: unsafe extern "C" fn(Gamepad, c_int) -> bool,
     SDL_GetGamepadPowerInfo: unsafe extern "C" fn(Gamepad, *mut c_int) -> c_int,
+    SDL_PollEvent: unsafe extern "C" fn(*mut [u8; 128]) -> bool,
 }
 
 /// Mando conectado (para la ventana de Puente): jugador (1..4), nombre y batería.
@@ -98,6 +149,7 @@ impl Sdl {
                 SDL_RumbleGamepad: f!("SDL_RumbleGamepad"),
                 SDL_SetGamepadPlayerIndex: f!("SDL_SetGamepadPlayerIndex"),
                 SDL_GetGamepadPowerInfo: f!("SDL_GetGamepadPowerInfo"),
+                SDL_PollEvent: f!("SDL_PollEvent"),
             })
         }
     }
@@ -127,6 +179,25 @@ const BUTTONS: [(c_int, u16); 15] = [
     (14, 0x0008), // DPAD_RIGHT
 ];
 
+const BUTTON_NAMES: [&str; 15] = ["A/✕", "B/○", "X/□", "Y/△", "SELECT", "GUÍA", "START", "L3", "R3", "LB/L1", "RB/R1", "↑", "↓", "←", "→"];
+
+/// Registro de pulsaciones (para ver si se pierden): las primeras 1500 de cada arranque, con la
+/// hora en ms para compararlas con lo que aplica el PC2.
+pub fn pad_log(text: &str) {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    if n < 1500 {
+        info!("{text}");
+    } else if n == 1500 {
+        info!("mandos: registro de pulsaciones lleno (1500): no se apuntan más hasta reiniciar");
+    }
+}
+
+/// Nombre de un bit de botón (XInput).
+pub fn bit_names(bits: u16) -> String {
+    BUTTONS.iter().zip(BUTTON_NAMES).filter(|((_, b), _)| bits & b != 0).map(|(_, n)| n).collect::<Vec<_>>().join("+")
+}
+
 /// SDL: Y positivo hacia abajo; XInput: hacia arriba.
 fn flip(v: i16) -> i16 {
     (-(v as i32) - 1).clamp(i16::MIN as i32, i16::MAX as i32) as i16
@@ -145,8 +216,17 @@ struct Slot {
     /// Envíos repetidos que quedan del último cambio (por si se pierde un paquete en la Wi-Fi: una
     /// pulsación rápida iba en un solo paquete y, si se perdía, el juego no la veía).
     repeat: u8,
+    /// Botones pulsados (por evento) que se mantienen al menos 50 ms aunque se suelten antes:
+    /// un toque cortísimo caía entre dos lecturas, o el juego no llegaba a verlo.
+    hold: [(u16, Option<Instant>); 15],
+    /// Cuándo se pulsó cada botón (para el registro: lo que dura el toque).
+    down_at: [Option<Instant>; 15],
     rumble: (u8, u8),
     rumble_at: Instant,
+    /// Navegación del overlay: botones anteriores y repetición de flechas.
+    nav_prev: u16,
+    nav_rep: Option<(u8, Instant)>,
+    combo_on: bool,
     rumble_dirty: bool,
 }
 
@@ -173,6 +253,28 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                 std::thread::sleep(Duration::from_millis(4)); // 250 Hz
                 unsafe {
                     (sdl.SDL_UpdateGamepads)();
+                    // Pulsaciones por evento (no se pierden aunque duren menos que una lectura)
+                    let mut ev = [0u8; 128];
+                    while (sdl.SDL_PollEvent)(&mut ev) {
+                        let ty = u32::from_ne_bytes([ev[0], ev[1], ev[2], ev[3]]);
+                        // SDL_EVENT_GAMEPAD_BUTTON_DOWN / UP
+                        if ty == 0x651 || ty == 0x652 {
+                            let which = u32::from_ne_bytes([ev[16], ev[17], ev[18], ev[19]]);
+                            let (b, down) = (ev[20] as usize, ev[21] != 0);
+                            if let Some((i, s)) = slots.iter_mut().enumerate().find_map(|(i, s)| s.as_mut().filter(|s| s.id == which).map(|s| (i, s))) {
+                                if let Some(&(_, bit)) = BUTTONS.get(b) {
+                                    if down {
+                                        s.hold[b] = (bit, Some(Instant::now() + Duration::from_millis(50)));
+                                        s.down_at[b] = Some(Instant::now());
+                                        pad_log(&format!("mando J{} en este PC: pulsa {}", i + 1, BUTTON_NAMES[b]));
+                                    } else {
+                                        let ms = s.down_at[b].take().map(|t| t.elapsed().as_millis()).unwrap_or(0);
+                                        pad_log(&format!("mando J{} en este PC: suelta {} (toque de {ms} ms)", i + 1, BUTTON_NAMES[b]));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // Mandos nuevos / desconectados (cada 500 ms).
                     if last_scan.elapsed() > Duration::from_millis(500) {
                         last_scan = Instant::now();
@@ -207,8 +309,13 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                     last: PadState::default(),
                                     sent_at: Instant::now() - Duration::from_secs(1),
                                     repeat: 0,
+                                    hold: [(0, None); 15],
+                                    down_at: [None; 15],
                                     rumble: (0, 0),
                                     rumble_at: Instant::now(),
+                                    nav_prev: 0,
+                                    nav_rep: None,
+                                    combo_on: false,
                                     rumble_dirty: false,
                                 });
                             }
@@ -257,12 +364,40 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                 st.buttons |= bit;
                             }
                         }
+                        // (toques cortos: se mantienen 50 ms)
+                        for h in s.hold.iter_mut() {
+                            if let (bit, Some(until)) = *h {
+                                if Instant::now() < until {
+                                    st.buttons |= bit;
+                                } else {
+                                    h.1 = None;
+                                }
+                            }
+                        }
                         st.lx = (sdl.SDL_GetGamepadAxis)(s.pad, 0);
                         st.ly = flip((sdl.SDL_GetGamepadAxis)(s.pad, 1));
                         st.rx = (sdl.SDL_GetGamepadAxis)(s.pad, 2);
                         st.ry = flip((sdl.SDL_GetGamepadAxis)(s.pad, 3));
                         st.lt = trigger((sdl.SDL_GetGamepadAxis)(s.pad, 4));
                         st.rt = trigger((sdl.SDL_GetGamepadAxis)(s.pad, 5));
+                        // SELECT+START: abrir/cerrar el overlay (y esa pulsación no va al juego)
+                        let combo = st.buttons & 0x0030 == 0x0030;
+                        if combo && !s.combo_on {
+                            OVERLAY_COMBO.store(true, Ordering::SeqCst);
+                            pad_log(&format!("mando J{}: SELECT+START → overlay", i + 1));
+                        }
+                        s.combo_on = combo;
+                        if combo {
+                            st.buttons &= !0x0030;
+                        }
+                        // con el overlay abierto, el mando navega por él y al juego le llega en reposo
+                        if NAV.load(Ordering::Relaxed) {
+                            nav_from(&st, &mut s.nav_prev, &mut s.nav_rep);
+                            st = PadState { slot: i as u8, connected: true, ..Default::default() };
+                        } else {
+                            s.nav_prev = 0xFFFF; // (al abrirlo, lo que ya estaba pulsado no cuenta)
+                            s.nav_rep = None;
+                        }
                         if st != s.last {
                             // (cambio muy seguido: el estado anterior, otra vez, para que no se pierda una pulsación cortísima)
                             if s.repeat > 0 {

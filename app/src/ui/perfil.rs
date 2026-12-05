@@ -238,6 +238,32 @@ impl App {
     }
 
     /// Colores de una foto (con caché).
+    /// Colores del marco del perfil de un usuario (vacío = sin marco), para pintarlo alrededor de
+    /// su foto en la sala y el overlay.
+    pub(super) fn user_frame(&mut self, user: &str) -> Vec<Color32> {
+        if user.is_empty() {
+            return Vec::new();
+        }
+        let me = crate::account::my_name().is_some_and(|m| m.eq_ignore_ascii_case(user));
+        let (frame, accent, photo) = if me {
+            let a = self.prof.card.accent;
+            (self.prof.card.frame as u64, Color32::from_rgb(a[0], a[1], a[2]), profile::avatar())
+        } else {
+            let Some(pp) = crate::account::public_profile(user) else { return Vec::new() };
+            (pp.json["frame"].as_u64().unwrap_or(0), accent_of(&pp.json), pp.avatar.clone())
+        };
+        match frame {
+            2 => Vec::new(),
+            3 => vec![Color32::from_gray(235), Color32::from_gray(150)],
+            1 => vec![accent, accent.gamma_multiply(0.6)],
+            _ => {
+                let key = format!("marco:{}:{}", user.to_lowercase(), photo.as_ref().map(|p| p.len()).unwrap_or(0));
+                let pal = self.palette_of(key, photo);
+                if pal.is_empty() { vec![accent, accent.gamma_multiply(0.6)] } else { pal.iter().map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect() }
+            }
+        }
+    }
+
     pub(super) fn palette_of(&mut self, key: String, bytes: Option<Vec<u8>>) -> Vec<[u8; 3]> {
         if let Some(p) = self.palettes.get(&key) {
             return p.clone();

@@ -20,6 +20,8 @@ pub struct Player {
     pub me: bool,
     pub queued: u8,
     pub avatar: Option<egui::TextureHandle>,
+    /// Colores del marco de su perfil (vacío = sin marco).
+    pub frame: Vec<Color32>,
 }
 
 pub struct Req {
@@ -594,7 +596,7 @@ impl Sala {
                 if ci == 0 {
                     yy += 24.0 * (1.0 - ease(ct));
                 }
-                let bx = if mine { 1800.0 - w } else { cx - 236.0 };
+                let bx = if mine { 1740.0 - w } else { cx - 236.0 };
                 let r = l.r(bx, yy + 18.0, w, h);
                 if mine {
                     clip.rect_filled(r, 0.0, B);
@@ -604,16 +606,17 @@ impl Sala {
                 }
                 clip.galley(r.min + l.v(18.0, 9.0), g, B);
                 let who = if mine { tx("TÚ", "YOU") } else { from.to_uppercase() };
-                text(&clip, l, if mine { 1792.0 } else { bx }, yy + 8.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, mono(), 11.0, 3.0, G4);
-                if !mine {
-                    let ar = l.r(cx - 300.0, yy + 18.0, 48.0, 40.0);
+                text(&clip, l, if mine { 1736.0 } else { bx }, yy + 8.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, mono(), 11.0, 3.0, G4);
+                {
+                    // (foto de quien escribe; la mía, a la derecha)
+                    let ar = if mine { l.r(1752.0, yy + 18.0, 48.0, 40.0) } else { l.r(cx - 300.0, yy + 18.0, 48.0, 40.0) };
                     clip.rect_filled(ar, 0.0, G3);
                     // (la foto de perfil de quien escribe, si la tiene)
-                    if let Some(t) = d.players.iter().find(|p| p.name == *from || p.user == *from || (!p.user.is_empty() && from.starts_with(&p.user))).and_then(|p| p.avatar.as_ref()) {
+                    if let Some(t) = d.players.iter().find(|p| if mine { p.me } else { p.name == *from || p.user == *from || (!p.user.is_empty() && from.starts_with(&p.user)) }).and_then(|p| p.avatar.as_ref()) {
                         clip.image(t.id(), ar, Rect::from_min_max(pos2(0.0, 0.1), pos2(1.0, 0.9)), Color32::WHITE);
                     } else {
                         let letter: String = from.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        text(&clip, l, cx - 276.0, yy + 38.0, Align2::CENTER_CENTER, &letter, bcb(), 24.0, 0.0, B);
+                        text(&clip, l, l.inv(ar.center()).x, yy + 38.0, Align2::CENTER_CENTER, &letter, bcb(), 24.0, 0.0, B);
                     }
                     clip.rect_stroke(ar, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
                 }
@@ -743,6 +746,18 @@ impl Sala {
     fn member(&self, _ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, pl: &Player, _big: bool) {
         let c = l.p(x + 54.0, y + 58.0);
         p.circle_filled(c, l.s(36.0), B);
+        // marco del perfil: aro con sus colores (en degradado alrededor)
+        if !pl.frame.is_empty() {
+            let n = 48;
+            let r = l.s(39.0);
+            for k in 0..n {
+                let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                let f = k as f32 / n as f32 * pl.frame.len() as f32;
+                let (i0, t) = (f.floor() as usize % pl.frame.len(), f.fract());
+                let col = pl.frame[i0].lerp_to_gamma(pl.frame[(i0 + 1) % pl.frame.len()], t);
+                p.line_segment([c + egui::vec2(a0.cos(), a0.sin()) * r, c + egui::vec2(a1.cos(), a1.sin()) * r], egui::Stroke::new(l.s(5.0), col));
+            }
+        }
         if let Some(t) = &pl.avatar {
             let r = Rect::from_center_size(c, l.v(66.0, 66.0));
             p.add(egui::epaint::RectShape::filled(r, l.s(33.0), Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));

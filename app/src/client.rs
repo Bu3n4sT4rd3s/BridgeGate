@@ -1612,6 +1612,19 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
         let mut msgs = vec![msg];
         msgs.extend(rx.try_iter());
         let last_frame = msgs.iter().rposition(|m| matches!(m, RenderMsg::Frame(_)));
+        // (llegadas: el hueco entre imágenes que llegan completas, antes de decodificar; y las que
+        // se saltan porque la pantalla va por detrás)
+        {
+            let n = msgs.iter().filter(|m| matches!(m, RenderMsg::Frame(_))).count() as u64;
+            if n > 0 {
+                let now = win::now_us() as u64;
+                let prev = ARR_LAST_US.swap(now, Ordering::Relaxed);
+                if prev > 0 {
+                    ARR_GAP_US.fetch_max(now.saturating_sub(prev), Ordering::Relaxed);
+                }
+                SKIPPED.fetch_add(n - 1, Ordering::Relaxed);
+            }
+        }
         for (i, m) in msgs.into_iter().enumerate() {
             match m {
                 RenderMsg::Config(cfg) => {
@@ -1635,10 +1648,12 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     // solo se presenta el último: si nos retrasamos, se salta imagen, no se acumula retraso.
                     if Some(i) == last_frame {
                         stats.hw_decode.store(Decoder::is_hardware(frame), Ordering::Relaxed);
+                        let tr = win::now_us();
                         if let Err(e) = renderer.render(frame) {
                             warn!("render: {e:#}");
                             continue;
                         }
+                        RENDER_MAX_US.fetch_max((win::now_us() - tr).max(0) as u64, Ordering::Relaxed);
                         let offset = stats.offset_us.load(Ordering::Relaxed);
                         let e2e = win::now_us() as i64 + offset - f.capture_us as i64;
                         if (0..2_000_000).contains(&e2e) {
@@ -2294,6 +2309,10 @@ fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
 
 /// Para el registro (cada ~10 s): hueco máximo entre imágenes presentadas y huecos de más de 100 ms.
 static LAST_PRESENT_US: AtomicU64 = AtomicU64::new(0);
+static ARR_LAST_US: AtomicU64 = AtomicU64::new(0);
+static ARR_GAP_US: AtomicU64 = AtomicU64::new(0);
+static SKIPPED: AtomicU64 = AtomicU64::new(0);
+static RENDER_MAX_US: AtomicU64 = AtomicU64::new(0);
 static MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
 static FREEZES: AtomicU64 = AtomicU64::new(0);
 
@@ -2411,6 +2430,13 @@ fn update_title(hwnd: HWND) {
             s.fec_recovered.load(Ordering::Relaxed),
             s.lost.load(Ordering::Relaxed),
             screen_refresh_hz()
+        );
+        info!(
+            "vídeo recibido (detalle): hueco máx al llegar {} ms · saltadas por ir por detrás {} · pintar máx {:.1} ms · batería {}",
+            ARR_GAP_US.swap(0, Ordering::Relaxed) / 1000,
+            SKIPPED.swap(0, Ordering::Relaxed),
+            RENDER_MAX_US.swap(0, Ordering::Relaxed) as f64 / 1000.0,
+            if on_battery() { "sí" } else { "no" }
         );
     }
 }
