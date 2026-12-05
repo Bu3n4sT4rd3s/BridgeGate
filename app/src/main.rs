@@ -49,6 +49,7 @@ mod win;
 mod autoprueba;
 #[cfg(windows)]
 mod prueba_overlay;
+mod pruebatotal;
 
 use anyhow::{Context, Result, bail};
 
@@ -177,6 +178,20 @@ fn main() {
                 Ok(code) => std::process::exit(code),
                 Err(e) => {
                     eprintln!("--en-sesion: {e:#}");
+                    std::process::exit(2);
+                }
+            }
+        }
+        // Prueba total (diseno/spec-pruebas.md): ver pruebatotal.rs.
+        Some("--prueba-total") => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            unsafe { std::env::set_var("PUENTE_LOG_NAME", "prueba-total.log") };
+            init_logging();
+            let out = std::path::PathBuf::from(a.first().cloned().unwrap_or_else(|| "prueba-total".into()));
+            match pruebatotal::run(&out, a.get(1).map(String::as_str).unwrap_or("todo")) {
+                Ok(ok) => std::process::exit(if ok { 0 } else { 1 }),
+                Err(e) => {
+                    eprintln!("prueba total: {e:#}");
                     std::process::exit(2);
                 }
             }

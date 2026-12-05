@@ -1,0 +1,7 @@
+# Asistente de primera vez.
+env PUENTE_P5_PRIMERA=1
+## Primera vez
+esperar 1500
+quieto
+fotos3 primera
+teclas primera

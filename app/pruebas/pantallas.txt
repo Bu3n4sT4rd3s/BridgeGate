@@ -1,0 +1,150 @@
+# Todas las pantallas con datos de ejemplo: foto en 3 tamaños, teclas y cada botón.
+## Inicio
+ir menu
+quieto
+fotos3 inicio
+teclas inicio
+ir menu
+quieto
+cada_boton inicio
+## Avisos
+ir avisos
+quieto
+fotos3 avisos
+cada_boton avisos
+## Biblioteca
+ir biblioteca
+quieto
+fotos3 biblioteca
+teclas biblioteca
+ir biblioteca
+quieto
+cada_boton biblioteca
+## Ficha de juego
+ir juego
+quieto
+fotos3 juego
+cada_boton juego
+## Conectar a un PC
+ir conectar
+quieto
+fotos3 conectar
+teclas conectar
+ir conectar
+quieto
+cada_boton conectar
+## Añadir PC
+ir anadir
+quieto
+fotos3 anadir
+cada_boton anadir
+## Ficha de PC
+ir pc
+quieto
+fotos3 pc
+cada_boton pc
+## Compartir
+ir compartir
+quieto
+fotos3 compartir
+teclas compartir
+ir compartir
+quieto
+cada_boton compartir
+## Accesos
+ir accesos
+quieto
+fotos3 accesos
+cada_boton accesos
+## Persona
+ir persona LUCÍA
+quieto
+fotos3 persona
+cada_boton persona
+## Amigos
+ir amigos
+quieto
+fotos3 amigos
+teclas amigos
+ir amigos
+quieto
+cada_boton amigos
+## Mi perfil
+ir perfil
+quieto
+fotos3 perfil
+teclas perfil
+ir perfil
+quieto
+cada_boton perfil
+## Perfil de otra persona
+ir perfilde ANA
+quieto
+fotos3 perfilde
+cada_boton perfilde
+## Ajustes 0
+ir ajustes 0
+quieto
+fotos3 ajustes0
+cada_boton ajustes0
+## Ajustes 1
+ir ajustes 1
+quieto
+fotos3 ajustes1
+cada_boton ajustes1
+## Ajustes 2
+ir ajustes 2
+quieto
+fotos3 ajustes2
+cada_boton ajustes2
+## Ajustes 3
+ir ajustes 3
+quieto
+fotos3 ajustes3
+cada_boton ajustes3
+## Ajustes 4
+ir ajustes 4
+quieto
+fotos3 ajustes4
+cada_boton ajustes4
+## Ajustes 5
+ir ajustes 5
+quieto
+fotos3 ajustes5
+cada_boton ajustes5
+## Ajustes 6
+ir ajustes 6
+quieto
+fotos3 ajustes6
+cada_boton ajustes6
+## Tickets
+ir tickets
+quieto
+fotos3 tickets
+cada_boton tickets
+## Sesión terminada
+ir sesion
+quieto
+fotos3 sesion
+cada_boton sesion
+## En inglés
+idioma en
+ir menu
+quieto
+foto en-inicio
+ir biblioteca
+quieto
+foto en-biblioteca
+ir compartir
+quieto
+foto en-compartir
+ir perfil
+quieto
+foto en-perfil
+ir ajustes 0
+quieto
+foto en-ajustes
+ir sesion
+quieto
+foto en-sesion
+idioma es

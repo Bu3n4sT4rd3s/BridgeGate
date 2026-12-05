@@ -1,0 +1,11 @@
+# La sala con jugadores de ejemplo.
+env PUENTE_P5_SALA=1
+## Sala
+esperar 1500
+quieto
+fotos3 sala
+teclas sala
+## Botones de la sala
+esperar 300
+quieto
+cada_boton sala

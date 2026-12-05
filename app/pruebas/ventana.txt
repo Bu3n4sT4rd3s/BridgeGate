@@ -1,0 +1,29 @@
+# Tamaños de la ventana, maximizar y volver.
+## Tamaños
+ir menu
+quieto
+tam 1260 686
+quieto
+foto normal
+tam 900 490
+quieto
+foto minima
+tam 1600 900
+quieto
+foto grande
+max
+esperar 600
+quieto
+foto max
+normal
+esperar 600
+quieto
+foto restaurada
+## Ida y vuelta rápida
+tam 900 490
+tam 1600 900
+tam 1000 600
+tam 1260 686
+esperar 300
+quieto
+foto tras-cambios
