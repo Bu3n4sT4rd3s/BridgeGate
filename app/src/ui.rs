@@ -3301,12 +3301,24 @@ impl eframe::App for App {
             let nav = crate::pads::take_nav_keys();
             if !nav.is_empty() && (raw_input.focused || crate::pads::test_script()) {
                 use egui::Key;
-                let none_focused = ctx.memory(|m| m.focused().is_none());
+                let mut none_focused = ctx.memory(|m| m.focused().is_none());
                 for k in nav {
                     let mut key = [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Escape, Key::Q, Key::E][k as usize % 8];
                     let mut mods = egui::Modifiers::NONE;
+                    // (B = volver: sin soltar antes el foco, la pantalla no lo recibe y había que pulsarlo dos veces)
+                    if k == 5 {
+                        ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+                        none_focused = true;
+                    }
                     if focus_nav && none_focused && k < 4 {
-                        // (aún no hay nada con el foco: el primero o el último botón)
+                        // (aún no hay nada con el foco: el primer botón del contenido, no los de la barra de arriba)
+                        let top = ctx.content_rect().top() + ctx.content_rect().height() * 0.09;
+                        if let Some(id) = p5::first_target(top) {
+                            ctx.memory_mut(|m| m.request_focus(id));
+                            PAD_MODE.store(true, Ordering::Relaxed);
+                            none_focused = false;
+                            continue;
+                        }
                         mods = if k == 0 || k == 2 { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
                         key = Key::Tab;
                     }
