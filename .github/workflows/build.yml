@@ -239,8 +239,10 @@ jobs:
         run: |
           $zip = Get-ChildItem dist\upd\puente-*.zip | Select-Object -First 1
           Copy-Item $zip.FullName dist\puente-windows.zip
-          gh release delete descargar --repo "${{ github.repository }}" --cleanup-tag -y 2>$null
-          gh release create descargar dist\puente-windows.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Bridge;Gate para Windows (última: ${{ github.run_number }})" --notes "Descomprime el zip y abre puente.exe. Para los mandos de los jugadores remotos, instala también ViGEmBus (va dentro). Después se actualiza solo." --latest
+          # (la publicación «descargar» ya existe: se cambia el zip y el título)
+          gh release upload descargar dist\puente-windows.zip --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          gh release edit descargar --repo "${{ github.repository }}" --title "Bridge;Gate para Windows (última: ${{ github.run_number }})" --latest
       # (el paquete suelto, el último: no debe impedir publicar si GitHub se queda sin espacio)
       - uses: actions/upload-artifact@v4
         continue-on-error: true
