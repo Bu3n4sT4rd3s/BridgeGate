@@ -712,7 +712,10 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
         if hot {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() {
+        if resp.clicked() && TEXT_CHECK.load(std::sync::atomic::Ordering::Relaxed) {
+            // (prueba total: los botones de la ventana no se pulsan de verdad, o la prueba se quedaría sin ventana)
+            tracing::info!("prueba total: botón de la ventana {kind} (no se hace nada)");
+        } else if resp.clicked() {
             sfx::nav("mover");
             match kind {
                 0 => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),

@@ -3810,7 +3810,7 @@ fn setup_fonts(ctx: &egui::Context) {
 pub fn run(hidden: bool) -> anyhow::Result<()> {
     // Una sola ventana de Puente: si ya hay una (quizá junto al reloj), se muestra esa.
     // (la prueba automática del overlay va aparte, aunque Puente esté abierto)
-    if std::env::var_os("PUENTE_PRUEBA_OVERLAY").is_none() && !backend::first_instance() {
+    if std::env::var_os("PUENTE_PRUEBA_OVERLAY").is_none() && std::env::var_os("PUENTE_PRUEBA_TOTAL").is_none() && !backend::first_instance() {
         return Ok(());
     }
     // autodiagnóstico tras cada actualización (me llega con los logs)

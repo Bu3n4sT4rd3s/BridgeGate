@@ -482,8 +482,9 @@ impl Sala {
         // espectadores
         let mut y = 238.0 + ((slots as f32) / 2.0).ceil() * 132.0 + 18.0;
         let specs: Vec<(usize, &Player)> = d.players.iter().enumerate().filter(|(_, pl)| pl.spectator).collect();
-        text(p, l, cx, y, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 13.0, 5.0, G5);
-        let mut sx = cx + 210.0;
+        let tr = text(p, l, cx, y, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 13.0, 5.0, G5);
+        // (los chips, tras el texto: con 13 px y espaciado 5 ocupaba más de lo previsto y tapaba el «/ 4»)
+        let mut sx = (cx + 210.0).max(l.inv(tr.max).x + 18.0);
         for (pi, pl) in &specs {
             let on = order.get(self.sel) == Some(pi);
             let label = format!("{}{}{}", pl.name.to_uppercase(), if pl.queued > 0 { format!(" · {} {}", tx("COLA", "QUEUE"), pl.queued) } else { tx(" · SOLO MIRA", " · WATCHING") }, if pl.me { tx(" (TÚ)", " (YOU)") } else { String::new() });
@@ -603,7 +604,7 @@ impl Sala {
                 }
                 clip.galley(r.min + l.v(18.0, 9.0), g, B);
                 let who = if mine { tx("TÚ", "YOU") } else { from.to_uppercase() };
-                text(&clip, l, if mine { 1800.0 } else { bx }, yy + 8.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, mono(), 11.0, 3.0, G4);
+                text(&clip, l, if mine { 1792.0 } else { bx }, yy + 8.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, mono(), 11.0, 3.0, G4);
                 if !mine {
                     let ar = l.r(cx - 300.0, yy + 18.0, 48.0, 40.0);
                     clip.rect_filled(ar, 0.0, G3);
