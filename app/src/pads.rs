@@ -161,7 +161,7 @@ unsafe fn sym<T: Copy>(lib: &libloading::Library, name: &[u8]) -> Option<T> {
 }
 
 /// Botones de SDL (posición) → bit de XInput.
-const BUTTONS: [(c_int, u16); 15] = [
+const BUTTONS: [(c_int, u16); 16] = [
     (0, 0x1000),  // SOUTH → A
     (1, 0x2000),  // EAST → B
     (2, 0x4000),  // WEST → X
@@ -177,9 +177,10 @@ const BUTTONS: [(c_int, u16); 15] = [
     (12, 0x0002), // DPAD_DOWN
     (13, 0x0004), // DPAD_LEFT
     (14, 0x0008), // DPAD_RIGHT
+    (20, 0x0020), // TOUCHPAD (DualSense/DS4: el panel táctil hace de SELECT, como en los juegos de PS)
 ];
 
-const BUTTON_NAMES: [&str; 15] = ["A/✕", "B/○", "X/□", "Y/△", "SELECT", "GUÍA", "START", "L3", "R3", "LB/L1", "RB/R1", "↑", "↓", "←", "→"];
+const BUTTON_NAMES: [&str; 16] = ["A/✕", "B/○", "X/□", "Y/△", "SELECT", "GUÍA", "START", "L3", "R3", "LB/L1", "RB/R1", "↑", "↓", "←", "→", "PANEL"];
 
 /// Registro de pulsaciones (para ver si se pierden): las primeras 1500 de cada arranque, con la
 /// hora en ms para compararlas con lo que aplica el PC2.
@@ -195,7 +196,7 @@ pub fn pad_log(text: &str) {
 
 /// Nombre de un bit de botón (XInput).
 pub fn bit_names(bits: u16) -> String {
-    BUTTONS.iter().zip(BUTTON_NAMES).filter(|((_, b), _)| bits & b != 0).map(|(_, n)| n).collect::<Vec<_>>().join("+")
+    BUTTONS.iter().zip(BUTTON_NAMES).take(15).filter(|((_, b), _)| bits & b != 0).map(|(_, n)| n).collect::<Vec<_>>().join("+")
 }
 
 /// SDL: Y positivo hacia abajo; XInput: hacia arriba.
@@ -218,9 +219,9 @@ struct Slot {
     repeat: u8,
     /// Botones pulsados (por evento) que se mantienen al menos 50 ms aunque se suelten antes:
     /// un toque cortísimo caía entre dos lecturas, o el juego no llegaba a verlo.
-    hold: [(u16, Option<Instant>); 15],
+    hold: [(u16, Option<Instant>); 16],
     /// Cuándo se pulsó cada botón (para el registro: lo que dura el toque).
-    down_at: [Option<Instant>; 15],
+    down_at: [Option<Instant>; 16],
     rumble: (u8, u8),
     rumble_at: Instant,
     /// Navegación del overlay: botones anteriores y repetición de flechas.
@@ -262,7 +263,12 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                             let which = u32::from_ne_bytes([ev[16], ev[17], ev[18], ev[19]]);
                             let (b, down) = (ev[20] as usize, ev[21] != 0);
                             if let Some((i, s)) = slots.iter_mut().enumerate().find_map(|(i, s)| s.as_mut().filter(|s| s.id == which).map(|s| (i, s))) {
-                                if let Some(&(_, bit)) = BUTTONS.get(b) {
+                                let pos = BUTTONS.iter().position(|&(id, _)| id as usize == b);
+                                if pos.is_none() && down {
+                                    pad_log(&format!("mando J{} en este PC: pulsa el botón {b} de SDL (no va al juego)", i + 1));
+                                }
+                                if let Some(b) = pos {
+                                    let bit = BUTTONS[b].1;
                                     if down {
                                         s.hold[b] = (bit, Some(Instant::now() + Duration::from_millis(50)));
                                         s.down_at[b] = Some(Instant::now());
@@ -309,8 +315,8 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                     last: PadState::default(),
                                     sent_at: Instant::now() - Duration::from_secs(1),
                                     repeat: 0,
-                                    hold: [(0, None); 15],
-                                    down_at: [None; 15],
+                                    hold: [(0, None); 16],
+                                    down_at: [None; 16],
                                     rumble: (0, 0),
                                     rumble_at: Instant::now(),
                                     nav_prev: 0,

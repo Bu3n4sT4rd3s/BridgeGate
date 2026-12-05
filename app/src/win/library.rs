@@ -1533,12 +1533,22 @@ pub fn status() -> GameStatus {
 
 /// Vigila el juego (llamar cada ~1 s). Devuelve el estado actual.
 pub fn tick() -> GameStatus {
+    let dir = {
+        let mut st = STATE.lock().unwrap();
+        if st.running.is_none() {
+            adopt_foreground(&mut st);
+        }
+        let Some(r) = st.running.as_ref() else { return st.status.clone() };
+        r.dir.clone()
+    };
+    // (recorrer los procesos tarda 50-500 ms: sin el candado puesto, o `status()` esperaba y con
+    // él el bucle de la sesión del PC2: los mandos y la imagen llegaban a tirones)
+    let pids = dir.as_deref().map(pids_in).unwrap_or_default();
     let mut st = STATE.lock().unwrap();
-    if st.running.is_none() {
-        adopt_foreground(&mut st);
-    }
     let Some(r) = st.running.as_mut() else { return st.status.clone() };
-    let pids = r.dir.as_deref().map(pids_in).unwrap_or_default();
+    if r.dir != dir {
+        return st.status.clone();
+    }
     let name = r.game.name.clone();
     if !pids.is_empty() {
         r.gone_since = None;
