@@ -641,20 +641,7 @@ pub fn chrome() -> Option<(Rect, bool)> {
 /// Al empezar la pasada de la ventana principal.
 /// ¿Resaltado? Con el ratón encima o con el foco (el mando o el tabulador lo mueven por la pantalla).
 fn hov(r: &egui::Response) -> bool {
-    if let Ok(mut v) = TARGETS.lock() {
-        v.push((r.id, r.rect));
-    }
     r.hovered() || r.has_focus()
-}
-
-/// Botones dibujados en el fotograma (para elegir el primero al empezar a usar el mando).
-static TARGETS: std::sync::Mutex<Vec<(egui::Id, egui::Rect)>> = std::sync::Mutex::new(Vec::new());
-
-/// El primer botón del contenido (arriba a la izquierda, sin contar la barra de arriba) del
-/// fotograma anterior.
-pub fn first_target(top: f32) -> Option<egui::Id> {
-    let v = TARGETS.lock().ok()?;
-    v.iter().filter(|(_, r)| r.top() > top && r.is_positive()).min_by(|a, b| (a.1.top() / 8.0).floor().partial_cmp(&(b.1.top() / 8.0).floor()).unwrap().then(a.1.left().partial_cmp(&b.1.left()).unwrap())).map(|(id, _)| *id)
 }
 
 /// Esta pantalla no tiene navegación propia con flechas: el mando mueve el foco de egui por sus
@@ -669,9 +656,6 @@ pub fn take_focus_nav() -> bool {
 }
 
 pub fn chrome_begin(ctx: &egui::Context) {
-    if let Ok(mut v) = TARGETS.lock() {
-        v.clear();
-    }
     let on = FRAMED.load(std::sync::atomic::Ordering::Relaxed) && std::env::var_os("PUENTE_VENTANA_WINDOWS").is_none();
     let maxd = ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false));
     *CHROME.lock().unwrap() = on.then(|| (ctx.content_rect(), maxd));

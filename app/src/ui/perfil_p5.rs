@@ -104,7 +104,6 @@ impl App {
 
     /// P-50/51 y subpantallas. `other` = perfil de otra persona.
     pub(super) fn perfil_p5_screen(&mut self, ui: &mut egui::Ui, other: Option<String>) {
-        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones)
         let ctx = ui.ctx().clone();
         self.crop_window(&ctx);
         let me = crate::account::my_name().unwrap_or_else(|| if muestra() { "JUGADOR".into() } else { self.prof.name.clone() });
@@ -115,9 +114,13 @@ impl App {
             1 => return self.medallas_p5(ui, &user, other.is_none(), input, notices),
             2 if other.is_none() => return self.ranking_p5(ui, input, notices),
             3 if other.is_none() => return self.tareas_p5(ui, input, notices),
-            4 if other.is_none() => return self.plataformas_p5(ui, input, notices),
+            4 if other.is_none() => {
+                p5::focus_nav();
+                return self.plataformas_p5(ui, input, notices);
+            }
             _ => self.p5_psub = 0,
         }
+        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones; Medallas y Ranking tienen las suyas)
         use p5::perfil::{Action, Badge, Data, Xp};
         let x = xp_of(if other.is_some() { &user } else { "" });
         let xp = x.as_ref().map(|x| Xp {
@@ -133,8 +136,20 @@ impl App {
         let secret = |b: &serde_json::Value| b["group"] == "saga" && b["tier"].as_u64().unwrap_or(0) == 0 || b["id"].as_str().is_some_and(|i| i.starts_with("s_")) && b["tier"].as_u64().unwrap_or(0) == 0;
         let mut got: Vec<&serde_json::Value> = all.iter().filter(|b| b["tier"].as_u64().unwrap_or(0) > 0).collect();
         got.sort_by_key(|b| std::cmp::Reverse(b["ts"].as_u64().unwrap_or(0)));
+        // expositor: las fijadas (en su orden); si no hay ninguna, las más recientes
+        let pinned: Vec<String> = if other.is_some() {
+            crate::account::public_profile(&user).and_then(|p| p.json["showcase"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())).unwrap_or_default()
+        } else {
+            self.prof.card.showcase.clone()
+        };
+        let shown_pins: Vec<&serde_json::Value> = pinned.iter().filter_map(|id| got.iter().find(|b| b["id"].as_str() == Some(id.as_str())).copied()).collect();
+        let earned = got.len();
+        if !shown_pins.is_empty() {
+            got.retain(|b| shown_pins.iter().any(|p| std::ptr::eq(*p, *b)));
+            got.sort_by_key(|b| shown_pins.iter().position(|p| std::ptr::eq(*p, *b)));
+        }
         let badges: Vec<Badge> = got.iter().take(6).map(|b| Badge { id: b["id"].as_str().unwrap_or("").into(), name: b["name"].as_str().unwrap_or("").into(), tier: b["tier"].as_u64().unwrap_or(0) as u8, tiers: b["tiers"].as_u64().unwrap_or(1) as u8 }).collect();
-        let badge_count = (got.len(), all.iter().filter(|b| !secret(b)).count());
+        let badge_count = (earned, all.iter().filter(|b| !secret(b)).count());
         let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
 
         let (data_name, phrase, status, online, avatar, banner, favs, stats, week, activity, partners, friend, blocked, wake, sessions);
@@ -421,10 +436,22 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
         let rank = x.as_ref().and_then(|x| x["rank"].as_u64()).unwrap_or(1) as usize;
-        let d = p5::medallas::Data { badges, level: x.as_ref().and_then(|x| x["level"].as_u64()).unwrap_or(1), rank, notices, mine, who: user.to_string() };
+        let pinned = if mine { self.prof.card.showcase.clone() } else { Vec::new() };
+        let d = p5::medallas::Data { badges, level: x.as_ref().and_then(|x| x["level"].as_u64()).unwrap_or(1), rank, notices, mine, who: user.to_string(), pinned };
         let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
         let scr = self.p5_medallas.get_or_insert_with(|| Box::new(p5::medallas::Medallas::new(&ctx, rank)));
-        if scr.ui(ui, &d, atlas, input) {
+        let back = scr.ui(ui, &d, atlas, input);
+        if let Some(id) = scr.pin.take() {
+            // fijar o quitar del expositor del perfil (se guarda y se publica para los amigos)
+            let s = &mut self.prof.card.showcase;
+            if let Some(i) = s.iter().position(|p| *p == id) {
+                s.remove(i);
+            } else if s.len() < 6 {
+                s.push(id);
+            }
+            self.profile_edited();
+        }
+        if back {
             self.psub_back();
             self.p5_medallas = None;
         }

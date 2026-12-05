@@ -24,6 +24,8 @@ pub struct Data {
     pub notices: usize,
     pub mine: bool,
     pub who: String,
+    /// Medallas fijadas en el expositor del perfil.
+    pub pinned: Vec<String>,
 }
 
 pub const RANKS: [(&str, u64); 9] = [("COJO", 1), ("ALGO ES ALGO", 5), ("NI TAN MAL", 10), ("LE SABES", 20), ("BASADO", 30), ("GAYMER", 45), ("AGARRA LA PALA", 60), ("MADRE EL BICHO", 80), ("NADA MÁS QUE VER", 100)];
@@ -49,6 +51,8 @@ pub struct Medallas {
     sel_at: Anim,
     /// Medalla de la ficha el fotograma anterior (para el sonido al revelarla).
     last_id: Option<String>,
+    /// Medalla que fijar o quitar del expositor del perfil (lo recoge quien llama).
+    pub pin: Option<String>,
     scroll: f32,
     logo: Option<egui::TextureHandle>,
 }
@@ -65,7 +69,7 @@ impl Medallas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.6), scroll: 0.0, logo, last_id: None }
+        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.6), scroll: 0.0, logo, last_id: None, pin: None }
     }
 
     /// Devuelve true para volver al perfil.
@@ -319,6 +323,18 @@ impl Medallas {
                 if b.tier == 0 {
                     if let Some(n) = b.next {
                         progress(&app, l.r(sx + 330.0, by + 46.0, 190.0, 8.0), b.value as f32 / n.max(1) as f32, false);
+                    }
+                }
+                // expositor del perfil: fijar o quitar (solo las mías y conseguidas)
+                if d.mine && b.tier > 0 {
+                    let on = d.pinned.iter().any(|p| *p == b.id);
+                    let full = !on && d.pinned.len() >= 6;
+                    let label = if on { tx("[F] QUITAR DEL PERFIL", "[F] REMOVE FROM PROFILE") } else if full { tx("EXPOSITOR LLENO · 6 / 6", "SHOWCASE FULL · 6 / 6") } else { tx("[F] FIJAR EN EL PERFIL", "[F] PIN TO PROFILE") };
+                    let (r, w) = super::button(ui, &app, &l, sx + 26.0, by + 100.0, &label, true, 22.0, "fijar_medalla");
+                    text(&app, &l, sx + 26.0 + w + 16.0, by + 117.0, Align2::LEFT_CENTER, &tx(&format!("EXPOSITOR · {} / 6", d.pinned.len()), &format!("SHOWCASE · {} / 6", d.pinned.len())), mono(), 12.0, 2.0, G4);
+                    let key = input && !ctx.text_edit_focused() && ctx.input(|i| i.key_pressed(Key::F) || i.key_pressed(Key::Enter)); // (Enter = A del mando)
+                    if (r.clicked() || key) && !full {
+                        self.pin = Some(b.id.clone());
                     }
                 }
             }

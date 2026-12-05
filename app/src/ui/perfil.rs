@@ -563,6 +563,9 @@ impl App {
             if let Some(v) = j["fav_games"].as_array() {
                 c.favs = v.iter().filter_map(|x| x.as_str().map(String::from)).take(3).collect();
             }
+            if let Some(v) = j["showcase"].as_array() {
+                c.showcase = v.iter().filter_map(|x| x.as_str().map(String::from)).take(6).collect();
+            }
         }
         match pp.avatar.as_deref().filter(|a| !a.is_empty()) {
             Some(a) => {
