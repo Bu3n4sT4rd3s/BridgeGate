@@ -161,6 +161,11 @@ impl Sala {
         v
     }
 
+    /// Al volver a abrir el menú encima del juego: que entre otra vez con su animación.
+    pub fn restart(&mut self) {
+        self.enter = Anim::new(0.45);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, mut d: Data, input: bool) -> Option<Action> {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
@@ -168,7 +173,9 @@ impl Sala {
         let p = ui.painter_at(screen);
         let mut act = None;
         sfx::keys(&ctx);
-        let typing = ctx.text_edit_focused();
+        // (escribiendo en el chat, Q/E/Retroceso son letras: también si el foco es del chat aunque
+        // egui aún no lo cuente como cuadro de texto)
+        let typing = ctx.text_edit_focused() || ctx.memory(|m| m.has_focus(egui::Id::new(("p5tf", "sala_chat"))));
         let k = |key: Key| if input && !typing { ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, modifiers, .. } if *kk == key && !modifiers.ctrl)).count()) as isize } else { 0 };
         // orden de los jugadores en pantalla: J1..Jmax, luego espectadores
         let slots = d.max.clamp(1, 4);
@@ -275,7 +282,7 @@ impl Sala {
             focus_field(&ctx, "sala_chat");
         }
         let el = self.enter.start.elapsed().as_secs_f32();
-        let t = if reduce_motion() { 1.0 } else { ease((el / 0.35).clamp(0.0, 1.0)) };
+        let t = if reduce_motion() { 1.0 } else { ease((el / 0.45).clamp(0.0, 1.0)) };
         // ---- fondo: el juego (lo pinta quien llama) con velo; mitad derecha opaca
         let dark = [l.p(700.0 + 300.0 * (1.0 - t), 50.0), l.p(1870.0, 50.0), l.p(1870.0, 1040.0), l.p(500.0 + 300.0 * (1.0 - t), 1040.0)];
         p.rect_filled(screen, 0.0, Color32::from_black_alpha(110));
@@ -283,9 +290,26 @@ impl Sala {
         p.line_segment([dark[0], dark[3]], l.stroke(4.0, B));
         p.line_segment([dark[0] + l.v(26.0, 0.0), dark[3] + l.v(26.0, 0.0)], l.stroke(1.5, G3));
         let status = format!("{} :: {} · {} {} {}", tx("PARTIDA", "GAME"), if en() { TABS[self.tab].1 } else { TABS[self.tab].0 }.to_lowercase(), d.game.to_lowercase(), tx("en", "on"), d.pc.to_lowercase());
-        let clicks = hud(ui, &p, &l, &Hud { logo: self.logo.as_ref(), status: &status, notices: d.notices, sfx_on: sfx::on() });
-        if clicks.sfx {
-            sfx::set_on(!sfx::on());
+        // (encima del juego no va la barra de la app con fecha y hora: una cabecera ligera con el
+        // logo, una placa con la pestaña y a la derecha cómo cerrarlo)
+        {
+            let _ = &status;
+            let hy = 86.0 - 14.0 * (1.0 - t);
+            let a = t;
+            let mut x = 92.0;
+            if let Some(tx_) = self.logo.as_ref() {
+                p.image(tx_.id(), l.r(x, hy - 14.0, 28.0, 28.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(a));
+                x += 38.0;
+            }
+            let r = text(&p, &l, x, hy, Align2::LEFT_CENTER, "bridge;gate", bc(), 22.0, 0.0, B.gamma_multiply(a));
+            x = l.inv(r.right_top()).x + 16.0;
+            let tab = if en() { TABS[self.tab].1 } else { TABS[self.tab].0 };
+            let g = galley(&p, &l, &tab.to_uppercase(), bcb(), 17.0, 0.0, N);
+            let tw = g.size().x / l.scale + 22.0;
+            geom::fill(&p, &skew_quad(l.r(x, hy - 13.0, tw, 26.0), -10.0), B.gamma_multiply(a));
+            p.galley(l.p(x + 11.0, hy) - egui::vec2(0.0, g.size().y / 2.0), g, N);
+            let close = tx("CTRL + MAYÚS + O · CERRAR", "CTRL + SHIFT + O · CLOSE");
+            text(&p, &l, 1820.0 - 60.0 * (1.0 - t), hy, Align2::RIGHT_CENTER, &close, mono(), 12.0, 4.0, G5.gamma_multiply(a));
         }
         // ---- izquierda
         let lx = 104.0 - 200.0 * (1.0 - t);
@@ -811,7 +835,7 @@ impl Sala {
             let center = l.p(cx + 70.0 + c as f32 * 146.0, 400.0 + r as f32 * 236.0);
             let on = i == self.gsel;
             let cc = l.inv(center);
-            cover(p, l, cc, if on { 128.0 } else { 116.0 }, if on { 192.0 } else { 174.0 }, if on { -0.03 } else { 0.0 }, if on { 5.0 } else { 3.0 }, on, g.tex.as_ref(), &g.name, if on { 0.0 } else { 0.25 });
+            cover(p, l, cc, if on { 128.0 } else { 116.0 }, if on { 192.0 } else { 174.0 }, if on { -0.03 } else { 0.0 }, if on { 5.0 } else { 3.0 }, on, g.tex.as_ref(), &g.name, if on { 1.0 } else { 0.72 });
             if g.playing {
                 text(p, l, cc.x, cc.y - 104.0, Align2::CENTER_CENTER, &tx("▶ AHORA", "▶ NOW"), bcb(), 15.0, 0.0, B);
             }

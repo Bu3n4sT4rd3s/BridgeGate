@@ -117,11 +117,22 @@ impl Sesion {
             let y = 500.0 + i as f32 * 66.0;
             let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
             text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4);
-            let clip = app.with_clip_rect(l.r(360.0, y - 30.0, 380.0, 60.0));
-            let r = text(&clip, &l, x + 208.0, y, Align2::LEFT_CENTER, v, bcb(), 38.0, 0.0, col);
-            let _ = r;
+            // (lo que cabe hasta la diagonal del blanco: se achica la letra y, si aún no cabe, se corta)
+            let edge = |yy: f32| 750.0 - 250.0 * (yy - 50.0) / 990.0;
+            let room = (edge(y + 20.0) - (160.0 + 208.0) - 18.0).max(80.0);
+            let mut px = 38.0;
+            let mut shown = v.clone();
+            while px > 22.0 && galley(&app, &l, &shown, bcb(), px, 0.0, col).size().x / l.scale > room {
+                px -= 2.0;
+            }
+            while shown.chars().count() > 2 && galley(&app, &l, &shown, bcb(), px, 0.0, col).size().x / l.scale > room {
+                let n = shown.chars().count();
+                shown = shown.chars().take(n.saturating_sub(2)).collect::<String>().trim_end().to_string() + "…";
+            }
+            let vy = if extra.is_empty() { y } else { y - 6.0 };
+            text(&app, &l, x + 208.0, vy, Align2::LEFT_CENTER, &shown, bcb(), px, 0.0, col);
             if !extra.is_empty() {
-                text(&app, &l, x + 208.0, y + 22.0, Align2::LEFT_CENTER, &format!("{extra} {}", tx("DE MEDIA", "AVERAGE")), mono(), 11.0, 3.0, G4);
+                text(&app, &l, x + 208.0, y + 24.0, Align2::LEFT_CENTER, &format!("{extra} {}", tx("DE MEDIA", "AVERAGE")), mono(), 11.0, 3.0, G4);
             }
             app.line_segment([l.p(160.0, y + 36.0), l.p(600.0 - (y - 500.0) * 0.44, y + 36.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
         }

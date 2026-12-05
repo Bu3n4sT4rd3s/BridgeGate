@@ -1599,7 +1599,7 @@ impl Salon {
                     }
                     let on = *sel == i;
                     let cur = *name == d.game;
-                    cover(p, l, pos2(cx, cy), cw, ch, if on { -3.0 } else { 0.0 }, if on { 4.0 } else { 2.0 }, on || cur, tex.as_ref(), name, if on || cur { 0.0 } else { 0.25 });
+                    cover(p, l, pos2(cx, cy), cw, ch, if on { -3.0 } else { 0.0 }, if on { 4.0 } else { 2.0 }, on || cur, tex.as_ref(), name, if on || cur { 1.0 } else { 0.72 });
                     let mut nm = name.to_uppercase();
                     if galley(p, l, &nm, bc(), 16.0, 0.0, B).size().x / l.scale > cw + 6.0 {
                         nm = nm.chars().take(16).collect::<String>() + "…";

@@ -81,8 +81,10 @@ struct InputState {
     sender: InputSender,
     captured: bool,
     pressed: HashSet<u16>,
-    pending_dx: i32,
-    pending_dy: i32,
+    /// Movimientos del ratón aún sin enviar, uno por lectura del ratón (sin sumarlos: con «mejorar
+    /// la precisión del puntero», Windows acelera según el tamaño de cada movimiento, y sumar
+    /// varios en uno hacía que al mover rápido el puntero del PC2 se pasara, como si resbalara).
+    pending_moves: Vec<(i32, i32)>,
     pending_abs: Option<(u16, u16)>,
     last_send: Instant,
     frac: (f64, f64),
@@ -565,12 +567,20 @@ impl InputState {
         if let Some((x, y)) = self.pending_abs.take() {
             self.sender.push(InputEvent::MouseAbs { x, y });
         }
-        while self.pending_dx != 0 || self.pending_dy != 0 {
-            let dx = self.pending_dx.clamp(i16::MIN as i32, i16::MAX as i32);
-            let dy = self.pending_dy.clamp(i16::MIN as i32, i16::MAX as i32);
-            self.pending_dx -= dx;
-            self.pending_dy -= dy;
-            self.sender.push(InputEvent::MouseMove { dx: dx as i16, dy: dy as i16 });
+        // (como mucho 8 por paquete, para que la redundancia de 24 cubra varios paquetes perdidos:
+        // si hay más, se juntan de dos en dos)
+        let mut moves = std::mem::take(&mut self.pending_moves);
+        while moves.len() > 8 {
+            moves = moves.chunks(2).map(|c| c.iter().fold((0, 0), |a, m| (a.0 + m.0, a.1 + m.1))).collect();
+        }
+        for (mut dx, mut dy) in moves {
+            while dx != 0 || dy != 0 {
+                let x = dx.clamp(i16::MIN as i32, i16::MAX as i32);
+                let y = dy.clamp(i16::MIN as i32, i16::MAX as i32);
+                dx -= x;
+                dy -= y;
+                self.sender.push(InputEvent::MouseMove { dx: x as i16, dy: y as i16 });
+            }
         }
     }
 
@@ -586,8 +596,9 @@ impl InputState {
             self.frac = (self.frac.0 - ix, self.frac.1 - iy);
             (ix as i32, iy as i32)
         };
-        self.pending_dx += dx;
-        self.pending_dy += dy;
+        if dx != 0 || dy != 0 {
+            self.pending_moves.push((dx, dy));
+        }
         if self.last_send.elapsed() >= MOUSE_FLUSH {
             self.flush_mouse_into_queue();
             self.send();
@@ -604,7 +615,7 @@ impl InputState {
 
     /// Lo llama el hilo de red periódicamente para no dejar movimiento pendiente.
     fn flush_if_due(&mut self) {
-        let pending = self.pending_dx != 0 || self.pending_dy != 0 || self.pending_abs.is_some();
+        let pending = !self.pending_moves.is_empty() || self.pending_abs.is_some();
         if pending && self.last_send.elapsed() >= MOUSE_FLUSH {
             self.flush_mouse_into_queue();
             self.send();
@@ -683,8 +694,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         sender: InputSender::default(),
         captured: false,
         pressed: HashSet::new(),
-        pending_dx: 0,
-        pending_dy: 0,
+        pending_moves: Vec::new(),
         pending_abs: None,
         last_send: Instant::now(),
         frac: (0.0, 0.0),
@@ -1685,7 +1695,9 @@ fn create_window(res: (u32, u32)) -> Result<HWND> {
 fn register_raw_input(hwnd: HWND, captured: bool) {
     // Capturado: NOLEGACY → Windows no procesa esas teclas/clics (Alt+F4, Win…) y van al juego.
     // En modo escritorio el ratón conserva los mensajes normales (WM_MOUSEMOVE da la posición absoluta).
-    let kb = if captured { RIDEV_NOLEGACY } else { RAWINPUTDEVICE_FLAGS(0) };
+    // (INPUTSINK: el teclado llega también sin estar delante, solo para el atajo del overlay: si al
+    // cerrarlo Windows no devolvía el foco al vídeo, Ctrl+Mayús+O dejaba de responder)
+    let kb = if captured { RIDEV_NOLEGACY | RIDEV_INPUTSINK } else { RIDEV_INPUTSINK };
     let mouse = if captured && !DESKTOP_MODE.load(Ordering::SeqCst) { RIDEV_NOLEGACY } else { RAWINPUTDEVICE_FLAGS(0) };
     let devs = [
         RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: mouse, hwndTarget: hwnd },
@@ -1935,6 +1947,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     unsafe {
         let Some(input) = INPUT.get() else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
         match msg {
+            WM_INPUT if (wparam.0 & 0xff) == 1 => {
+                // (en segundo plano: solo el atajo del overlay)
+                handle_raw_input_bg(hwnd, input, lparam);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_INPUT => {
                 handle_raw_input(hwnd, input, lparam);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2061,6 +2078,48 @@ fn mouse_shortcut(sc: u16) -> Option<&'static str> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
     let combo = crate::atajos::Combo { ctrl: key_down(VK_CONTROL.0), alt: key_down(VK_MENU.0), shift: key_down(VK_SHIFT.0), sc };
     crate::atajos::action_for(&SHORTCUTS.lock().unwrap(), combo)
+}
+
+/// Teclado con el vídeo en segundo plano: solo cuenta el atajo del overlay, y no si delante hay
+/// una ventana de Puente (ahí lo atiende ella; si no, se abriría y cerraría a la vez).
+fn handle_raw_input_bg(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+    unsafe {
+        let mut raw = RAWINPUT::default();
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let got = GetRawInputData(HRAWINPUT(lparam.0 as *mut _), RID_INPUT, Some(&mut raw as *mut _ as *mut _), &mut size, std::mem::size_of::<RAWINPUTHEADER>() as u32);
+        if got == u32::MAX || got == 0 || raw.header.dwType != RIM_TYPEKEYBOARD.0 {
+            return;
+        }
+        let k = raw.data.keyboard;
+        let flags = k.Flags as u32;
+        if k.MakeCode == 0 || k.VKey == 0xff || flags & RI_KEY_E1 != 0 {
+            return;
+        }
+        let sc = k.MakeCode | if flags & RI_KEY_E0 != 0 { 0x100 } else { 0 };
+        if flags & RI_KEY_BREAK != 0 {
+            SWALLOW.lock().unwrap().remove(&sc);
+            return;
+        }
+        if is_modifier(sc) {
+            return;
+        }
+        let combo = crate::atajos::Combo { ctrl: key_down(VK_CONTROL.0), alt: key_down(VK_MENU.0), shift: key_down(VK_SHIFT.0), sc };
+        if crate::atajos::action_for(&SHORTCUTS.lock().unwrap(), combo) != Some("overlay") {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if fg == hwnd || pid == std::process::id() {
+            return;
+        }
+        if SWALLOW.lock().unwrap().insert(sc) {
+            tracing::info!("overlay: atajo con el vídeo en segundo plano");
+            let mut st = input.lock().unwrap();
+            run_action(hwnd, &mut st, "overlay");
+        }
+    }
 }
 
 fn handle_raw_input(hwnd: HWND, input: &Mutex<InputState>, lparam: LPARAM) {
