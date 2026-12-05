@@ -270,8 +270,20 @@ impl App {
             level = (Some(12), Some(5250), Some(5184), Some(6084)); // (sube de nivel en esta sesión)
         }
         let level = match level { (Some(a), Some(b), Some(c), Some(e)) => Some((a as u32, b, c, e)), _ => None };
-        let d = p5::sesion::Data { game: end.game.clone(), level, pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), games: end.games.clone(), since: end.since, xp: lines };
-        if scr.ui(ui, &d) {
+        // medallas conseguidas (o subidas de nivel) desde que empezó la sesión
+        let mut medals: Vec<(String, String, u8, u8)> = xp["badges"].as_array().map(|a| a.iter().filter(|b| b["tier"].as_u64().unwrap_or(0) > 0 && b["ts"].as_u64().unwrap_or(0) >= end.since).map(|b| (b["id"].as_str().unwrap_or("").to_string(), b["name"].as_str().unwrap_or("").to_string(), b["tier"].as_u64().unwrap_or(1) as u8, b["tiers"].as_u64().unwrap_or(1) as u8)).collect()).unwrap_or_default();
+        if medals.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+            medals = vec![("kilometros".into(), "Kilómetros".into(), 2, 3), ("rpg".into(), "Rol".into(), 1, 3)];
+        }
+        // clips guardados durante la sesión (se cuentan una vez)
+        let clips = *self.p5_end_clips.get_or_insert_with(|| {
+            let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(end.since);
+            std::fs::read_dir(crate::clip::folder(true)).map(|r| r.flatten().filter(|e| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since)).count() as u32).unwrap_or(0)
+        });
+        let d = p5::sesion::Data { game: end.game.clone(), level, pc: end.pc.clone(), secs: end.secs, people: end.people.clone(), games: end.games.clone(), since: end.since, clips, medals, xp: lines };
+        let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
+        if scr.ui(ui, &d, atlas) {
+            self.p5_end_clips = None;
             self.p5_end = None;
             self.p5_end_scr = None;
             self.screen = Screen::Menu;
