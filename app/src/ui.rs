@@ -1288,6 +1288,9 @@ impl App {
             }
             self.ov_layer_ok = true;
             self.start_fade(0.0, 1.0, 140.0);
+            if let Some(s) = self.p5_sala.as_mut() {
+                s.restart();
+            }
             // delante de verdad (el juego suelta el foco y el ratón); en la sesión local, con el fondo en vivo
             if self.overlay_local {
                 backend::overlay_take_focus(self.overlay_rect);
@@ -2241,6 +2244,50 @@ impl App {
         self.local_covers.lock().unwrap().remove(id);
         self.textures.remove(id);
         self.requested.remove(id);
+    }
+
+    /// Carátula por el nombre del juego (juegos de otro PC mío sin estar conectado: solo se sabe el
+    /// nombre). Del catálogo de Puente o de la tienda, en un hilo aparte; mientras, None.
+    fn name_cover_tex(&mut self, ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
+        use std::collections::HashMap;
+        type Bytes = Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>;
+        static BYTES: std::sync::OnceLock<Bytes> = std::sync::OnceLock::new();
+        static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
+        let key = format!("n:{}", name.to_lowercase());
+        if let Some(t) = self.remote_tex.get(&key) {
+            return t.clone();
+        }
+        let bytes = BYTES.get_or_init(Default::default).clone();
+        let got = bytes.lock().unwrap().get(&key).cloned();
+        match got {
+            Some(data) => {
+                let t = data.and_then(|d| load_tex(ctx, &key, &d, 264, 396));
+                self.remote_tex.insert(key, t.clone());
+                t
+            }
+            None => {
+                let tx = QUEUE.get_or_init(|| {
+                    let (tx, rx) = std::sync::mpsc::channel::<String>();
+                    let bytes = bytes.clone();
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let mut seen = std::collections::HashSet::new();
+                        for name in rx {
+                            let key = format!("n:{}", name.to_lowercase());
+                            if !seen.insert(key.clone()) {
+                                continue;
+                            }
+                            let c = crate::profile::catalog_cover(&name, &[]).or_else(|| crate::profile::store_cover(&name)).map(|c| crate::profile::fit_vertical(&c));
+                            bytes.lock().unwrap().insert(key, c);
+                            ctx.request_repaint();
+                        }
+                    });
+                    tx
+                });
+                let _ = tx.send(name.to_string());
+                None
+            }
+        }
     }
 
     fn remote_texture(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
