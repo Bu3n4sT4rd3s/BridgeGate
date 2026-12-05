@@ -2360,6 +2360,32 @@ impl App {
         self.bytes_tex(ctx, format!("foto:{}:{:x}", user.to_lowercase(), h.finish()), &bytes)
     }
 
+    /// Fondo (banner) del perfil de cualquiera (el mío o el de su perfil público), animado si es un GIF.
+    fn user_banner_tex(&mut self, ctx: &egui::Context, user: &str) -> Option<egui::TextureHandle> {
+        if user.is_empty() {
+            return None;
+        }
+        let bytes = if crate::account::my_name().is_some_and(|me| me.eq_ignore_ascii_case(user)) {
+            // (leerlo del disco en cada fotograma pesa: como mucho cada 5 s)
+            static MINE: std::sync::Mutex<Option<(std::time::Instant, Option<Vec<u8>>)>> = std::sync::Mutex::new(None);
+            let mut m = MINE.lock().unwrap();
+            if m.as_ref().is_none_or(|(t, _)| t.elapsed() > std::time::Duration::from_secs(5)) {
+                *m = Some((std::time::Instant::now(), profile::banner()));
+            }
+            m.as_ref().and_then(|(_, b)| b.clone())?
+        } else {
+            crate::account::public_profile(user)?.banner?
+        };
+        if bytes.is_empty() {
+            return None;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.len().hash(&mut h);
+        bytes[..bytes.len().min(4096)].hash(&mut h);
+        self.bytes_tex(ctx, format!("banner:{}:{:x}", user.to_lowercase(), h.finish()), &bytes)
+    }
+
     /// Fotos de los de la partida (para el lobby).
     fn room_avatars(&mut self, ctx: &egui::Context, room: &crate::room::RoomView) -> HashMap<String, egui::TextureHandle> {
         let mut m = HashMap::new();

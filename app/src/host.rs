@@ -353,7 +353,12 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let (ask_tx, ask_rx) = mpsc::channel();
                 let (relay_tx, relay_rx) = mpsc::channel();
                 let cfg = peer_cfg(&c.peer_key);
-                let user = cfg.as_ref().and_then(|p| p.profile_name.clone()).unwrap_or_default();
+                // (la cuenta, no el nombre que enseña en su perfil: con ella se buscan su foto, su marco
+                // y se numeran los PCs del mismo usuario)
+                let user = crate::account::owner(&c.peer_key).map(|o| o.0)
+                    .or_else(|| crate::account::guest(&c.peer_key).map(|g| g.user).filter(|u| !u.is_empty()))
+                    .or_else(|| cfg.as_ref().and_then(|p| p.profile_name.clone()))
+                    .unwrap_or_default();
                 let device = cfg.as_ref().map(|p| p.name.clone()).unwrap_or_else(|| c.peer_name.clone());
                 // (un PC de mi cuenta nunca entra como invitado, aunque quede una invitación vieja)
                 if crate::account::owner(&c.peer_key).is_some() {
