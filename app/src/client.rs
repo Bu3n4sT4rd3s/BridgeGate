@@ -770,7 +770,10 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                     let mut out = Vec::with_capacity(64);
                     tx.lock().unwrap().seal(kind::PAD, &st.encode(), &mut out);
                     crate::xp::funcion("mando");
-                    let _ = sock.send(&out);
+                    if let Err(e) = sock.send(&out) {
+                        // (diagnóstico: un envío del mando que Windows no acepta se pierde)
+                        crate::pads::pad_log(&format!("mando J{}: no se pudo enviar ({e})", st.slot + 1));
+                    }
                 },
                 rumble_rx,
                 running.clone(),

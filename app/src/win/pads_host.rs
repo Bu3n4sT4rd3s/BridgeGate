@@ -37,6 +37,8 @@ pub struct Pads {
     down_at: [[Option<std::time::Instant>; 16]; MAX_PADS],
     /// Estado real que llegó mientras se alargaba una pulsación corta (se aplica en `retry`).
     later: [Option<PadState>; MAX_PADS],
+    /// Cuándo llegó el último paquete de cada mando (registro).
+    last_rx: [Option<std::time::Instant>; MAX_PADS],
     last_try: Option<std::time::Instant>,
     /// Envía [hueco, motor grande, motor pequeño] al PC1.
     rumble: Arc<dyn Fn([u8; 3]) + Send + Sync>,
@@ -44,7 +46,7 @@ pub struct Pads {
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], later: Default::default(), last_try: None, rumble: Arc::new(rumble) }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], later: Default::default(), last_rx: [None; MAX_PADS], last_try: None, rumble: Arc::new(rumble) }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -119,6 +121,7 @@ impl Pads {
         // Si la pulsación y la suelta llegan juntas (un tirón de la red o del PC2), el juego no
         // vería el botón: se mantiene pulsado al menos MIN_HOLD y la suelta se aplica después.
         let now = std::time::Instant::now();
+        let gap = self.last_rx[i].replace(now).map(|t| (now - t).as_millis()).unwrap_or(0);
         let prev = WANT.lock().unwrap()[i].unwrap_or(0);
         let mut buttons = st.buttons;
         for b in 0..16 {
@@ -159,7 +162,7 @@ impl Pads {
                 if off != 0 {
                     t += &format!(" suelta {}", crate::pads::bit_names(off));
                 }
-                crate::pads::pad_log(&format!("mando J{} llega al PC2:{t}", i + 1));
+                crate::pads::pad_log(&format!("mando J{} llega al PC2:{t} (paquete anterior hace {gap} ms)", i + 1));
             }
             w[i] = Some(st.buttons);
         }

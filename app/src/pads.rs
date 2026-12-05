@@ -428,6 +428,9 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                             s.nav_prev = 0xFFFF; // (al abrirlo, lo que ya estaba pulsado no cuenta)
                             s.nav_rep = None;
                         }
+                        if st.buttons != s.last.buttons {
+                            pad_log(&format!("mando J{} envía: [{}]", i + 1, bit_names(st.buttons)));
+                        }
                         if st != s.last {
                             // (cambio muy seguido: el estado anterior, otra vez, para que no se pierda una pulsación cortísima)
                             if s.repeat > 0 {
