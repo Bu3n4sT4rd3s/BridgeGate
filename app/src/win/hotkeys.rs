@@ -110,8 +110,9 @@ fn run() {
         let slow = SetTimer(None, 0, 500, None);
         // (cada 40 ms: ¿se ha soltado la O? el gancho no siempre ve el «soltar»)
         let fast = SetTimer(None, 0, 40, None);
-        info!("sesión local: atajos Ctrl+Mayús+O (overlay) y Ctrl+Mayús+B (mandos) activos");
+        info!("sesión local: atajos Ctrl+Mayús+O o SELECT+START (overlay) y Ctrl+Mayús+B (mandos) activos");
         let mut last = String::new();
+        let mut pad_combo = false;
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             match msg.message {
@@ -133,6 +134,13 @@ fn run() {
                     if (GetAsyncKeyState('O' as i32) as u16 & 0x8000) == 0 {
                         O_UP.store(true, Ordering::SeqCst);
                     }
+                    // SELECT+START en un mando de este PC (no los virtuales de los jugadores remotos): overlay
+                    let combo = crate::win::pads_host::local_combo();
+                    if combo && !pad_combo {
+                        info!("sesión local: SELECT+START en un mando de este PC → overlay");
+                        OVERLAY_REQ.store(true, Ordering::SeqCst);
+                    }
+                    pad_combo = combo;
                 }
                 WM_TIMER if msg.wParam.0 == slow => {
                     // controles del dueño para el juego en marcha

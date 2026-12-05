@@ -252,6 +252,9 @@ struct Slot {
     /// Envíos repetidos que quedan del último cambio (por si se pierde un paquete en la Wi-Fi: una
     /// pulsación rápida iba en un solo paquete y, si se perdía, el juego no la veía).
     repeat: u8,
+    /// Hasta cuándo se reenvía el estado cada ~15 ms tras pulsar o soltar un botón (si el Wi-Fi
+    /// pierde unos paquetes seguidos, la suelta llega igual a tiempo y el juego no la alarga).
+    burst_until: Option<Instant>,
     /// Botones pulsados (por evento) que se mantienen al menos 50 ms aunque se suelten antes:
     /// un toque cortísimo caía entre dos lecturas, o el juego no llegaba a verlo.
     hold: [(u16, Option<Instant>); 16],
@@ -427,6 +430,7 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                                     last: PadState::default(),
                                     sent_at: Instant::now() - Duration::from_secs(1),
                                     repeat: 0,
+                                    burst_until: None,
                                     hold: [(0, None); 16],
                                     down_at: [None; 16],
                                     rumble: (0, 0),
@@ -531,6 +535,10 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                         if st.buttons != s.last.buttons {
                             pad_log(&format!("mando J{} envía: [{}]", i + 1, bit_names(st.buttons)));
                         }
+                        if st.buttons != s.last.buttons {
+                            s.burst_until = Some(Instant::now() + Duration::from_millis(300));
+                        }
+                        let burst = s.burst_until.is_some_and(|t| Instant::now() < t) && s.sent_at.elapsed() >= Duration::from_millis(15);
                         if st != s.last {
                             // (cambio muy seguido: el estado anterior, otra vez, para que no se pierda una pulsación cortísima)
                             if s.repeat > 0 {
@@ -540,7 +548,7 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                             send(&st);
                             s.last = st;
                             s.sent_at = Instant::now();
-                        } else if s.repeat > 0 || s.sent_at.elapsed() > Duration::from_millis(100) {
+                        } else if s.repeat > 0 || burst || s.sent_at.elapsed() > Duration::from_millis(100) {
                             s.repeat = s.repeat.saturating_sub(1);
                             send(&st);
                             s.sent_at = Instant::now();
