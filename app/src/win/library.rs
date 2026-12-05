@@ -1241,6 +1241,32 @@ fn windows_of(pids: &[u32]) -> Vec<HWND> {
     ctx.out.into_iter().map(|(_, h)| h).collect()
 }
 
+/// Ventana visible de Steam pidiendo reparar o instalar su servicio («Steam Service Error», «Steam
+/// Client Service», «Servicio de Steam»…).
+fn steam_service_window() -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let out = &mut *(lp.0 as *mut Option<HWND>);
+            if IsWindowVisible(hwnd).as_bool() {
+                let mut buf = [0u16; 256];
+                let n = GetWindowTextW(hwnd, &mut buf) as usize;
+                let t = String::from_utf16_lossy(&buf[..n]).to_lowercase();
+                if t.contains("steam") && (t.contains("service") || t.contains("servicio")) {
+                    *out = Some(hwnd);
+                    return BOOL(0);
+                }
+            }
+            BOOL(1)
+        }
+    }
+    let mut out: Option<HWND> = None;
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut Option<HWND> as isize));
+    }
+    out
+}
+
 // ---------------------------------------------------------------- juego en marcha
 
 struct Running {
@@ -1554,6 +1580,16 @@ pub fn tick() -> GameStatus {
             // si el juego se relanza a sí mismo, vuelve a «jugando»)
             set_status(&mut st, "cerrando", &name, "");
         }
+    } else if let Some(h) = steam_service_window().filter(|_| r.started.elapsed() > Duration::from_secs(45)) {
+        // Steam pide reparar su servicio («Steam Client Service»): sin el dueño delante no se abre nunca.
+        // Se cancela, se cierra ese aviso y se avisa a los dos.
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        warn!("juego: {name} no se abre: Steam pide reparar su servicio (Steam Client Service); se cancela");
+        st.running = None;
+        set_status(&mut st, "error", &name, "Steam pide reparar su servicio en el PC2 (Steam Client Service): su dueño tiene que aceptarlo allí. Se ha cancelado.");
+        crate::win::tray::notify("Steam necesita tu permiso", &format!("Alguien intentó abrir «{name}» desde otro PC, pero Steam pide reparar su servicio (Steam Client Service). Abre Steam en este PC y acéptalo; se ha cancelado."));
     } else if r.started.elapsed() > Duration::from_secs(180) {
         st.running = None;
         set_status(&mut st, "error", &name, "no llegó a abrirse (¿pide algo en el launcher del PC2?)");

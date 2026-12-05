@@ -3721,7 +3721,7 @@ impl App {
             self.p5_notices_req = false;
             self.p5_avisos = p5_on;
         }
-        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients | Screen::Profile | Screen::UserProfile(_) | Screen::Settings(_) | Screen::Person(_)) && !self.p5_classic)) {
+        if !(self.screen == Screen::Menu || p5_on && (matches!(self.screen, Screen::Home | Screen::GameCfg(_) | Screen::Hosts | Screen::AddPc | Screen::Access | Screen::Friends) || matches!(self.screen, Screen::PcCfg(_) | Screen::Clients | Screen::Remote | Screen::Profile | Screen::UserProfile(_) | Screen::Settings(_) | Screen::Person(_)) && !self.p5_classic)) {
             egui::Panel::top("cabecera").show(ui, |ui| {
                 ui.add_space(4.0);
                 self.header(ui);

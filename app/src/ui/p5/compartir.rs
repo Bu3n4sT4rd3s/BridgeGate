@@ -199,7 +199,9 @@ impl Compartir {
             self.opened_here = Some(true);
         }
         self.last_sharing = d.sharing;
-        let doors_open = d.sharing && self.opened_here == Some(true);
+        // (el usuario prefiere el interruptor siempre: las puertas ya no se abren)
+        let doors_open = false;
+        let _ = self.opened_here;
         let (open, inward) = self.door_state(&ctx, doors_open);
         let dialog = self.hist.is_some() || self.closing.is_some();
         let mut create = false;
@@ -266,7 +268,7 @@ impl Compartir {
             }
         }
         if let Some(t0) = self.create_after_open {
-            if d.sharing && t0.elapsed().as_secs_f32() > 1.5 && self.closing.is_none() {
+            if d.sharing && t0.elapsed().as_secs_f32() > 0.5 && self.closing.is_none() {
                 self.create_after_open = None;
                 self.closing = Some(std::time::Instant::now());
                 sfx::play("barrido_vuelta");

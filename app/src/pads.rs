@@ -142,6 +142,9 @@ struct Slot {
     pad: Gamepad,
     last: PadState,
     sent_at: Instant,
+    /// Envíos repetidos que quedan del último cambio (por si se pierde un paquete en la Wi-Fi: una
+    /// pulsación rápida iba en un solo paquete y, si se perdía, el juego no la veía).
+    repeat: u8,
     rumble: (u8, u8),
     rumble_at: Instant,
     rumble_dirty: bool,
@@ -203,6 +206,7 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                     pad,
                                     last: PadState::default(),
                                     sent_at: Instant::now() - Duration::from_secs(1),
+                                    repeat: 0,
                                     rumble: (0, 0),
                                     rumble_at: Instant::now(),
                                     rumble_dirty: false,
@@ -259,9 +263,18 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                         st.ry = flip((sdl.SDL_GetGamepadAxis)(s.pad, 3));
                         st.lt = trigger((sdl.SDL_GetGamepadAxis)(s.pad, 4));
                         st.rt = trigger((sdl.SDL_GetGamepadAxis)(s.pad, 5));
-                        if st != s.last || s.sent_at.elapsed() > Duration::from_millis(100) {
+                        if st != s.last {
+                            // (cambio muy seguido: el estado anterior, otra vez, para que no se pierda una pulsación cortísima)
+                            if s.repeat > 0 {
+                                send(&s.last);
+                            }
+                            s.repeat = 3; // (y otras 3 veces en los próximos ~12 ms)
                             send(&st);
                             s.last = st;
+                            s.sent_at = Instant::now();
+                        } else if s.repeat > 0 || s.sent_at.elapsed() > Duration::from_millis(100) {
+                            s.repeat = s.repeat.saturating_sub(1);
+                            send(&st);
                             s.sent_at = Instant::now();
                         }
                     }
