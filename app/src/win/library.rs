@@ -1244,13 +1244,15 @@ fn windows_of(pids: &[u32]) -> Vec<HWND> {
 /// Ventana visible de Steam pidiendo reparar o instalar su servicio («Steam Service Error», «Steam
 /// Client Service», «Servicio de Steam»…).
 fn steam_service_window() -> Option<HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    // (InternalGetWindowText no manda mensajes: GetWindowTextW se queda esperando a las ventanas
+    // colgadas, como la de un juego que arranca, y con ella se colgaba todo Bridge;Gate)
+    use windows::Win32::UI::WindowsAndMessaging::InternalGetWindowText;
     unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
         unsafe {
             let out = &mut *(lp.0 as *mut Option<HWND>);
             if IsWindowVisible(hwnd).as_bool() {
                 let mut buf = [0u16; 256];
-                let n = GetWindowTextW(hwnd, &mut buf) as usize;
+                let n = InternalGetWindowText(hwnd, &mut buf).max(0) as usize;
                 let t = String::from_utf16_lossy(&buf[..n]).to_lowercase();
                 if t.contains("steam") && (t.contains("service") || t.contains("servicio")) {
                     *out = Some(hwnd);
@@ -1580,7 +1582,7 @@ pub fn tick() -> GameStatus {
             // si el juego se relanza a sí mismo, vuelve a «jugando»)
             set_status(&mut st, "cerrando", &name, "");
         }
-    } else if let Some(h) = steam_service_window().filter(|_| r.started.elapsed() > Duration::from_secs(45)) {
+    } else if let Some(h) = (r.started.elapsed() > Duration::from_secs(45)).then(steam_service_window).flatten() {
         // Steam pide reparar su servicio («Steam Client Service»): sin el dueño delante no se abre nunca.
         // Se cancela, se cierra ese aviso y se avisa a los dos.
         unsafe {
