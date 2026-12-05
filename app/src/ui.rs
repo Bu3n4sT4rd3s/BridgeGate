@@ -2684,6 +2684,13 @@ impl App {
 
     /// Sin cuenta todavía: se enseña la bienvenida (crear o vincular). Devuelve true si la enseñó.
     fn need_account(&mut self, ui: &mut egui::Ui) -> bool {
+        // (prueba del mando sin servidor: con los datos de ejemplo)
+        if crate::pads::test_script() {
+            if self.hosts.is_empty() {
+                self.fake_data();
+            }
+            return false;
+        }
         match crate::account::info() {
             Some(i) if i.name.is_some() => false,
             Some(i) => {
@@ -3275,6 +3282,9 @@ impl App {
     }
 }
 
+/// Se está usando el mando (para enseñar el marco del botón con el foco).
+static PAD_MODE: AtomicBool = AtomicBool::new(false);
+
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.prueba_total_input(raw_input);
@@ -3283,9 +3293,13 @@ impl eframe::App for App {
         // (con el overlay abierto, las teclas son suyas)
         // (pantallas sin flechas propias —lo dicen en el fotograma anterior—: el mando mueve el foco por sus botones)
         let focus_nav = p5::take_focus_nav();
+        // (el marco del foco solo mientras se usa el mando: al mover el ratón, fuera)
+        if raw_input.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))) {
+            PAD_MODE.store(false, Ordering::Relaxed);
+        }
         if !self.overlay {
             let nav = crate::pads::take_nav_keys();
-            if !nav.is_empty() && raw_input.focused {
+            if !nav.is_empty() && (raw_input.focused || crate::pads::test_script()) {
                 use egui::Key;
                 let none_focused = ctx.memory(|m| m.focused().is_none());
                 for k in nav {
@@ -3296,6 +3310,7 @@ impl eframe::App for App {
                         mods = if k == 0 || k == 2 { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
                         key = Key::Tab;
                     }
+                    PAD_MODE.store(true, Ordering::Relaxed);
                     for pressed in [true, false] {
                         raw_input.events.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: mods });
                     }
@@ -3315,8 +3330,17 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         // Mando en todo Puente (las teclas se meten en raw_input_hook); sin sesión lo lee el hilo del menú.
         crate::pads::spawn_menu();
-        let focused = ctx.input(|i| i.focused);
+        let focused = ctx.input(|i| i.focused) || crate::pads::test_script();
         crate::pads::FOCUS.store(focused && !self.overlay, Ordering::Relaxed);
+        // Marco del botón con el foco (lo mueve el mando o el tabulador): se ve en cualquier pantalla.
+        if let Some(r) = PAD_MODE.load(Ordering::Relaxed).then(|| ctx.memory(|m| m.focused())).flatten().and_then(|id| ctx.read_response(id)).map(|r| r.rect) {
+            if r.is_positive() && r.width() < ctx.content_rect().width() * 0.9 {
+                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("marco_foco")));
+                let r = r.expand(4.0);
+                p.rect_stroke(r, 0.0, egui::Stroke::new(3.0, egui::Color32::WHITE), egui::StrokeKind::Outside);
+                p.rect_stroke(r.expand(3.0), 0.0, egui::Stroke::new(2.0, egui::Color32::BLACK), egui::StrokeKind::Outside);
+            }
+        }
         // (con un mando enchufado y Puente delante, mirar a menudo si se ha pulsado algo)
         if focused && !self.overlay && !crate::pads::pads().is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));

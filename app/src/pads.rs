@@ -32,6 +32,41 @@ pub fn take_overlay_combo() -> bool {
     OVERLAY_COMBO.swap(false, Ordering::SeqCst)
 }
 
+/// Prueba del mando sin mando (PUENTE_PRUEBA_MANDO=archivo): lo que se escriba en ese archivo
+/// («arriba abajo izq der a b lb rb») se pulsa como si viniera del mando, y Puente cuenta como
+/// delante. Para probar la navegación con capturas desde fuera.
+pub fn test_script() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let Some(path) = std::env::var_os("PUENTE_PRUEBA_MANDO") else { return false };
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(100));
+            let Ok(t) = std::fs::read_to_string(&path) else { continue };
+            if t.trim().is_empty() {
+                continue;
+            }
+            let _ = std::fs::write(&path, "");
+            for w in t.split_whitespace() {
+                let k = match w {
+                    "arriba" => 0,
+                    "abajo" => 1,
+                    "izq" => 2,
+                    "der" => 3,
+                    "a" => 4,
+                    "b" => 5,
+                    "lb" => 6,
+                    "rb" => 7,
+                    _ => continue,
+                };
+                info!("prueba del mando: {w}");
+                NAV_KEYS.lock().unwrap().push(k);
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        true
+    })
+}
+
 pub fn take_nav_keys() -> Vec<u8> {
     std::mem::take(&mut *NAV_KEYS.lock().unwrap())
 }
