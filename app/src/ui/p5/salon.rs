@@ -999,7 +999,7 @@ impl Salon {
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for (from, msg) in &visible {
             match groups.last_mut() {
-                Some((f, v)) if !from.is_empty() && f == from => v.push(msg.clone()),
+                Some((f, v)) if !from.is_empty() && from.as_str() != "Bridge;Gate" && f == from => v.push(msg.clone()),
                 _ => groups.push((from.clone(), vec![msg.clone()])),
             }
         }
@@ -1007,7 +1007,8 @@ impl Salon {
         for (gi, (from, msgs)) in groups.iter().rev().enumerate() {
             let k = if gi == 0 { ease(ct) } else { 1.0 };
             let off = 16.0 * (1.0 - k);
-            if from.is_empty() {
+            // (los avisos de Bridge;Gate van como línea del sistema, sin foto)
+            if from.is_empty() || from == "Bridge;Gate" {
                 yb -= 20.0;
                 let g = galley(&clip, l, &format!("— {} —", msgs[0].to_uppercase()), mono(), 13.0, 3.0, G4.gamma_multiply(k));
                 clip.galley(l.p(cx + w / 2.0, yb + off) - egui::vec2(g.size().x / 2.0, 0.0), g, G4);

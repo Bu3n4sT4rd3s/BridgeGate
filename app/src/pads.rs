@@ -252,8 +252,18 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
             }
             let mut slots: [Option<Slot>; MAX_PADS] = Default::default();
             let mut last_scan = Instant::now() - Duration::from_secs(10);
+            let (mut lp_last, mut lp_max, mut lp_at) = (Instant::now(), Duration::ZERO, Instant::now());
             while running.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(4)); // 250 Hz
+                // (diagnóstico: ¿se para la lectura del mando en este PC?)
+                lp_max = lp_max.max(lp_last.elapsed());
+                lp_last = Instant::now();
+                if lp_at.elapsed() > Duration::from_secs(10) {
+                    if lp_max > Duration::from_millis(40) && slots.iter().any(|s| s.is_some()) {
+                        info!("mandos: la lectura en este PC se paró hasta {} ms en 10 s", lp_max.as_millis());
+                    }
+                    (lp_max, lp_at) = (Duration::ZERO, Instant::now());
+                }
                 unsafe {
                     (sdl.SDL_UpdateGamepads)();
                     // Pulsaciones por evento (no se pierden aunque duren menos que una lectura)

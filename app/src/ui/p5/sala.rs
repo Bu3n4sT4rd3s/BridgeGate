@@ -599,7 +599,8 @@ impl Sala {
         }
         for (ci, (from, msg)) in d.chat.iter().rev().enumerate() {
             let mine = *from == d.me_label;
-            let sys = from.is_empty();
+            // (los avisos de Bridge;Gate van como línea del sistema, sin foto: su «B» parecía la inicial de alguien)
+            let sys = from.is_empty() || from == "Bridge;Gate";
             if sys {
                 yy -= 30.0;
                 text(&clip, l, (cx - 330.0 + 1830.0) / 2.0, yy + 12.0, Align2::CENTER_CENTER, &format!("— {} —", msg.to_uppercase()), mono(), 12.0, 3.0, G4);

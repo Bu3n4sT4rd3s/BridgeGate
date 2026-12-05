@@ -1232,6 +1232,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
     let base_key = c.stream_secret;
     let mut session: Option<Session> = None;
     let mut version_warned = false;
+    // (diagnóstico de tirones y mandos: ¿se para este bucle o no llegan los paquetes?)
+    let (mut dg_at, mut dg_work, mut dg_pad_last, mut dg_pad_gap, mut dg_pad_gaps) = (Instant::now(), Duration::ZERO, None::<Instant>, Duration::ZERO, 0u32);
+    let mut dg_start = Instant::now();
     let mut mismatch_tx: Option<([u8; 32], Mutex<Crypto>)> = None;
     let mut buf = vec![0u8; 2048];
     let mut pending = c.first_packet.clone();
@@ -1453,10 +1456,21 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 (p.len(), path)
             }
             // (con el ratón de un J2 moviendo su stick, despertar a menudo para que vuelva al centro a tiempo)
-            None => match transport.recv(&mut buf, Duration::from_millis(if session.as_ref().is_some_and(|s| s.keypad.moving() || s.pads.busy()) { 5 } else { 100 }))? {
-                Some(x) => x,
-                None => continue,
-            },
+            None => {
+                dg_work = dg_work.max(dg_start.elapsed());
+                if dg_at.elapsed() > Duration::from_secs(5) {
+                    if session.is_some() && dg_pad_last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+                        info!("PC2 recibiendo: vuelta más larga del bucle {} ms · paquetes del mando: hueco máx {} ms, {} huecos >250 ms en 5 s (si el bucle va rápido y hay huecos, los retiene la red o la Wi-Fi del PC1)", dg_work.as_millis(), dg_pad_gap.as_millis(), dg_pad_gaps);
+                    }
+                    (dg_at, dg_work, dg_pad_gap, dg_pad_gaps) = (Instant::now(), Duration::ZERO, Duration::ZERO, 0);
+                }
+                let r = transport.recv(&mut buf, Duration::from_millis(if session.as_ref().is_some_and(|s| s.keypad.moving() || s.pads.busy()) { 5 } else { 100 }))?;
+                dg_start = Instant::now();
+                match r {
+                    Some(x) => x,
+                    None => continue,
+                }
+            }
         };
         let pkt = &mut buf[..n];
 
@@ -1691,6 +1705,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             }
             kind::MIC => s.mic.get_or_insert_with(|| win::audio::Player::spawn(win::audio::Target::VirtualMic)).push(payload),
             kind::PAD => {
+                if let Some(t) = dg_pad_last.replace(Instant::now()) {
+                    let g = t.elapsed();
+                    dg_pad_gap = dg_pad_gap.max(g);
+                    if g > Duration::from_millis(250) && g < Duration::from_secs(3) {
+                        dg_pad_gaps += 1;
+                    }
+                }
                 if let Some(st) = net::PadState::decode(payload) {
                     if st.connected && !s.real_pad && st.slot != crate::keypad::SLOT {
                         s.real_pad = true;
@@ -2786,7 +2807,20 @@ fn stream(
                 net_qd_max / 1000,
                 net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64
             );
-            info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2)", send_gap_max / 1000, send_freezes);
+            // (¿el juego está delante? muchos bajan los fps o se paran si no tienen el foco)
+            let front = {
+                let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+                match win::library::game_window_cached().0 {
+                    Some(g) if g == fg => "el juego está delante".to_string(),
+                    Some(_) => {
+                        let mut b = [0u16; 128];
+                        let n = unsafe { windows::Win32::UI::WindowsAndMessaging::InternalGetWindowText(fg, &mut b) };
+                        format!("el juego NO está delante (delante: «{}»)", String::from_utf16_lossy(&b[..n.max(0) as usize]))
+                    }
+                    None => "sin ventana del juego".to_string(),
+                }
+            };
+            info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2) · {front}", send_gap_max / 1000, send_freezes);
             send_gap_max = 0;
             send_freezes = 0;
             stats_t = Instant::now();
