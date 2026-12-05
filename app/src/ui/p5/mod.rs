@@ -498,11 +498,24 @@ static FRAME_PASS: std::sync::Mutex<Option<Lienzo>> = std::sync::Mutex::new(None
 /// pintar el borde del marco encima de todo el contenido.
 pub fn frame_over(ctx: &egui::Context) {
     let pass = FRAME_PASS.lock().unwrap().take();
-    if chrome().is_some() || FRAMED.load(std::sync::atomic::Ordering::Relaxed) != pass.is_some() {
-        // la barra de Windows solo cuando una pantalla no pinta el marco propio
-        let was = FRAMED.swap(pass.is_some(), std::sync::atomic::Ordering::Relaxed);
-        if was != pass.is_some() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(pass.is_none()));
+    // la barra de Windows solo cuando una pantalla no pinta el marco propio durante varios
+    // fotogramas seguidos: al redimensionar hay pasadas sueltas sin marco, y encenderla y apagarla
+    // hacía que la barra blanca de Windows asomara un instante arriba
+    static MISSES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let framed = FRAMED.load(std::sync::atomic::Ordering::Relaxed);
+    if pass.is_some() {
+        MISSES.store(0, std::sync::atomic::Ordering::Relaxed);
+        if !framed {
+            FRAMED.store(true, std::sync::atomic::Ordering::Relaxed);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+        }
+    } else if framed {
+        let n = MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if n >= 12 {
+            FRAMED.store(false, std::sync::atomic::Ordering::Relaxed);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
+        } else {
+            ctx.request_repaint();
         }
     }
     let Some(l) = pass else { return };
