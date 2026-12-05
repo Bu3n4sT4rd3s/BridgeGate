@@ -1079,6 +1079,8 @@ fn net_loop(
                 if let Some(m) = manual {
                     want = crate::calidad::Want { fps: m.fps.clamp(10, 240), kbps: m.mbps.clamp(1, 150) * 1000, height: m.height };
                 }
+                // (más fps que los Hz de la pantalla no se ven y dan tirones: 90 fps en una de 60 Hz)
+                want.fps = want.fps.min(screen_hz.max(30));
                 *QUALITY_LINE.lock().unwrap() = match (saver, qkind) {
                     _ if manual.is_some() => "a mano".into(),
                     (true, _) => "ahorro de batería".into(),
