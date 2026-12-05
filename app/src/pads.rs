@@ -228,6 +228,8 @@ struct Slot {
     nav_prev: u16,
     nav_rep: Option<(u8, Instant)>,
     combo_on: bool,
+    /// Desde cuándo está pulsado SELECT solo.
+    select_at: Option<Instant>,
     rumble_dirty: bool,
 }
 
@@ -322,6 +324,7 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                                     nav_prev: 0,
                                     nav_rep: None,
                                     combo_on: false,
+                                    select_at: None,
                                     rumble_dirty: false,
                                 });
                             }
@@ -392,9 +395,20 @@ pub fn spawn(send: impl Fn(&PadState) + Send + 'static, rumble_rx: mpsc::Receive
                             OVERLAY_COMBO.store(true, Ordering::SeqCst);
                             pad_log(&format!("mando J{}: SELECT+START → overlay", i + 1));
                         }
-                        s.combo_on = combo;
-                        if combo {
+                        // (hecha la combinación, ni SELECT ni START van al juego hasta soltar los
+                        // dos: si no, el que se soltaba el último se colaba y abría su menú)
+                        s.combo_on = if combo { true } else { s.combo_on && st.buttons & 0x0030 != 0 };
+                        if s.combo_on {
                             st.buttons &= !0x0030;
+                        }
+                        // (SELECT solo espera 120 ms por si llega START: así no se cuela al empezar la combinación)
+                        if st.buttons & 0x0030 == 0x0020 {
+                            let t = *s.select_at.get_or_insert_with(Instant::now);
+                            if t.elapsed() < Duration::from_millis(120) {
+                                st.buttons &= !0x0020;
+                            }
+                        } else {
+                            s.select_at = None;
                         }
                         // con el overlay abierto, el mando navega por él y al juego le llega en reposo
                         if NAV.load(Ordering::Relaxed) {

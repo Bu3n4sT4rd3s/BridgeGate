@@ -20,6 +20,8 @@ pub struct Player {
     pub me: bool,
     pub queued: u8,
     pub avatar: Option<egui::TextureHandle>,
+    /// Fondo (banner) de su perfil, animado si es un GIF.
+    pub banner: Option<egui::TextureHandle>,
     /// Colores del marco de su perfil (vacío = sin marco).
     pub frame: Vec<Color32>,
 }
@@ -456,6 +458,20 @@ impl Sala {
             match pl {
                 Some((pi, pl)) => {
                     p.rect_filled(r, 0.0, Color32::from_rgb(0x16, 0x16, 0x19));
+                    // (su banner de fondo, recortado al tamaño de la ficha y oscurecido para leer el texto)
+                    if let Some(t) = &pl.banner {
+                        let [tw, th] = t.size();
+                        let (ia, ra) = (tw as f32 / th.max(1) as f32, r.width() / r.height());
+                        let uv = if ia > ra {
+                            let w = ra / ia;
+                            Rect::from_min_max(pos2(0.5 - w / 2.0, 0.0), pos2(0.5 + w / 2.0, 1.0))
+                        } else {
+                            let h = ia / ra;
+                            Rect::from_min_max(pos2(0.0, 0.5 - h / 2.0), pos2(1.0, 0.5 + h / 2.0))
+                        };
+                        p.image(t.id(), r, uv, Color32::WHITE);
+                        p.rect_filled(r, 0.0, Color32::from_black_alpha(150));
+                    }
                     p.rect_stroke(r, 0.0, l.stroke(if on { 4.0 } else { 2.0 }, if on { B } else { G3 }), egui::StrokeKind::Inside);
                     self.member(ui, p, l, x, y, pl, true);
                     if ein < 1.0 {

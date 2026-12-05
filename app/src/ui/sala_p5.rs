@@ -77,6 +77,7 @@ impl App {
         let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
         let to = self.connected_to.clone().unwrap_or_default();
         let avatars = room.as_ref().map(|r| self.room_avatars(ctx, r)).unwrap_or_default();
+        let banners: std::collections::HashMap<String, egui::TextureHandle> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|u| self.user_banner_tex(ctx, &u).map(|t| (u, t))).collect();
         let frames: std::collections::HashMap<String, Vec<egui::Color32>> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().map(|u| { let f = self.user_frame(&u); (u, f) }).collect();
         let (players, admin, me_label, role) = match &room {
             Some(r) => {
@@ -94,6 +95,7 @@ impl App {
                     me: m.id == r.you,
                     queued: m.queued,
                     avatar: avatars.get(&m.user).cloned(),
+                    banner: banners.get(&m.user).cloned(),
                     frame: frames.get(&m.user).cloned().unwrap_or_default(),
                 }).collect();
                 let me = r.me();
@@ -404,6 +406,7 @@ impl App {
         let chat: Vec<(String, String)> = chat.iter().rev().take(30).rev().cloned().collect();
         let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
         let avatars = room.as_ref().map(|r| self.room_avatars(ctx, r)).unwrap_or_default();
+        let banners: std::collections::HashMap<String, egui::TextureHandle> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|u| self.user_banner_tex(ctx, &u).map(|t| (u, t))).collect();
         let frames: std::collections::HashMap<String, Vec<egui::Color32>> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().map(|u| { let f = self.user_frame(&u); (u, f) }).collect();
         let mut players: Vec<Player> = room.as_ref().map(|r| r.members.iter().map(|m| Player {
             id: m.id,
@@ -419,12 +422,13 @@ impl App {
             me: m.id == r.you,
             queued: m.queued,
             avatar: avatars.get(&m.user).cloned(),
+                    banner: banners.get(&m.user).cloned(),
                     frame: frames.get(&m.user).cloned().unwrap_or_default(),
         }).collect()).unwrap_or_default();
         if players.is_empty() {
             // (solo tú por ahora)
             let tex = self.avatar_tex(ctx);
-            players.push(Player { id: 0, name: if muestra || self.prof.name.is_empty() { "JUGADOR".into() } else { self.prof.name.clone() }, sub: t("tú", "you"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar: tex, frame: self.user_frame(&crate::account::my_name().unwrap_or_default()) });
+            players.push(Player { id: 0, name: if muestra || self.prof.name.is_empty() { "JUGADOR".into() } else { self.prof.name.clone() }, sub: t("tú", "you"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar: tex, banner: self.user_banner_tex(ctx, &crate::account::my_name().unwrap_or_default()), frame: self.user_frame(&crate::account::my_name().unwrap_or_default()) });
         }
         let mut reqs: Vec<Req> = asks.iter().map(|(id, label)| Req { text: t(&format!("«{label}» quiere unirse a la partida"), &format!("«{label}» wants to join the game")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
         if let Some(r) = &room {
