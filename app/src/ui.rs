@@ -5380,6 +5380,7 @@ impl App {
                 last_vote_kind: None,
                 status: "jugando".into(),
                 game: "Bloons TD 6".into(),
+                picked: String::new(),
                 reserved: vec![(3, "Pau".into(), 95)],
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];

@@ -1,4 +1,4 @@
-//! zp_sesion · fin de sesión: a la izquierda (blanco) tiempo, con quién y la imagen; a la derecha
+//! zp_sesion · fin de sesión: a la izquierda (blanco) tiempo, con quién y los juegos; a la derecha
 //! (negro) la experiencia ganada línea a línea y el total. Enter salta las animaciones y vuelve.
 
 use super::*;
@@ -12,7 +12,10 @@ pub struct Data {
     pub pc: String,
     pub secs: u64,
     pub people: Vec<String>,
-    pub image: String,
+    /// Juegos jugados en la sesión y a los cuántos segundos empezó cada uno.
+    pub games: Vec<(String, u64)>,
+    /// Cuándo empezó (unix, s).
+    pub since: u64,
     pub xp: Vec<(String, i64)>,
 }
 
@@ -26,6 +29,41 @@ pub struct Sesion {
 
 fn tx(es: &str, en_: &str) -> String {
     if en() { en_.to_string() } else { es.to_string() }
+}
+
+/// Desfase de la hora local (s).
+fn local_offset() -> i64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+        let (l, u) = unsafe { (GetLocalTime(), GetSystemTime()) };
+        let mut d = (l.wHour as i64 * 60 + l.wMinute as i64) - (u.wHour as i64 * 60 + u.wMinute as i64);
+        if l.wDay != u.wDay {
+            let ahead = (l.wDay > u.wDay && !(l.wDay > 27 && u.wDay == 1)) || (l.wDay == 1 && u.wDay > 27);
+            d += if ahead { 1440 } else { -1440 };
+        }
+        d * 60
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// (día, mes, hora, minuto) locales de un instante unix.
+fn local_parts(t: u64) -> (u32, u32, u32, u32) {
+    let t = t as i64 + local_offset();
+    let (days, rem) = (t.div_euclid(86400), t.rem_euclid(86400));
+    // (días desde 1970 → fecha civil)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (day, month, (rem / 3600) as u32, ((rem % 3600) / 60) as u32)
 }
 
 fn dur(secs: u64) -> String {
@@ -78,9 +116,87 @@ impl Sesion {
         frame(&p, &l, screen);
         let app = p.with_clip_rect(app_rect(&l));
         let k = ease((tt / 0.5).clamp(0.0, 1.0));
+        // ---- fondo «telemetría» (zp_sesion_b): radar arriba a la derecha, cruces y gráfica
+        {
+            let c = l.p(1630.0, 240.0);
+            for i in 1..=5 {
+                app.circle_stroke(c, l.s(80.0 * i as f32), l.stroke(2.0, Color32::from_rgb(0x1f, 0x1f, 0x23)));
+            }
+            app.circle_stroke(c, l.s(448.0), l.stroke(2.0, Color32::from_rgb(0x1f, 0x1f, 0x23)));
+            if !reduce_motion() {
+                let a0 = (el / 6.0).fract() * std::f32::consts::TAU;
+                let n = 24;
+                // (cono de 60° que se apaga hacia atrás)
+                for k in 0..n {
+                    let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+                    let (b0, b1) = (a0 - t0 * std::f32::consts::FRAC_PI_3, a0 - t1 * std::f32::consts::FRAC_PI_3);
+                    let r = l.s(450.0);
+                    let alpha = (0x18 as f32 * (1.0 - t0)) as u8;
+                    app.add(egui::Shape::convex_polygon(vec![c, c + egui::vec2(b0.cos(), b0.sin()) * r, c + egui::vec2(b1.cos(), b1.sin()) * r], Color32::from_white_alpha(alpha), egui::Stroke::NONE));
+                }
+                ctx.request_repaint();
+            }
+            for (x, y) in [(1090.0, 160.0), (1780.0, 690.0)] {
+                let st = l.stroke(2.0, Color32::from_rgb(0x3A, 0x3A, 0x40));
+                app.line_segment([l.p(x - 20.0, y), l.p(x + 20.0, y)], st);
+                app.line_segment([l.p(x, y - 20.0), l.p(x, y + 20.0)], st);
+            }
+            // gráfica de la sesión (decorativa: no hay muestras guardadas) con el cambio de juego
+            let (gx, gy, gw, gh) = (880.0, 740.0, 940.0, 230.0);
+            let fade = |c: Color32| c.gamma_multiply(0.55);
+            for i in 0..=10 {
+                let x = gx + gw * i as f32 / 10.0;
+                app.line_segment([l.p(x, gy + 24.0), l.p(x, gy + gh - 24.0)], l.stroke(1.0, fade(Color32::from_rgb(0x2a, 0x2a, 0x2f))));
+            }
+            let mut pts = Vec::new();
+            let seed = d.secs as f32 * 0.013;
+            for i in 0..=60 {
+                let f = i as f32 / 60.0;
+                let v = 0.55 + 0.18 * (f * 9.0 + seed).sin() + 0.09 * (f * 23.0 + seed * 2.0).sin() + 0.05 * (f * 51.0).sin();
+                pts.push(l.p(gx + gw * f, gy + 30.0 + (gh - 60.0) * (1.0 - v.clamp(0.05, 0.95))));
+            }
+            let mut fill = pts.clone();
+            fill.push(l.p(gx + gw, gy + gh - 24.0));
+            fill.push(l.p(gx, gy + gh - 24.0));
+            for w in fill.windows(2).take(pts.len() - 1) {
+                // (relleno por franjas: el polígono no es convexo)
+                let (a, b) = (w[0], w[1]);
+                let base = l.p(0.0, gy + gh - 24.0).y;
+                app.add(egui::Shape::convex_polygon(vec![a, b, pos2(b.x, base), pos2(a.x, base)], fade(Color32::from_rgba_unmultiplied(0xF1, 0xF0, 0xEC, 0x10)), egui::Stroke::NONE));
+            }
+            app.add(egui::Shape::line(pts, l.stroke(3.0, fade(Color32::from_rgb(0x77, 0x77, 0x7F)))));
+            text(&app, &l, gx, gy + 8.0, Align2::LEFT_CENTER, &format!("FPS · PING · {}", dur(d.secs)), mono(), 12.0, 3.0, fade(Color32::from_rgb(0x55, 0x55, 0x5c)));
+            for (name, off) in d.games.iter().skip(1) {
+                if d.secs == 0 {
+                    break;
+                }
+                let x = gx + gw * (*off as f32 / d.secs as f32).clamp(0.0, 1.0);
+                let mut y = gy + 24.0;
+                while y < gy + gh - 24.0 {
+                    app.line_segment([l.p(x, y), l.p(x, (y + 8.0).min(gy + gh - 24.0))], l.stroke(2.0, fade(Color32::from_rgb(0x77, 0x77, 0x7F))));
+                    y += 14.0;
+                }
+                text(&app, &l, x + 8.0, gy + 34.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("CAMBIO", "SWITCH"), name.to_uppercase()), mono(), 11.0, 2.0, fade(Color32::from_rgb(0x99, 0x99, 0xA0)));
+            }
+            // horas en el eje X
+            for i in 0..=4 {
+                let f = i as f32 / 4.0;
+                let (_, _, h, m) = local_parts(d.since + (d.secs as f32 * f) as u64);
+                let al = if i == 0 { Align2::LEFT_CENTER } else if i == 4 { Align2::RIGHT_CENTER } else { Align2::CENTER_CENTER };
+                text(&app, &l, gx + gw * f, gy + gh - 8.0, al, &format!("{h:02}:{m:02}"), mono(), 11.0, 2.0, fade(Color32::from_rgb(0x55, 0x55, 0x5c)));
+            }
+        }
         // (la franja blanca del diseño zp_sesion: girada 14°, de x 1165 arriba a 918 abajo)
         let white = [l.p(60.0, 50.0), l.p(1165.0 - 1100.0 * (1.0 - k), 50.0), l.p(918.0 - 1100.0 * (1.0 - k), 1040.0), l.p(60.0, 1040.0)];
         geom::fill(&app, &white, B);
+        {
+            let (h, m) = (d.secs / 3600, (d.secs % 3600) / 60);
+            let big = if h > 0 { format!("{h}:{m:02}") } else { format!("0:{m:02}") };
+            text(&app, &l, 700.0, 330.0, Align2::LEFT_CENTER, &big, bcb(), 230.0, 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (255.0 * 0.07 * k) as u8));
+            let (dd, mm, h0, m0) = local_parts(d.since);
+            let (_, _, h1, m1) = local_parts(d.since + d.secs);
+            text(&app, &l, 130.0, 146.0, Align2::LEFT_CENTER, &format!("{} {dd:02}.{mm:02} ◆ {h0:02}:{m0:02} → {h1:02}:{m1:02}", tx("REGISTRO", "LOG")), mono(), 13.0, 3.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 0x40));
+        }
         let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &format!("{} :: {}", tx("sesión terminada", "session over"), d.pc.to_lowercase()), notices: 0, sfx_on: sfx::on() });
         if clicks.sfx {
             sfx::set_on(!sfx::on());
@@ -90,8 +206,15 @@ impl Sesion {
         // título
         let a0 = ((tt - 0.2) / 0.4).clamp(0.0, 1.0);
         let tx0 = 150.0 - 120.0 * (1.0 - ease(a0));
-        if !d.game.is_empty() {
-            text(&app, &l, tx0 + 4.0, 176.0, Align2::LEFT_CENTER, &d.game.to_uppercase(), mono(), 16.0, 6.0, G4);
+        {
+            let n = d.games.len();
+            let sub = match n {
+                0 if !d.game.is_empty() => format!("{} · {} {}", d.game.to_uppercase(), tx("EN", "ON"), d.pc.to_uppercase()),
+                0 => format!("{} {}", tx("EN", "ON"), d.pc.to_uppercase()),
+                1 => format!("{} · {} {}", d.games[0].0.to_uppercase(), tx("EN", "ON"), d.pc.to_uppercase()),
+                _ => format!("{n} {} · {} {}", tx("JUEGOS", "GAMES"), tx("EN", "ON"), d.pc.to_uppercase()),
+            };
+            text(&app, &l, tx0 + 4.0, 186.0, Align2::LEFT_CENTER, &sub, mono(), 16.0, 6.0, G4);
         }
         text(&app, &l, tx0, 252.0, Align2::LEFT_CENTER, &tx("SESIÓN", "SESSION"), bcb(), 120.0, -2.0, N);
         text(&app, &l, tx0, 360.0, Align2::LEFT_CENTER, &tx("TERMINADA", "OVER"), bcb(), 120.0, -2.0, N);
@@ -105,9 +228,9 @@ impl Sesion {
             } else {
                 v.push((tx("CON", "WITH"), tx("SOLO", "ALONE"), String::new()));
             }
-            if !d.image.is_empty() {
-                let parts: Vec<&str> = d.image.split(" · ").collect();
-                v.push((tx("IMAGEN", "PICTURE"), parts.iter().take(2).copied().collect::<Vec<_>>().join(" · ").to_uppercase(), parts.get(2).map(|s| s.to_uppercase()).unwrap_or_default()));
+            if !d.games.is_empty() {
+                let more = if d.games.len() > 2 { format!(" +{}", d.games.len() - 2) } else { String::new() };
+                v.push((tx("JUEGOS", "GAMES"), d.games.iter().take(2).map(|g| g.0.to_uppercase()).collect::<Vec<_>>().join(", ") + &more, String::new()));
             }
             v.push((tx("EN", "ON"), d.pc.to_uppercase(), String::new()));
             v
@@ -222,7 +345,7 @@ impl Sesion {
         if !(self.skipped || tt > total_t) {
             text(&app, &l, 1794.0, 950.0, Align2::RIGHT_CENTER, &tx("ENTER · SALTAR ANIMACIONES", "ENTER · SKIP ANIMATIONS"), mono(), 13.0, 5.0, G4);
         }
-        if back_button(ui, &app, &l, 1180.0, 1000.0, &tx("[ENTER] VOLVER AL INICIO", "[ENTER] BACK TO HOME")) && el > 0.3 {
+        if back_button(ui, &app, &l, 1180.0, 985.0, &tx("[ENTER] VOLVER AL INICIO", "[ENTER] BACK TO HOME")) && el > 0.3 {
             back = true;
         }
         if tt < total_t + 0.5 {

@@ -976,7 +976,7 @@ impl Salon {
             if d.chat.len() > n {
                 self.chat_at = Some(Instant::now());
                 if d.chat.last().is_some_and(|(f, _)| !f.is_empty() && *f != d.me_label) {
-                    sfx::play("msg_recibido");
+                    sfx::play_ex("msg_recibido", 0.0, 0.45);
                 }
             }
         }
@@ -1021,7 +1021,7 @@ impl Salon {
                 let gh = (30.0 + body).max(50.0);
                 yb -= gh;
                 let y0 = yb + off;
-                let pl = d.players.iter().find(|p| p.name == *from || p.user == *from);
+                let pl = d.players.iter().find(|p| p.name == *from || p.user == *from || (!p.user.is_empty() && from.starts_with(&p.user)));
                 let tex = pl.and_then(|p| p.avatar.as_ref());
                 // foto y nombre (una vez por grupo)
                 let ax = if mine { cx + w - 24.0 - 23.0 } else { cx + 24.0 + 23.0 };
@@ -1092,7 +1092,7 @@ impl Salon {
         }
         if input && resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
             *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
-            sfx::play("msg_enviado");
+            sfx::play_ex("msg_enviado", 0.0, 0.45);
             resp.request_focus();
         }
     }
