@@ -206,6 +206,8 @@ impl Run<'_> {
                 let botones = e.botones.clone();
                 let antes = e.pantalla.clone();
                 let _ = writeln!(self.rep.text, "  - {} botones en {antes}", botones.len());
+                // (sin los bordes finos de arrastrar/redimensionar)
+                let botones: Vec<[i32; 4]> = botones.into_iter().filter(|b| b[2] >= 14 && b[3] >= 14).collect();
                 for (i, b) in botones.iter().take(40).enumerate() {
                     if i > 0 {
                         // volver a como estaba (la sección otra vez)
@@ -301,7 +303,12 @@ pub fn run(out: &Path, partes: &str) -> Result<bool> {
             }
             if let Err(e) = run.line(l, &base) {
                 run.rep.check(l, false, &format!("{e:#}"));
-                if !run.app.vivo() {
+                let colgado = format!("{e:#}").contains("no responde");
+                if colgado {
+                    let _ = run.app.child.kill();
+                    std::thread::sleep(Duration::from_millis(800));
+                }
+                if colgado || !run.app.vivo() {
                     // se ha cerrado: se vuelve a abrir y se sigue con la sección siguiente
                     match start(out, &env) {
                         Ok(a) => run.app = a,

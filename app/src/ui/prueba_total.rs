@@ -62,6 +62,9 @@ impl App {
         }
         ctx.request_repaint_after(Duration::from_millis(16));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        }
         let now = std::time::Instant::now();
         {
             let p = self.ptotal.as_mut().unwrap();
