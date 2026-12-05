@@ -64,6 +64,9 @@ jobs:
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          # (un Puente de una prueba anterior cancelada que siga abierto bloquea sus archivos)
+          Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$base*" } | Stop-Process -Force
+          Start-Sleep 2
           Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force "$base\bin", "$base\dl" | Out-Null
           gh release download "${{ needs.preparar.outputs.tag }}" --repo "${{ github.repository }}" --pattern "*.zip" --dir "$base\dl"
@@ -101,6 +104,9 @@ jobs:
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
+          # (un Puente de una prueba anterior cancelada que siga abierto bloquea sus archivos)
+          Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$base*" } | Stop-Process -Force
+          Start-Sleep 2
           Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           $h = @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
