@@ -97,6 +97,11 @@ pub struct Compartir {
     toggle: Option<(bool, std::time::Instant, f32)>,
     /// Puertas: (abiertas, desde cuándo, desde qué apertura 0..1).
     doors: Option<(bool, std::time::Instant, f32)>,
+    /// Las puertas solo se abren si se enciende el interruptor en esta visita (al entrar con el PC
+    /// ya compartido se ve el interruptor en ON, como pidió el usuario).
+    opened_here: Option<bool>,
+    last_sharing: bool,
+    seen_closed: bool,
     /// Crear sala: cuándo empezaron a cerrarse las puertas hacia dentro.
     closing: Option<std::time::Instant>,
     /// «ABRIR Y CREAR SALA» con el PC cerrado: primero se abre y luego se crea.
@@ -130,7 +135,7 @@ impl Compartir {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.5), hist: None, logo, toggle: None, doors: None, closing: None, create_after_open: None, closing_started: None, crear_hover: false }
+        Self { enter: Anim::new(0.5), hist: None, logo, toggle: None, doors: None, opened_here: None, last_sharing: false, seen_closed: false, closing: None, create_after_open: None, closing_started: None, crear_hover: false }
     }
 
     /// Apertura de las puertas ahora mismo (0 cerradas … 1 abiertas) y el giro hacia dentro al crear.
@@ -186,7 +191,16 @@ impl Compartir {
         let p = ui.painter_at(screen);
         let mut act = None;
         sfx::keys(&ctx);
-        let (open, inward) = self.door_state(&ctx, d.sharing);
+        // (con el PC ya compartido al entrar → interruptor en ON, sin puertas; si se enciende aquí → puertas)
+        if !d.sharing {
+            self.opened_here = Some(false);
+            self.seen_closed = true;
+        } else if !self.last_sharing && self.seen_closed {
+            self.opened_here = Some(true);
+        }
+        self.last_sharing = d.sharing;
+        let doors_open = d.sharing && self.opened_here == Some(true);
+        let (open, inward) = self.door_state(&ctx, doors_open);
         let dialog = self.hist.is_some() || self.closing.is_some();
         let mut create = false;
         if input && !dialog {
@@ -325,7 +339,7 @@ impl Compartir {
         super::perfil::stripes_poly(app, l, &[l.p(60.0, 50.0), l.p(1860.0, 50.0), l.p(1860.0, 1030.0), l.p(60.0, 1030.0)], Color32::from_white_alpha(4), 36.0);
         // «CERRADO» gigante en contorno, abajo a la derecha
         {
-            let g = galley(app, l, &tx("CERRADO", "CLOSED"), bc(), 93.0, -2.0, B);
+            let g = galley(app, l, &if d.sharing { tx("ABIERTO", "OPEN") } else { tx("CERRADO", "CLOSED") }, bc(), 93.0, -2.0, B);
             let k = 3.0;
             let sz = g.size() * k / l.scale;
             let c = l.p(1890.0 - sz.x / 2.0, 1080.0 - sz.y * 0.32);
@@ -337,7 +351,7 @@ impl Compartir {
         }
         let off = -60.0 * (1.0 - t);
         text(app, l, 108.0 + off, 172.0, Align2::LEFT_CENTER, &tx("COMPARTIR", "SHARE"), bc(), 84.0, 0.0, B);
-        let sub = if let Some((e, _)) = &d.error { tx(&format!("No se puede compartir: {e}"), &format!("Can't share: {e}")) } else { tx("Tu PC está cerrado: nadie puede verlo ni usarlo.", "Your PC is closed: nobody can see or use it.") };
+        let sub = if let Some((e, _)) = &d.error { tx(&format!("No se puede compartir: {e}"), &format!("Can't share: {e}")) } else { if d.sharing { tx("Tu PC está abierto: tus PCs y tus amigos con permiso pueden entrar.", "Your PC is open: your PCs and friends with permission can come in.") } else { tx("Tu PC está cerrado: nadie puede verlo ni usarlo.", "Your PC is closed: nobody can see or use it.") } };
         text(app, l, 110.0 + off, 232.0, Align2::LEFT_CENTER, &sub, inter(), 18.0, 0.0, if d.error.is_some() { B } else { G5 });
         if let Some((_, true)) = &d.error {
             let (r, _) = button(ui, app, l, 760.0, 216.0, &tx("CERRAR EL ANTIGUO", "CLOSE THE OLD ONE"), true, 20.0, "comp_fix");
@@ -430,7 +444,7 @@ impl Compartir {
         if rt.clicked() && self.closing.is_none() {
             *act = Some(Action::ToggleShare);
         }
-        text(app, l, cx, sy + 290.0, Align2::CENTER_CENTER, &tx("ESPACIO · ABRIR TU PC", "SPACE · OPEN YOUR PC"), mono(), 15.0, 4.0, G5);
+        text(app, l, cx, sy + 290.0, Align2::CENTER_CENTER, &if d.sharing { tx("ESPACIO · CERRAR TU PC", "SPACE · CLOSE YOUR PC") } else { tx("ESPACIO · ABRIR TU PC", "SPACE · OPEN YOUR PC") }, mono(), 15.0, 4.0, G5);
         // ABIERTO + duración
         let modes = [tx("HASTA QUE LO CIERRE", "UNTIL I CLOSE IT"), tx("1 HORA", "1 HOUR"), tx("SOLO ESTA PARTIDA", "THIS GAME ONLY")];
         let ws: Vec<f32> = modes.iter().map(|m| galley(app, l, m, bc(), 19.0, 0.0, N).size().x / l.scale + 28.0).collect();
@@ -460,7 +474,7 @@ impl Compartir {
         if let Some(s) = d.mode_left {
             text(app, l, cx, my + 32.0, Align2::CENTER_CENTER, &tx(&format!("SE CIERRA SOLO EN {}:{:02}", s / 60, s % 60), &format!("CLOSES BY ITSELF IN {}:{:02}", s / 60, s % 60)), mono(), 12.0, 3.0, G4);
         }
-        let lab = tx("ABRIR Y CREAR SALA [ENTER]", "OPEN AND CREATE ROOM [ENTER]");
+        let lab = if d.sharing { tx("CREAR SALA [ENTER]", "CREATE ROOM [ENTER]") } else { tx("ABRIR Y CREAR SALA [ENTER]", "OPEN AND CREATE ROOM [ENTER]") };
         let bw = galley(app, l, &lab, bc(), 38.0, 0.0, N).size().x / l.scale + 72.0;
         let (rb, _) = button(ui, app, l, cx - bw / 2.0, my + 54.0, &lab, true, 38.0, "comp_ya");
         if rb.clicked() {
