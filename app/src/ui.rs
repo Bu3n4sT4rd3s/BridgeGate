@@ -216,6 +216,9 @@ struct App {
     shared: Option<Shared>,
     cmd_tx: Option<mpsc::Sender<Cmd>>,
     remote_tex: HashMap<String, Option<egui::TextureHandle>>,
+    /// Carátulas quitadas: se sueltan unos fotogramas después (si se soltaban en el mismo fotograma en que
+    /// aún se pintaban, egui avisaba «Failed to find texture»).
+    remote_tex_old: Vec<(u32, HashMap<String, Option<egui::TextureHandle>>)>,
     msg: String,
     pair: [String; 4],
     pair_rx: Option<mpsc::Receiver<Result<String, String>>>,
@@ -765,6 +768,7 @@ impl App {
             shared: None,
             cmd_tx: None,
             remote_tex: HashMap::new(),
+            remote_tex_old: Vec::new(),
             msg: String::new(),
             pair: Default::default(),
             pair_rx: None,
@@ -2761,7 +2765,7 @@ impl App {
             .ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
-        self.remote_tex.clear();
+        self.remote_tex_old.push((5, std::mem::take(&mut self.remote_tex)));
         self.conn = Conn::Connecting(res_rx);
         if !self.reconnecting {
             self.connect_started = Some(std::time::Instant::now());
@@ -3364,6 +3368,10 @@ impl App {
             self.tray_started = true; // (sin icono junto al reloj)
             self.capture_step(&ctx);
         }
+        for o in self.remote_tex_old.iter_mut() {
+            o.0 = o.0.saturating_sub(1);
+        }
+        self.remote_tex_old.retain(|o| o.0 > 0);
         EN.store(self.prof.lang == "en", Ordering::Relaxed);
         // sonido: al empezar se toma del perfil; luego el interruptor (HUD, F9, Ajustes) manda y se guarda
         {
@@ -5620,7 +5628,7 @@ impl App {
             .ok();
         self.shared = Some(shared);
         self.cmd_tx = Some(cmd_tx);
-        self.remote_tex.clear();
+        self.remote_tex_old.push((5, std::mem::take(&mut self.remote_tex)));
         self.conn = Conn::Connecting(res_rx);
         self.joining_guest = true;
         self.connect_started = Some(std::time::Instant::now());
