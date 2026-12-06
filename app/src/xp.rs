@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 static SENT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-fn send(ev: serde_json::Value) {
+pub(crate) fn send(ev: serde_json::Value) {
     if crate::account::my_name().is_none() {
         return;
     }
@@ -407,6 +407,15 @@ impl Tracker {
             let mins = crate::win::library::steam_playtime();
             tracing::info!("xp: biblioteca: {} juegos, {} con horas locales de Steam", games.len(), mins.len());
             send(serde_json::json!({ "id": format!("b-{}-{}", self.lib_day, rand::random::<u16>()), "kind": "biblioteca", "stores": counts, "games": games, "mins": mins }));
+        }
+        // Epic conectado: biblioteca y horas cada 6 h (se mira cada 30 min)
+        {
+            static EPIC_AT: Mutex<Option<Instant>> = Mutex::new(None);
+            let mut g = EPIC_AT.lock().unwrap();
+            if g.is_none_or(|t| t.elapsed() > Duration::from_secs(1800)) {
+                *g = Some(Instant::now());
+                crate::epic::sync(false);
+            }
         }
         let busy = crate::update::BUSY_HOST.load(std::sync::atomic::Ordering::Relaxed);
         let active = self.active() && !busy;

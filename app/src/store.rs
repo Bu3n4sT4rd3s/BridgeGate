@@ -272,6 +272,15 @@ impl Store {
         Ok(())
     }
 
+    /// Datos privados de otras partes (p. ej. la sesión de Epic), cifrados igual que el resto.
+    pub fn load<T: for<'de> Deserialize<'de>>(&self, file: &str) -> Result<Option<T>> {
+        self.read(file)
+    }
+
+    pub fn save<T: Serialize>(&self, file: &str, value: &T) -> Result<()> {
+        self.write(file, value)
+    }
+
     pub fn identity(&self) -> Result<Identity> {
         if let Some(id) = self.read::<Identity>("identidad.bin")? {
             return Ok(id);

@@ -602,7 +602,43 @@ impl App {
         }
         // tiendas (se cuentan solas)
         let stores = pl["stores"].as_object().cloned().unwrap_or_default();
+        // Epic: con la cuenta conectada, la biblioteca entera y sus horas
+        let ep = &pl["epic"];
+        let eps = crate::epic::state();
+        if !ep.is_null() || eps.connected {
+            let mut rows = vec![(t("Última sincronización", "Last sync"), ago(ep["last_sync"].as_u64().unwrap_or(eps.last_sync)))];
+            if !ep.is_null() {
+                rows.push((t("XP que te ha dado", "XP it has given you"), format!("{} XP", thousands_dot(ep["xp"].as_u64().unwrap_or(0)))));
+            }
+            for g in ep["top"].as_array().cloned().unwrap_or_default().iter().take(4) {
+                rows.push((g[0].as_str().unwrap_or("").to_string(), format!("{} h", g[1].as_u64().unwrap_or(0))));
+            }
+            let (state, note) = if eps.busy {
+                (State::Syncing, t("Leyendo tu biblioteca y tus horas de Epic…", "Reading your Epic library and hours…"))
+            } else if let Some(e) = &eps.error {
+                (State::Problem, e.clone())
+            } else if !eps.connected {
+                (State::Problem, t("LA SESIÓN DE EPIC DE ESTE PC SE HA CERRADO · Vuelve a conectar para seguir sumando horas.", "THIS PC'S EPIC SESSION ENDED · Connect again to keep adding hours."))
+            } else {
+                (State::Connected, t("UNA CUENTA, UN JUGADOR · La sesión se guarda cifrada en este PC; al servidor solo llegan juegos y horas.", "ONE ACCOUNT, ONE PLAYER · The session is kept encrypted on this PC; the server only gets games and hours."))
+            };
+            items.push(Plat {
+                key: "Epic".into(),
+                name: "Epic Games".into(),
+                user: ep["name"].as_str().map(String::from).unwrap_or(eps.name.clone()),
+                state,
+                source: t("tu cuenta de Epic: todos tus juegos, descargados o no, con sus horas", "your Epic account: all your games, downloaded or not, with their hours"),
+                big: vec![(thousands_es(ep["games"].as_u64().unwrap_or(eps.games.len() as u64)), t("juegos", "games")), (thousands_es(ep["hours"].as_u64().unwrap_or(eps.games.iter().map(|g| g.1).sum::<u64>() / 60)), t("horas", "hours"))],
+                rows,
+                note,
+                buttons: if eps.connected { vec![(t("SINCRONIZAR AHORA", "SYNC NOW"), "epic_sync".into()), (t("DESCONECTAR", "DISCONNECT"), "epic_unlink".into())] } else { vec![(t("CONECTAR CUENTA DE EPIC", "CONNECT EPIC ACCOUNT"), "epic_login".into()), (t("PEGAR CÓDIGO", "PASTE CODE"), "epic_code".into())] },
+            });
+        }
+        let epic_done = !ep.is_null() || eps.connected;
         for (k, name) in [("Epic", "Epic Games".to_string()), ("EA", "EA app".into()), ("Ubisoft", "Ubisoft".into()), ("GOG", "GOG".into()), ("Battle.net", "Battle.net".into()), ("Xbox", "Xbox".into()), ("Emulador", t("Emuladores", "Emulators"))] {
+            if k == "Epic" && epic_done {
+                continue;
+            }
             let n = stores.get(k).and_then(|v| v.as_u64()).or_else(|| det.as_ref().and_then(|d| d.stores.iter().find(|s| s.0 == k).map(|s| s.1))).unwrap_or(0);
             // (lo que se sabe en este PC: instalados con sus horas en Bridge;Gate, y en Epic la biblioteca entera)
             let inst = lib_installed_of(k);
@@ -637,7 +673,7 @@ impl App {
                 big,
                 rows: if found { rows } else { vec![] },
                 note: if found { if k == "Epic" || inst.is_empty() { String::new() } else { t("Esta tienda no guarda en el PC la lista de lo que tienes comprado: salen los instalados.", "This store doesn't keep your purchases on the PC: installed games are shown.") } } else { t("No se ha encontrado en este PC.", "Not found on this PC.") },
-                buttons: vec![(t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())],
+                buttons: if k == "Epic" { vec![(t("CONECTAR CUENTA DE EPIC", "CONNECT EPIC ACCOUNT"), "epic_login".into()), (t("PEGAR CÓDIGO", "PASTE CODE"), "epic_code".into()), (t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())] } else { vec![(t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())] },
             });
         }
         let hide = x["hide_platforms"].as_bool().unwrap_or(false);
@@ -674,6 +710,31 @@ impl App {
                     crate::xp::resend_library();
                     crate::xp::command("sincronizar", "", "", false);
                     crate::account::set_message(&t("Sincronizando… tarda unos segundos", "Syncing… it takes a few seconds"), false);
+                }
+                "epic_login" => {
+                    crate::xp::open_url(crate::epic::LOGIN_URL);
+                    crate::account::set_message(&t("Inicia sesión en Epic, copia todo lo que sale en la página (o el código) y pulsa PEGAR CÓDIGO.", "Sign in to Epic, copy everything on the page (or the code) and press PASTE CODE."), false);
+                }
+                "epic_code" => {
+                    #[cfg(windows)]
+                    let clip = crate::win::clipboard::get_text();
+                    #[cfg(not(windows))]
+                    let clip: Option<String> = None;
+                    match clip.as_deref().and_then(crate::epic::parse_code) {
+                        Some(code) => {
+                            crate::epic::login(code);
+                            crate::account::set_message(&t("Conectando con Epic…", "Connecting to Epic…"), false);
+                        }
+                        None => crate::account::set_message(&t("No hay ningún código de Epic copiado. Pulsa CONECTAR CUENTA DE EPIC, inicia sesión y copia lo que sale.", "There's no Epic code copied. Press CONNECT EPIC ACCOUNT, sign in and copy what appears."), true),
+                    }
+                }
+                "epic_sync" => {
+                    crate::epic::sync(true);
+                    crate::account::set_message(&t("Sincronizando Epic…", "Syncing Epic…"), false);
+                }
+                "epic_unlink" => {
+                    crate::epic::disconnect();
+                    crate::xp::command("unlink", "", "epic", false);
                 }
                 "steam_unlink" => crate::xp::command("unlink", "", "steam", false),
                 "ra_unlink" => crate::xp::command("unlink", "", "ra", false),

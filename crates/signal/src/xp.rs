@@ -102,6 +102,25 @@ pub struct SteamGame {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct EpicGame {
+    pub name: String,
+    pub mins: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Epic {
+    /// Id de la cuenta de Epic (una cuenta de Epic = una cuenta de Puente).
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    /// appName → juego.
+    #[serde(default)]
+    pub games: BTreeMap<String, EpicGame>,
+    #[serde(default)]
+    pub last_sync: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Steam {
     pub id: String,
     /// Comprobada con el inicio de sesión de Steam (si no, la vio la app en el PC).
@@ -180,6 +199,9 @@ pub struct Prog {
     pub steam: Option<Steam>,
     #[serde(default)]
     pub ra: Option<Ra>,
+    /// Cuenta de Epic conectada desde la app (la sesión se queda en el PC; aquí solo juegos y minutos).
+    #[serde(default)]
+    pub epic: Option<Epic>,
     #[serde(default)]
     pub hide_rank: bool,
     #[serde(default)]
@@ -340,6 +362,8 @@ fn roll(p: &mut Prog) {
 fn plat_of(text: &str) -> Option<&'static str> {
     if text.starts_with("Steam:") {
         Some("steam")
+    } else if text.starts_with("Epic:") {
+        Some("epic")
     } else if text.starts_with("RetroAchievements:") {
         Some("ra")
     } else {
@@ -546,7 +570,7 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             let n = p.week.games.len() as u64;
             set_max(p, "variado_max", n);
             // (si Steam está conectado, las horas de sus juegos salen de Steam)
-            let from_steam = ev.pc.starts_with("steam:") && p.steam.as_ref().is_some_and(|s| !s.id.is_empty());
+            let from_steam = (ev.pc.starts_with("steam:") && p.steam.as_ref().is_some_and(|s| !s.id.is_empty())) || (ev.pc.starts_with("epic:") && p.epic.is_some());
             if !from_steam {
                 add(p, secs * XP_HORA_LOCAL / 3600, format!("{} min jugando a {}", secs / 60, ev.detail.chars().take(60).collect::<String>()));
             }
@@ -632,9 +656,42 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             out.msg = Some((false, "RetroAchievements conectado: leyendo tus logros…".into()));
         }
         // (lo ya ganado se queda: solo deja de sincronizar)
+        // la biblioteca de Epic con sus horas (la app la pide con la sesión del usuario)
+        "epic" => {
+            let id: String = ev.pc.chars().take(64).collect();
+            if !id.is_empty() {
+                if let Some((other, _)) = owner(user, |o| o.epic.as_ref().filter(|e| e.id == id).map(|_| true)) {
+                    out.msg = Some((true, format!("Esa cuenta de Epic ya está en otra cuenta de Bridge;Gate ({other})")));
+                    return;
+                }
+            }
+            let first = p.epic.is_none();
+            let mut e = p.epic.take().filter(|e| e.id == id || e.id.is_empty()).unwrap_or_default();
+            e.id = id;
+            e.name = ev.detail.chars().take(60).collect();
+            let mut new_mins = 0u64;
+            for (id, name) in ev.games.iter().take(3000) {
+                let id: String = id.chars().take(120).collect();
+                let mins = ev.mins.get(&id).copied().unwrap_or(0).min(10_000_000);
+                let g = e.games.entry(id.clone()).or_default();
+                g.name = name.chars().take(100).collect();
+                new_mins += mins.saturating_sub(g.mins);
+                g.mins = g.mins.max(mins);
+                // (para las medallas de género y saga)
+                let key = format!("epic:{id}");
+                if p.libgames.len() < 5000 || p.libgames.contains_key(&key) {
+                    p.libgames.insert(key, g.name.clone());
+                }
+            }
+            e.last_sync = now();
+            p.epic = Some(e);
+            add(p, new_mins * XP_HORA_HISTORIAL / 60, format!("Epic: {} h jugadas{}", new_mins / 60, if first { " (historial)" } else { "" }));
+            out.msg = Some((false, "Epic conectado: biblioteca y horas al día".into()));
+        }
         "unlink" => match ev.detail.as_str() {
             "steam" => p.steam = None,
             "ra" => p.ra = None,
+            "epic" => p.epic = None,
             _ => {}
         },
         // «Sincronizar ahora» (como mucho una vez por minuto)
@@ -770,6 +827,10 @@ pub fn stores(p: &Prog) -> BTreeMap<String, u64> {
         let e = m.entry("Steam".into()).or_default();
         *e = (*e).max(s.games.len() as u64);
     }
+    if let Some(ep) = p.epic.as_ref().filter(|e| !e.games.is_empty()) {
+        let e = m.entry("Epic".into()).or_default();
+        *e = (*e).max(ep.games.len() as u64);
+    }
     m
 }
 
@@ -778,14 +839,20 @@ fn steam_mins(p: &Prog) -> u64 {
 }
 
 /// Horas totales: Steam (si está) + lo jugado fuera de Steam + partidas de Puente.
+fn epic_mins(p: &Prog) -> u64 {
+    p.epic.as_ref().map(|e| e.games.values().map(|g| g.mins).sum()).unwrap_or(0)
+}
+
+/// Horas totales: Steam y Epic (si están) + lo jugado fuera de ellos + partidas de Puente.
 fn total_hours(p: &Prog) -> u64 {
-    let local_no_steam: u64 = p.games.iter().filter(|(id, _)| !(id.starts_with("steam:") && p.steam.is_some())).map(|(_, g)| g.secs).sum();
-    (steam_mins(p) * 60 + local_no_steam + c(p, "secs_sesion")) / 3600
+    let local_rest: u64 = p.games.iter().filter(|(id, _)| !(id.starts_with("steam:") && p.steam.is_some()) && !(id.starts_with("epic:") && p.epic.is_some())).map(|(_, g)| g.secs).sum();
+    ((steam_mins(p) + epic_mins(p)) * 60 + local_rest + c(p, "secs_sesion")) / 3600
 }
 
 fn max_game_hours(p: &Prog) -> u64 {
     let steam = p.steam.as_ref().and_then(|s| s.games.values().map(|g| g.mins).max()).unwrap_or(0) / 60;
-    steam.max(c(p, "max_juego_secs") / 3600)
+    let epic = p.epic.as_ref().and_then(|e| e.games.values().map(|g| g.mins).max()).unwrap_or(0) / 60;
+    steam.max(epic).max(c(p, "max_juego_secs") / 3600)
 }
 
 const DEFS: &[Def] = &[
@@ -907,6 +974,12 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
                 "hours": steam_mins(p) / 60, "ach": s.games.values().map(|g| g.ach.len()).sum::<usize>() })),
             "ra": p.ra.as_ref().map(|r| serde_json::json!({ "user": r.user, "status": r.status, "last_sync": r.last_sync, "games": r.games.len(), "xp": plat_xp(p, "ra"),
                 "ach": r.games.values().map(|g| g.ach.len()).sum::<usize>(), "hard": r.games.values().map(|g| g.hard.len()).sum::<usize>() })),
+            "epic": p.epic.as_ref().map(|e| {
+                let mut top: Vec<(&String, u64)> = e.games.values().map(|g| (&g.name, g.mins)).collect();
+                top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+                serde_json::json!({ "name": e.name, "last_sync": e.last_sync, "games": e.games.len(), "hours": epic_mins(p) / 60, "xp": plat_xp(p, "epic"),
+                    "top": top.iter().take(6).map(|(n, m)| serde_json::json!([n, m / 60])).collect::<Vec<_>>() })
+            }),
             "stores": stores(p),
         });
     }
