@@ -460,12 +460,27 @@ impl Perfil {
                 continue;
             };
             cover(&app, &l, pos2(cx, cy), 146.0, 192.0, rot, 4.0, true, tex.as_ref(), name, 1.0);
-            let g = galley(&app, &l, &name.to_uppercase(), bc(), 19.0, 0.0, B);
-            let clip = app.with_clip_rect(l.r(cx - 72.0, 850.0, 150.0, 30.0).intersect(app.clip_rect()));
-            clip.galley(l.p(cx - 66.0, 854.0), g.clone(), B);
+            // nombre debajo, centrado: se encoge para caber y, si aun así no cabe, en dos líneas
+            // (nunca se corta ni se pisa con el de al lado); las horas, en su propia línea
+            let up = name.to_uppercase();
+            let maxw = 150.0;
+            let mut px = 19.0;
+            while px > 14.0 && galley(&app, &l, &up, bc(), px, 0.0, B).size().x / l.scale > maxw {
+                px -= 1.0;
+            }
+            let g = if galley(&app, &l, &up, bc(), px, 0.0, B).size().x / l.scale <= maxw {
+                galley(&app, &l, &up, bc(), px, 0.0, B)
+            } else {
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = l.s(maxw);
+                job.wrap.max_rows = 2;
+                job.append(&up, 0.0, egui::text::TextFormat { font_id: l.font(bc(), 15.0), color: B, line_height: Some(l.s(16.0)), ..Default::default() });
+                app.layout_job(job)
+            };
+            let gh = g.size().y / l.scale;
+            app.galley(pos2(l.p(cx, 0.0).x - g.size().x / 2.0, l.p(0.0, 852.0).y), g, B);
             if *hours > 0 {
-                let x2 = (cx - 66.0 + g.size().x / l.scale + 6.0).min(cx + 50.0);
-                text(&clip, &l, x2, 868.0, Align2::LEFT_CENTER, &format!("{hours} H"), mono(), 12.0, 2.0, G4);
+                text(&app, &l, cx, 852.0 + gh + 10.0, Align2::CENTER_CENTER, &format!("{hours} H"), mono(), 12.0, 2.0, G4);
             }
         }
         if false && !d.partners.is_empty() {
