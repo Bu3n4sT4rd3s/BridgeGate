@@ -174,6 +174,13 @@ impl App {
                     return None;
                 }
                 let g = self.local.iter().find(|g| g.name == *name).map(|g| (g.id.clone(), profile::playtime(&g.id).0));
+                if g.is_none() {
+                    // (de tu cuenta, sin instalar: sus horas de la plataforma y su carátula por nombre)
+                    if let Some(a) = self.account_games().into_iter().find(|g| g.name == *name) {
+                        let tex = self.any_tex(&ctx, &a);
+                        return Some((name.clone(), a.played / 3600, tex));
+                    }
+                }
                 let tex = g.as_ref().and_then(|(id, _)| self.local_tex(&ctx, id));
                 Some((name.clone(), g.map(|x| x.1 / 3600).unwrap_or(0), tex))
             }).collect::<Vec<_>>();
@@ -785,7 +792,7 @@ impl App {
         let Some(slot) = self.p5_fav.as_ref().map(|f| f.slot.min(2)) else { return };
         let cur = self.prof.card.favorites();
         let q = self.p5_fav.as_ref().map(|f| f.search.to_lowercase()).unwrap_or_default();
-        let mut games: Vec<crate::library::Game> = self.local.iter().filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q)).cloned().collect();
+        let mut games: Vec<crate::library::Game> = self.local.iter().cloned().chain(self.account_games()).filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q)).collect();
         games.sort_by_key(|g| g.name.to_lowercase());
         games.dedup_by(|a, b| a.name == b.name);
         let vis = self.p5_fav.as_ref().map(|f| f.visible(games.len())).unwrap_or(0..0);
@@ -795,7 +802,7 @@ impl App {
             .map(|(i, g)| Item {
                 name: g.name.clone(),
                 hours: g.played / 3600,
-                tex: if vis.contains(&i) { self.local_tex(ctx, &g.id) } else { None },
+                tex: if vis.contains(&i) { self.any_tex(ctx, g) } else { None },
                 taken: cur.iter().enumerate().any(|(j, c)| j != slot && *c == g.name),
             })
             .collect();

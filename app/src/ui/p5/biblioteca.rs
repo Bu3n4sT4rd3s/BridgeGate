@@ -20,6 +20,8 @@ pub struct Item {
     pub here: bool,
     /// Otros PCs míos donde está: (nombre, ID, encendido).
     pub on: Vec<(String, String, bool)>,
+    /// De tu cuenta (Steam/Epic) pero sin instalar en ningún PC: dirección para instalarlo.
+    pub install: Option<String>,
 }
 
 pub struct Data<'a> {
@@ -47,6 +49,8 @@ pub enum Action {
     Sort(u8),
     /// Jugar en otro de mis PCs: (ID del PC, nombre del juego).
     PlayOn(String, String),
+    /// Instalarlo (abre Steam/Epic con esta dirección).
+    Install(String),
 }
 
 pub struct Biblioteca {
@@ -155,6 +159,8 @@ impl Biblioteca {
                 if k(Key::Enter) > 0 {
                     act = Some(if g.here {
                         Action::Play(g.id.clone())
+                    } else if let (true, Some(u)) = (g.on.is_empty(), &g.install) {
+                        Action::Install(u.clone())
                     } else {
                         let o = g.on.iter().find(|o| o.2).or(g.on.first());
                         Action::PlayOn(o.map(|o| o.1.clone()).unwrap_or_default(), g.name.clone())
@@ -249,6 +255,8 @@ impl Biblioteca {
         // chip «● EN ESTE PC · STEAM»
         let chip_t = if g.here {
             format!("●  {} · {}", tx("EN ESTE PC", "ON THIS PC"), g.source.to_uppercase())
+        } else if g.on.is_empty() && g.install.is_some() {
+            format!("○  {} · {}", tx("NO INSTALADO", "NOT INSTALLED"), g.source.to_uppercase())
         } else {
             format!("●  {} {}", tx("INSTALADO EN", "INSTALLED ON"), g.on.first().map(|o| o.0.to_uppercase()).unwrap_or_default())
         };
@@ -312,6 +320,13 @@ impl Biblioteca {
             }
             bx += wp + 22.0;
         }
+        if let (true, Some(u)) = (!g.here && g.on.is_empty(), &g.install) {
+            let (ri, wi) = button(ui, &app, &l, bx, by, &tx(&format!("INSTALAR CON {}", g.source.to_uppercase()), &format!("INSTALL WITH {}", g.source.to_uppercase())), true, bpx, "bib_instalar");
+            if ri.clicked() {
+                act = Some(Action::Install(u.clone()));
+            }
+            bx += wi + 22.0;
+        }
         if g.here {
             let (r2, w2) = button(ui, &app, &l, bx, by, &tx("AJUSTES DEL JUEGO [A]", "GAME SETTINGS [A]"), false, bpx, "bib_aj");
             if r2.clicked() {
@@ -332,6 +347,9 @@ impl Biblioteca {
             let hs = 0.96 + 0.04 * k;
             cover(&app, &l, hc, 340.0 * hs, 420.0 * hs, hero_rot, 8.0, true, g.tex.as_ref(), &g.name, 0.2 + 0.8 * k);
             tag(&app, &l, hc.x + 70.0, hc.y - 150.0, &g.source.to_uppercase(), bc(), 26.0, -8.0, true, 4.0);
+            if !g.here && g.on.is_empty() && g.install.is_some() {
+                tag(&app, &l, hc.x - 150.0, hc.y + 190.0, &tx("NO INSTALADO", "NOT INSTALLED"), bc(), 24.0, 6.0, false, 4.0);
+            }
             let num = format!("{:02}", self.sel + 1);
             big_number(&app, &l, hc.x - 330.0, hc.y - 250.0, &num, 120.0);
             // tira y contador
@@ -397,6 +415,9 @@ impl Biblioteca {
             if g.fav {
                 tag(p, l, c.x + w / 2.0 - 40.0, c.y - h / 2.0 - 18.0, "FAV", bc(), 18.0, 12.0, true, 3.0);
             }
+            if !g.here && g.on.is_empty() && g.install.is_some() {
+                tag(p, l, c.x - w / 2.0 + 4.0, c.y - h / 2.0 + 8.0, &tx("NO INSTALADO", "NOT INSTALLED"), mono(), 12.0, -4.0, false, 2.0);
+            }
             let r = Rect::from_center_size(l.p(c.x, c.y), l.v(w, h));
             let resp = ui.interact(r, ui.id().with(("bib_car", i)), egui::Sense::click());
             if resp.double_clicked() || (resp.clicked() && on) {
@@ -459,7 +480,8 @@ impl Biblioteca {
             for k2 in 0..3 {
                 clip.galley(pos2(r.left() + l.s(40.0 + 0.6 * k2 as f32), r.center().y - gn.size().y / 2.0), gn.clone(), fg);
             }
-            text(p, l, x + w - 130.0, y + h / 2.0, Align2::RIGHT_CENTER, &g.source.to_uppercase(), mono(), 15.0, 1.0, if on { G3 } else { G4 });
+            let src = if !g.here && g.on.is_empty() && g.install.is_some() { format!("{} · {}", tx("NO INSTALADO", "NOT INSTALLED"), g.source.to_uppercase()) } else { g.source.to_uppercase() };
+            text(p, l, x + w - 130.0, y + h / 2.0, Align2::RIGHT_CENTER, &src, mono(), 15.0, 1.0, if on { G3 } else { G4 });
             text(p, l, x + w - 26.0, y + h / 2.0, Align2::RIGHT_CENTER, &format!("{}H", g.played / 3600), bc(), 24.0, 0.0, if on { G3 } else { G5 });
             let resp = ui.interact(r, ui.id().with(("bib_fila", i)), egui::Sense::click());
             if resp.clicked() {
