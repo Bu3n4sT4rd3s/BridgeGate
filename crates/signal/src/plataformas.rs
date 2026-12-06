@@ -120,13 +120,19 @@ fn steam_fetch(steam_id: &str, old: &Prog) -> Result<Vec<SteamNew>, String> {
         None => Vec::new(),
     };
     let mut list = api;
-    // horas privadas (0 en todos) o juegos que no salen: se completan con las horas del PC
+    // horas privadas (0 en todos) o juegos que no salen: se completan con las horas del PC, pero
+    // solo de juegos de su cuenta o instalados (el PC guarda horas de cosas que no son suyas, como
+    // la App 480 «Spacewar» que usan los juegos sin comprar)
     for (appid, m) in &old.steam_local {
+        if appid == "480" {
+            continue;
+        }
         match list.iter_mut().find(|g| &g.0 == appid) {
             Some(g) => g.1 = g.1.max(*m),
             None => {
-                let name = old.libgames.get(&format!("steam:{appid}")).cloned().or_else(|| old.steam.as_ref().and_then(|s| s.games.get(appid)).map(|g| g.name.clone())).unwrap_or_else(|| format!("App {appid}"));
-                list.push((appid.clone(), *m, name));
+                if let Some(name) = old.libgames.get(&format!("steam:{appid}")) {
+                    list.push((appid.clone(), *m, name.clone()));
+                }
             }
         }
     }
@@ -156,6 +162,11 @@ fn steam_fetch(steam_id: &str, old: &Prog) -> Result<Vec<SteamNew>, String> {
 fn steam_commit(p: &mut Prog, fetched: Vec<SteamNew>) {
     let first = p.steam.as_ref().is_none_or(|s| s.last_sync == 0);
     let Some(mut st) = p.steam.take() else { return };
+    // (lo que ya no sale —ni en su cuenta ni instalado— se quita; la XP ya ganada se queda)
+    let keep: BTreeSet<String> = fetched.iter().map(|f| f.appid.clone()).collect();
+    if !keep.is_empty() {
+        st.games.retain(|id, _| keep.contains(id));
+    }
     let (mut new_mins, mut new_ach, mut ach_xp, mut perfect) = (0u64, 0u64, 0u64, 0u64);
     for f in fetched {
         let g = st.games.entry(f.appid.clone()).or_default();
