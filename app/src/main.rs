@@ -29,6 +29,7 @@ mod pacer;
 mod profile;
 mod room;
 mod emu;
+mod epic;
 mod encendido;
 mod signal_client;
 mod store;
