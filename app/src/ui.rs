@@ -2280,6 +2280,38 @@ impl App {
 
     /// Carátula por el nombre del juego (juegos de otro PC mío sin estar conectado: solo se sabe el
     /// nombre). Del catálogo de Puente o de la tienda, en un hilo aparte; mientras, None.
+    /// Juegos de las cuentas conectadas (Steam/Epic) que no están instalados en este PC, con las
+    /// horas de su plataforma. Id «cuenta:steam:730» / «cuenta:epic:Fortnite».
+    pub(crate) fn account_games(&self) -> Vec<Game> {
+        let Some(x) = crate::xp::get("") else { return Vec::new() };
+        let norm = |n: &str| n.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        let here: std::collections::HashSet<String> = self.local_all.iter().map(|(g, _)| norm(&g.name)).collect();
+        let ids: std::collections::HashSet<&str> = self.local_all.iter().map(|(g, _)| g.id.as_str()).collect();
+        let mut out: Vec<Game> = Vec::new();
+        for v in x["owned"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let (Some(src), Some(id), Some(name)) = (v[0].as_str(), v[1].as_str(), v[2].as_str()) else { continue };
+            let local_id = format!("{}:{id}", src.to_lowercase());
+            if name.is_empty() || name.starts_with("App ") || ids.contains(local_id.as_str()) || here.contains(&norm(name)) || out.iter().any(|g| norm(&g.name) == norm(name)) {
+                continue;
+            }
+            if src == "Steam" && crate::library::steam_is_tool(id, name) {
+                continue;
+            }
+            out.push(Game { id: format!("cuenta:{local_id}"), name: name.to_string(), source: src.to_string(), played: v[3].as_u64().unwrap_or(0) * 60, ..Default::default() });
+        }
+        out
+    }
+
+    /// Carátula de un juego de la biblioteca (los de la cuenta, por nombre).
+    pub(crate) fn any_tex(&mut self, ctx: &egui::Context, g: &Game) -> Option<egui::TextureHandle> {
+        if g.id.starts_with("cuenta:") {
+            let n = g.name.clone();
+            self.name_cover_tex(ctx, &n)
+        } else {
+            self.local_tex(ctx, &g.id)
+        }
+    }
+
     fn name_cover_tex(&mut self, ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
         use std::collections::HashMap;
         type Bytes = Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>;

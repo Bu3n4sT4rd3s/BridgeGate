@@ -988,6 +988,15 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
         out["tasks"] = tasks_view(p, user);
         out["hide_rank"] = p.hide_rank.into();
         out["hide_platforms"] = p.hide_platforms.into();
+        // juegos de las cuentas conectadas (para enseñar en la biblioteca los no instalados)
+        let mut owned: Vec<serde_json::Value> = Vec::new();
+        if let Some(st) = &p.steam {
+            owned.extend(st.games.iter().map(|(id, g)| serde_json::json!(["Steam", id, g.name, g.mins])));
+        }
+        if let Some(e) = &p.epic {
+            owned.extend(e.games.iter().map(|(id, g)| serde_json::json!(["Epic", id, g.name, g.mins])));
+        }
+        out["owned"] = owned.into();
     }
     out
 }

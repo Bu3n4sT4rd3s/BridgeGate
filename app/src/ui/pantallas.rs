@@ -1235,6 +1235,7 @@ impl App {
                 tex: self.local_tex(&ctx, &g.id),
                 here: true,
                 on: on_of(&g.name),
+                install: None,
             })
             .collect();
         // todos: también los que solo están en otros PCs; pestaña de un PC: sus juegos
@@ -1246,8 +1247,20 @@ impl App {
                     if items.iter().any(|i| i.name.eq_ignore_ascii_case(n)) || !(filter.is_empty() || n.to_lowercase().contains(&filter)) {
                         continue;
                     }
-                    items.push(p5::biblioteca::Item { id: format!("pc:{}:{n}", o.1), name: n.clone(), source: o.0.clone(), fav: false, hidden: false, played: *secs, last: String::new(), tex: self.name_cover_tex(&ctx, n), here: false, on: on_of(n) });
+                    items.push(p5::biblioteca::Item { id: format!("pc:{}:{n}", o.1), name: n.clone(), source: o.0.clone(), fav: false, hidden: false, played: *secs, last: String::new(), tex: self.name_cover_tex(&ctx, n), here: false, on: on_of(n), install: None });
                 }
+            }
+        }
+        // todos y favoritos: también los de tus cuentas (Steam/Epic) sin instalar, marcados como tales
+        if tab == 0 && !muestra {
+            let mut acc = self.account_games();
+            acc.retain(|g| !items.iter().any(|i| i.name.eq_ignore_ascii_case(&g.name)) && (filter.is_empty() || g.name.to_lowercase().contains(&filter)));
+            crate::library::sort_games(&mut acc, self.sort_by);
+            for g in acc {
+                let raw = g.id.trim_start_matches("cuenta:").to_string();
+                let install = if let Some(app) = raw.strip_prefix("steam:") { format!("steam://install/{app}") } else { format!("com.epicgames.launcher://apps/{}?action=install", raw.trim_start_matches("epic:")) };
+                let tex = self.any_tex(&ctx, &g);
+                items.push(p5::biblioteca::Item { id: g.id.clone(), name: g.name.clone(), source: g.source.clone(), fav: false, hidden: false, played: g.played, last: String::new(), tex, here: false, on: Vec::new(), install: Some(install) });
             }
         }
         let input = self.p5_prev == Screen::Home && self.p5_sweep.is_none();
@@ -1278,6 +1291,10 @@ impl App {
                 } else {
                     self.msg = if p5::en() { "That PC is off: turn it on from Connect".into() } else { "Ese PC está apagado: enciéndelo desde Conectar".into() };
                 }
+            }
+            Some(Action::Install(url)) => {
+                crate::xp::open_url(&url);
+                self.msg = if p5::en() { "Opening the store to install it…".into() } else { "Abriendo la tienda para instalarlo…".into() };
             }
             Some(Action::Settings(id)) => self.screen = Screen::GameCfg(id),
             Some(Action::Controls(name)) => self.open_controls(&name),
