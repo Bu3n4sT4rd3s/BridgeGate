@@ -656,7 +656,10 @@ impl App {
                 "rescan" => {
                     #[cfg(windows)]
                     crate::win::library::rescan();
-                    crate::account::set_message(&t("Buscando juegos otra vez…", "Searching for games again…"), false);
+                    // (y se manda otra vez la biblioteca y las horas al servidor)
+                    crate::xp::resend_library();
+                    crate::xp::command("sincronizar", "", "", false);
+                    crate::account::set_message(&t("Buscando juegos otra vez y sincronizando…", "Searching for games again and syncing…"), false);
                 }
                 "sync" => {
                     // (una vez cada 15 s: pulsarlo seguido encadenaba sincronizaciones y se colgaba)
