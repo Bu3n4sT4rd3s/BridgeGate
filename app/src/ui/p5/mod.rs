@@ -33,6 +33,7 @@ pub mod horario;
 pub mod controles;
 pub mod recorte;
 pub mod marco;
+pub mod favorito;
 pub mod sesion;
 pub mod tareas;
 pub mod tickets;
