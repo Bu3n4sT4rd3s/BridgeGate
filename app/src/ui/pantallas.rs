@@ -1209,10 +1209,12 @@ impl App {
             others.iter().filter(|o| o.3.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))).map(|o| (o.0.clone(), o.1.clone(), o.2)).collect()
         };
         let pc_tabs: Vec<String> = if others.is_empty() { Vec::new() } else { std::iter::once(if muestra { "PC-Salón".to_string() } else { crate::account::my_label() }).chain(others.iter().map(|o| o.0.clone())).collect() };
-        let tab = if tab >= 3 && tab as usize - 3 >= pc_tabs.len() { 0 } else { tab };
+        const NI: u8 = p5::biblioteca::TAB_NOT_INSTALLED;
+        let acc_all = if muestra { Vec::new() } else { self.account_games() };
+        let tab = if tab >= 3 && tab != NI && tab as usize - 3 >= pc_tabs.len() { 0 } else if tab == NI && acc_all.is_empty() { 0 } else { tab };
         let mut games: Vec<Game> = if tab == 2 {
             self.local_all.iter().filter(|(_, c)| c.hidden).map(|(g, c)| Game { name: c.name.clone().unwrap_or_else(|| g.name.clone()), ..g.clone() }).collect()
-        } else if tab >= 4 {
+        } else if tab >= 4 || tab == NI {
             Vec::new()
         } else {
             self.local.iter().filter(|g| tab != 1 || g.fav).cloned().collect()
@@ -1239,7 +1241,7 @@ impl App {
             })
             .collect();
         // todos: también los que solo están en otros PCs; pestaña de un PC: sus juegos
-        if tab == 0 || tab >= 4 {
+        if tab == 0 || (tab >= 4 && tab != NI) {
             let only: Vec<usize> = if tab == 0 { (0..others.len()).collect() } else { vec![tab as usize - 4] };
             for oi in only {
                 let Some(o) = others.get(oi) else { continue };
@@ -1251,9 +1253,10 @@ impl App {
                 }
             }
         }
-        // todos y favoritos: también los de tus cuentas (Steam/Epic) sin instalar, marcados como tales
-        if tab == 0 && !muestra {
-            let mut acc = self.account_games();
+        // pestaña NO INSTALADOS: los de tus cuentas (Steam/Epic) sin instalar (en TODOS no salen)
+        let uninstalled = acc_all.len();
+        if tab == NI {
+            let mut acc = acc_all;
             acc.retain(|g| !items.iter().any(|i| i.name.eq_ignore_ascii_case(&g.name)) && (filter.is_empty() || g.name.to_lowercase().contains(&filter)));
             crate::library::sort_games(&mut acc, self.sort_by);
             for g in acc {
@@ -1274,7 +1277,7 @@ impl App {
             b.tab = tab;
             b
         });
-        let act = bib.ui(ui, p5::biblioteca::Data { items, pc_tabs, total, notices, msg, search: &mut search, sort }, input);
+        let act = bib.ui(ui, p5::biblioteca::Data { items, pc_tabs, total, notices, msg, search: &mut search, sort, uninstalled }, input);
         self.search = search;
         use p5::biblioteca::Action;
         match act {

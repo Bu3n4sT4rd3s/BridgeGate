@@ -34,7 +34,12 @@ pub struct Data<'a> {
     pub msg: String,
     pub search: &'a mut String,
     pub sort: u8,
+    /// Hay juegos de tus cuentas sin instalar (pestaña NO INSTALADOS).
+    pub uninstalled: usize,
 }
+
+/// Pestaña de los juegos de tus cuentas sin instalar (fuera de TODOS por defecto).
+pub const TAB_NOT_INSTALLED: u8 = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -129,7 +134,10 @@ impl Biblioteca {
                 s if s < 0 => self.select(self.sel.saturating_sub(1), n),
                 _ => {}
             }
-            let order = tab_order(d.pc_tabs.len());
+            let mut order = tab_order(d.pc_tabs.len());
+        if d.uninstalled > 0 {
+            order.insert(order.len() - 1, TAB_NOT_INSTALLED);
+        }
             let cur = order.iter().position(|t| *t == self.tab).unwrap_or(0);
             if k(Key::Q) > 0 {
                 self.tab = order[(cur + order.len() - 1) % order.len()];
@@ -203,11 +211,12 @@ impl Biblioteca {
         }
         // TODOS · FAVORITOS · un PC por pestaña · OCULTOS (l2_biblioteca)
         let order = tab_order(d.pc_tabs.len());
-        let tabs_l: Vec<String> = order.iter().map(|t| match t {
+        let tabs_l: Vec<String> = order.iter().map(|t| match *t {
             0 => tx("TODOS", "ALL"),
             1 => tx("FAVORITOS", "FAVORITES"),
             2 => tx("OCULTOS", "HIDDEN"),
-            n => d.pc_tabs.get(*n as usize - 3).map(|s| s.to_uppercase()).unwrap_or_default(),
+            TAB_NOT_INSTALLED => tx(&format!("NO INSTALADOS ({})", d.uninstalled), &format!("NOT INSTALLED ({})", d.uninstalled)),
+            n => d.pc_tabs.get(n as usize - 3).map(|s| s.to_uppercase()).unwrap_or_default(),
         }).collect();
         let tl: Vec<&str> = tabs_l.iter().map(|s| s.as_str()).collect();
         let shown_tab = order.iter().position(|t| *t == self.tab).unwrap_or(0);
@@ -217,7 +226,7 @@ impl Biblioteca {
             self.last_id = None;
             trans::tab(&ctx);
         }
-        let add_x = if d.pc_tabs.is_empty() { 700.0 } else { 690.0 + 140.0 * d.pc_tabs.len() as f32 };
+        let add_x = if d.pc_tabs.is_empty() { 700.0 } else { 690.0 + 140.0 * d.pc_tabs.len() as f32 } + if d.uninstalled > 0 { 250.0 } else { 0.0 };
         let search_x = (add_x + 250.0).max(1180.0);
         if dashed_button(ui, &app, &l, add_x, 229.0, &tx("+ AÑADIR JUEGO [N]", "+ ADD GAME [N]"), "bib_add") {
             act = Some(Action::Add);

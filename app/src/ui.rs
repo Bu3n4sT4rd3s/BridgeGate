@@ -2304,9 +2304,16 @@ impl App {
 
     /// Carátula de un juego de la biblioteca (los de la cuenta, por nombre).
     pub(crate) fn any_tex(&mut self, ctx: &egui::Context, g: &Game) -> Option<egui::TextureHandle> {
-        if g.id.starts_with("cuenta:") {
-            let n = g.name.clone();
-            self.name_cover_tex(ctx, &n)
+        if let Some(raw) = g.id.strip_prefix("cuenta:") {
+            let n = g.name.replace('#', " ");
+            let req = if let Some(app) = raw.strip_prefix("steam:") {
+                format!("steam#{app}#{n}")
+            } else if let Some(u) = raw.strip_prefix("epic:").and_then(crate::epic::cover_url) {
+                format!("url#{}#{n}", u.replace('#', ""))
+            } else {
+                n
+            };
+            self.name_cover_tex(ctx, &req)
         } else {
             self.local_tex(ctx, &g.id)
         }
@@ -2341,7 +2348,18 @@ impl App {
                             if !seen.insert(key.clone()) {
                                 continue;
                             }
-                            let c = crate::profile::catalog_cover(&name, &[]).or_else(|| crate::profile::store_cover(&name)).map(|c| crate::profile::fit_vertical(&c));
+                            // («steam#ID#nombre» / «url#dirección#nombre»: primero por número o imagen oficial)
+                            let mut parts = name.splitn(3, '#');
+                            let (kind, val, plain) = match (parts.next(), parts.next(), parts.next()) {
+                                (Some(k), Some(v), Some(n)) if k == "steam" || k == "url" => (k, v.to_string(), n.to_string()),
+                                _ => ("", String::new(), name.clone()),
+                            };
+                            let first = match kind {
+                                "steam" => crate::profile::steam_cover_id(&val),
+                                "url" => crate::profile::url_cover(&val),
+                                _ => None,
+                            };
+                            let c = first.or_else(|| crate::profile::catalog_cover(&plain, &[]).or_else(|| crate::profile::store_cover(&plain)).map(|c| crate::profile::fit_vertical(&c)));
                             bytes.lock().unwrap().insert(key, c);
                             ctx.request_repaint();
                         }

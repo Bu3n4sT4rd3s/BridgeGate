@@ -33,6 +33,9 @@ struct Session {
     /// Última sincronización (unix).
     #[serde(default)]
     last_sync: u64,
+    /// appName → imagen vertical oficial (para las carátulas de la biblioteca).
+    #[serde(default)]
+    covers: BTreeMap<String, String>,
 }
 
 /// Lo que ve la interfaz.
@@ -58,6 +61,15 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
         State { connected: s.is_some(), name: s.as_ref().map(|s| s.name.clone()).unwrap_or_default(), last_sync: s.map(|s| s.last_sync).unwrap_or(0), ..Default::default() }
     });
     f(st)
+}
+
+static COVERS: Mutex<Option<BTreeMap<String, String>>> = Mutex::new(None);
+
+/// Imagen vertical oficial de un juego de Epic (si se conoce).
+pub fn cover_url(app: &str) -> Option<String> {
+    let mut g = COVERS.lock().unwrap();
+    let m = g.get_or_insert_with(|| load().map(|s| s.covers).unwrap_or_default());
+    m.get(app).cloned()
 }
 
 pub fn state() -> State {
@@ -105,6 +117,7 @@ fn token(form: &[(&str, &str)]) -> Result<(String, Session)> {
         account_id: v["account_id"].as_str().unwrap_or("").to_string(),
         name: v["displayName"].as_str().unwrap_or("").to_string(),
         last_sync: 0,
+        covers: BTreeMap::new(),
     };
     Ok((access, s))
 }
@@ -209,6 +222,7 @@ pub fn sync(force: bool) {
             if n.name.is_empty() {
                 n.name = s.name.clone();
             }
+            n.covers = s.covers.clone();
             save(&n);
             fetch_and_send(&access, n)
         });
@@ -274,6 +288,7 @@ fn fetch_and_send(access: &str, mut s: Session) -> Result<()> {
         by_ns.entry(ns.to_string()).or_default().push((item.to_string(), app.to_string()));
     }
     let mut games: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    let mut covers: BTreeMap<String, String> = BTreeMap::new();
     for (ns, items) in &by_ns {
         for chunk in items.chunks(50) {
             let ids: Vec<&str> = chunk.iter().map(|c| c.0.as_str()).collect();
@@ -281,6 +296,13 @@ fn fetch_and_send(access: &str, mut s: Session) -> Result<()> {
             let v = a.get(&url).header("Authorization", &auth).call().map_err(anyhow::Error::from).and_then(read_json).unwrap_or_default();
             for (item, app) in chunk {
                 let it = &v[item.as_str()];
+                // (imagen vertical oficial)
+                if let Some(imgs) = it["keyImages"].as_array() {
+                    let pick = ["DieselGameBoxTall", "OfferImageTall", "DieselStoreFrontTall", "Thumbnail"].iter().find_map(|t| imgs.iter().find(|i| i["type"].as_str() == Some(t)).and_then(|i| i["url"].as_str()));
+                    if let Some(u) = pick.filter(|u| u.starts_with("https://")) {
+                        covers.insert(app.clone(), u.to_string());
+                    }
+                }
                 let mins = secs.get(app).copied().unwrap_or(0) / 60;
                 // lo jugado entra siempre, aunque Epic no lo marque como juego (p. ej. Fortnite)
                 if mins > 0 {
@@ -316,7 +338,11 @@ fn fetch_and_send(access: &str, mut s: Session) -> Result<()> {
     let mins: BTreeMap<String, u64> = games.iter().map(|(k, v)| (k.clone(), v.1)).collect();
     crate::xp::send(serde_json::json!({ "id": format!("e-{}-{}", crate::store::now_secs(), rand::random::<u16>()), "kind": "epic", "pc": s.account_id, "detail": s.name, "games": list, "mins": mins }));
     s.last_sync = crate::store::now_secs();
+    if !covers.is_empty() {
+        s.covers = covers;
+    }
     save(&s);
+    *COVERS.lock().unwrap() = Some(s.covers.clone());
     let mut view: Vec<(String, u64)> = games.into_values().collect();
     view.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     with_state(|st| {
