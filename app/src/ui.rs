@@ -2299,6 +2299,12 @@ impl App {
             }
             out.push(Game { id: format!("cuenta:{local_id}"), name: name.to_string(), source: src.to_string(), played: v[3].as_u64().unwrap_or(0) * 60, ..Default::default() });
         }
+        // (registro para diagnosticar, una vez por cambio)
+        static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+        let total = x["owned"].as_array().map(|a| a.len()).unwrap_or(0);
+        if LAST.swap(total * 10000 + out.len(), std::sync::atomic::Ordering::Relaxed) != total * 10000 + out.len() {
+            tracing::info!("biblioteca: {total} juegos en tus cuentas, {} sin instalar aquí", out.len());
+        }
         out
     }
 
