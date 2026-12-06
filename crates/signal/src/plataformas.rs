@@ -111,7 +111,7 @@ struct SteamNew {
 
 fn steam_fetch(steam_id: &str, old: &Prog) -> Result<Vec<SteamNew>, String> {
     let key = std::env::var("STEAM_API_KEY").map_err(|_| "falta la clave de Steam en el servidor".to_string())?;
-    let url = format!("https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={key}&steamid={steam_id}&include_appinfo=1&include_played_free_games=1&include_free_sub=1&skip_unvetted_apps=0&format=json");
+    let url = format!("https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={key}&steamid={steam_id}&include_appinfo=1&include_played_free_games=1&format=json");
     let v = get_json(&url).map_err(|e| format!("Steam: {}", e.replace(&key, "***")))?;
     // (perfil con los juegos en privado: lo que dice el PC, si hay algo)
     let api: Vec<(String, u64, String)> = match v["response"]["games"].as_array() {
