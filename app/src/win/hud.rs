@@ -280,3 +280,94 @@ pub fn update_at(slot: usize, corner: Corner, owner: HWND, text: Option<(String,
         }
     }
 }
+
+/// Pantalla de carga de la ventana del vídeo mientras no llega la primera imagen (el J2 que se
+/// une a la sesión del J1): negro con rayas, banda blanca inclinada con el título, barrido que
+/// recorre la banda y tres rombos que laten. `t` = segundos desde que se abrió.
+pub fn paint_loading(hwnd: HWND, t: f32, sub: &str) {
+    use windows::Win32::Graphics::Gdi::{BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DT_CENTER, DeleteDC, SRCCOPY};
+    load_fonts();
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut r = RECT::default();
+        let _ = GetClientRect(hwnd, &mut r);
+        let (w, h) = (r.right.max(1), r.bottom.max(1));
+        let mem = CreateCompatibleDC(Some(hdc));
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old_bmp = SelectObject(mem, HGDIOBJ(bmp.0));
+        let poly = |pts: &[POINT], c: u32| {
+            let br = CreateSolidBrush(COLORREF(c));
+            let pen = CreatePen(PS_NULL, 0, COLORREF(c));
+            let ob = SelectObject(mem, HGDIOBJ(br.0));
+            let op = SelectObject(mem, HGDIOBJ(pen.0));
+            let _ = Polygon(mem, pts);
+            SelectObject(mem, ob);
+            SelectObject(mem, op);
+            let _ = DeleteObject(br.into());
+            let _ = DeleteObject(pen.into());
+        };
+        let fill = |l: i32, tp: i32, rr: i32, b: i32, c: u32| {
+            let br = CreateSolidBrush(COLORREF(c));
+            FillRect(mem, &RECT { left: l, top: tp, right: rr, bottom: b }, br);
+            let _ = DeleteObject(br.into());
+        };
+        let txt = |s: &str, px: i32, bc: bool, c: u32, rect: RECT, center: bool| {
+            let f = font(px, bc);
+            let old = SelectObject(mem, HGDIOBJ(f.0));
+            SetTextColor(mem, COLORREF(c));
+            let mut wide: Vec<u16> = s.encode_utf16().collect();
+            let mut rr = rect;
+            DrawTextW(mem, &mut wide, &mut rr, (if center { DT_CENTER } else { DT_LEFT }) | DT_NOPREFIX | DT_SINGLELINE);
+            SelectObject(mem, old);
+            let _ = DeleteObject(f.into());
+        };
+        let u = (h as f32 / 1080.0).max(0.3);
+        let s = |v: f32| (v * u) as i32;
+        fill(0, 0, w, h, N);
+        SetBkMode(mem, TRANSPARENT);
+        // rayas diagonales que se desplazan despacio
+        let gap = s(46.0).max(8);
+        let off = ((t * 18.0 * u) as i32) % gap;
+        let mut x = -h + off;
+        while x < w {
+            poly(&[POINT { x, y: h }, POINT { x: x + s(14.0).max(2), y: h }, POINT { x: x + h + s(14.0).max(2), y: 0 }, POINT { x: x + h, y: 0 }], 0x00141313);
+            x += gap;
+        }
+        // banda blanca inclinada (entra deslizándose)
+        let cy = h / 2 - s(40.0);
+        let bh = s(150.0);
+        let ent = (t / 0.35).clamp(0.0, 1.0);
+        let ent = 1.0 - (1.0 - ent) * (1.0 - ent);
+        let dx = ((1.0 - ent) * -(w as f32)) as i32;
+        let sk = (bh as f32 * 0.21) as i32;
+        let band = |dx2: i32, dy2: i32| [POINT { x: -s(40.0) + dx + dx2, y: cy - bh / 2 + dy2 + sk }, POINT { x: w + s(40.0) + dx + dx2, y: cy - bh / 2 + dy2 - sk }, POINT { x: w + s(40.0) + dx + dx2, y: cy + bh / 2 + dy2 - sk }, POINT { x: -s(40.0) + dx + dx2, y: cy + bh / 2 + dy2 + sk }];
+        poly(&band(s(14.0), s(14.0)), G3);
+        poly(&band(0, 0), B);
+        let title = if crate::ui::en() { "JOINING THE SESSION" } else { "CONECTANDO CON LA SESIÓN" };
+        txt(title, s(96.0), true, N, RECT { left: dx, top: cy - s(52.0), right: w + dx, bottom: cy + s(60.0) }, true);
+        // barrido negro que recorre la banda
+        let p = (t * 0.7).fract();
+        let sx = (-0.2 + p * 1.4) * w as f32;
+        let sw = s(26.0);
+        let sx = sx as i32 + dx;
+        poly(&[POINT { x: sx, y: cy + bh / 2 - s(18.0) }, POINT { x: sx + s(160.0), y: cy + bh / 2 - s(18.0) - sk / 4 }, POINT { x: sx + s(160.0), y: cy + bh / 2 - s(18.0) + sw / 3 - sk / 4 }, POINT { x: sx, y: cy + bh / 2 - s(18.0) + sw / 3 }], N);
+        // tres rombos que laten en secuencia
+        let by = cy + bh / 2 + s(90.0);
+        for i in 0..3 {
+            let ph = ((t * 2.2 - i as f32 * 0.33).rem_euclid(1.0) * std::f32::consts::TAU).sin().max(0.0);
+            let rr = s(10.0 + 8.0 * ph);
+            let cx = w / 2 + (i - 1) * s(54.0);
+            poly(&[POINT { x: cx, y: by - rr }, POINT { x: cx + rr, y: by }, POINT { x: cx, y: by + rr }, POINT { x: cx - rr, y: by }], if ph > 0.5 { B } else { G5 });
+        }
+        txt(sub, s(26.0), false, G5, RECT { left: 0, top: by + s(40.0), right: w, bottom: by + s(80.0) }, true);
+        // firma arriba a la izquierda
+        fill(s(60.0), s(60.0), s(66.0), s(96.0), B);
+        txt("BRIDGE;GATE", s(30.0), true, B, RECT { left: s(80.0), top: s(58.0), right: w, bottom: s(100.0) }, false);
+        let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+        SelectObject(mem, old_bmp);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        let _ = EndPaint(hwnd, &ps);
+    }
+}

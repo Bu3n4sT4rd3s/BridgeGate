@@ -388,6 +388,10 @@ impl Biblioteca {
             let ex = if reduce_motion() { 0.0 } else { 900.0 * (1.0 - ease(ti)) };
             let c = pos2(x + ex, base_y);
             let (w, h, rot, dim) = if on { (165.0, 220.0, -4.0, 1.0) } else { (150.0, 200.0, 0.0, 0.62) };
+            if on && !ctx.text_edit_focused() {
+                // (mando: ← → los juegos; ↑ a los botones de la ficha)
+                own_list(OwnList { vertical: false, horizontal: true, anchor: l.r(c.x - w / 2.0, c.y - h / 2.0, w, h), first: i == 0, last: i + 1 == items.len() });
+            }
             cover(p, l, c, w, h, rot, 5.0, on, g.tex.as_ref(), &g.name, dim);
             tag(p, l, c.x - w / 2.0 - 6.0, c.y + h / 2.0 - 4.0, &g.source.to_uppercase(), mono(), 14.0, -4.0, false, 2.0);
             if g.fav {
@@ -443,6 +447,9 @@ impl Biblioteca {
             let y = top + k as f32 * 72.0;
             let (w, h) = (700.0, 64.0);
             let r = l.r(x, y, w, h);
+            if on && !ui.ctx().text_edit_focused() {
+                own_list(OwnList { vertical: true, horizontal: false, anchor: r, first: i == 0, last: i + 1 == items.len() });
+            }
             let pts = [(0.03, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.02, 0.7), (0.0, 0.45), (0.025, 0.22)];
             let poly: Vec<Pos2> = pts.iter().map(|(a, b)| l.p(x + a * w, y + b * h)).collect();
             geom::fill(p, &poly, if on { B } else { Color32::BLACK });

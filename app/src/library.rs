@@ -172,6 +172,56 @@ pub fn steam_login_users(text: &str) -> Vec<(String, String, bool)> {
 }
 
 /// Pares "clave" "valor" de un fichero VDF/ACF de Steam (sin anidar; basta para lo que se lee).
+/// Minutos jugados por juego según el localconfig.vdf de Steam (sección «apps»: "Playtime"):
+/// sirve aunque el perfil de Steam tenga las horas en privado. appid → minutos.
+pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    // pila de claves abiertas; la última clave suelta espera su valor o su llave
+    let mut stack: Vec<String> = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                let mut tok = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            if let Some(n) = chars.next() {
+                                tok.push(n);
+                            }
+                        }
+                        '"' => break,
+                        c => tok.push(c),
+                    }
+                }
+                match pending.take() {
+                    None => pending = Some(tok),
+                    Some(key) => {
+                        // valor: ¿es el Playtime de un juego dentro de «apps»?
+                        let n = stack.len();
+                        if key.eq_ignore_ascii_case("Playtime") && n >= 2 && stack[n - 2].eq_ignore_ascii_case("apps") && stack[n - 1].bytes().all(|b| b.is_ascii_digit()) {
+                            if let Ok(m) = tok.trim().parse::<u64>() {
+                                if m > 0 {
+                                    let e = out.entry(stack[n - 1].clone()).or_insert(0);
+                                    *e = (*e).max(m);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            '{' => stack.push(pending.take().unwrap_or_default()),
+            '}' => {
+                pending = None;
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn vdf_pairs(text: &str) -> Vec<(String, String)> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
@@ -854,6 +904,40 @@ impl LibClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_playtime_local() {
+        let t = r#""UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"271590"
+					{
+						"LastPlayed"		"1700000000"
+						"Playtime"		"1890"
+						"cloud" { "last_sync_state" "synchronized" }
+					}
+					"105600"
+					{
+						"Playtime2wks"		"5"
+						"Playtime"		"0"
+					}
+				}
+			}
+		}
+	}
+	"Playtime" "99"
+}"#;
+        let m = steam_local_playtime(t);
+        assert_eq!(m.get("271590"), Some(&1890));
+        assert_eq!(m.len(), 1);
+    }
 
     fn g(i: usize) -> Game {
         Game { id: format!("steam:{i}"), name: format!("Juego con un nombre bastante largo número {i}"), source: "Steam".into(), ..Default::default() }

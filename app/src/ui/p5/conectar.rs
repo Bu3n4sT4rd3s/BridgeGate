@@ -273,6 +273,10 @@ impl Conectar {
             let y = ly + 30.0 + (i - first) as f32 * 52.0;
             let s = i == self.sel;
             let r = l.r(rx - 4.0, y, rw, 46.0);
+            if s && self.code.is_none() {
+                // (mando: la cruceta mueve la lista; pasado el principio o el final, a los botones)
+                own_list(OwnList { vertical: true, horizontal: true, anchor: r, first: i == 0, last: i + 1 == n });
+            }
             let resp = ui.interact(r, ui.id().with(("con_fila", i)), egui::Sense::click());
             hover_own(&resp);
             let hov = resp.hovered() && !s;

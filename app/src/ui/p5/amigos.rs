@@ -222,7 +222,8 @@ impl Amigos {
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.5).clamp(0.0, 1.0)) };
         // mitad derecha algo más clara, en diagonal
         geom::fill(&app, &[l.p(970.0, 50.0), l.p(1900.0, 50.0), l.p(1900.0, 1040.0), l.p(884.0, 1040.0)], Color32::from_rgb(0x15, 0x15, 0x18));
-        self.background(&ctx, &app, &l, d.tabs[self.tab].get(self.sel).map(|e| e.name.as_str()).unwrap_or(""));
+        // (sin el nombre gigante del seleccionado detrás: lo pidió el usuario)
+        self.background(&ctx, &app, &l, "");
         let online = d.tabs[0].len();
         let status = match list.get(self.sel) {
             Some(e) => tx(&format!("AMIGOS :: {online} en línea · {} seleccionado", e.name.to_lowercase()), &format!("FRIENDS :: {online} online · {} selected", e.name.to_lowercase())),
@@ -291,6 +292,10 @@ impl Amigos {
             let resp = ui.interact(r, ui.id().with(("am_fila", k)), egui::Sense::click());
             hover_own(&resp);
             if rel == 0 {
+                // (mando: ↑↓ la lista; → a los botones de la ficha)
+                if !dialog {
+                    own_list(OwnList { vertical: true, horizontal: false, anchor: r, first: k == 0, last: k + 1 == n });
+                }
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(12.0, 12.0)).collect(), Color32::from_rgb(0x2E, 0x2E, 0x33), Stroke::NONE));
                 app.add(Shape::convex_polygon(q.clone(), N, Stroke::NONE));
                 stripes(&app, &l, l.r(x0 + w * 0.45, y0, w * 0.55, h), Color32::from_rgb(0x22, 0x22, 0x26), 40.0);

@@ -113,15 +113,26 @@ fn steam_fetch(steam_id: &str, old: &Prog) -> Result<Vec<SteamNew>, String> {
     let key = std::env::var("STEAM_API_KEY").map_err(|_| "falta la clave de Steam en el servidor".to_string())?;
     let url = format!("https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key={key}&steamid={steam_id}&include_appinfo=1&include_played_free_games=1&format=json");
     let v = get_json(&url).map_err(|e| format!("Steam: {}", e.replace(&key, "***")))?;
-    let Some(games) = v["response"]["games"].as_array() else {
-        return Err("privado".into());
+    // (perfil con los juegos en privado: lo que dice el PC, si hay algo)
+    let api: Vec<(String, u64, String)> = match v["response"]["games"].as_array() {
+        Some(games) => games.iter().map(|g| (g["appid"].as_u64().unwrap_or(0).to_string(), g["playtime_forever"].as_u64().unwrap_or(0), g["name"].as_str().unwrap_or("").to_string())).collect(),
+        None if old.steam_local.is_empty() => return Err("privado".into()),
+        None => Vec::new(),
     };
+    let mut list = api;
+    // horas privadas (0 en todos) o juegos que no salen: se completan con las horas del PC
+    for (appid, m) in &old.steam_local {
+        match list.iter_mut().find(|g| &g.0 == appid) {
+            Some(g) => g.1 = g.1.max(*m),
+            None => {
+                let name = old.libgames.get(&format!("steam:{appid}")).cloned().or_else(|| old.steam.as_ref().and_then(|s| s.games.get(appid)).map(|g| g.name.clone())).unwrap_or_else(|| format!("App {appid}"));
+                list.push((appid.clone(), *m, name));
+            }
+        }
+    }
     let prev = old.steam.as_ref().map(|s| s.games.clone()).unwrap_or_default();
     let mut out = Vec::new();
-    for g in games {
-        let appid = g["appid"].as_u64().unwrap_or(0).to_string();
-        let mins = g["playtime_forever"].as_u64().unwrap_or(0);
-        let name = g["name"].as_str().unwrap_or("").to_string();
+    for (appid, mins, name) in list {
         let changed = prev.get(&appid).is_none_or(|p| p.mins != mins);
         let mut item = SteamNew { appid: appid.clone(), name, mins, ach: None, pct: BTreeMap::new() };
         if mins > 0 && changed {

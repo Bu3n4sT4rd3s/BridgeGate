@@ -667,6 +667,25 @@ static FOCUS_NAV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 pub fn focus_nav() {
     FOCUS_NAV.store(true, std::sync::atomic::Ordering::Relaxed);
 }
+/// Pantallas con su propia lista (Amigos, Conectar, Biblioteca): el mando mueve la lista con su eje
+/// (`vertical` / `horizontal`, o los dos) y salta a los botones con el otro, o al pasar del
+/// principio (`first`) o del final (`last`) de la lista. `anchor` = lo elegido (desde ahí se busca).
+#[derive(Clone, Copy)]
+pub struct OwnList {
+    pub vertical: bool,
+    pub horizontal: bool,
+    pub anchor: egui::Rect,
+    pub first: bool,
+    pub last: bool,
+}
+static OWN_AXIS: std::sync::Mutex<Option<OwnList>> = std::sync::Mutex::new(None);
+pub fn own_list(l: OwnList) {
+    *OWN_AXIS.lock().unwrap() = Some(l);
+}
+pub fn take_own_list() -> Option<OwnList> {
+    OWN_AXIS.lock().unwrap().take()
+}
+
 /// ¿La pantalla del fotograma anterior pidió el foco por botones? (y se reinicia)
 pub fn take_focus_nav() -> bool {
     FOCUS_NAV.swap(false, std::sync::atomic::Ordering::Relaxed)
