@@ -17,8 +17,12 @@ const CLIENT_SECRET: &str = "daafbccc737745039dffe53d94fc76cf";
 const OAUTH: &str = "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/token";
 const LIBRARY: &str = "https://library-service.live.use1a.on.epicgames.com/library/api/public";
 const CATALOG: &str = "https://catalog-public-service-prod06.ol.epicgames.com/catalog/api/shared/namespace";
-/// Página de inicio de sesión que acaba enseñando `{"authorizationCode": "…"}`.
-pub const LOGIN_URL: &str = "https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2Fwww.epicgames.com%2Fid%2Fapi%2Fredirect%3FclientId%3D34a02cf8f4414e29b15921876da36f9a%26responseType%3Dcode";
+// (cliente público que admite el flujo de dispositivo; solo se usa para conectar)
+const DEV_ID: &str = "98f7e42c2e3a4f86a74eb43fbb41ed39";
+const DEV_SECRET: &str = "0a2449a2-001a-451e-afec-3e812901c4d7";
+const DEVICE: &str = "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/deviceAuthorization";
+const EXCHANGE: &str = "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/exchange";
+const KILL: &str = "https://account-public-service-prod03.ol.epicgames.com/account/api/oauth/sessions/kill";
 const FILE: &str = "epic.bin";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -41,6 +45,8 @@ pub struct State {
     /// (nombre, minutos), de más a menos jugado.
     pub games: Vec<(String, u64)>,
     pub last_sync: u64,
+    /// Conectando: (código que enseña la web de Epic, dirección para confirmar).
+    pub pending: Option<(String, String)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -78,16 +84,20 @@ fn read_json(mut r: ureq::http::Response<ureq::Body>) -> Result<serde_json::Valu
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     if status >= 400 {
         let msg = v["errorMessage"].as_str().or(v["error_description"].as_str()).unwrap_or("error").to_string();
-        return Err(anyhow!("Epic respondió {status}: {msg}"));
+        let code = v["errorCode"].as_str().unwrap_or("");
+        return Err(anyhow!("Epic respondió {status}: {msg} [{code}]"));
     }
     Ok(v)
 }
 
-/// Pide un token con el código de la web o con el refresh token guardado.
-fn token(form: &[(&str, &str)]) -> Result<(String, Session)> {
+fn basic(id: &str, secret: &str) -> String {
     use base64::Engine;
-    let basic = base64::engine::general_purpose::STANDARD.encode(format!("{CLIENT_ID}:{CLIENT_SECRET}"));
-    let r = agent().post(OAUTH).header("Authorization", &format!("basic {basic}")).send_form(form.iter().copied())?;
+    format!("basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{id}:{secret}")))
+}
+
+/// Pide un token del launcher (con un código de intercambio o con el refresh token guardado).
+fn token(form: &[(&str, &str)]) -> Result<(String, Session)> {
+    let r = agent().post(OAUTH).header("Authorization", &basic(CLIENT_ID, CLIENT_SECRET)).send_form(form.iter().copied())?;
     let v = read_json(r)?;
     let access = v["access_token"].as_str().context("Epic no dio acceso")?.to_string();
     let s = Session {
@@ -99,51 +109,85 @@ fn token(form: &[(&str, &str)]) -> Result<(String, Session)> {
     Ok((access, s))
 }
 
-/// Saca el código de lo que se pegue: el código suelto, el JSON de la página o la URL.
-pub fn parse_code(text: &str) -> Option<String> {
-    let t = text.trim();
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
-        if let Some(c) = v["authorizationCode"].as_str() {
-            return Some(c.to_string());
+/// Conectar sin copiar nada: se abre la web de Epic con un código ya puesto, el usuario solo
+/// confirma y aquí se espera la respuesta (flujo de dispositivo de Epic). Con ese acceso se
+/// pide un código de intercambio para el launcher, que da la sesión de siempre.
+pub fn connect() {
+    let started = with_state(|s| {
+        if s.busy {
+            return false;
         }
-    }
-    if let Some(i) = t.find("authorizationCode") {
-        let rest = &t[i + "authorizationCode".len()..];
-        let c: String = rest.chars().skip_while(|c| !c.is_ascii_hexdigit()).take_while(|c| c.is_ascii_alphanumeric()).collect();
-        if c.len() >= 20 {
-            return Some(c);
-        }
-    }
-    if let Some(i) = t.find("code=") {
-        let c: String = t[i + 5..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-        if c.len() >= 20 {
-            return Some(c);
-        }
-    }
-    (t.len() >= 20 && t.len() <= 64 && t.chars().all(|c| c.is_ascii_alphanumeric())).then(|| t.to_string())
-}
-
-/// Inicia sesión con el código (en otro hilo) y sincroniza.
-pub fn login(code: String) {
-    with_state(|s| {
         s.busy = true;
         s.error = None;
+        s.pending = None;
+        true
     });
+    if !started {
+        return;
+    }
     std::thread::spawn(move || {
-        let r = token(&[("grant_type", "authorization_code"), ("code", &code), ("token_type", "eg1")]).and_then(|(access, s)| {
-            if s.refresh_token.is_empty() || s.account_id.is_empty() {
-                return Err(anyhow!("Epic no dio la sesión"));
-            }
-            info!("epic: sesión iniciada como «{}»", s.name);
-            save(&s);
-            with_state(|st| {
-                st.connected = true;
-                st.name = s.name.clone();
-            });
-            fetch_and_send(&access, s)
-        });
+        let r = device_flow();
+        with_state(|st| st.pending = None);
         finish(r);
     });
+}
+
+/// Deja de esperar la confirmación.
+pub fn cancel() {
+    with_state(|s| s.pending = None);
+}
+
+/// Vuelve a abrir la web de confirmación.
+pub fn reopen() {
+    if let Some((_, url)) = with_state(|s| s.pending.clone()) {
+        crate::xp::open_url(&url);
+    }
+}
+
+fn device_flow() -> Result<()> {
+    let a = agent();
+    let dev_basic = basic(DEV_ID, DEV_SECRET);
+    let v = read_json(a.post(OAUTH).header("Authorization", &dev_basic).send_form([("grant_type", "client_credentials")])?)?;
+    let app_token = v["access_token"].as_str().context("Epic no respondió")?.to_string();
+    let d = read_json(a.post(DEVICE).header("Authorization", &format!("bearer {app_token}")).send_form([("prompt", "")])?)?;
+    let (Some(device), Some(user_code), Some(url)) = (d["device_code"].as_str(), d["user_code"].as_str(), d["verification_uri_complete"].as_str()) else {
+        return Err(anyhow!("Epic no dio el código para conectar"));
+    };
+    let every = d["interval"].as_u64().unwrap_or(10).clamp(3, 30);
+    let until = std::time::Instant::now() + Duration::from_secs(d["expires_in"].as_u64().unwrap_or(600).min(900));
+    with_state(|s| s.pending = Some((user_code.to_string(), url.to_string())));
+    crate::xp::open_url(url);
+    info!("epic: esperando la confirmación en la web");
+    let dev_access = loop {
+        std::thread::sleep(Duration::from_secs(every));
+        if with_state(|s| s.pending.is_none()) {
+            return Err(anyhow!("Cancelado"));
+        }
+        if std::time::Instant::now() > until {
+            return Err(anyhow!("Se acabó el tiempo para confirmar en Epic. Vuelve a pulsar CONECTAR."));
+        }
+        match a.post(OAUTH).header("Authorization", &dev_basic).send_form([("grant_type", "device_code"), ("device_code", device)]).map_err(anyhow::Error::from).and_then(read_json) {
+            Ok(v) => break v["access_token"].as_str().context("Epic no dio acceso")?.to_string(),
+            Err(e) if e.to_string().contains("authorization_pending") || e.to_string().contains("slow_down") => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    // acceso del dispositivo → código de intercambio → sesión del launcher
+    let ex = read_json(a.get(EXCHANGE).header("Authorization", &format!("bearer {dev_access}")).call()?)?;
+    let code = ex["code"].as_str().context("Epic no dio el código de intercambio")?.to_string();
+    let _ = a.delete(&format!("{KILL}/{dev_access}")).header("Authorization", &format!("bearer {dev_access}")).call();
+    let (access, s) = token(&[("grant_type", "exchange_code"), ("exchange_code", &code), ("token_type", "eg1")])?;
+    if s.refresh_token.is_empty() || s.account_id.is_empty() {
+        return Err(anyhow!("Epic no dio la sesión"));
+    }
+    info!("epic: sesión iniciada como «{}»", s.name);
+    save(&s);
+    with_state(|st| {
+        st.connected = true;
+        st.name = s.name.clone();
+        st.pending = None;
+    });
+    fetch_and_send(&access, s)
 }
 
 /// Vuelve a pedir biblioteca y horas (en otro hilo). `force` = aunque se hiciera hace poco.
@@ -223,7 +267,8 @@ fn fetch_and_send(access: &str, mut s: Session) -> Result<()> {
     let mut by_ns: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     for r in &records {
         let (Some(ns), Some(item), Some(app)) = (r["namespace"].as_str(), r["catalogItemId"].as_str(), r["appName"].as_str()) else { continue };
-        if ns == "ue" || r["sandboxType"].as_str() == Some("PRIVATE") {
+        // (motor y herramientas fuera; lo privado solo si se ha jugado, p. ej. betas)
+        if ns == "ue" || (r["sandboxType"].as_str() == Some("PRIVATE") && !secs.contains_key(app)) {
             continue;
         }
         by_ns.entry(ns.to_string()).or_default().push((item.to_string(), app.to_string()));
@@ -233,17 +278,36 @@ fn fetch_and_send(access: &str, mut s: Session) -> Result<()> {
         for chunk in items.chunks(50) {
             let ids: Vec<&str> = chunk.iter().map(|c| c.0.as_str()).collect();
             let url = format!("{CATALOG}/{ns}/bulk/items?id={}&includeDLCDetails=true&includeMainGameDetails=true&country=ES&locale=es-ES", ids.join(","));
-            let Ok(v) = a.get(&url).header("Authorization", &auth).call().map_err(anyhow::Error::from).and_then(read_json) else { continue };
+            let v = a.get(&url).header("Authorization", &auth).call().map_err(anyhow::Error::from).and_then(read_json).unwrap_or_default();
             for (item, app) in chunk {
                 let it = &v[item.as_str()];
+                let mins = secs.get(app).copied().unwrap_or(0) / 60;
+                // lo jugado entra siempre, aunque Epic no lo marque como juego (p. ej. Fortnite)
+                if mins > 0 {
+                    let title = it["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from).or_else(|| known_name(app));
+                    if let Some(t) = title {
+                        games.insert(app.clone(), (t, mins));
+                        continue;
+                    }
+                }
                 let cats: Vec<&str> = it["categories"].as_array().map(|a| a.iter().filter_map(|c| c["path"].as_str()).collect()).unwrap_or_default();
                 let is_game = cats.contains(&"games") && !cats.iter().any(|c| c.starts_with("addons") || *c == "digitalextras" || *c == "software" || *c == "engines") && it["mainGameItem"].is_null();
                 let Some(title) = it["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) else { continue };
                 if !is_game {
                     continue;
                 }
-                let mins = secs.get(app).copied().unwrap_or(0) / 60;
                 games.insert(app.clone(), (title.to_string(), mins));
+            }
+        }
+    }
+    // horas de juegos que no salen en la biblioteca (gratuitos como Fortnite a veces no están)
+    for (app, sec) in &secs {
+        if sec / 60 > 0 && !games.contains_key(app) {
+            match known_name(app) {
+                Some(t) => {
+                    games.insert(app.clone(), (t, sec / 60));
+                }
+                None => info!("epic: {} min de «{app}», que no está en la biblioteca", sec / 60),
             }
         }
     }
@@ -263,12 +327,10 @@ fn fetch_and_send(access: &str, mut s: Session) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn code() {
-        assert_eq!(super::parse_code(r#"{"warning":"x","redirectUrl":"https://localhost/launcher/authorized?code=0123456789abcdef0123456789abcdef","authorizationCode":"0123456789abcdef0123456789abcdef","exchangeCode":null}"#).as_deref(), Some("0123456789abcdef0123456789abcdef"));
-        assert_eq!(super::parse_code(" 0123456789abcdef0123456789abcdef ").as_deref(), Some("0123456789abcdef0123456789abcdef"));
-        assert_eq!(super::parse_code("hola"), None);
+/// Nombre de un juego por su appName cuando Epic no lo da en la biblioteca.
+fn known_name(app: &str) -> Option<String> {
+    match app {
+        "Fortnite" => Some("Fortnite".into()),
+        _ => None,
     }
 }
