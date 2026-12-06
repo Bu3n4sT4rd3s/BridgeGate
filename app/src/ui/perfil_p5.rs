@@ -613,7 +613,9 @@ impl App {
             for g in ep["top"].as_array().cloned().unwrap_or_default().iter().take(4) {
                 rows.push((g[0].as_str().unwrap_or("").to_string(), format!("{} h", g[1].as_u64().unwrap_or(0))));
             }
-            let (state, note) = if eps.busy {
+            let (state, note) = if let Some((code, _)) = &eps.pending {
+                (State::Syncing, t(&format!("CONFIRMA EN LA WEB DE EPIC · Debe salir el código {code}. Al confirmar, esto se actualiza solo."), &format!("CONFIRM ON EPIC'S WEBSITE · It should show the code {code}. Once confirmed, this updates by itself.")))
+            } else if eps.busy {
                 (State::Syncing, t("Leyendo tu biblioteca y tus horas de Epic…", "Reading your Epic library and hours…"))
             } else if let Some(e) = &eps.error {
                 (State::Problem, e.clone())
@@ -631,7 +633,7 @@ impl App {
                 big: vec![(thousands_es(ep["games"].as_u64().unwrap_or(eps.games.len() as u64)), t("juegos", "games")), (thousands_es(ep["hours"].as_u64().unwrap_or(eps.games.iter().map(|g| g.1).sum::<u64>() / 60)), t("horas", "hours"))],
                 rows,
                 note,
-                buttons: if eps.connected { vec![(t("SINCRONIZAR AHORA", "SYNC NOW"), "epic_sync".into()), (t("DESCONECTAR", "DISCONNECT"), "epic_unlink".into())] } else { vec![(t("CONECTAR CUENTA DE EPIC", "CONNECT EPIC ACCOUNT"), "epic_login".into()), (t("PEGAR CÓDIGO", "PASTE CODE"), "epic_code".into())] },
+                buttons: if eps.pending.is_some() { vec![(t("ABRIR EPIC OTRA VEZ", "OPEN EPIC AGAIN"), "epic_reopen".into()), (t("CANCELAR", "CANCEL"), "epic_cancel".into())] } else if eps.connected { vec![(t("SINCRONIZAR AHORA", "SYNC NOW"), "epic_sync".into()), (t("DESCONECTAR", "DISCONNECT"), "epic_unlink".into())] } else { vec![(t("CONECTAR CUENTA DE EPIC", "CONNECT EPIC ACCOUNT"), "epic_login".into())] },
             });
         }
         let epic_done = !ep.is_null() || eps.connected;
@@ -672,8 +674,8 @@ impl App {
                 source: if k == "Epic" { t("se cuenta sola: biblioteca de la cuenta del launcher de este PC", "counted automatically: the account library from this PC's launcher") } else { t("se cuenta sola: juegos instalados en este PC", "counted automatically: games installed on this PC") },
                 big,
                 rows: if found { rows } else { vec![] },
-                note: if found { if k == "Epic" || inst.is_empty() { String::new() } else { t("Esta tienda no guarda en el PC la lista de lo que tienes comprado: salen los instalados.", "This store doesn't keep your purchases on the PC: installed games are shown.") } } else { t("No se ha encontrado en este PC.", "Not found on this PC.") },
-                buttons: if k == "Epic" { vec![(t("CONECTAR CUENTA DE EPIC", "CONNECT EPIC ACCOUNT"), "epic_login".into()), (t("PEGAR CÓDIGO", "PASTE CODE"), "epic_code".into()), (t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())] } else { vec![(t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())] },
+                note: if let (true, Some((code, _))) = (k == "Epic", crate::epic::state().pending) { t(&format!("CONFIRMA EN LA WEB DE EPIC · Debe salir el código {code}. Al confirmar, esto se actualiza solo."), &format!("CONFIRM ON EPIC'S WEBSITE · It should show the code {code}. Once confirmed, this updates by itself.")) } else if k == "Epic" && crate::epic::state().error.is_some() { crate::epic::state().error.unwrap_or_default() } else if found { if k == "Epic" || inst.is_empty() { String::new() } else { t("Esta tienda no guarda en el PC la lista de lo que tienes comprado: salen los instalados.", "This store doesn't keep your purchases on the PC: installed games are shown.") } } else { t("No se ha encontrado en este PC.", "Not found on this PC.") },
+                buttons: if k == "Epic" { if crate::epic::state().pending.is_some() { vec![(t("ABRIR EPIC OTRA VEZ", "OPEN EPIC AGAIN"), "epic_reopen".into()), (t("CANCELAR", "CANCEL"), "epic_cancel".into())] } else { vec![(t("CONECTAR CUENTA DE EPIC", "CONNECT EPIC ACCOUNT"), "epic_login".into()), (t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())] } } else { vec![(t("VOLVER A BUSCAR", "SEARCH AGAIN"), "rescan".into())] },
             });
         }
         let hide = x["hide_platforms"].as_bool().unwrap_or(false);
@@ -712,22 +714,11 @@ impl App {
                     crate::account::set_message(&t("Sincronizando… tarda unos segundos", "Syncing… it takes a few seconds"), false);
                 }
                 "epic_login" => {
-                    crate::xp::open_url(crate::epic::LOGIN_URL);
-                    crate::account::set_message(&t("Inicia sesión en Epic, copia todo lo que sale en la página (o el código) y pulsa PEGAR CÓDIGO.", "Sign in to Epic, copy everything on the page (or the code) and press PASTE CODE."), false);
+                    crate::epic::connect();
+                    crate::account::set_message(&t("Se abre la web de Epic: confirma allí y vuelve, Bridge;Gate se entera solo.", "Epic's website opens: confirm there and come back, Bridge;Gate will notice."), false);
                 }
-                "epic_code" => {
-                    #[cfg(windows)]
-                    let clip = crate::win::clipboard::get_text();
-                    #[cfg(not(windows))]
-                    let clip: Option<String> = None;
-                    match clip.as_deref().and_then(crate::epic::parse_code) {
-                        Some(code) => {
-                            crate::epic::login(code);
-                            crate::account::set_message(&t("Conectando con Epic…", "Connecting to Epic…"), false);
-                        }
-                        None => crate::account::set_message(&t("No hay ningún código de Epic copiado. Pulsa CONECTAR CUENTA DE EPIC, inicia sesión y copia lo que sale.", "There's no Epic code copied. Press CONNECT EPIC ACCOUNT, sign in and copy what appears."), true),
-                    }
-                }
+                "epic_reopen" => crate::epic::reopen(),
+                "epic_cancel" => crate::epic::cancel(),
                 "epic_sync" => {
                     crate::epic::sync(true);
                     crate::account::set_message(&t("Sincronizando Epic…", "Syncing Epic…"), false);
