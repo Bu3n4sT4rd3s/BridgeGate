@@ -834,6 +834,65 @@ pub fn catalog_cover(name: &str, tags: &[&str]) -> Option<Vec<u8>> {
     Some(body)
 }
 
+/// Carátula de un juego de Steam por su número (tienda de Steam; si no tiene vertical, la
+/// cabecera adaptada). En caché en disco, también «no tiene».
+pub fn steam_cover_id(appid: &str) -> Option<Vec<u8>> {
+    if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let dir = base().join("caratulas_catalogo2");
+    let f = dir.join(format!("steam-{appid}.jpg"));
+    let miss = dir.join(format!("steam-{appid}.no"));
+    if let Ok(d) = std::fs::read(&f) {
+        return Some(d);
+    }
+    if miss.exists() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let agent = agent();
+    for url in [
+        format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"),
+        format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg"),
+        format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"),
+        format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/header.jpg"),
+    ] {
+        if let Some(d) = get_bytes(&agent, &url, 3_000_000).filter(|d| image::load_from_memory(d).is_ok()) {
+            let d = if url.ends_with("header.jpg") { fit_vertical(&d) } else { d };
+            let _ = std::fs::write(&f, &d);
+            return Some(d);
+        }
+    }
+    let _ = std::fs::write(&miss, b"");
+    None
+}
+
+/// Carátula desde una dirección (p. ej. la imagen oficial de Epic). En caché en disco.
+pub fn url_cover(url: &str) -> Option<Vec<u8>> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let dir = base().join("caratulas_tienda3");
+    let key = short_hash(url);
+    let f = dir.join(format!("url-{key}.jpg"));
+    if let Ok(d) = std::fs::read(&f) {
+        return Some(d);
+    }
+    let d = get_bytes(&agent(), url, 8_000_000).filter(|d| image::load_from_memory(d).is_ok())?;
+    // (las de Epic son enormes: se reducen a 600 de ancho)
+    let d = match image::load_from_memory(&d) {
+        Ok(img) if img.width() > 700 => {
+            let small = img.resize(600, 900, image::imageops::FilterType::Triangle);
+            let mut out = std::io::Cursor::new(Vec::new());
+            if small.to_rgb8().write_to(&mut out, image::ImageFormat::Jpeg).is_ok() { out.into_inner() } else { d }
+        }
+        _ => d,
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&f, &d);
+    Some(fit_vertical(&d))
+}
+
 /// Igual, con la plataforma si es de consola (emuladores): (pista para buscar, colección de libretro).
 pub fn store_cover_for(name: &str, platform: Option<(&str, &str)>) -> Option<Vec<u8>> {
     let dir = base().join("caratulas_tienda3"); // (3: más fuentes; se vuelven a buscar las que faltaban)
