@@ -158,10 +158,17 @@ impl Ranking {
 
         // ---- lista
         let me = rows.iter().position(|r| r.me);
-        let mut list: Vec<Option<&RRow>> = rows.iter().skip(3 + self.scroll).take(VIS).map(Some).collect();
+        // (con 3 o menos solo estaría el podio y la derecha quedaba vacía: entonces salen todos)
+        let few = rows.len() <= 3;
+        let mut list: Vec<Option<&RRow>> = rows.iter().skip(if few { 0 } else { 3 + self.scroll }).take(VIS).map(Some).collect();
+        if rows.is_empty() {
+            text(&app, &l, 1366.0, 400.0, Align2::CENTER_CENTER, &tx("AQUÍ AÚN NO HAY NADIE", "NOBODY HERE YET"), bcb(), 34.0, 0.0, G4);
+        } else if few {
+            text(&app, &l, 934.0, 250.0 + rows.len() as f32 * 64.0 + 30.0, Align2::LEFT_CENTER, &tx("// Cuantos más amigos tengas, más larga será la lista.", "// The more friends you have, the longer the list."), mono(), 13.0, 3.0, G4);
+        }
         // (yo con mis vecinos cabemos sin saltos de puesto en lo que se ve)
         let contiguous = |a: usize, b: usize| rows.get(a).zip(rows.get(b)).is_some_and(|(x, y)| y.pos.saturating_sub(x.pos) as usize == b - a);
-        let shown_me = me.is_some_and(|m| m < 3 || (m >= 3 + self.scroll && m + 1 < 3 + self.scroll + VIS && contiguous(3 + self.scroll, m)));
+        let shown_me = few || me.is_some_and(|m| m < 3 || (m >= 3 + self.scroll && m + 1 < 3 + self.scroll + VIS && contiguous(3 + self.scroll, m)));
         if let (Some(m), false) = (me, shown_me) {
             list.truncate(VIS - 4);
             list.push(None);

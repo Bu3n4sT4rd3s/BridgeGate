@@ -180,9 +180,11 @@ impl Tareas {
                     text(&app, &l, x + 429.0, y + 77.0, Align2::CENTER_CENTER, &tx("HECHO", "DONE"), bc(), 22.0, 0.0, N);
                     progress(&app, l.r(x + 30.0, y + 84.0, 330.0, 8.0), 0.0, true);
                 } else {
-                    progress(&app, l.r(x + 30.0, y + 84.0, 400.0, 8.0), frac * t, false);
+                    // (la barra se acorta lo que ocupe el número: antes se pisaban)
                     let u = if task.min { " min" } else { "" };
-                    text(&app, &l, x + 490.0, y + 88.0, Align2::RIGHT_CENTER, &format!("{} / {}{u}", task.progress, task.target), mono(), 13.0, 2.0, G5);
+                    let g = text(&app, &l, x + 490.0, y + 88.0, Align2::RIGHT_CENTER, &format!("{} / {}{u}", task.progress, task.target), mono(), 13.0, 2.0, G5);
+                    let bar_end = (l.inv(g.left_center()).x - 16.0).min(x + 430.0);
+                    progress(&app, l.r(x + 30.0, y + 84.0, (bar_end - x - 30.0).max(60.0), 8.0), frac * t, false);
                 }
             }
             text(&app, &l, x, 926.0, Align2::LEFT_CENTER, foot, mono(), 12.0, 4.0, G4);
