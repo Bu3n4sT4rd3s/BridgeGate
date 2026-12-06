@@ -36,7 +36,6 @@ pub struct Unlock {
 
 pub enum Action {
     ConnectAll,
-    Later,
     Enter,
 }
 
@@ -139,13 +138,11 @@ impl Cuentas {
         text(&app, &l, 972.0, 770.0, Align2::LEFT_CENTER, &found_xp.to_string(), bc(), 24.0, 0.0, B);
         let any = cards.iter().any(|c| c.linkable && c.found && !c.linked);
         let mut act = None;
-        let (r1, w1) = button(ui, &app, &l, 960.0 - 260.0, 800.0, &if any { tx("CONECTAR TODO [ENTER]", "CONNECT ALL [ENTER]") } else { tx("SEGUIR [ENTER]", "CONTINUE [ENTER]") }, true, 24.0, "cta_ok");
-        let (r2, _) = button(ui, &app, &l, 960.0 - 240.0 + w1, 800.0, &tx("MÁS TARDE [ESC]", "LATER [ESC]"), false, 24.0, "cta_no");
+        let (r1, w1) = button(ui, &app, &l, 960.0 - 160.0, 800.0, &if any { tx("CONECTAR TODO [ENTER]", "CONNECT ALL [ENTER]") } else { tx("SEGUIR [ENTER]", "CONTINUE [ENTER]") }, true, 24.0, "cta_ok");
+        let _ = w1;
+        // (sin «más tarde»: si se salta, las estadísticas no se cargan hasta reiniciar)
         if r1.clicked() || k(Key::Enter) > 0 {
             act = Some(Action::ConnectAll);
-        }
-        if r2.clicked() || k(Key::Escape) > 0 {
-            act = Some(Action::Later);
         }
         text(&app, &l, 960.0, 880.0, Align2::CENTER_CENTER, &tx("← → VER · CADA CUENTA DE UNA PLATAFORMA SOLO PUEDE ESTAR EN UNA CUENTA DE BRIDGE;GATE · LUEGO, EN MI PERFIL › PLATAFORMAS", "← → VIEW · EACH PLATFORM ACCOUNT CAN ONLY BE IN ONE BRIDGE;GATE ACCOUNT · LATER, IN MY PROFILE › PLATFORMS"), mono(), 11.0, 3.0, G4);
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
@@ -274,6 +271,10 @@ impl Cuentas {
             if el < 4.0 {
                 ctx.request_repaint();
             }
+        }
+        // (no se puede salir hasta que estén las estadísticas y se hayan visto)
+        if u.waiting || el < 3.0 {
+            return None;
         }
         let (rb, _) = button(ui, app, l, 790.0, 880.0, &tx("ENTRAR A BRIDGE;GATE [ENTER]", "ENTER BRIDGE;GATE [ENTER]"), true, 26.0, "des_ok");
         text(app, l, 790.0, 950.0, Align2::LEFT_CENTER, &tx("LO QUE CONECTES MÁS TARDE TAMBIÉN SUMARÁ", "WHAT YOU CONNECT LATER WILL ADD UP TOO"), mono(), 11.0, 4.0, G4);

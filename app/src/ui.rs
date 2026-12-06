@@ -2779,6 +2779,9 @@ impl App {
             self.msg = tx!("«{}» no está disponible ahora", "«{}» isn't available now", pc.label);
             return;
         };
+        if !self.reconnecting {
+            self.forget_session_state();
+        }
         let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
         if self.reconnecting {
             if let Some(old) = &self.shared {
@@ -3324,7 +3327,8 @@ impl eframe::App for App {
         // (con el overlay abierto, las teclas son suyas)
         // (pantallas sin flechas propias —lo dicen en el fotograma anterior—: el mando mueve el foco por sus botones)
         let focus_nav = p5::take_focus_nav();
-        LAST_FOCUS_NAV.store(focus_nav, Ordering::Relaxed);
+        let hybrid = p5::take_own_list().filter(|_| !focus_nav);
+        LAST_FOCUS_NAV.store(focus_nav || hybrid.is_some(), Ordering::Relaxed);
         static HOOK: std::sync::Once = std::sync::Once::new();
         HOOK.call_once(|| {
             // En las pantallas con su propia selección (Medallas, Ajustes…), egui no debe dar el foco a
@@ -3348,6 +3352,48 @@ impl eframe::App for App {
                 for k in nav {
                     let mut key = [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::Enter, Key::Escape, Key::Q, Key::E][k as usize % 8];
                     let mut mods = egui::Modifiers::NONE;
+                    // pantallas con lista propia: un eje mueve la lista; el otro salta a los botones
+                    // (con un botón elegido, la cruceta va de botón en botón; sin nada más allá, o con
+                    // B, de vuelta a la lista; A lo pulsa con Espacio, que la pantalla no usa)
+                    if let Some(ol) = hybrid {
+                        let anchor = ol.anchor;
+                        let focused = ctx.memory(|m| m.focused()).filter(|_| !none_focused);
+                        if k < 4 {
+                            let on_axis = if k < 2 { ol.vertical } else { ol.horizontal };
+                            // (pasado el principio o el final de la lista, también a los botones)
+                            let back = matches!(k, 0 | 2);
+                            let past_end = on_axis && ((back && ol.first) || (!back && ol.last));
+                            if focused.is_some() || !on_axis || past_end {
+                                let from = focused.and_then(|id| ctx.viewport(|v| v.prev_pass.widgets.get(id).map(|w| w.rect))).unwrap_or(anchor);
+                                // (volver a lo elegido de la lista = soltar el foco)
+                                let t = pad_target(ctx, Some(from), k).filter(|id| !ctx.viewport(|v| v.prev_pass.widgets.get(*id).is_some_and(|w| w.rect.intersects(anchor.shrink(2.0)))));
+                                match t {
+                                    Some(id) => {
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                        none_focused = false;
+                                        p5::sfx::nav("mover");
+                                    }
+                                    None => {
+                                        if let Some(id) = focused {
+                                            ctx.memory_mut(|m| m.surrender_focus(id));
+                                            none_focused = true;
+                                        }
+                                    }
+                                }
+                                PAD_MODE.store(true, Ordering::Relaxed);
+                                continue;
+                            }
+                        } else if k == 4 && focused.is_some() {
+                            key = Key::Space;
+                        } else if k == 5 {
+                            if let Some(id) = focused {
+                                ctx.memory_mut(|m| m.surrender_focus(id));
+                                none_focused = true;
+                                PAD_MODE.store(true, Ordering::Relaxed);
+                                continue;
+                            }
+                        }
+                    }
                     // (B = volver: sin soltar antes el foco, la pantalla no lo recibe y había que pulsarlo dos veces)
                     if k == 5 {
                         ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
@@ -3437,7 +3483,7 @@ impl eframe::App for App {
             });
         }
                 // intro de la primera vez: encima de todo y sin dejar pasar teclas
-        if self.p5_intro.is_none() && self.p5_intro_pending && !self.cuentas_due() && self.p5_primera.is_none() && p5_style() && p5::intro::sample_ready() {
+        if self.p5_intro.is_none() && self.p5_intro_pending && !self.cuentas_due() && !self.cuentas_unknown() && self.p5_primera.is_none() && p5_style() && p5::intro::sample_ready() {
             self.p5_intro_pending = false;
             self.p5_intro = Some(Box::new(p5::intro::Intro::new()));
             self.screen = Screen::Menu;
@@ -5765,8 +5811,21 @@ impl App {
         }
     }
 
+    /// Olvida lo de la sala de la sesión anterior (juego elegido, pantalla, tiempos).
+    fn forget_session_state(&mut self) {
+        self.p5_salon = None;
+        self.p5_salon_game = None;
+        self.p5_salon_since = None;
+        self.p5_sala = None;
+        self.play_started = None;
+    }
+
     /// Entrar como invitado a la partida de otro PC.
     fn join_guest(&mut self, join: crate::account::JoinInfo, via: crate::account::GuestVia) {
+        // (nada de la sesión anterior: si no, al volver se buscaba el juego que había antes)
+        self.forget_session_state();
+        self.p5_solo = None;
+        self.p5_launch_after = None;
         let shared: Shared = Arc::new(Mutex::new(LibShared::default()));
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (res_tx, res_rx) = mpsc::channel();

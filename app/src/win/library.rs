@@ -1120,6 +1120,23 @@ pub fn detected_accounts() -> (Option<(String, String)>, Option<String>) {
     (steam, ra)
 }
 
+/// (XP) Minutos jugados por juego de Steam según este PC (localconfig.vdf de la cuenta con la que
+/// está Steam): valen aunque el perfil tenga las horas en privado. appid → minutos.
+pub fn steam_playtime() -> std::collections::BTreeMap<String, u64> {
+    let Some(root) = reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return Default::default() };
+    let root = PathBuf::from(root.replace('/', "\\"));
+    let Some((id64, _)) = detected_accounts().0 else { return Default::default() };
+    let Some(acc) = id64.parse::<u64>().ok().and_then(|v| v.checked_sub(76561197960265728)) else { return Default::default() };
+    let f = root.join("userdata").join(acc.to_string()).join("config").join("localconfig.vdf");
+    match std::fs::read_to_string(&f) {
+        Ok(t) => crate::library::steam_local_playtime(&t),
+        Err(e) => {
+            tracing::info!("xp: sin horas locales de Steam ({}): {e}", f.display());
+            Default::default()
+        }
+    }
+}
+
 /// (XP) Todos los juegos de la biblioteca (id, nombre original) para las medallas de género y saga.
 pub fn all_names() -> Vec<(String, String)> {
     entries().1.into_iter().map(|e| (e.game.id, e.game.name)).collect()

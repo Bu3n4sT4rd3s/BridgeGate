@@ -49,6 +49,9 @@ pub struct Event {
     /// Juegos instalados (id, nombre) (para «biblioteca»: medallas de género y saga).
     #[serde(default)]
     pub games: Vec<(String, String)>,
+    /// Minutos por juego de Steam según el PC (para «biblioteca»; valen con el perfil en privado).
+    #[serde(default)]
+    pub mins: BTreeMap<String, u64>,
 }
 
 fn no_hour() -> i8 {
@@ -170,6 +173,9 @@ pub struct Prog {
     /// Juegos instalados en los PCs de la cuenta (id → nombre).
     #[serde(default)]
     pub libgames: BTreeMap<String, String>,
+    /// Minutos de Steam según el PC (appid → minutos): si Steam no los da (horas privadas).
+    #[serde(default)]
+    pub steam_local: BTreeMap<String, u64>,
     #[serde(default)]
     pub steam: Option<Steam>,
     #[serde(default)]
@@ -552,6 +558,21 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
                 if p.libgames.len() < 5000 || p.libgames.contains_key(id) {
                     p.libgames.insert(id.chars().take(120).collect(), name.chars().take(100).collect());
                 }
+            }
+            // horas de Steam según el PC: se quedan las mayores; si cambian, se vuelve a sincronizar
+            let mut changed = false;
+            for (id, m) in ev.mins.iter().take(5000) {
+                if !id.bytes().all(|b| b.is_ascii_digit()) || id.len() > 12 {
+                    continue;
+                }
+                let e = p.steam_local.entry(id.clone()).or_insert(0);
+                if *m > *e {
+                    *e = (*m).min(10_000_000);
+                    changed = true;
+                }
+            }
+            if changed && p.steam.is_some() {
+                out.sync = true;
             }
         }
         "steam_link" | "steam_local" => {

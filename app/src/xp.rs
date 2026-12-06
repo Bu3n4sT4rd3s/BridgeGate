@@ -144,6 +144,13 @@ pub struct Detected {
 }
 
 static DETECTED: Mutex<Option<(Detected, Instant)>> = Mutex::new(None);
+static DETECT_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// ¿Ya se ha mirado el PC al menos una vez? (antes, detected() da una lista vacía)
+pub fn detection_done() -> bool {
+    let _ = detected();
+    DETECT_DONE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Lo que se ve en el PC (se mira como mucho cada 5 min, en otro hilo).
 pub fn detected() -> Option<Detected> {
@@ -156,6 +163,7 @@ pub fn detected() -> Option<Detected> {
         std::thread::spawn(|| {
             let d = detect_now();
             *DETECTED.lock().unwrap() = Some((d, Instant::now()));
+            DETECT_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         return old;
     }
@@ -184,7 +192,16 @@ fn detect_now() -> Detected {
 }
 
 /// Enlaza a mi cuenta lo encontrado en el PC (el servidor comprueba que no lo tenga otra cuenta).
+/// Reenviar la biblioteca en el siguiente repaso (tras conectar cuentas).
+static LIB_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pide reenviar la biblioteca (juegos y horas locales) en el siguiente repaso.
+pub fn resend_library() {
+    LIB_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn link_detected(d: &Detected, linked_steam: bool, linked_ra: bool) {
+    LIB_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
     if let (Some((id, name)), false) = (&d.steam, linked_steam) {
         command("steam_local", id, name, false);
     }
@@ -238,6 +255,19 @@ pub fn get(user: &str) -> Option<serde_json::Value> {
         }
         cur.map(|c| c.0)
     })
+}
+
+/// Fuerza a volver a pedir mis datos (tras conectar cuentas: el servidor tarda en sumarlas).
+pub fn refresh_mine() {
+    let Some(key) = crate::account::my_name().map(|n| n.to_lowercase()) else { return };
+    with(|c| {
+        if let Some(e) = c.data.get_mut(&key) {
+            e.1 = Instant::now() - Duration::from_secs(120);
+        }
+        if c.asked.get(&key).is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
+            c.asked.remove(&key);
+        }
+    });
 }
 
 /// Novedades por avisar (texto ya listo): subidas de nivel y medallas.
@@ -368,11 +398,15 @@ impl Tracker {
             return;
         }
         // una vez al día: cuántos juegos por tienda (Coleccionista, Multitienda)
-        if now / 86400 != self.lib_day {
+        // (y justo después de conectar cuentas: si no, hasta el día siguiente no llegaba nada)
+        if now / 86400 != self.lib_day || LIB_NOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
             self.lib_day = now / 86400;
             let counts = crate::win::library::store_counts();
             let games = crate::win::library::all_names();
-            send(serde_json::json!({ "id": format!("b-{}-{}", self.lib_day, rand::random::<u16>()), "kind": "biblioteca", "stores": counts, "games": games }));
+            // horas de Steam según este PC (por si el perfil las tiene en privado)
+            let mins = crate::win::library::steam_playtime();
+            tracing::info!("xp: biblioteca: {} juegos, {} con horas locales de Steam", games.len(), mins.len());
+            send(serde_json::json!({ "id": format!("b-{}-{}", self.lib_day, rand::random::<u16>()), "kind": "biblioteca", "stores": counts, "games": games, "mins": mins }));
         }
         let busy = crate::update::BUSY_HOST.load(std::sync::atomic::Ordering::Relaxed);
         let active = self.active() && !busy;

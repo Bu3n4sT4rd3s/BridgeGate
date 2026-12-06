@@ -125,12 +125,29 @@ pub struct Primera {
     logo: Option<egui::TextureHandle>,
     /// Temblor de la hoja tras un error (y_primera «sh», 400 ms).
     shake_at: Option<Instant>,
+    /// Ver la contraseña que se escribe (botón del ojo).
+    show_pw: bool,
+}
+
+/// Ojo para ver u ocultar la contraseña (tachado = oculta).
+fn eye(p: &Painter, l: &Lienzo, cx: f32, cy: f32, open: bool, c: Color32) {
+    let pts: Vec<Pos2> = (0..=16)
+        .map(|i| {
+            let a = i as f32 / 16.0 * std::f32::consts::TAU;
+            l.p(cx + 13.0 * a.cos(), cy + 7.5 * a.sin() * (1.0 - 0.35 * a.cos().abs()))
+        })
+        .collect();
+    p.add(Shape::closed_line(pts, l.stroke(2.0, c)));
+    p.circle_filled(l.p(cx, cy), l.s(3.6), c);
+    if !open {
+        p.line_segment([l.p(cx - 13.0, cy + 9.0), l.p(cx + 13.0, cy - 9.0)], l.stroke(2.4, c));
+    }
 }
 
 impl Primera {
     pub fn new(ctx: &egui::Context) -> Self {
         let now = std::time::Instant::now();
-        Self { start: now, step: 0, choice: 0, field: 0, mode: 0, err: String::new(), opened: now, done_at: None, logo: logo_color(ctx), shake_at: None }
+        Self { start: now, step: 0, choice: 0, field: 0, mode: 0, err: String::new(), opened: now, done_at: None, logo: logo_color(ctx), shake_at: None, show_pw: false }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: Data) -> Option<Action> {
@@ -393,7 +410,7 @@ impl Primera {
             let shown = if value.is_empty() {
                 text(app, l, 844.0, cy, Align2::LEFT_CENTER, &label.to_lowercase(), bcb(), 22.0, 0.5, if create { Color32::from_rgb(0xB0, 0xB0, 0xB0) } else { G3 });
                 0.0
-            } else if *pw {
+            } else if *pw && !self.show_pw {
                 diamonds(app, l, 840.0, cy, value.chars().count(), ink)
             } else {
                 let g = galley(app, l, value, bcb(), 22.0, 0.5, ink);
@@ -414,13 +431,23 @@ impl Primera {
                     let v = &mut ui.style_mut().visuals;
                     v.text_cursor.stroke = Stroke::NONE;
                     v.selection.bg_fill = Color32::TRANSPARENT;
-                    ui.put(fr, egui::TextEdit::singleline(*value).id(fid).frame(egui::Frame::NONE).text_color(Color32::TRANSPARENT).font(l.font(bcb(), 22.0)).password(*pw).desired_width(fr.width()))
+                    ui.put(fr, egui::TextEdit::singleline(*value).id(fid).frame(egui::Frame::NONE).text_color(Color32::TRANSPARENT).font(l.font(bcb(), 22.0)).password(*pw && !self.show_pw).desired_width(fr.width()))
                 }).inner;
                 if !resp.has_focus() {
                     resp.request_focus();
                 }
             }
-            if ui.interact(fr, ui.id().with(("prim_f", i)), egui::Sense::click()).clicked() {
+            // ojo: ver la contraseña
+            let eye_r = l.r(1116.0, cy - 16.0, 32.0, 30.0);
+            let eye_click = *pw && {
+                let er = ui.interact(eye_r, ui.id().with(("prim_ojo", i)), egui::Sense::click());
+                eye(app, l, 1132.0, cy, self.show_pw, if er.hovered() { ink } else { ink.gamma_multiply(0.6) });
+                er.on_hover_text(if self.show_pw { tx("Ocultar la contraseña", "Hide the password") } else { tx("Ver la contraseña", "Show the password") }).clicked()
+            };
+            if eye_click {
+                self.show_pw = !self.show_pw;
+                self.field = i;
+            } else if ui.interact(fr, ui.id().with(("prim_f", i)), egui::Sense::click()).clicked() {
                 self.field = i;
             }
             if create && i == 2 && !self.err.is_empty() {
@@ -506,16 +533,35 @@ pub fn lock(ui: &mut egui::Ui, user: &str, pw: &mut String, msg: Option<(String,
     let fr = l.r(645.0, 540.0, 555.0, 57.0);
     app.add(Shape::convex_polygon(skew_quad(fr, -10.0).to_vec(), N, Stroke::NONE));
     let id = egui::Id::new(("p5tf", "lock_pw"));
+    let show_id = egui::Id::new("lock_pw_ver");
+    let mut show = ctx.data(|d| d.get_temp::<bool>(show_id)).unwrap_or(false);
     let r = ui.scope(|ui| {
         let v = &mut ui.style_mut().visuals;
         v.text_cursor.stroke = Stroke::NONE;
         v.selection.bg_fill = Color32::TRANSPARENT;
-        ui.put(fr, egui::TextEdit::singleline(pw).id(id).password(true).frame(egui::Frame::NONE).font(l.font(mono(), 22.0)).text_color(Color32::TRANSPARENT).desired_width(fr.width()))
+        ui.put(fr, egui::TextEdit::singleline(pw).id(id).password(!show).frame(egui::Frame::NONE).font(l.font(mono(), 22.0)).text_color(Color32::TRANSPARENT).desired_width(fr.width()))
     }).inner;
     if !ctx.memory(|m| m.has_focus(id)) && !waiting {
         r.request_focus();
     }
-    let w = diamonds(&app, &l, 662.0, 568.5, pw.chars().count(), B);
+    // ojo: ver la contraseña (a la derecha del campo)
+    {
+        let er = ui.interact(l.r(1150.0, 548.0, 40.0, 40.0), ui.id().with("lock_ojo"), egui::Sense::click());
+        if er.clicked() {
+            show = !show;
+            ctx.data_mut(|d| d.insert_temp(show_id, show));
+        }
+        eye(&app, &l, 1168.0, 568.5, show, if er.hovered() { B } else { G4 });
+    }
+
+    let w = if show {
+        let g = galley(&app, &l, pw, mono(), 22.0, 0.0, B);
+        let w = g.size().x / l.scale;
+        app.galley(l.p(662.0, 568.5) - vec2(0.0, g.size().y / 2.0), g, B);
+        w + 4.0
+    } else {
+        diamonds(&app, &l, 662.0, 568.5, pw.chars().count(), B)
+    };
     if (ctx.input(|i| i.time) * 2.0).fract() < 0.6 && !waiting {
         app.rect_filled(l.r(668.0 + w, 553.0, 3.0, 31.0), 0.0, B);
     }

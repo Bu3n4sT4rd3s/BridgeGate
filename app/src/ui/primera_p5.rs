@@ -83,6 +83,19 @@ impl App {
         }
     }
 
+    /// Recién creada la cuenta: ¿aún no se sabe si tocará «Estas son tus cuentas»? (el intro espera, máx. 25 s)
+    pub(super) fn cuentas_unknown(&mut self) -> bool {
+        static T0: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        if !self.p5_onboarding || self.prof.xp_cuentas || crate::account::my_name().is_none() {
+            return false;
+        }
+        let t0 = *T0.lock().unwrap().get_or_insert_with(std::time::Instant::now);
+        if t0.elapsed() > Duration::from_secs(25) {
+            return false;
+        }
+        crate::xp::get("").is_none() || !crate::xp::detection_done()
+    }
+
     /// ¿Toca «Estas son tus cuentas»? (una vez; o justo después de crear la cuenta)
     pub(super) fn cuentas_due(&mut self) -> bool {
         if self.p5_cuentas.as_ref().is_some_and(|c| c.unlocked.is_some()) {
@@ -95,6 +108,9 @@ impl App {
             return false;
         }
         let Some(x) = crate::xp::get("") else { return false };
+        if !crate::xp::detection_done() {
+            return false;
+        }
         let Some(d) = crate::xp::detected() else { return false };
         let (ls, lr) = (!x["platforms"]["steam"].is_null(), !x["platforms"]["ra"].is_null());
         (d.steam.is_some() && !ls) || (d.ra.is_some() && !lr) || (self.p5_onboarding && (d.steam.is_some() || d.ra.is_some() || !d.stores.is_empty()))
@@ -129,7 +145,12 @@ impl App {
             linked: lr,
         });
         let unlock = self.p5_cuentas.as_ref().and_then(|c| c.unlocked).map(|t0| {
-            let waiting = t0.elapsed() < Duration::from_secs(6) && !muestra;
+            // hasta que el servidor haya sumado algo (Steam y RA tardan), como mucho 40 s
+            let empty = x["ledger"].as_array().is_none_or(|a| a.is_empty());
+            let waiting = !muestra && (t0.elapsed() < Duration::from_secs(6) || (empty && t0.elapsed() < Duration::from_secs(40)));
+            if waiting {
+                crate::xp::refresh_mine();
+            }
             let mut sources: Vec<(String, i64)> = Vec::new();
             for e in x["ledger"].as_array().cloned().unwrap_or_default() {
                 let t = e["text"].as_str().unwrap_or("").to_string();
@@ -174,14 +195,8 @@ impl App {
                 let _ = profile::save_profile(&self.prof);
                 scr.unlocked = Some(std::time::Instant::now());
             }
-            Some(Action::Later) => {
-                self.prof.xp_cuentas = true;
-                let _ = profile::save_profile(&self.prof);
-                self.p5_cuentas = None;
-                self.p5_onboarding = false;
-                self.p5_muestra_hecha = true;
-            }
             Some(Action::Enter) => {
+                crate::xp::refresh_mine();
                 self.p5_cuentas = None;
                 self.p5_onboarding = false;
                 self.p5_muestra_hecha = true;

@@ -30,7 +30,7 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::{
             BLACK_BRUSH, ClientToScreen, GetMonitorInfoW, GetStockObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-            MonitorFromWindow, ScreenToClient, ValidateRect,
+            InvalidateRect, MonitorFromWindow, ScreenToClient, ValidateRect,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -806,6 +806,8 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         })?
     };
     let hwnd_raw = hwnd.0 as usize;
+    FIRST_SHOWN.store(false, Ordering::SeqCst);
+    *LOAD_T0.lock().unwrap() = Some(Instant::now());
     let render_thread = {
         let (stats, running) = (stats.clone(), running.clone());
         std::thread::Builder::new().name("render".into()).spawn(move || {
@@ -817,6 +819,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
 
     unsafe {
         SetTimer(Some(hwnd), 1, 1000, None);
+        SetTimer(Some(hwnd), 2, 33, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -1653,6 +1656,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             warn!("render: {e:#}");
                             continue;
                         }
+                        FIRST_SHOWN.store(true, Ordering::SeqCst);
                         RENDER_MAX_US.fetch_max((win::now_us() - tr).max(0) as u64, Ordering::Relaxed);
                         let offset = stats.offset_us.load(Ordering::Relaxed);
                         let e2e = win::now_us() as i64 + offset - f.capture_us as i64;
@@ -1869,6 +1873,9 @@ pub static PC_QUALITY_OWN: AtomicBool = AtomicBool::new(false);
 
 /// Ctrl+Mayús+O: abrir/cerrar el menú de Puente (overlay) durante la partida.
 static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
+/// ¿Ya se ha pintado la primera imagen? (antes, la ventana enseña la pantalla de carga)
+static FIRST_SHOWN: AtomicBool = AtomicBool::new(false);
+static LOAD_T0: Mutex<Option<Instant>> = Mutex::new(None);
 /// La O del atajo está pulsada (para no contar la repetición).
 static O_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -2038,6 +2045,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             // Sin capturar, Alt solo no debe abrir el menú de sistema ni pitar.
             WM_SYSCHAR => LRESULT(0),
+            WM_TIMER if wparam.0 == 2 => {
+                // pantalla de carga animada hasta la primera imagen
+                if FIRST_SHOWN.load(Ordering::SeqCst) {
+                    let _ = KillTimer(Some(hwnd), 2);
+                } else {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
             WM_TIMER => {
                 update_title(hwnd);
                 LRESULT(0)
@@ -2087,6 +2103,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT if !FIRST_SHOWN.load(Ordering::SeqCst) => {
+                let t = LOAD_T0.lock().unwrap().map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                let sub = if crate::ui::en() { "WAITING FOR THE HOST'S PICTURE…" } else { "ESPERANDO LA IMAGEN DEL ANFITRIÓN…" };
+                win::hud::paint_loading(hwnd, t, sub);
+                LRESULT(0)
+            }
             WM_PAINT => {
                 let _ = ValidateRect(Some(hwnd), None);
                 LRESULT(0)

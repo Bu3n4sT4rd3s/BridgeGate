@@ -673,6 +673,7 @@ impl App {
                     }
                     *last = Some(std::time::Instant::now());
                     drop(last);
+                    crate::xp::resend_library();
                     crate::xp::command("sincronizar", "", "", false);
                     crate::account::set_message(&t("Sincronizando… tarda unos segundos", "Syncing… it takes a few seconds"), false);
                 }

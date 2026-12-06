@@ -426,36 +426,7 @@ impl Salon {
         if input && !typing {
             let k = |key: Key| ctx.input(|i| i.key_pressed(key));
             if self.modal.is_none() {
-                if k(Key::I) && d.can_invite {
-                    self.modal = Some(Modal::Invite { spectator: false, tab: 0, sel: Vec::new(), at: now });
-                    sfx::play("abrir");
-                }
-                if k(Key::T) {
-                    focus_field(&ctx, "zw_chat");
-                }
-                if k(Key::C) && d.creator {
-                    if let Some(c) = &d.code {
-                        act = Some(Action::Copy(c.code.clone()));
-                    }
-                }
-                if d.creator && d.admin {
-                    if k(Key::N) && d.code.is_none() {
-                        act = Some(Action::NewCode(self.code_opts));
-                        sfx::play("sello");
-                    }
-                    if k(Key::V) && d.code.is_some() {
-                        self.code_hidden = !self.code_hidden;
-                        sfx::play("interruptor");
-                    }
-                    if k(Key::O) {
-                        self.modal = Some(Modal::Code { at: now, draft: self.code_opts });
-                        sfx::play("abrir");
-                    }
-                }
-                if k(Key::G) && d.admin {
-                    self.modal = Some(Modal::Games { at: now, sel: 0 });
-                    sfx::play("abrir");
-                }
+                // (sin atajos de letras en la sala: lo pidió el usuario; Enter y Esc se quedan)
                 if k(Key::Enter) {
                     if d.admin {
                         act = Some(Action::Play);
@@ -466,21 +437,6 @@ impl Salon {
                 }
                 if k(Key::Escape) {
                     act = Some(Action::End);
-                }
-                if let Some(v) = d.vote.as_ref().filter(|v| v.can && v.mine.is_none()) {
-                    let _ = v;
-                    if self.cast.is_none() {
-                        if k(Key::F1) {
-                            self.cast = Some(true);
-                            sfx::play("confirmar");
-                            act = Some(Action::Room(RoomCmd::Cast { yes: true }));
-                        }
-                        if k(Key::F2) {
-                            self.cast = Some(false);
-                            sfx::play("volver");
-                            act = Some(Action::Room(RoomCmd::Cast { yes: false }));
-                        }
-                    }
                 }
             } else if k(Key::Escape) {
                 self.modal = None;
@@ -558,7 +514,7 @@ impl Salon {
             heavy(&app, &l, x, 362.0, Align2::LEFT_TOP, &name, 40.0, B);
             text(&app, &l, x, 413.0, Align2::LEFT_CENTER, &tx(&format!("EN {} · {} JUGADORES MÁX.", d.pc.to_uppercase(), d.max), &format!("ON {} · {} PLAYERS MAX.", d.pc.to_uppercase(), d.max)), mono(), 14.0, 2.0, G5);
             if d.admin {
-                let (r, _) = btn(ui, &app, &l, x, 433.0, &tx("CAMBIAR JUEGO [G]", "CHANGE GAME [G]"), Btn::Outline, 20.0, "game");
+                let (r, _) = btn(ui, &app, &l, x, 433.0, &tx("CAMBIAR JUEGO", "CHANGE GAME"), Btn::Outline, 20.0, "game");
                 if r.clicked() && self.modal.is_none() {
                     self.modal = Some(Modal::Games { at: now, sel: 0 });
                     sfx::play("abrir");
@@ -650,7 +606,7 @@ impl Salon {
                     let q = skew_quad(r, -10.0).to_vec();
                     let c = if hov { B } else { G3 };
                     app.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(3.0, c), l.s(8.0), l.s(6.0)));
-                    let lab = if d.can_invite { tx(&format!("J{} · LIBRE — + INVITAR [I]", i + 1), &format!("P{} · FREE — + INVITE [I]", i + 1)) } else { tx(&format!("J{} · LIBRE", i + 1), &format!("P{} · FREE", i + 1)) };
+                    let lab = if d.can_invite { tx(&format!("J{} · LIBRE — + INVITAR", i + 1), &format!("P{} · FREE — + INVITE", i + 1)) } else { tx(&format!("J{} · LIBRE", i + 1), &format!("P{} · FREE", i + 1)) };
                     text(&app, &l, 456.0, y + 33.0, Align2::CENTER_CENTER, &lab, bc(), 22.0, 0.0, if hov { B } else { G4 });
                     if resp.clicked() && self.modal.is_none() && d.can_invite {
                         self.modal = Some(Modal::Invite { spectator: false, tab: 0, sel: Vec::new(), at: now });
@@ -775,7 +731,7 @@ impl Salon {
         if d.can_invite {
             header(&app, y, &tx("INVITAR", "INVITE"), &tx("AMIGOS O GRUPOS", "FRIENDS OR GROUPS"));
             y += 51.0;
-            let (r1, w1) = btn(ui, &app, &l, x0, y, &tx("+ INVITAR [I]", "+ INVITE [I]"), Btn::Filled, 24.0, "inv");
+            let (r1, w1) = btn(ui, &app, &l, x0, y, &tx("+ INVITAR", "+ INVITE"), Btn::Filled, 24.0, "inv");
             let (r2, _) = btn(ui, &app, &l, x0 + w1 + 8.0, y + 2.0, &tx("COMO ESPECTADOR", "AS SPECTATOR"), Btn::Outline, 20.0, "invesp");
             if self.modal.is_none() && (r1.clicked() || r2.clicked()) {
                 self.modal = Some(Modal::Invite { spectator: r2.clicked(), tab: 0, sel: Vec::new(), at: now });
@@ -1108,7 +1064,7 @@ impl Salon {
         let enabled = self.modal.is_none();
         match &d.code {
             None => {
-                let lab = tx("GENERAR CÓDIGO [N]", "CREATE CODE [N]");
+                let lab = tx("GENERAR CÓDIGO", "CREATE CODE");
                 let g = galley(p, l, &lab, bc(), 26.0, 0.0, N);
                 let bw = g.size().x / l.scale + 52.0;
                 let (rb, _) = btn(ui, p, l, x0 + (w - bw) / 2.0, y + 34.0, &lab, Btn::Filled, 26.0, "gencode");
@@ -1165,8 +1121,8 @@ impl Salon {
                     sfx::play("interruptor");
                 }
                 // botones
-                let (rc, wc) = op(ui, p, l, x0 + 16.0, y + 88.0, &tx("COPIAR [C]", "COPY [C]"), true, 17.0, 0.0, "zw_cp", enabled);
-                let (ro, wo) = op(ui, p, l, x0 + 26.0 + wc, y + 88.0, &tx("OPCIONES [O]", "OPTIONS [O]"), false, 17.0, 0.0, "zw_op", enabled);
+                let (rc, wc) = op(ui, p, l, x0 + 16.0, y + 88.0, &tx("COPIAR", "COPY"), true, 17.0, 0.0, "zw_cp", enabled);
+                let (ro, wo) = op(ui, p, l, x0 + 26.0 + wc, y + 88.0, &tx("OPCIONES", "OPTIONS"), false, 17.0, 0.0, "zw_op", enabled);
                 let (rd, _) = op(ui, p, l, x0 + 36.0 + wc + wo, y + 88.0, &tx("BORRAR", "DELETE"), false, 17.0, 0.0, "zw_del", enabled);
                 if rc {
                     *act = Some(Action::Copy(c.code.clone()));
@@ -1287,7 +1243,7 @@ impl Salon {
                 let by = y + 140.0;
                 if v.can && mine.is_none() {
                     let mut bx = px;
-                    for (yes, lab) in [(true, tx("SÍ [F1]", "YES [F1]")), (false, "NO [F2]".to_string())] {
+                    for (yes, lab) in [(true, tx("SÍ", "YES")), (false, "NO".to_string())] {
                         let g = galley(&top, l, &lab, bc(), 28.0, 0.0, N);
                         let bw = g.size().x / l.scale + 40.0;
                         let br = l.r(bx, by, bw, 38.0);
@@ -1647,11 +1603,11 @@ impl Salon {
                 }
                 if d.solo {
                     // ver el escritorio en vez de un juego (si ese PC no lo permite, lo dice el aviso)
-                    let labd = tx("VER EL ESCRITORIO [D]", "SEE THE DESKTOP [D]");
+                    let labd = tx("VER EL ESCRITORIO", "SEE THE DESKTOP");
                     let gd = galley(p, l, &labd, bc(), 22.0, 0.0, B);
                     let dw = gd.size().x / l.scale + 28.0;
                     let (rd, _) = btn(ui, p, l, x + w / 2.0 - dw / 2.0, py, &labd, Btn::Outline, 22.0, "zwgdesk");
-                    if rd.clicked() || input && ctx.input(|i| i.key_pressed(Key::D)) {
+                    if rd.clicked()  {
                         *act = Some(Action::Desktop);
                         sfx::play("confirmar");
                         close = true;
