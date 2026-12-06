@@ -128,6 +128,8 @@ struct App {
     p5_crop: Option<p5::recorte::Recorte>,
     /// ZZ2 · ventana del marco del perfil.
     p5_marco: Option<p5::marco::Marco>,
+    /// Elegir un juego favorito del perfil (rejilla de carátulas).
+    p5_fav: Option<p5::favorito::Favorito>,
     /// Puestos del ranking que se están viendo (se guardan al salir, para las flechas ▲▼).
     p5_rank_now: Option<(String, std::collections::HashMap<String, u64>)>,
     /// Al conectar con otro PC desde «ajustes del juego»: abrir este juego en cuanto llegue la lista.
@@ -695,6 +697,7 @@ impl App {
             p5_ctl: None,
             p5_crop: None,
             p5_marco: None,
+            p5_fav: None,
             p5_rank_now: None,
             p5_launch_after: None,
             p5_pcg_saved: None,

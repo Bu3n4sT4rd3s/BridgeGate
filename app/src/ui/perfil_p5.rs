@@ -120,7 +120,9 @@ impl App {
             }
             _ => self.p5_psub = 0,
         }
-        p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones; Medallas y Ranking tienen las suyas)
+        if self.p5_fav.is_none() {
+            p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones; Medallas y Ranking tienen las suyas)
+        }
         use p5::perfil::{Action, Badge, Data, Xp};
         let x = xp_of(if other.is_some() { &user } else { "" });
         let xp = x.as_ref().map(|x| Xp {
@@ -304,7 +306,7 @@ impl App {
             let favs = self.prof.card.favorites();
             for (i, k) in ["fav0", "fav1", "fav2"].into_iter().enumerate() {
                 let label = if favs[i].is_empty() { t("+ ELEGIR FAVORITO", "+ PICK A FAVORITE") } else { favs[i].to_uppercase() };
-                add(k, Row::Button { title: t(&format!("Favorito {}", i + 1), &format!("Favorite {}", i + 1)), help: t("Enter pasa al siguiente juego (al final, vacío)", "Enter goes to the next game (empty at the end)"), label });
+                add(k, Row::Button { title: t(&format!("Favorito {}", i + 1), &format!("Favorite {}", i + 1)), help: t("Enter abre tus juegos para elegir uno", "Enter opens your games to pick one"), label });
             }
             add("", Row::Group(t("QUÉ SE VE EN MI PERFIL", "WHAT MY PROFILE SHOWS")));
             add("show_game", Row::Switch { title: t("A qué estoy jugando", "What I'm playing"), help: t("Si lo quitas, nadie lo verá (tampoco tus amigos)", "If off, nobody sees it (not even friends)"), on: self.prof.card.show_game });
@@ -322,13 +324,18 @@ impl App {
             if let Some(i) = keys.iter().position(|k| *k == ["fav0", "fav1", "fav2"][slot.min(2)]) {
                 scr.form.sel = i;
             }
+            // (hueco vacío pulsado en el perfil: directamente a elegir)
+            self.p5_fav = Some(p5::favorito::Favorito::new(slot.min(2)));
         }
         if std::env::var_os("PUENTE_P5_MARCO").is_some() && self.p5_marco.is_none() && !MUESTRA_MARCO.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.p5_marco = Some(p5::marco::Marco::new(1, [0xE8, 0xC5, 0x47]));
         }
-        let marco_open = self.p5_marco.is_some();
+        let marco_open = self.p5_marco.is_some() || self.p5_fav.is_some();
         let (act, ev) = scr.ui(ui, &data, atlas, &mut rows, input && !marco_open && self.crop.is_none());
         let (act, ev) = if marco_open { (None, None) } else { (act, ev) };
+        if self.p5_fav.is_some() {
+            self.fav_picker(&ctx);
+        }
         if marco_open {
             if let Some(o) = self.p5_marco.as_mut().and_then(|m| m.ui(&ctx, ctx.content_rect(), [0xF1, 0xF0, 0xEC])) {
                 if let p5::marco::Out::Save(frame, color) = o {
@@ -370,20 +377,8 @@ impl App {
                     self.p5_marco = Some(p5::marco::Marco::new(self.prof.card.frame, self.prof.card.accent));
                     p5::sfx::play("abrir");
                 }
-                (_, k) if k.starts_with("fav") && k.len() == 4 => {
-                    let slot = (k.as_bytes()[3] - b'0') as usize;
-                    let cur = self.prof.card.favorites();
-                    let mut names: Vec<String> = self.local.iter().map(|g| g.name.clone()).filter(|n| !cur.iter().enumerate().any(|(j, c)| j != slot && c == n)).collect();
-                    names.sort();
-                    names.dedup();
-                    let i = names.iter().position(|n| *n == cur[slot]);
-                    let next = match i {
-                        None if cur[slot].is_empty() => names.first().cloned().unwrap_or_default(),
-                        None => String::new(),
-                        Some(i) if i + 1 < names.len() => names[i + 1].clone(),
-                        _ => String::new(),
-                    };
-                    self.prof.card.set_favorite(slot, next);
+                (_, k) if k.starts_with("fav") && k.len() == 4 && e == p5::form::Ev::Pressed => {
+                    self.p5_fav = Some(p5::favorito::Favorito::new((k.as_bytes()[3] - b'0') as usize));
                 }
                 (Row::Switch { on, .. }, "show_game") => self.prof.card.show_game = *on,
                 (Row::Switch { on, .. }, k) => {
@@ -725,4 +720,46 @@ fn lib_epic_owned() -> usize {
     return crate::win::library::epic_owned().len();
     #[cfg(not(windows))]
     0
+
+}
+
+impl App {
+    /// Rejilla para elegir un juego favorito (abierta desde Editar perfil o un hueco vacío).
+    fn fav_picker(&mut self, ctx: &egui::Context) {
+        use p5::favorito::{Item, Out};
+        let Some(slot) = self.p5_fav.as_ref().map(|f| f.slot.min(2)) else { return };
+        let cur = self.prof.card.favorites();
+        let q = self.p5_fav.as_ref().map(|f| f.search.to_lowercase()).unwrap_or_default();
+        let mut games: Vec<crate::library::Game> = self.local.iter().filter(|g| q.is_empty() || g.name.to_lowercase().contains(&q)).cloned().collect();
+        games.sort_by_key(|g| g.name.to_lowercase());
+        games.dedup_by(|a, b| a.name == b.name);
+        let vis = self.p5_fav.as_ref().map(|f| f.visible(games.len())).unwrap_or(0..0);
+        let items: Vec<Item> = games
+            .iter()
+            .enumerate()
+            .map(|(i, g)| Item {
+                name: g.name.clone(),
+                hours: g.played / 3600,
+                tex: if vis.contains(&i) { self.local_tex(ctx, &g.id) } else { None },
+                taken: cur.iter().enumerate().any(|(j, c)| j != slot && *c == g.name),
+            })
+            .collect();
+        let out = self.p5_fav.as_mut().and_then(|f| f.ui(ctx, ctx.content_rect(), &items, &cur[slot]));
+        match out {
+            Some(Out::Pick(name)) => {
+                self.prof.card.set_favorite(slot, name);
+                let _ = profile::save_profile(&self.prof);
+                self.profile_edited();
+                self.p5_fav = None;
+            }
+            Some(Out::Clear) => {
+                self.prof.card.set_favorite(slot, String::new());
+                let _ = profile::save_profile(&self.prof);
+                self.profile_edited();
+                self.p5_fav = None;
+            }
+            Some(Out::Close) => self.p5_fav = None,
+            None => {}
+        }
+    }
 }
