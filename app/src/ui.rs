@@ -4109,7 +4109,7 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
         crate::update::upload_logs_background(k);
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size([1260.0, 686.0]).with_min_inner_size([900.0, 490.0]).with_visible(!hidden).with_transparent(!cfg!(windows) && std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
+        viewport: egui::ViewportBuilder::default().with_title("Bridge;Gate").with_icon(app_icon()).with_inner_size(std::env::var("PUENTE_VENTANA_TAM").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some([w.parse::<f32>().ok()?, h.parse::<f32>().ok()?]))).unwrap_or([1260.0, 686.0])).with_min_inner_size([900.0, 490.0]).with_visible(!hidden).with_transparent(!cfg!(windows) && std::env::var_os("PUENTE_SIN_TRANSPARENCIA").is_none()).with_decorations(std::env::var_os("PUENTE_VENTANA_WINDOWS").is_some()),
         // suavizado de la tarjeta (MSAA): las formas que pinta la app a mano (inclinadas,
         // semitransparentes, curvas) no tienen el de egui y salían con escalera
         multisampling: if std::env::var_os("PUENTE_SIN_MSAA").is_some() { 0 } else { 4 },
