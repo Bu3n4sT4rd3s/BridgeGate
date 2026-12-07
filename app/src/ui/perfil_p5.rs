@@ -404,7 +404,17 @@ impl App {
         match act {
             None | Some(Action::EditDone) => {}
             Some(Action::Notices) => self.p5_notices_req = true,
-            Some(Action::Back) => self.screen = if other.is_some() { Screen::Friends } else { Screen::Menu },
+            Some(Action::Back) => {
+                let to_rank = other.as_ref().is_some_and(|o| self.profile_from_rank.as_deref() == Some(o.to_lowercase().as_str()));
+                self.profile_from_rank = None;
+                if to_rank {
+                    p5::sfx::play("volver");
+                    self.screen = Screen::Profile;
+                    self.p5_psub = 2;
+                } else {
+                    self.screen = if other.is_some() { Screen::Friends } else { Screen::Menu };
+                }
+            }
             Some(Action::Sub(s)) => {
                 self.p5_psub = s;
                 p5::sfx::play("abrir");
@@ -480,7 +490,17 @@ impl App {
             self.p5_rank_now = Some((kind.to_string(), rs.iter().map(|r| (r.user.clone(), r.pos)).collect()));
         }
         let hide = xp_of("").and_then(|x| x["hide_rank"].as_bool()).unwrap_or(false);
-        let d = p5::ranking::Data { rows, hide, notices };
+        let scroll = self.p5_ranking.as_ref().map(|r| r.scroll).unwrap_or(0);
+        let (mut avatars, mut banners) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        for u in p5::ranking::visible_users(rows.as_deref().unwrap_or(&[]), scroll) {
+            if let Some(t) = self.user_avatar_tex(&ctx, &u) {
+                avatars.insert(u.clone(), t);
+            }
+            if let Some(t) = self.user_banner_tex(&ctx, &u) {
+                banners.insert(u, t);
+            }
+        }
+        let d = p5::ranking::Data { rows, hide, notices, avatars, banners };
         let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
         let scr = self.p5_ranking.get_or_insert_with(|| Box::new(p5::ranking::Ranking::new(&ctx)));
         let act = scr.ui(ui, &d, atlas, input);
@@ -498,6 +518,8 @@ impl App {
             Some(p5::ranking::Action::Hide(h)) => crate::xp::command("privacidad", "", "rank", h),
             Some(p5::ranking::Action::Profile(u)) => {
                 self.p5_psub = 0;
+                // (al salir de su perfil se vuelve al ranking, no a amigos)
+                self.profile_from_rank = Some(u.to_lowercase());
                 self.open_profile(u);
             }
         }

@@ -151,6 +151,8 @@ struct App {
     p5_psub: u8,
     p5_medallas: Option<Box<p5::medallas::Medallas>>,
     p5_ranking: Option<Box<p5::ranking::Ranking>>,
+    /// Perfil ajeno abierto desde el ranking: Esc vuelve allí.
+    profile_from_rank: Option<String>,
     p5_tareas: Option<Box<p5::tareas::Tareas>>,
     p5_plat: Option<Box<p5::plataformas::Plataformas>>,
     p5_notices_req: bool,
@@ -714,6 +716,7 @@ impl App {
             p5_psub: 0,
             p5_medallas: None,
             p5_ranking: None,
+            profile_from_rank: None,
             p5_tareas: None,
             p5_plat: None,
             p5_notices_req: false,
