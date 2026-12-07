@@ -26,10 +26,10 @@ fn sample_xp() -> serde_json::Value {
         b("racha", "Racha", 1, 3, now - 90000),
         b("g_shooter", "Shooters", 2, 3, now - 100000),
         b("g_terror", "Terror", 0, 3, 0),
-        b("s_ff", "Final Fantasy", 1, 3, now - 110000),
-        b("s_mario", "Mario", 0, 3, 0),
+        b("g_carreras", "Carreras", 1, 3, now - 110000),
+        b("g_estrategia", "Estrategia", 0, 3, 0),
     ];
-    for id in ["director", "fotografo", "mensajero", "explorador", "sala_llena", "embajador", "coleccionista", "monotematico", "variado", "retro", "maraton", "rareza", "perfeccionista", "hardcore", "multitienda", "semana_completa", "aniversario", "fundador", "probador", "g_moba", "g_lucha", "g_carreras", "g_souls", "g_estrategia", "g_mmo", "g_supervivencia", "g_deportes", "multiplataforma", "teclado"] {
+    for id in ["director", "fotografo", "mensajero", "explorador", "sala_llena", "embajador", "coleccionista", "monotematico", "variado", "retro", "maraton", "rareza", "perfeccionista", "hardcore", "multitienda", "semana_completa", "aniversario", "fundador", "probador", "g_moba", "g_lucha", "g_souls", "g_mmo", "g_supervivencia", "g_deportes", "multiplataforma", "teclado"] {
         badges.push(b(id, &id.replace('_', " "), 0, 3, 0));
     }
     let t = |text: &str, p: u64, tg: u64, done: bool, xp: u64| serde_json::json!({ "text": text, "progress": p, "target": tg, "min": false, "done": done, "xp": xp });

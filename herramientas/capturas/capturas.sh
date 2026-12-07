@@ -21,12 +21,12 @@ mkdir -p "$R/docs/img"
 for n in menu biblioteca conectar perfil amigos juego compartir accesos pc ajustes sala; do
   python3 -c "from PIL import Image;Image.open('$W/fotos/$n.jpg').convert('RGB').resize((1600,900),Image.LANCZOS).save('$R/docs/img/$n.jpg',quality=85,optimize=True)"
 done
-# GIF: grabación de la pantalla virtual mientras se navega
+# GIF: grabación (sin -transdiff, GitHub dejaba restos de un fotograma en el siguiente) de la pantalla virtual mientras se navega
 lanzar 1280x720
 docker exec -d pvista sh -c "ffmpeg -loglevel error -f x11grab -framerate 30 -video_size 1280x720 -i :5 -c:v libx264 -preset ultrafast -crf 16 /out/rec.mp4"
 python3 "$H/drive.py" "$W" "$H/gif.txt" >/dev/null
 docker exec pvista pkill -INT ffmpeg; sleep 3
-docker run --rm -v "$W":/w -v "$R/docs":/d puente-vista ffmpeg -loglevel error -y -ss 1 -i /w/rec.mp4 -filter_complex "fps=12,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" /d/demo.gif
+docker run --rm -v "$W":/w -v "$R/docs":/d puente-vista ffmpeg -loglevel error -y -ss 1 -i /w/rec.mp4 -filter_complex "fps=10,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none" -gifflags -transdiff /d/demo.gif
 # diagrama (con las fuentes de la app)
 docker run --rm -v "$R/app/assets/p5":/usr/share/fonts/app -v "$R/docs":/d puente-vista sh -c 'fc-cache -f >/dev/null; rsvg-convert -z 1.5 -o /d/como-funciona.png /d/como-funciona.svg'
 echo "listo: docs/demo.gif, docs/img/*.jpg, docs/como-funciona.png"

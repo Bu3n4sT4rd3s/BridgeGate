@@ -5605,7 +5605,7 @@ impl App {
     /// Datos de ejemplo (PCs, conexiones, juegos) para las capturas.
     fn fake_data(&mut self) {
         let g = |id: &str, name: &str, played: u64| Game { id: id.into(), name: name.into(), source: "Steam".into(), fav: false, played, last: crate::store::now_secs().saturating_sub(86400 * 2) };
-        let games = vec![g("steam:960090", "Bloons TD 6", 123 * 3600), g("steam:730", "Counter-Strike 2", 40 * 3600), g("custom:1", "Minecraft", 300 * 3600), g("custom:2", "Juego de prueba", 0), g("steam:1145360", "Hades", 15 * 3600)];
+        let games = vec![g("custom:10", "Neon Drift", 123 * 3600), g("custom:11", "Hollow Peaks", 40 * 3600), g("custom:12", "Grid Zero", 300 * 3600), g("custom:13", "Star Courier", 0), g("custom:14", "Paper Moon", 15 * 3600)];
         self.local = games.clone();
         self.prof.name = "Nova".into();
         self.hosts = vec![PairedHost { name: "PC-SALON".into(), host_id: "AB12-CD34-EF56-GH78".into(), noise_public: "clave-host".into(), paired_at: 0, alias: Some("PC del salón".into()), profile_name: Some("Nova".into()), fps: None, mbps: None, codec: None, res: None, macs: vec!["00:11:22:33:44:55".into()], sens: None }];
@@ -5635,7 +5635,7 @@ impl App {
             let mut s = sh.lock().unwrap();
             s.games = games;
             s.running = true;
-            s.status = crate::library::GameStatus { state: "jugando".into(), name: "Bloons TD 6".into(), msg: String::new(), desk: String::new() };
+            s.status = crate::library::GameStatus { state: "jugando".into(), name: "Neon Drift".into(), msg: String::new(), desk: String::new() };
             let mv = |id: u32, user: &str, device: &str, admin: bool, keyboard: bool, wants: bool| crate::room::MemberView { id, user: user.into(), device: device.into(), admin, keyboard, wants_keyboard: wants, pcs: if id == 1 { 2 } else { 1 }, spectator: id == 3, muted: false, slot: if id == 3 { 0 } else { id as u8 }, wants_play: id == 3, queued: 0, ..Default::default() };
             s.room = Some(crate::room::RoomView {
                 you: 1,
@@ -5646,11 +5646,11 @@ impl App {
                 guests_launch: false,
                 others_invite: true,
                 max_spectators: 4,
-                vote: Some(crate::room::VoteView { text: "cambiar a «Hades»".into(), kind: Some(crate::room::VoteKind::Game { id: "steam:1145360".into(), name: "Hades".into() }), by: "Marc".into(), yes: 1, no: 0, needed: 2, secs_left: 21, mine: None }),
+                vote: Some(crate::room::VoteView { text: "cambiar a «Paper Moon»".into(), kind: Some(crate::room::VoteKind::Game { id: "custom:14".into(), name: "Paper Moon".into() }), by: "Marc".into(), yes: 1, no: 0, needed: 2, secs_left: 21, mine: None }),
                 last_vote: None,
                 last_vote_kind: None,
                 status: "jugando".into(),
-                game: "Bloons TD 6".into(),
+                game: "Neon Drift".into(),
                 picked: String::new(),
                 reserved: vec![(3, "Pau".into(), 95)],
             });
@@ -5661,18 +5661,18 @@ impl App {
         self.shared = Some(sh);
         self.connected_to = Some("PC del salón".into());
         self.last_host = Some(0);
-        self.play_started = std::time::Instant::now().checked_sub(Duration::from_secs(21 * 60)).map(|t| ("Bloons TD 6".to_string(), t));
+        self.play_started = std::time::Instant::now().checked_sub(Duration::from_secs(21 * 60)).map(|t| ("Neon Drift".to_string(), t));
         // amigos de ejemplo
         use puente_proto::{AccountInfo, DeviceInfo, FriendInfo};
         let dev = |id: &str, label: &str, online: bool, status: &str| DeviceInfo { id: id.into(), label: label.into(), online, status: status.into(), wake: false };
         let id = crate::store::Identity::generate().unwrap();
-        let join = crate::account::JoinInfo::new(&id, "PC-MARC", "Hades").unwrap();
+        let join = crate::account::JoinInfo::new(&id, "PC-MARC", "Paper Moon").unwrap();
         crate::account::set_example(
             AccountInfo {
                 name: Some("nova".into()),
                 devices: vec![dev("A", "PORTATIL", true, ""), dev("B", "PC-SALON", false, "")],
                 friends: vec![
-                    FriendInfo { name: "marc".into(), devices: vec![dev("C", "PC-MARC", true, r#"{"game":"Hades","players":2,"max":4}"#)] },
+                    FriendInfo { name: "marc".into(), devices: vec![dev("C", "PC-MARC", true, r#"{"game":"Paper Moon","players":2,"max":4}"#)] },
                     FriendInfo { name: "laia".into(), devices: vec![dev("D", "SOBREMESA", false, "")] },
                 ],
                 requests_in: vec!["pau".into()],
