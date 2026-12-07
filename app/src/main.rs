@@ -383,7 +383,7 @@ fn ask(question: &str) -> String {
 
 fn menu() -> Option<Vec<String>> {
     println!();
-    println!("  PUENTE — ¿qué quieres hacer en este PC?");
+    println!("  BRIDGE;GATE — ¿qué quieres hacer en este PC?");
     println!("    1) Compartir mis juegos (este es PC2, el host)");
     println!("    2) Jugar en un PC2 ya emparejado (este es PC1)");
     println!("    3) Emparejar este PC con un PC2 nuevo (solo la primera vez)");

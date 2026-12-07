@@ -20,7 +20,7 @@ fn perm_rows() -> Vec<(&'static str, String, String)> {
         ("locked", tx!("Entrar con el PC bloqueado o encenderlo", "Come in while locked or turn it on"), tx!("Usar el PC aunque esté bloqueado o apagado (si está preparado).", "Use the PC even if it's locked or off (if set up).")),
         ("power", tx!("Apagar, reiniciar o suspender", "Shut down, restart or sleep"), tx!("Desde el menú de la partida.", "From the game menu.")),
         ("clipboard", tx!("Portapapeles compartido", "Shared clipboard"), tx!("Lo que se copia en un PC se puede pegar en el otro.", "What's copied on one PC can be pasted on the other.")),
-        ("files", tx!("Enviarme archivos", "Send me files"), tx!("Se guardan en Descargas\\Puente.", "They're saved in Downloads\\Puente.")),
+        ("files", tx!("Enviarme archivos", "Send me files"), tx!("Se guardan en Descargas\\Bridge;Gate.", "They're saved in Downloads\\Bridge;Gate.")),
         ("ask", tx!("Pedirme permiso cada vez", "Ask me every time"), tx!("Te sale un aviso para aceptar o rechazar cada vez que quiera entrar.", "You get a notice to accept or reject every time they want in.")),
     ]
 }

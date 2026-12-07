@@ -679,7 +679,7 @@ pub fn run(args: HostArgs) -> Result<()> {
     let host_id = h.host_id.clone();
     println!();
     println!("  ┌──────────────────────────────────────────────────┐");
-    println!("  │  PUENTE · modo host (PC2)                         │");
+    println!("  │  BRIDGE;GATE · modo host (PC2)                    │");
     println!("  │  Nombre: {:<40}│", identity.name);
     println!("  │  ID de este PC: {:<33}│", host_id);
     println!("  └──────────────────────────────────────────────────┘");
@@ -1867,7 +1867,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "archivo") {
                         let dir = fin.parent().map(|p| p.display().to_string()).unwrap_or_default();
                         let open = format!("open|{dir}");
-                        win::toast::show(&format!("archivo:{name}"), "Archivo recibido", &format!("{name} (en Descargas\\Puente)"), &[(open.as_str(), "Abrir la carpeta")]);
+                        win::toast::show(&format!("archivo:{name}"), "Archivo recibido", &format!("{name} (en Descargas\\Bridge;Gate)"), &[(open.as_str(), "Abrir la carpeta")]);
                     }
                 }
             }
@@ -2047,7 +2047,7 @@ struct IncomingFile {
 }
 
 fn downloads_dir() -> std::path::PathBuf {
-    std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(|| ".".into()).join("Downloads").join("Puente")
+    std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(|| ".".into()).join("Downloads").join("Bridge;Gate")
 }
 
 /// MACs de este PC (se calculan una vez).

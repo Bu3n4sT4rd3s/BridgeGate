@@ -358,7 +358,7 @@ pub fn set_installed(on: bool) -> bool {
         sc(&["stop", NAME]);
         sc(&["delete", NAME]);
         std::thread::sleep(Duration::from_millis(500));
-        let ok = sc(&["create", NAME, "binPath=", &bin, "start=", "auto", "DisplayName=", "Puente"]);
+        let ok = sc(&["create", NAME, "binPath=", &bin, "start=", "auto", "DisplayName=", "Bridge;Gate"]);
         sc(&["description", NAME, "Permite jugar con Bridge;Gate aunque el PC esté bloqueado o sin sesión iniciada."]);
         sc(&["failure", NAME, "reset=", "86400", "actions=", "restart/5000"]);
         let _ = std::fs::write(dir.join("activo"), b"1");

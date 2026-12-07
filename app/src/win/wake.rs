@@ -190,7 +190,7 @@ pub fn open_router(host_id: &str) -> (u16, String, bool, bool) {
     let bcast = format!("{}.{}.{}.255", o[0], o[1], o[2]);
     let mut last = String::new();
     for (target, what) in [(bcast.as_str(), "toda la red"), (&igd.local_ip.to_string() as &str, "este PC")] {
-        match crate::upnp::add_udp(&igd, port, target, 9, "Puente encendido") {
+        match crate::upnp::add_udp(&igd, port, target, 9, "Bridge;Gate encendido") {
             Ok(()) => {
                 info!("encendido: router «{}»: puerto UDP {port} → {target}:9 ({what}); IP pública {ext_ip}", igd.name);
                 let note = if cgnat { " · ⚠ tu operador comparte la IP (CG-NAT): desde fuera no llegará; se usará el relevo" } else { "" };

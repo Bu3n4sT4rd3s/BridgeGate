@@ -140,7 +140,7 @@ impl App {
                     self.send(Cmd::SendFile(f));
                 }
             }
-            help(ui, tx!("Se guarda en Descargas\\Puente del otro PC.", "It's saved in the other PC's Downloads\\Puente."));
+            help(ui, tx!("Se guarda en Descargas\\Bridge;Gate del otro PC.", "It's saved in the other PC's Downloads\\Bridge;Gate."));
             if !fs.is_empty() {
                 ui.label(RichText::new(fs).small().color(Color32::LIGHT_GRAY));
             }
@@ -250,8 +250,8 @@ impl App {
                 add("gq", Row::Chips { title: t(&format!("Para «{}»", status.name), &format!("For «{}»", status.name)), help: t("Competitivo: más fps y menos retraso. Tranquilo: mejor imagen.", "Competitive: more fps, less delay. Calm: better picture."), opts: vec![format!("AUTO · {auto}"), t("COMPETITIVO", "COMPETITIVE"), "NORMAL".into(), t("TRANQUILO", "CALM")], cur });
             }
             add("", Row::Group(t("CAPTURAS", "CAPTURES")));
-            add("shot", Row::Button { title: t("Captura", "Screenshot"), help: t("Ctrl+Mayús+P · se guarda en Imágenes\\Puente.", "Ctrl+Shift+P · saved in Pictures\\Puente."), label: t("CAPTURAR", "TAKE") });
-            add("clip", Row::Button { title: t("Guardar los últimos 30 s", "Save the last 30 s"), help: t("Ctrl+Mayús+G · se guarda en Vídeos\\Puente.", "Ctrl+Shift+G · saved in Videos\\Puente."), label: t("GUARDAR", "SAVE") });
+            add("shot", Row::Button { title: t("Captura", "Screenshot"), help: t("Ctrl+Mayús+P · se guarda en Imágenes\\Bridge;Gate.", "Ctrl+Shift+P · saved in Pictures\\Bridge;Gate."), label: t("CAPTURAR", "TAKE") });
+            add("clip", Row::Button { title: t("Guardar los últimos 30 s", "Save the last 30 s"), help: t("Ctrl+Mayús+G · se guarda en Vídeos\\Bridge;Gate.", "Ctrl+Shift+G · saved in Videos\\Bridge;Gate."), label: t("GUARDAR", "SAVE") });
             if let Some((m, _)) = backend::capture_result() {
                 add("", Row::Info { title: t("Última", "Last"), value: m.to_uppercase() });
             }
@@ -319,7 +319,7 @@ impl App {
                 };
                 add("", Row::Group(t("COMPARTIR", "SHARE")));
                 add("clipb", Row::Switch { title: t("Portapapeles compartido", "Shared clipboard"), help: t("Lo que copies en un PC se puede pegar en el otro (texto).", "What you copy on one PC can be pasted on the other (text)."), on: clip });
-                add("file", Row::Button { title: t("Enviar archivo", "Send file"), help: if fs.is_empty() { t("Se guarda en Descargas\\Puente del otro PC.", "It's saved in the other PC's Downloads\\Puente.") } else { fs }, label: t("ELEGIR…", "PICK…") });
+                add("file", Row::Button { title: t("Enviar archivo", "Send file"), help: if fs.is_empty() { t("Se guarda en Descargas\\Bridge;Gate del otro PC.", "It's saved in the other PC's Downloads\\Bridge;Gate.") } else { fs }, label: t("ELEGIR…", "PICK…") });
             }
             add("", Row::Group(t("APAGAR EL OTRO PC", "TURN OFF THE OTHER PC")));
             add("p3", Row::Button { title: t("Suspender", "Sleep"), help: t("Se cortará la conexión.", "The connection will drop."), label: t("SUSPENDER", "SLEEP") });

@@ -40,7 +40,7 @@ pub fn spawn_file_sender(path: std::path::PathBuf, id: u32, sock: Arc<Transport>
             let Some((done, missing)) = parse_ack(&ack, id) else { break };
             if done {
                 crate::xp::funcion("archivo");
-                return set(format!("«{name}» enviado (en el otro PC: Descargas\\Puente)"));
+                return set(format!("«{name}» enviado (en el otro PC: Descargas\\Bridge;Gate)"));
             }
             let base = missing.first().copied().unwrap_or(next_new);
             let mut todo: Vec<u32> = missing.into_iter().filter(|i| *i < next_new).collect();

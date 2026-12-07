@@ -151,7 +151,7 @@ impl App {
                 if self.prof.wake_on {
                     add("wk_fr", Row::Switch { title: t("Mis amigos también pueden encenderlo", "My friends can turn it on too"), help: String::new(), on: self.prof.wake_friends });
                     if !always {
-                        add("", Row::Info { title: t("Activa «Estar siempre disponible»", "Turn on «Always available»"), value: t("SIN ÉL NO HABRÁ PUENTE AL ENCENDER", "WITHOUT IT THERE'S NO PUENTE AFTER BOOT") });
+                        add("", Row::Info { title: t("Activa «Estar siempre disponible»", "Turn on «Always available»"), value: t("SIN ÉL NO HABRÁ BRIDGE;GATE AL ENCENDER", "WITHOUT IT THERE'S NO BRIDGE;GATE AFTER BOOT") });
                     }
                     if w.analyzing {
                         add("", Row::Info { title: t("Analizando la placa, la red y el router…", "Analyzing the motherboard, network and router…"), value: String::new() });
