@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" font-family="'Barlow Condensed','Arial Narrow','Helvetica Neue',Arial,sans-serif">
+  <defs>
+    <pattern id="rayas" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)">
+      <rect width="14" height="14" fill="#141414"/>
+      <rect width="6" height="14" fill="#1c1c1c"/>
+    </pattern>
+    <marker id="pf" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f2f0eb"/>
+    </marker>
+    <marker id="pg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="560" fill="url(#rayas)"/>
+  <text x="40" y="58" fill="#8a8a8a" font-family="'Share Tech Mono',monospace" font-size="15" letter-spacing="4">// CÓMO FUNCIONA</text>
+  <text x="38" y="104" fill="#f2f0eb" font-size="46" font-weight="800" font-style="italic">TU PC CON LOS JUEGOS → CUALQUIER OTRO PC</text>
+
+  <!-- PC2 anfitrión -->
+  <g transform="translate(60,170)">
+    <polygon points="10,10 330,0 320,250 0,260" fill="#3a3a3a"/>
+    <polygon points="0,0 320,-10 310,240 -10,250" fill="#f2f0eb"/>
+    <text x="24" y="44" fill="#141414" font-family="'Share Tech Mono',monospace" font-size="13" letter-spacing="3">PC ANFITRIÓN · WINDOWS</text>
+    <text x="22" y="96" fill="#141414" font-size="44" font-weight="800" font-style="italic">PC CON JUEGOS</text>
+    <g fill="#141414" font-family="'Share Tech Mono',monospace" font-size="14">
+      <text x="24" y="136">▸ captura el juego (WGC)</text>
+      <text x="24" y="162">▸ vídeo por la gráfica (H.264/HEVC)</text>
+      <text x="24" y="188">▸ audio del juego</text>
+      <text x="24" y="214">▸ mandos virtuales · teclado · ratón</text>
+    </g>
+  </g>
+
+  <!-- PC1 cliente -->
+  <g transform="translate(810,170)">
+    <polygon points="10,10 330,0 320,250 0,260" fill="#3a3a3a"/>
+    <polygon points="0,0 320,-10 310,240 -10,250" fill="#141414" stroke="#f2f0eb" stroke-width="3"/>
+    <text x="24" y="44" fill="#8a8a8a" font-family="'Share Tech Mono',monospace" font-size="13" letter-spacing="3">PC DONDE JUEGAS · WIN / MAC</text>
+    <text x="22" y="96" fill="#f2f0eb" font-size="44" font-weight="800" font-style="italic">TU PC</text>
+    <g fill="#f2f0eb" font-family="'Share Tech Mono',monospace" font-size="14">
+      <text x="24" y="136">▸ ve y oye el juego</text>
+      <text x="24" y="162">▸ envía mando, teclado y ratón</text>
+      <text x="24" y="188">▸ micro, portapapeles, archivos</text>
+      <text x="24" y="214">▸ sala con amigos (J2, J3, J4)</text>
+    </g>
+  </g>
+
+  <!-- Flechas directas -->
+  <line x1="400" y1="300" x2="800" y2="300" stroke="#f2f0eb" stroke-width="4" marker-end="url(#pf)"/>
+  <text x="600" y="288" fill="#f2f0eb" text-anchor="middle" font-size="22" font-weight="700" font-style="italic">VÍDEO + AUDIO</text>
+  <line x1="800" y1="345" x2="400" y2="345" stroke="#f2f0eb" stroke-width="4" marker-end="url(#pf)"/>
+  <text x="600" y="375" fill="#f2f0eb" text-anchor="middle" font-size="22" font-weight="700" font-style="italic">MANDOS · TECLADO · RATÓN · VOZ</text>
+  <text x="600" y="402" fill="#8a8a8a" text-anchor="middle" font-family="'Share Tech Mono',monospace" font-size="13" letter-spacing="2">WEBRTC · DIRECTO EN CASA O POR INTERNET</text>
+
+  <!-- Servidor -->
+  <g transform="translate(410,450)">
+    <polygon points="6,6 386,0 380,72 0,78" fill="#3a3a3a"/>
+    <polygon points="0,0 380,-6 374,66 -6,72" fill="#141414" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="190" y="28" fill="#f2f0eb" text-anchor="middle" font-size="24" font-weight="800" font-style="italic">SERVIDOR BRIDGE;GATE</text>
+    <text x="190" y="52" fill="#8a8a8a" text-anchor="middle" font-family="'Share Tech Mono',monospace" font-size="12" letter-spacing="1">cuentas · emparejar · salas · XP · relevo TURN</text>
+  </g>
+  <line x1="410" y1="480" x2="330" y2="430" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#pg)"/>
+  <line x1="790" y1="480" x2="870" y2="430" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#pg)"/>
+</svg>

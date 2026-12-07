@@ -1,0 +1,37 @@
+nada
+quieto
+ir menu
+quieto
+foto menu
+ir biblioteca
+quieto
+foto biblioteca
+ir conectar
+quieto
+foto conectar
+ir compartir
+quieto
+foto compartir
+ir amigos
+quieto
+foto amigos
+ir perfil
+esperar 1500
+quieto
+foto perfil
+ir juego
+quieto
+foto juego
+ir pc
+quieto
+foto pc
+ir sesion
+esperar 4000
+quieto
+foto sesion
+ir ajustes 0
+quieto
+foto ajustes
+ir accesos
+quieto
+foto accesos
