@@ -3565,6 +3565,10 @@ impl eframe::App for App {
             }
         }
         p5::frame_over(ui.ctx());
+        if p5::hud_home_clicked() && !self.overlay && self.screen != Screen::Menu {
+            p5::sfx::play("volver");
+            self.screen = Screen::Menu;
+        }
         self.p5_transitions(&ctx);
         p5::hover_sound(&ctx);
         p5::chrome_end();
