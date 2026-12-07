@@ -3,7 +3,7 @@
 # autoprueba) y la publica en el servidor de señalización.
 # Lo ejecuta cron cada 2 minutos. Solo copia: la firma la comprueba cada PC antes de instalar.
 set -euo pipefail
-REPO=Bu3n4sT4rd3s/puente
+REPO=Bu3n4sT4rd3s/BridgeGate
 DIR="$(cd "$(dirname "$0")" && pwd)/actualizaciones"
 mkdir -p "$DIR"
 TAGS=$(gh release list -R "$REPO" -L 30 --json tagName -q '.[].tagName' | grep '^upd-[0-9]*$' | sort -t- -k2 -n -r || true)

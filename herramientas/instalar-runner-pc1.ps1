@@ -13,7 +13,7 @@ if (-not (Test-Path "$dir\config.cmd")) {
     Expand-Archive -Force $zip $dir
     Remove-Item $zip
 }
-.\config.cmd --unattended --url https://github.com/Bu3n4sT4rd3s/puente --token $Token `
+.\config.cmd --unattended --url https://github.com/Bu3n4sT4rd3s/BridgeGate --token $Token `
     --name PC1-PORTATIL --labels puente-pc1 --no-default-labels --work _work --replace `
     --runasservice --windowslogonaccount "NT AUTHORITY\SYSTEM"
 Write-Host "`nListo: el ejecutor del PC1 está instalado y en marcha." -ForegroundColor Green
