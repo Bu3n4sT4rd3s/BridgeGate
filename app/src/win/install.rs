@@ -33,7 +33,16 @@ fn start_menu_link() -> Option<PathBuf> {
 }
 
 fn desktop_link() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Desktop").join("Bridge;Gate.lnk"))
+    // (el escritorio de verdad: con OneDrive no está en %USERPROFILE%\Desktop)
+    let known = unsafe {
+        windows::Win32::UI::Shell::SHGetKnownFolderPath(&windows::Win32::UI::Shell::FOLDERID_Desktop, windows::Win32::UI::Shell::KNOWN_FOLDER_FLAG(0), None).ok().map(|p| {
+            let s = p.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+            s
+        })
+    };
+    let dir = known.filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Desktop")))?;
+    Some(dir.join("Bridge;Gate.lnk"))
 }
 
 /// ¿Se está ejecutando desde la carpeta de instalación?
@@ -105,7 +114,9 @@ pub fn install() -> Result<PathBuf> {
         shortcut(&l, &exe).context("acceso directo del menú Inicio")?;
     }
     if let Some(l) = desktop_link() {
-        let _ = shortcut(&l, &exe);
+        if let Err(e) = shortcut(&l, &exe) {
+            warn!("acceso directo del escritorio ({}): {e:#}", l.display());
+        }
     }
     let exe_s = exe.display().to_string();
     let un = format!("\"{exe_s}\" --desinstalar");
