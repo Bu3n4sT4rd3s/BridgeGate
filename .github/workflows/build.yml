@@ -227,7 +227,8 @@ jobs:
         run: |
           gh release create "upd-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Actualizacion ${{ github.run_number }}" --notes "Paquete firmado de la compilación ${{ github.run_number }}" --prerelease
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      # Descarga fija «Latest» (siempre el mismo enlace: releases/latest/download/puente-windows.zip).
+      # Descarga fija «Latest» (siempre el mismo enlace: releases/latest/download/BridgeGate-Instalador.exe
+      # y puente-windows.zip).
       # (no es lo que usan las actualizaciones automáticas: si falla, no pasa nada)
       - name: Descarga fija (Latest)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
@@ -240,6 +241,13 @@ jobs:
           Copy-Item $zip.FullName dist\puente-windows.zip
           # (la publicación «descargar» ya existe: se cambia el zip y el título)
           gh release upload descargar dist\puente-windows.zip --repo "${{ github.repository }}" --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Instalador de un solo .exe (lleva el mismo paquete dentro; crea los accesos directos)
+          $env:INSTALADOR_ZIP = $zip.FullName
+          cargo build --release -p instalador
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item target\release\instalador.exe dist\BridgeGate-Instalador.exe
+          gh release upload descargar dist\BridgeGate-Instalador.exe --repo "${{ github.repository }}" --clobber
           if ($LASTEXITCODE -ne 0) { exit 1 }
           gh release edit descargar --repo "${{ github.repository }}" --title "Bridge;Gate para Windows - version ${{ github.run_number }}" --latest
       # (el paquete suelto, el último: no debe impedir publicar si GitHub se queda sin espacio)

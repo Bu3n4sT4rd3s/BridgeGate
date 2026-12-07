@@ -1,0 +1,17 @@
+[package]
+name = "instalador"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Instalador de Bridge;Gate (un .exe): lleva dentro el paquete de la versión, lo descomprime en una
+# carpeta temporal y ejecuta «puente.exe --instalar» (copia a Programas, accesos directos, abre la app).
+
+[dependencies]
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+winresource = "0.1"
