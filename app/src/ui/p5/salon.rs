@@ -292,7 +292,7 @@ fn letter(s: &str) -> String {
 
 /// Avatar redondo: foto si la hay; si no, la inicial.
 #[allow(clippy::too_many_arguments)]
-fn avatar(p: &Painter, l: &Lienzo, c: Pos2, d: f32, name: &str, tex: Option<&egui::TextureHandle>, bg: Color32, fg: Color32, px: f32) {
+pub(super) fn avatar(p: &Painter, l: &Lienzo, c: Pos2, d: f32, name: &str, tex: Option<&egui::TextureHandle>, bg: Color32, fg: Color32, px: f32) {
     let rad = l.s(d / 2.0);
     if let Some(t) = tex {
         // (foto recortada en círculo: abanico de triángulos con la textura)

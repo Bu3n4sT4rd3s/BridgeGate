@@ -22,6 +22,42 @@ pub struct Data {
     pub rows: Option<Vec<RRow>>,
     pub hide: bool,
     pub notices: usize,
+    /// Fotos y banners por usuario (en minúsculas); sin foto, la inicial.
+    pub avatars: std::collections::HashMap<String, egui::TextureHandle>,
+    pub banners: std::collections::HashMap<String, egui::TextureHandle>,
+}
+
+/// Usuarios que se ven ahora (podio, la lista con su desplazamiento y mis vecinos), para pedir solo sus fotos.
+pub fn visible_users(rows: &[RRow], scroll: usize) -> Vec<String> {
+    let mut v: Vec<String> = rows.iter().take(3).chain(rows.iter().skip(3 + scroll).take(9)).map(|r| r.user.to_lowercase()).collect();
+    if let Some(m) = rows.iter().position(|r| r.me) {
+        v.extend(rows.iter().skip(m.saturating_sub(1)).take(3).map(|r| r.user.to_lowercase()));
+    }
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Imagen recortada para cubrir un cuadrilátero (como object-fit: cover), teñida con `tint`.
+fn tex_quad(p: &Painter, q: &[Pos2], t: &egui::TextureHandle, tint: Color32) {
+    let bb = Rect::from_points(q);
+    let [tw, th] = t.size();
+    let (ia, ra) = (tw as f32 / th.max(1) as f32, bb.width() / bb.height().max(1.0));
+    let uvr = if ia > ra {
+        let w = ra / ia;
+        Rect::from_min_max(pos2(0.5 - w / 2.0, 0.0), pos2(0.5 + w / 2.0, 1.0))
+    } else {
+        let h = ia / ra;
+        Rect::from_min_max(pos2(0.0, 0.5 - h / 2.0), pos2(1.0, 0.5 + h / 2.0))
+    };
+    let mut mesh = egui::Mesh::with_texture(t.id());
+    for v in q {
+        let f = (*v - bb.min) / bb.size();
+        mesh.vertices.push(egui::epaint::Vertex { pos: *v, uv: uvr.min + f * uvr.size(), color: tint });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(Shape::mesh(mesh));
 }
 
 pub enum Action {
@@ -34,7 +70,7 @@ pub enum Action {
 pub struct Ranking {
     enter: Anim,
     pub tab: usize,
-    scroll: usize,
+    pub scroll: usize,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -124,15 +160,19 @@ impl Ranking {
             let col = [Color32::from_rgb(0xB8, 0xB8, 0xBE), B, Color32::from_rgb(0x9A, 0x9A, 0xA2)][slot];
             let q = [l.p(x + 16.0, top + 84.0), l.p(x + w + 16.0, top + 84.0), l.p(x + w, 954.0), l.p(x, 954.0)];
             geom::fill(&app, &q, col);
-            super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&q)), &l, &q, col.gamma_multiply(0.9), 30.0);
+            if let Some(bt) = d.banners.get(&r.user.to_lowercase()) {
+                // (su banner dentro de la columna, aclarado con el color del puesto para que se lea el texto oscuro)
+                tex_quad(&app, &q, bt, Color32::WHITE);
+                geom::fill(&app, &q, col.gamma_multiply(0.62));
+            } else {
+                super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&q)), &l, &q, col.gamma_multiply(0.9), 30.0);
+            }
             app.rect_filled(l.r(x + 16.0, top + 84.0, w, 14.0), 0.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
             // número gigante de fondo
             text(&app.with_clip_rect(Rect::from_points(&q).intersect(app.clip_rect())), &l, x + w / 2.0, 880.0 + dy, Align2::CENTER_CENTER, &(idx + 1).to_string(), bc(), 200.0, 0.0, col.gamma_multiply(0.8));
             let c = l.p(x + w / 2.0 + 8.0, top + 70.0);
             app.circle_filled(c, l.s(76.0), Color32::from_rgb(0x9A, 0x9A, 0xA0));
-            app.circle_filled(c, l.s(68.0), Color32::from_rgb(0x2A, 0x2A, 0x2F));
-            let letter: String = r.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            text(&app, &l, x + w / 2.0 + 8.0, top + 72.0, Align2::CENTER_CENTER, &letter, bc(), 70.0, 0.0, B);
+            super::salon::avatar(&app, &l, c, 136.0, &r.user, d.avatars.get(&r.user.to_lowercase()), Color32::from_rgb(0x2A, 0x2A, 0x2F), B, 70.0);
             if idx == 0 {
                 let cr = l.p(x + w / 2.0 + 8.0, top - 16.0);
                 let s = l.s(1.0);
@@ -186,14 +226,17 @@ impl Ranking {
             let rr = l.r(x, y, 870.0, 56.0);
             let y = y - 4.0;
             let q = skew_quad(rr, -3.0).to_vec();
-            app.add(Shape::convex_polygon(q, if r.me { B } else { Color32::from_rgb(0x15, 0x15, 0x18) }, Stroke::NONE));
+            app.add(Shape::convex_polygon(q.clone(), if r.me { B } else { Color32::from_rgb(0x15, 0x15, 0x18) }, Stroke::NONE));
+            if let Some(bt) = d.banners.get(&r.user.to_lowercase()) {
+                // (su banner de fondo, oscurecido; en mi fila, aclarado para que siga resaltando)
+                tex_quad(&app, &q, bt, Color32::WHITE);
+                app.add(Shape::convex_polygon(q, if r.me { Color32::from_white_alpha(215) } else { Color32::from_black_alpha(175) }, Stroke::NONE));
+            }
             let fg = if r.me { N } else { B };
             let dim = if r.me { G3 } else { G4 };
             text(&app, &l, x + 108.0, y + 34.0, Align2::RIGHT_CENTER, &r.pos.to_string(), bc(), 38.0, 0.0, if r.me { N } else { G4 });
             let c = l.p(x + 146.0, y + 32.0);
-            app.circle_filled(c, l.s(22.0), if r.me { N } else { Color32::from_rgb(0x2A, 0x2A, 0x2F) });
-            let letter: String = r.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            text(&app, &l, x + 146.0, y + 33.0, Align2::CENTER_CENTER, &letter, bc(), 22.0, 0.0, B);
+            super::salon::avatar(&app, &l, c, 44.0, &r.user, d.avatars.get(&r.user.to_lowercase()), if r.me { N } else { Color32::from_rgb(0x2A, 0x2A, 0x2F) }, B, 22.0);
             let name = if r.hidden { format!("{} · {}", r.user.to_uppercase(), tx("OCULTO", "HIDDEN")) } else { r.user.to_uppercase() };
             text(&app, &l, x + 186.0, y + 26.0, Align2::LEFT_CENTER, &name, bc(), 28.0, 0.0, fg);
             text(&app, &l, x + 187.0, y + 48.0, Align2::LEFT_CENTER, rank_name(r.rank), mono(), 11.0, 3.0, dim);
