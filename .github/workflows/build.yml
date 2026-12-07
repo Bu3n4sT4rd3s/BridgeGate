@@ -106,7 +106,6 @@ jobs:
           }
           Copy-Item $vig dist\puente\
           Get-ChildItem dist\puente | Format-Table Name, Length
-          Copy-Item LEEME-PRUEBA.txt dist\puente\
       # Autoprueba de punta a punta: un PC2 y PC1 simulados en este Windows, con el servidor real
       # y un juego de prueba. Si falla, la versión NO se firma ni se publica.
       # En el PC2 de verdad solo si se pide a mano (usa su pantalla, teclado y ratón).
