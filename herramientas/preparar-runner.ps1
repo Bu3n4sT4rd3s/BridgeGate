@@ -3,7 +3,7 @@
 # Ejecutar UNA vez en PowerShell como administrador. __TOKEN__ caduca en 1 hora.
 $ErrorActionPreference = 'Continue'
 $token = '__TOKEN__'
-$repo = 'https://github.com/Bu3n4sT4rd3s/puente'
+$repo = 'https://github.com/Bu3n4sT4rd3s/BridgeGate'
 $ver = '__VER__'
 function Paso($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
