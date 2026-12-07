@@ -57,7 +57,11 @@ pub = sh(f"grep publicada {raiz}/servidor/actualizaciones.log | tail -1").strip(
 ultima = re.search(r"compilación (\d+)", pub)
 ultima = int(ultima.group(1)) if ultima else None
 p(f"- Última publicada: {ultima} ({pub[:25]})")
-nombres = {"AB12-CD34-EF56-GH78": "PC2 (Casa)", "ZX98-YW76-VU54-TS32": "PC1 (portátil)"}
+# (nombres de los PCs por id: en servidor/nombres-pcs.json, fuera del repo)
+try:
+    nombres = json.load(open(f"{raiz}/servidor/nombres-pcs.json"))
+except Exception:
+    nombres = {}
 for d in sorted(glob.glob(f"{raiz}/servidor/registros/*/")):
     dev = os.path.basename(d.rstrip("/"))
     v = None
