@@ -628,6 +628,13 @@ pub fn set_hud_placa(on: bool) {
     HUD_PLACA.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Se ha pulsado el logo + «bridge;gate» del HUD: volver al menú (lo recoge la app).
+static HUD_HOME_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn hud_home_clicked() -> bool {
+    HUD_HOME_CLICK.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn hud_placa_clicked() -> bool {
     HUD_PLACA_CLICK.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
@@ -873,6 +880,16 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
         x += 44.0;
     }
     let r = text(p, l, x, cy, egui::Align2::LEFT_CENTER, "bridge;gate", bc(), 26.0, 0.0, B);
+    // logo + nombre: clic = volver al menú
+    let home = ui.interact(Rect::from_min_max(l.p(x0 - 4.0, cy - 20.0), pos2(r.right() + l.s(6.0), l.p(0.0, cy + 20.0).y)), egui::Id::new("hud_home"), egui::Sense::click());
+    hover_own(&home);
+    if home.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        p.line_segment([pos2(r.left(), r.bottom() + l.s(2.0)), pos2(r.right(), r.bottom() + l.s(2.0))], l.stroke(2.0, B));
+    }
+    if home.clicked() {
+        HUD_HOME_CLICK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     x = l.inv(r.right_top()).x + 20.0;
     // de derecha a izquierda: reloj, SFX, avisos, fecha
     let now = chrono_now();
