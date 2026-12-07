@@ -160,13 +160,7 @@ impl Ranking {
             let col = [Color32::from_rgb(0xB8, 0xB8, 0xBE), B, Color32::from_rgb(0x9A, 0x9A, 0xA2)][slot];
             let q = [l.p(x + 16.0, top + 84.0), l.p(x + w + 16.0, top + 84.0), l.p(x + w, 954.0), l.p(x, 954.0)];
             geom::fill(&app, &q, col);
-            if let Some(bt) = d.banners.get(&r.user.to_lowercase()) {
-                // (su banner dentro de la columna, aclarado con el color del puesto para que se lea el texto oscuro)
-                tex_quad(&app, &q, bt, Color32::WHITE);
-                geom::fill(&app, &q, col.gamma_multiply(0.62));
-            } else {
-                super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&q)), &l, &q, col.gamma_multiply(0.9), 30.0);
-            }
+            super::perfil::stripes_poly(&app.with_clip_rect(Rect::from_points(&q)), &l, &q, col.gamma_multiply(0.9), 30.0);
             app.rect_filled(l.r(x + 16.0, top + 84.0, w, 14.0), 0.0, Color32::from_rgb(0x2A, 0x2A, 0x2E));
             // número gigante de fondo
             text(&app.with_clip_rect(Rect::from_points(&q).intersect(app.clip_rect())), &l, x + w / 2.0, 880.0 + dy, Align2::CENTER_CENTER, &(idx + 1).to_string(), bc(), 200.0, 0.0, col.gamma_multiply(0.8));

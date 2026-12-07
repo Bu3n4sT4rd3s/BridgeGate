@@ -42,6 +42,8 @@ const ENV_UPDATED: &str = "PUENTE_RECIEN_ACTUALIZADO";
 
 /// El host pide comprobar ya (p. ej. un PC1 llegó con una versión más nueva).
 pub static CHECK_NOW: AtomicBool = AtomicBool::new(false);
+/// Versión que se ha rechazado al abrir (0 = ninguna).
+static DECLINED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 const fn parse_u32(s: &str) -> u32 {
     let b = s.as_bytes();
@@ -343,6 +345,18 @@ pub fn at_startup() {
         return;
     }
     let Some(m) = available() else { return };
+    // Abierto a mano (doble clic, sin opciones): primero se avisa y se pregunta. En segundo plano
+    // (arranque con Windows, PC que comparte) se sigue actualizando solo, sin preguntar.
+    #[cfg(windows)]
+    if std::env::args().len() == 1
+        && !crate::win::tray::ask(
+            "Actualización disponible",
+            &format!("Hay una versión nueva de Bridge;Gate (la {}; tienes la {BUILD}).\n\n¿Actualizar ahora? Tarda unos segundos y se vuelve a abrir sola.", m.build),
+        )
+    {
+        DECLINED.store(m.build, Ordering::Relaxed);
+        return;
+    }
     println!("  Hay una versión nueva de Bridge;Gate (compilación {}, tienes la {BUILD}). Actualizando…", m.build);
     match install(&m) {
         Ok(()) => {
@@ -389,6 +403,10 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
                 continue;
             }
             let Some(m) = available() else { continue };
+            // (si al abrir dijo que no a esta versión, no se le cierra la ventana para ponerla)
+            if m.build == DECLINED.load(Ordering::Relaxed) {
+                continue;
+            }
             println!("\n  Hay una versión nueva de Bridge;Gate (compilación {}). Actualizando…", m.build);
             if let Err(e) = install(&m) {
                 warn!("actualización fallida: {e:#}");
