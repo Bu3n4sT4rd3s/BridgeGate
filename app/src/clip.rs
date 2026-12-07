@@ -82,12 +82,12 @@ pub fn push_audio(packet: &[u8]) {
     b.audio.push_back((t, opus.to_vec()));
 }
 
-/// Carpeta de vídeos o imágenes del usuario (\Puente dentro).
+/// Carpeta de vídeos o imágenes del usuario (\Bridge;Gate dentro).
 pub fn folder(videos: bool) -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(|| ".".into());
     // (en Mac los vídeos van a «Películas»)
     let vids = if cfg!(target_os = "macos") { "Movies" } else { "Videos" };
-    let d = home.join(if videos { vids } else { "Pictures" }).join("Puente");
+    let d = home.join(if videos { vids } else { "Pictures" }).join("Bridge;Gate");
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -96,7 +96,7 @@ pub fn folder(videos: bool) -> PathBuf {
 pub fn file_name(game: &str, ext: &str) -> String {
     let clean: String = game.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect::<String>().trim().to_string();
     let t = chrono_like();
-    if clean.is_empty() { format!("Puente {t}.{ext}") } else { format!("{clean} {t}.{ext}") }
+    if clean.is_empty() { format!("Bridge;Gate {t}.{ext}") } else { format!("{clean} {t}.{ext}") }
 }
 
 #[cfg(windows)]

@@ -587,7 +587,7 @@ static UI_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
 /// Despierta la ventana (p. ej. al acabar una sesión: tiene que volver a enseñarse).
 /// La ventana del overlay (egui la reconoce por este id; Win32, por el título).
-const OVERLAY_TITLE: &str = "Puente · overlay";
+const OVERLAY_TITLE: &str = "Bridge;Gate · overlay";
 fn overlay_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("puente_overlay")
 }
@@ -6292,10 +6292,10 @@ impl App {
     /// Captura y clip (en el PC1): botones y el último resultado.
     fn capture_buttons(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button(tx!("📷 Captura", "📷 Screenshot")).on_hover_text(tx!("Ctrl+Mayús+P dentro del juego · se guarda en Imágenes\\Puente", "Ctrl+Shift+P in game · saved in Pictures\\Puente")).clicked() {
+            if ui.button(tx!("📷 Captura", "📷 Screenshot")).on_hover_text(tx!("Ctrl+Mayús+P dentro del juego · se guarda en Imágenes\\Bridge;Gate", "Ctrl+Shift+P in game · saved in Pictures\\Bridge;Gate")).clicked() {
                 backend::take_screenshot();
             }
-            if ui.button(tx!("🎬 Guardar los últimos 30 s", "🎬 Save the last 30 s")).on_hover_text(tx!("Ctrl+Mayús+G dentro del juego · se guarda en Vídeos\\Puente", "Ctrl+Shift+G in game · saved in Videos\\Puente")).clicked() {
+            if ui.button(tx!("🎬 Guardar los últimos 30 s", "🎬 Save the last 30 s")).on_hover_text(tx!("Ctrl+Mayús+G dentro del juego · se guarda en Vídeos\\Bridge;Gate", "Ctrl+Shift+G in game · saved in Videos\\Bridge;Gate")).clicked() {
                 backend::save_clip();
             }
             if let Some((m, ok)) = backend::capture_result() {

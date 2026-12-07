@@ -70,7 +70,7 @@ pub fn show() -> Option<PrivacyScreen> {
             let Ok(hwnd) = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
                 class,
-                w!("Puente"),
+                w!("Bridge;Gate"),
                 WS_POPUP,
                 x,
                 y,
