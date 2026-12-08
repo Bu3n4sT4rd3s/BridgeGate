@@ -245,8 +245,13 @@ impl App {
             // (lo que publica su perfil son solo las horas con Bridge;Gate: las de sus cuentas —Steam,
             // Epic, fuera de la app— vienen del servidor de XP; salvo que haya ocultado sus horas)
             if let Some(h) = s["hours"].as_u64() {
-                let total = x.as_ref().and_then(|x| x["hours"].as_u64()).unwrap_or(0).max(h);
-                v.push((t("horas jugadas", "hours played"), thousands_es(total)));
+                // (sus horas de Steam/Epic llegan un momento después: mientras, «…» en vez de un 0)
+                let shown = match x.as_ref() {
+                    Some(x) => thousands_es(x["hours"].as_u64().unwrap_or(0).max(h)),
+                    None if h == 0 => "...".to_string(),
+                    None => thousands_es(h),
+                };
+                v.push((t("horas jugadas", "hours played"), shown));
             }
             if let Some(g) = s["games"].as_u64() {
                 v.push((t("juegos", "games"), g.to_string()));
