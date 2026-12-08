@@ -80,6 +80,8 @@ impl Candidate {
 pub struct Transport {
     pub sock: UdpSocket,
     turn: Option<Mutex<TurnClient>>,
+    /// Mi IP pública según el servidor (STUN), si no hubo relay: así sigue habiendo ruta directa.
+    mapped: Option<SocketAddr>,
     path: RwLock<Option<Path>>,
     probe_key: [u8; 32],
     probe_ok: Mutex<HashMap<[u8; 8], (Path, Instant)>>,
@@ -111,6 +113,37 @@ fn bind_dual_stack() -> Result<UdpSocket> {
     }
 }
 
+/// STUN Binding: mi dirección pública vista por `server` (coturn la contesta sin credenciales).
+fn stun_binding(sock: &UdpSocket, server: SocketAddr, timeout: Duration) -> Result<SocketAddr> {
+    use crate::stun::{ATTR_XOR_MAPPED_ADDRESS, BINDING, CLASS_REQUEST, Msg};
+    let txid: [u8; 12] = rand::random();
+    let old = sock.read_timeout()?;
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0u8; 1500];
+    let mut sent_at = Instant::now() - Duration::from_secs(1);
+    let res = loop {
+        if Instant::now() > deadline {
+            break Err(anyhow::anyhow!("el servidor no contesta"));
+        }
+        if sent_at.elapsed() > Duration::from_millis(400) {
+            sock.send_to(Msg::new(BINDING, CLASS_REQUEST, txid).bytes(), to_sock_addr(sock, server))?;
+            sent_at = Instant::now();
+        }
+        let n = match sock.recv_from(&mut buf) {
+            Ok((n, _)) => n,
+            Err(_) => continue,
+        };
+        if let Some(p) = crate::stun::Parsed::parse(&buf[..n]).filter(|p| p.txid == txid) {
+            if let Some(a) = p.xor_addr(ATTR_XOR_MAPPED_ADDRESS) {
+                break Ok(canonical(a));
+            }
+        }
+    };
+    sock.set_read_timeout(old)?;
+    res
+}
+
 /// Clave de las sondas, derivada del secreto de la sesión.
 pub fn probe_key(stream_secret: &[u8; 32]) -> [u8; 32] {
     use sha2::Digest;
@@ -124,6 +157,7 @@ impl Transport {
     /// Abre el socket y, si hay credenciales, reserva el relay TURN.
     pub fn new(turn: Option<(SocketAddr, &str, &str)>, stream_secret: &[u8; 32], force_relay: bool) -> Result<Self> {
         let sock = bind_dual_stack()?;
+        let turn_cfg = turn.map(|t| t.0);
         let turn = match turn {
             Some((server, user, pass)) => match TurnClient::allocate(&sock, server, user, pass, Duration::from_secs(4)) {
                 Ok(t) => {
@@ -137,9 +171,24 @@ impl Transport {
             },
             None => None,
         };
+        // (sin relay —p. ej. el servidor TURN está lleno—: al menos la IP pública, para la ruta directa)
+        let mapped = match (&turn, turn_cfg) {
+            (None, Some(server)) => match stun_binding(&sock, server, Duration::from_secs(2)) {
+                Ok(m) => {
+                    info!("sin relay, pero la IP pública es {m} (STUN): se intenta la ruta directa");
+                    Some(m)
+                }
+                Err(e) => {
+                    tracing::warn!("tampoco se sabe la IP pública (STUN): {e:#}");
+                    None
+                }
+            },
+            _ => None,
+        };
         Ok(Self {
             sock,
             turn,
+            mapped,
             path: RwLock::new(None),
             probe_key: probe_key(stream_secret),
             probe_ok: Mutex::new(HashMap::new()),
@@ -173,6 +222,8 @@ impl Transport {
             let t = t.lock().unwrap();
             out.push(Candidate { kind: CandKind::Srflx, addr: t.mapped });
             out.push(Candidate { kind: CandKind::Relay, addr: t.relayed });
+        } else if let Some(m) = self.mapped {
+            out.push(Candidate { kind: CandKind::Srflx, addr: m });
         }
         out
     }
