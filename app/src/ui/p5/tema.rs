@@ -104,10 +104,15 @@ pub fn map_text(p: &Pal, c: Color32) -> Color32 {
 /// Lo demás: del fondo a una superficie (gris del tema, con un poco de acento) y, lo más claro,
 /// al acento.
 pub fn map_fill(p: &Pal, c: Color32) -> Color32 {
+    map_fill_k(p, c, 0.15)
+}
+
+/// Como `map_fill`, con `k` = cuánto acento lleva la superficie (Bit lleva más).
+fn map_fill_k(p: &Pal, c: Color32, k_acc: f32) -> Color32 {
     let Some((t, a)) = grey(c) else { return c };
     const K: f32 = 0.62;
     let mid = lerp3(p[0], p[1], 0.55);
-    let surf = [0, 1, 2].map(|i| mid[i] + (p[2][i] as f32 - mid[i]) * 0.15);
+    let surf = [0, 1, 2].map(|i| mid[i] + (p[2][i] as f32 - mid[i]) * k_acc);
     let v = if t <= K {
         let k = t / K;
         [0, 1, 2].map(|i| p[0][i] as f32 + (surf[i] - p[0][i] as f32) * k)
@@ -118,13 +123,36 @@ pub fn map_fill(p: &Pal, c: Color32) -> Color32 {
     out(v, a)
 }
 
+/// Luminancia (0-1) aproximada.
+fn lum(c: [u8; 3]) -> f32 {
+    (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0
+}
+
+/// Paleta para los dibujos (Bit) e iconos: nunca se invierten (lo oscuro sigue oscuro), y lo
+/// más claro va al acento si es claro (en Papel, con acento negro, a lo claro del tema).
+fn art_pal(p: &Pal) -> Pal {
+    let (dark, light) = if lum(p[0]) <= lum(p[1]) { (p[0], p[1]) } else { (p[1], p[0]) };
+    let acc = if lum(p[2]) >= 0.3 { p[2] } else { light };
+    [dark, light, acc]
+}
+
+/// Tinte de un icono (se multiplica por la imagen): el blanco pasa al acento.
+fn art_tint(p: &Pal, c: Color32) -> Color32 {
+    let Some((t, a)) = grey(c) else { return c };
+    let acc = art_pal(p)[2];
+    out([0, 1, 2].map(|i| acc[i] as f32 * t), a)
+}
+
 struct Map<'a> {
     p: &'a Pal,
+    art: &'a Pal,
+    /// Dentro de un dibujo (Bit): sin invertir.
+    in_art: bool,
 }
 
 impl Map<'_> {
     fn f(&self, c: Color32) -> Color32 {
-        map_fill(self.p, c)
+        if self.in_art { map_fill_k(self.art, c, 0.4) } else { map_fill(self.p, c) }
     }
     fn t(&self, c: Color32) -> Color32 {
         map_text(self.p, c)
@@ -139,10 +167,10 @@ impl Map<'_> {
     }
 }
 
-fn shape(s: &mut Shape, m: &Map) {
+fn shape(s: &mut Shape, m: &Map, icon: &mut impl FnMut(TextureId) -> bool) {
     match s {
         Shape::Noop | Shape::Callback(_) => {}
-        Shape::Vec(v) => v.iter_mut().for_each(|s| shape(s, m)),
+        Shape::Vec(v) => v.iter_mut().for_each(|s| shape(s, m, icon)),
         Shape::Circle(c) => {
             c.fill = m.f(c.fill);
             m.stroke(&mut c.stroke);
@@ -162,7 +190,10 @@ fn shape(s: &mut Shape, m: &Map) {
         }
         Shape::Rect(r) => {
             // (con imagen dentro: es una carátula o una foto, se deja)
-            if r.brush.as_ref().is_some_and(|b| b.fill_texture_id != TextureId::default()) {
+            if let Some(tid) = r.brush.as_ref().map(|b| b.fill_texture_id).filter(|t| *t != TextureId::default()) {
+                if icon(tid) {
+                    r.fill = art_tint(m.p, r.fill);
+                }
                 return;
             }
             r.fill = m.f(r.fill);
@@ -184,7 +215,13 @@ fn shape(s: &mut Shape, m: &Map) {
         }
         Shape::Mesh(me) => {
             if me.texture_id != TextureId::default() {
-                return; // imagen
+                // (iconos de la interfaz —logo, medallas, rangos, plataformas— se tiñen; carátulas y fotos no)
+                if icon(me.texture_id) {
+                    for v in &mut Arc::make_mut(me).vertices {
+                        v.color = art_tint(m.p, v.color);
+                    }
+                }
+                return;
             }
             for v in &mut Arc::make_mut(me).vertices {
                 v.color = m.f(v.color);
@@ -201,35 +238,58 @@ fn shape(s: &mut Shape, m: &Map) {
     }
 }
 
-/// Rectángulo de recorte imposible que marca dónde empieza y acaba lo que no se repinta.
+/// Rectángulos de recorte imposibles que marcan dónde empieza y acaba lo que no se repinta
+/// (el selector) y los dibujos (Bit).
 const MARK: egui::Rect = egui::Rect { min: egui::pos2(-98765.0, -98765.0), max: egui::pos2(-98764.0, -98764.0) };
+const MARK_ART: egui::Rect = egui::Rect { min: egui::pos2(-98763.0, -98763.0), max: egui::pos2(-98762.0, -98762.0) };
 
 /// Marca el principio o el final de lo que no se repinta (en su capa): llamar antes y después de
-/// dibujarlo (el selector, Bit).
+/// dibujarlo (el selector).
 pub fn mark(ctx: &egui::Context, layer: LayerId) {
     ctx.graphics_mut(|g| {
         g.entry(layer).add(MARK, Shape::Noop);
     });
 }
 
+/// Marca el principio o el final de un dibujo (Bit): se repinta sin invertir los tonos.
+pub fn mark_art(ctx: &egui::Context, layer: LayerId) {
+    ctx.graphics_mut(|g| {
+        g.entry(layer).add(MARK_ART, Shape::Noop);
+    });
+}
+
+/// Imágenes de la interfaz que siguen el tema (por su nombre al cargarlas).
+const ICONS: &[&str] = &["p5_logo", "p5_logo_primera", "p5_logo_zw", "p5_medallas", "p5_sagas", "p5_plataformas"];
+
 /// Repinta con el tema lo que sale en cada fotograma (justo antes de dibujarlo).
-pub struct Plugin;
+#[derive(Default)]
+pub struct Plugin {
+    icons: std::collections::HashMap<TextureId, bool>,
+}
 
 impl egui::plugin::Plugin for Plugin {
     fn debug_name(&self) -> &'static str {
         "tema"
     }
-    fn output_hook(&mut self, _ctx: &egui::Context, out: &mut egui::FullOutput) {
+    fn output_hook(&mut self, ctx: &egui::Context, out: &mut egui::FullOutput) {
         let Some(p) = *CUR.lock().unwrap() else { return };
-        let m = Map { p: &p };
+        let art = art_pal(&p);
+        let mut m = Map { p: &p, art: &art, in_art: false };
         let mut inside = false;
+        let tm = ctx.tex_manager();
+        let icons = &mut self.icons;
+        let mut icon = |id: TextureId| *icons.entry(id).or_insert_with(|| tm.read().meta(id).is_some_and(|x| ICONS.contains(&x.name.as_str())));
         for cs in &mut out.shapes {
             if cs.clip_rect == MARK {
                 inside = !inside;
                 continue;
             }
+            if cs.clip_rect == MARK_ART {
+                m.in_art = !m.in_art;
+                continue;
+            }
             if !inside {
-                shape(&mut cs.shape, &m);
+                shape(&mut cs.shape, &m, &mut icon);
             }
         }
     }
