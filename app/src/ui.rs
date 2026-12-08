@@ -1011,6 +1011,12 @@ impl App {
             self.ov_layer_ok = false;
             self.backdrop = None;
             if self.overlay_local {
+                // (juego a pantalla completa: sin quitarle el foco, o se minimiza; en ventana, como siempre)
+                let nofocus = backend::local_game_fullscreen();
+                backend::overlay_nofocus(nofocus);
+                if nofocus {
+                    tracing::info!("overlay: el juego está a pantalla completa: se abre encima sin quitarle el foco");
+                }
                 // (el juego está en este PC: una foto de la pantalla antes de taparla)
                 let snap = backend::screen_snapshot((x, y, w, h));
                 match &snap {
@@ -1057,6 +1063,7 @@ impl App {
             // Windows se lo da a la ventana de Puente, que salía delante del juego un instante —un
             // fotograma gris o negro—)
             let local = std::mem::take(&mut self.overlay_local);
+            backend::overlay_nofocus(false);
             if local {
                 backend::focus_local_game();
             } else {
@@ -1108,6 +1115,7 @@ impl App {
                     Some(h) => {
                         backend::set_our_hwnd(h);
                         self.ov_hwnd = true;
+                        backend::overlay_nofocus(backend::overlay_nofocus_on());
                         tracing::info!("overlay: ventana propia creada");
                         backend::layer_set(0, !self.overlay);
                         if let Some(r) = self.overlay_rect.filter(|_| self.overlay) {
@@ -1123,6 +1131,14 @@ impl App {
             }
             if !self.overlay {
                 return;
+            }
+            // (sin el foco: las teclas las recoge el gancho de teclado y llegan aquí)
+            if self.overlay_local {
+                let keys = backend::overlay_nofocus_keys();
+                if !keys.is_empty() {
+                    ctx.input_mut(|i| i.events.extend(keys));
+                    ctx.request_repaint();
+                }
             }
             self.approval_dialog(&ctx);
             if self.overlay_local {
@@ -4569,6 +4585,62 @@ mod backend {
     pub fn local_game_minimized() -> bool {
         crate::win::library::game_minimized()
     }
+    pub fn local_game_fullscreen() -> bool {
+        crate::win::overlay_fx::game_fullscreen()
+    }
+    pub fn overlay_nofocus(on: bool) {
+        use crate::win::overlay_fx as fx;
+        fx::NOFOCUS.store(on, Ordering::SeqCst);
+        fx::KEYS.lock().unwrap().clear();
+        fx::set_noactivate(fx::ui_thread(), on);
+    }
+    pub fn overlay_nofocus_on() -> bool {
+        crate::win::overlay_fx::NOFOCUS.load(Ordering::SeqCst)
+    }
+    /// Teclas recogidas por el gancho (overlay sin foco) como eventos de egui.
+    pub fn overlay_nofocus_keys() -> Vec<egui::Event> {
+        use crate::win::overlay_fx as fx;
+        if !fx::NOFOCUS.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let q = std::mem::take(&mut *fx::KEYS.lock().unwrap());
+        let held = |vk: i32| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16 & 0x8000 != 0 };
+        let modifiers = egui::Modifiers { alt: held(0x12), ctrl: held(0x11), shift: held(0x10), mac_cmd: false, command: held(0x11) };
+        let mut out = Vec::new();
+        for (vk, pressed, text) in q {
+            if let Some(key) = vk_key(vk) {
+                out.push(egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers });
+            }
+            if let Some(t) = text.filter(|_| pressed && !modifiers.ctrl) {
+                out.push(egui::Event::Text(t));
+            }
+        }
+        out
+    }
+    fn vk_key(vk: u32) -> Option<egui::Key> {
+        use egui::Key::*;
+        Some(match vk {
+            0x08 => Backspace,
+            0x09 => Tab,
+            0x0D => Enter,
+            0x1B => Escape,
+            0x20 => Space,
+            0x21 => PageUp,
+            0x22 => PageDown,
+            0x23 => End,
+            0x24 => Home,
+            0x25 => ArrowLeft,
+            0x26 => ArrowUp,
+            0x27 => ArrowRight,
+            0x28 => ArrowDown,
+            0x2D => Insert,
+            0x2E => Delete,
+            0x30..=0x39 => [Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9][(vk - 0x30) as usize],
+            0x41..=0x5A => egui::Key::from_name(&((vk as u8) as char).to_string())?,
+            0x70..=0x7B => [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12][(vk - 0x70) as usize],
+            _ => return None,
+        })
+    }
     /// Foto del juego al abrir el overlay local: pedida a su ventana (justo su zona de dentro) y, si no
     /// la da, de la pantalla.
     pub fn screen_snapshot(r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
@@ -4580,7 +4652,7 @@ mod backend {
     pub fn overlay_cursor_watch(retake: bool) -> Option<(i32, i32)> {
         use crate::win::overlay_fx as fx;
         fx::unclip();
-        if retake && fx::foreground_is_game() {
+        if retake && !fx::NOFOCUS.load(Ordering::Relaxed) && fx::foreground_is_game() {
             fx::take_focus(fx::ui_thread());
         }
         if fx::cursor_hidden() { fx::cursor_pos() } else { None }
@@ -4588,6 +4660,13 @@ mod backend {
     /// (y empieza el fondo en vivo, ya con la ventana enseñada)
     pub fn overlay_take_focus(rect: Option<(i32, i32, i32, i32)>) {
         let t = crate::win::overlay_fx::ui_thread();
+        if crate::win::overlay_fx::NOFOCUS.load(Ordering::Relaxed) {
+            // (pantalla completa: el foco se queda en el juego; solo el fondo en vivo)
+            if let Some(r) = rect {
+                crate::win::overlay_fx::live_start(t, r);
+            }
+            return;
+        }
         // (al momento: si el juego sigue delante, mantiene su pantalla completa exclusiva y la imagen
         // alterna entre él y el overlay —un parpadeo—; y otra vez un poco después, por si acaso)
         crate::win::overlay_fx::take_focus(t);
@@ -5095,6 +5174,16 @@ mod backend {
     }
     pub fn local_game_minimized() -> bool {
         false
+    }
+    pub fn local_game_fullscreen() -> bool {
+        false
+    }
+    pub fn overlay_nofocus(_on: bool) {}
+    pub fn overlay_nofocus_on() -> bool {
+        false
+    }
+    pub fn overlay_nofocus_keys() -> Vec<egui::Event> {
+        Vec::new()
     }
     pub fn screen_snapshot(_r: (i32, i32, i32, i32)) -> Option<(usize, usize, Vec<u8>)> {
         None
