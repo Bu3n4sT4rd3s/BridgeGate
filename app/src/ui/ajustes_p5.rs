@@ -45,7 +45,7 @@ impl App {
             1 => {
                 add("", Row::Group(t("ASPECTO", "LOOK")));
                 let th = match self.prof.theme.as_str() { "oscuro" => 1, "claro" => 2, _ => 0 };
-                let tema = p5::tema::TEMAS.iter().find(|x| x.id == self.prof.p5_tema).map(|x| if p5::en() { x.en } else { x.es }).unwrap_or(if p5::en() { "YOURS" } else { "EL TUYO" });
+                let tema = p5::tema::name_of(&self.prof.p5_tema, p5::en());
                 add("colores", Row::Button { title: t("Colores", "Colours"), help: t("Un tema de color para toda la app, o los colores que tú quieras.", "A colour theme for the whole app, or any colours you like."), label: tema.to_string() });
                 add("theme", Row::Chips { title: t("Tema de las pantallas clásicas", "Classic screens theme"), help: t("Solo cambia las pantallas de la vista clásica.", "Only changes the classic-view screens."), opts: vec![t("COMO WINDOWS", "LIKE WINDOWS"), t("OSCURO", "DARK"), t("CLARO", "LIGHT")], cur: th });
                 add("lang", Row::Chips { title: t("Idioma", "Language"), help: String::new(), opts: vec!["ESPAÑOL".into(), "ENGLISH".into()], cur: (self.prof.lang == "en") as usize });
