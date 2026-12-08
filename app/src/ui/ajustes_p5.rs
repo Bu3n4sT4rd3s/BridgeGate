@@ -250,24 +250,6 @@ impl App {
         let data = p5::ajustes::Data { tab, user, notices: self.notice_count(), msg: if !self.msg.is_empty() && tab == 4 { Some((self.msg.clone(), false)) } else { crate::account::message() }, preview_extra: &extra, capturing: self.sc_wait.is_some() };
         let scr = self.p5_ajustes.get_or_insert_with(|| Box::new(p5::ajustes::Ajustes::new(&ctx)));
         let (act, ev) = scr.ui(ui, &data, &mut rows, input && self.p5_tema_sel.is_none());
-        if let Some(sel) = self.p5_tema_sel.as_mut() {
-            match sel.ui(&ctx, p5::en()) {
-                Some(p5::tema::Out::Save(id)) => {
-                    p5::sfx::play("confirmar");
-                    p5::tema::set(&id);
-                    self.prof.p5_tema = id;
-                    let _ = profile::save_profile(&self.prof);
-                    self.p5_tema_sel = None;
-                }
-                Some(p5::tema::Out::Cancel) => {
-                    p5::sfx::play("volver");
-                    p5::tema::set(&self.prof.p5_tema);
-                    self.p5_tema_sel = None;
-                }
-                None => {}
-            }
-            ctx.request_repaint();
-        }
         if self.sc_wait.is_some() {
             ctx.request_repaint();
         }
@@ -293,6 +275,7 @@ impl App {
                 }
                 (_, "colores") if e == Ev::Pressed => {
                     self.p5_tema_sel = Some(p5::tema::Selector::new(&self.prof.p5_tema));
+                    self.p5_tema_vista = 0;
                 }
                 (Row::Chips { cur, .. }, "theme") => {
                     self.prof.theme = ["", "oscuro", "claro"][*cur].to_string();
@@ -773,6 +756,86 @@ impl App {
                     _ => {}
                 }
             }
+        }
+    }
+}
+
+impl App {
+    /// Panel de colores (encima de cualquier pantalla): lo que se ve detrás lo elige el panel.
+    pub(super) fn tema_selector_step(&mut self, ctx: &egui::Context) {
+        let Some(vista) = self.p5_tema_sel.as_ref().map(|s| s.vista) else { return };
+        match vista {
+            6 => self.tema_vista_sala(ctx),
+            7 => self.tema_vista_toasts(ctx),
+            _ => {}
+        }
+        let Some(sel) = self.p5_tema_sel.as_mut() else { return };
+        let out = sel.ui(ctx, p5::en());
+        let v = sel.vista;
+        if v != self.p5_tema_vista {
+            self.p5_tema_vista = v;
+            self.tema_vista_go(v);
+        }
+        match out {
+            Some(p5::tema::Out::Save(id)) => {
+                p5::sfx::play("confirmar");
+                p5::tema::set(&id);
+                self.prof.p5_tema = id;
+                let _ = profile::save_profile(&self.prof);
+                self.p5_tema_sel = None;
+            }
+            Some(p5::tema::Out::Cancel) => {
+                p5::sfx::play("volver");
+                p5::tema::set(&self.prof.p5_tema);
+                self.p5_tema_sel = None;
+            }
+            None => {}
+        }
+        if self.p5_tema_sel.is_none() {
+            // de vuelta a Ajustes
+            if self.p5_tema_vista != 0 {
+                self.tema_vista_go(0);
+            }
+            self.p5_tema_vista = 0;
+            self.p5_tema_sala = None;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Pone detrás la pantalla de la vista `v` (ver `p5::tema::VISTAS`).
+    fn tema_vista_go(&mut self, v: usize) {
+        self.p5_avisos = v == 5;
+        self.p5_tema_sala = None;
+        self.p5_tema_t = None;
+        self.screen = match v {
+            0 => Screen::Settings(1),
+            2 => Screen::Home,
+            3 => Screen::Profile,
+            4 => Screen::Friends,
+            _ => Screen::Menu,
+        };
+    }
+
+    /// Avisos emergentes de muestra (entran por la derecha, en bucle).
+    fn tema_vista_toasts(&mut self, ctx: &egui::Context) {
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let at = *self.p5_tema_t.get_or_insert_with(std::time::Instant::now);
+        let el = at.elapsed().as_secs_f32() % 6.5;
+        let screen = ctx.content_rect();
+        let l = p5::Lienzo::fit(screen);
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("tema_toasts")));
+        let items = [
+            (t("ANA QUIERE UNIRSE", "ANA WANTS TO JOIN"), t("A tu partida en PC-Salón", "Your game on PC-Salón")),
+            (t("MEDALLA NUEVA", "NEW BADGE"), t("Kilómetros · plata · +50 XP", "Kilometres · silver · +50 XP")),
+            (t("KAI SE HA CONECTADO", "KAI IS ONLINE"), t("Está jugando a Ashfall", "Playing Ashfall")),
+        ];
+        for (i, (h, b)) in items.iter().enumerate() {
+            let off = i as f32 * 0.35;
+            if el < off {
+                continue;
+            }
+            let a = p5::Anim { start: std::time::Instant::now() - Duration::from_secs_f32(el - off), delay: 0.0, dur: 5.6 };
+            p5::toast(&p, &l, i, h, b, &a);
         }
     }
 }
