@@ -53,6 +53,8 @@ pub struct Medallas {
     last_id: Option<String>,
     /// Medalla que fijar o quitar del expositor del perfil (lo recoge quien llama).
     pub pin: Option<String>,
+    /// Medalla que elegir al entrar (desde el perfil).
+    pub focus: Option<String>,
     scroll: f32,
     logo: Option<egui::TextureHandle>,
 }
@@ -69,7 +71,7 @@ impl Medallas {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.6), scroll: 0.0, logo, last_id: None, pin: None }
+        Self { enter: Anim::new(0.45), tab: 0, sel: 0, rsel: rank.saturating_sub(1), sel_at: Anim::new(0.6), scroll: 0.0, logo, last_id: None, pin: None, focus: None }
     }
 
     /// Devuelve true para volver al perfil.
@@ -92,6 +94,13 @@ impl Medallas {
             }
         }
         let order: Vec<usize> = fams.iter().flat_map(|(_, v)| v.iter().copied()).collect();
+        if let Some(id) = self.focus.take() {
+            if let Some(s) = order.iter().position(|i| shown[*i].id == id) {
+                self.tab = 0;
+                self.sel = s;
+                self.sel_at = Anim::new(0.6);
+            }
+        }
         if self.sel >= order.len() {
             self.sel = 0;
         }

@@ -427,6 +427,11 @@ impl App {
                 self.p5_psub = s;
                 p5::sfx::play("abrir");
             }
+            Some(Action::Medal(id)) => {
+                self.p5_psub = 1;
+                self.p5_medal_focus = Some(id);
+                p5::sfx::play("abrir");
+            }
             Some(Action::AddFriend) => crate::account::send(AccReq::FriendAdd { name: user.clone() }),
             Some(Action::RemoveFriend) => crate::account::send(AccReq::FriendRemove { name: user.clone() }),
             Some(Action::Block) => crate::account::send(AccReq::Block { name: user.clone() }),
@@ -460,6 +465,9 @@ impl App {
         let d = p5::medallas::Data { badges, level: x.as_ref().and_then(|x| x["level"].as_u64()).unwrap_or(1), rank, notices, mine, who: user.to_string(), pinned };
         let atlas = self.p5_atlas.get_or_insert_with(|| p5::medalla::Atlas::new(&ctx));
         let scr = self.p5_medallas.get_or_insert_with(|| Box::new(p5::medallas::Medallas::new(&ctx, rank)));
+        if let Some(id) = self.p5_medal_focus.take() {
+            scr.focus = Some(id);
+        }
         let back = scr.ui(ui, &d, atlas, input);
         if let Some(id) = scr.pin.take() {
             // fijar o quitar del expositor del perfil (se guarda y se publica para los amigos)
