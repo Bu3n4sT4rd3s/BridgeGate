@@ -45,7 +45,9 @@ impl App {
             1 => {
                 add("", Row::Group(t("ASPECTO", "LOOK")));
                 let th = match self.prof.theme.as_str() { "oscuro" => 1, "claro" => 2, _ => 0 };
-                add("theme", Row::Chips { title: t("Tema", "Theme"), help: t("Las pantallas nuevas siempre son en blanco y negro; esto cambia las clásicas.", "The new screens are always black and white; this changes the classic ones."), opts: vec![t("COMO WINDOWS", "LIKE WINDOWS"), t("OSCURO", "DARK"), t("CLARO", "LIGHT")], cur: th });
+                let tema = p5::tema::TEMAS.iter().find(|x| x.id == self.prof.p5_tema).map(|x| if p5::en() { x.en } else { x.es }).unwrap_or(if p5::en() { "YOURS" } else { "EL TUYO" });
+                add("colores", Row::Button { title: t("Colores", "Colours"), help: t("Un tema de color para toda la app, o los colores que tú quieras.", "A colour theme for the whole app, or any colours you like."), label: tema.to_string() });
+                add("theme", Row::Chips { title: t("Tema de las pantallas clásicas", "Classic screens theme"), help: t("Solo cambia las pantallas de la vista clásica.", "Only changes the classic-view screens."), opts: vec![t("COMO WINDOWS", "LIKE WINDOWS"), t("OSCURO", "DARK"), t("CLARO", "LIGHT")], cur: th });
                 add("lang", Row::Chips { title: t("Idioma", "Language"), help: String::new(), opts: vec!["ESPAÑOL".into(), "ENGLISH".into()], cur: (self.prof.lang == "en") as usize });
                 add("", Row::Group(t("SONIDO", "SOUND")));
                 let pct = [0u8, 20, 40, 60, 80, 100];
@@ -247,7 +249,25 @@ impl App {
         }
         let data = p5::ajustes::Data { tab, user, notices: self.notice_count(), msg: if !self.msg.is_empty() && tab == 4 { Some((self.msg.clone(), false)) } else { crate::account::message() }, preview_extra: &extra, capturing: self.sc_wait.is_some() };
         let scr = self.p5_ajustes.get_or_insert_with(|| Box::new(p5::ajustes::Ajustes::new(&ctx)));
-        let (act, ev) = scr.ui(ui, &data, &mut rows, input);
+        let (act, ev) = scr.ui(ui, &data, &mut rows, input && self.p5_tema_sel.is_none());
+        if let Some(sel) = self.p5_tema_sel.as_mut() {
+            match sel.ui(&ctx, p5::en()) {
+                Some(p5::tema::Out::Save(id)) => {
+                    p5::sfx::play("confirmar");
+                    p5::tema::set(&id);
+                    self.prof.p5_tema = id;
+                    let _ = profile::save_profile(&self.prof);
+                    self.p5_tema_sel = None;
+                }
+                Some(p5::tema::Out::Cancel) => {
+                    p5::sfx::play("volver");
+                    p5::tema::set(&self.prof.p5_tema);
+                    self.p5_tema_sel = None;
+                }
+                None => {}
+            }
+            ctx.request_repaint();
+        }
         if self.sc_wait.is_some() {
             ctx.request_repaint();
         }
@@ -270,6 +290,9 @@ impl App {
                 (Row::Switch { on, .. }, "lock") => {
                     self.prof.lock_on_open = *on;
                     save = true;
+                }
+                (_, "colores") if e == Ev::Pressed => {
+                    self.p5_tema_sel = Some(p5::tema::Selector::new(&self.prof.p5_tema));
                 }
                 (Row::Chips { cur, .. }, "theme") => {
                     self.prof.theme = ["", "oscuro", "claro"][*cur].to_string();

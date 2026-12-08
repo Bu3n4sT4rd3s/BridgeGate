@@ -86,6 +86,10 @@ pub struct Profile {
     /// "oscuro", "claro" o "" (como Windows).
     #[serde(default)]
     pub theme: String,
+    /// Tema de color de toda la interfaz: id de `p5::tema::TEMAS` ("" = el de siempre) o
+    /// "custom:RRGGBB:RRGGBB" (fondo y tinta).
+    #[serde(default)]
+    pub p5_tema: String,
     /// "es" o "en".
     #[serde(default)]
     pub lang: String,
@@ -221,6 +225,7 @@ impl Default for Profile {
         Self {
             name: String::new(),
             theme: String::new(),
+            p5_tema: String::new(),
             lang: String::new(),
             sfx_off: false,
             sfx_vol: default_sfx_vol(),
