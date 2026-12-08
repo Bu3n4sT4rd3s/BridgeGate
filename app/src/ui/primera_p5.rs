@@ -147,7 +147,7 @@ impl App {
         let unlock = self.p5_cuentas.as_ref().and_then(|c| c.unlocked).map(|t0| {
             // hasta que el servidor haya sumado algo (Steam y RA tardan), como mucho 40 s
             let empty = x["ledger"].as_array().is_none_or(|a| a.is_empty());
-            let waiting = !muestra && (t0.elapsed() < Duration::from_secs(6) || (empty && t0.elapsed() < Duration::from_secs(40)));
+            let waiting = if muestra { std::env::var("PUENTE_P5_CUENTAS").as_deref() == Ok("espera") && t0.elapsed() < Duration::from_secs(6) } else { t0.elapsed() < Duration::from_secs(6) || (empty && t0.elapsed() < Duration::from_secs(40)) };
             if waiting {
                 crate::xp::refresh_mine();
             }

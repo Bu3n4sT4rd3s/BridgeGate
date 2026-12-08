@@ -39,7 +39,7 @@ pub fn visible_users(rows: &[RRow], scroll: usize) -> Vec<String> {
 }
 
 /// Imagen recortada para cubrir un cuadrilátero (como object-fit: cover), teñida con `tint`.
-fn tex_quad(p: &Painter, q: &[Pos2], t: &egui::TextureHandle, tint: Color32) {
+pub(super) fn tex_quad(p: &Painter, q: &[Pos2], t: &egui::TextureHandle, tint: Color32) {
     let bb = Rect::from_points(q);
     let [tw, th] = t.size();
     let (ia, ra) = (tw as f32 / th.max(1) as f32, bb.width() / bb.height().max(1.0));

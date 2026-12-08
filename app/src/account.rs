@@ -370,6 +370,20 @@ pub fn public_profile(user: &str) -> Option<PublicProfile> {
     cur
 }
 
+/// Pide ya el perfil de alguien (al abrirlo: si ha cambiado la foto o el fondo, que se vea al momento).
+pub fn refresh_profile(user: &str) {
+    let key = user.to_lowercase();
+    if let Some(m) = PROFILE_ASKED.lock().unwrap().as_mut() {
+        m.remove(&key);
+    }
+    if let Some(e) = PROFILES.lock().unwrap().as_mut().and_then(|m| m.get_mut(&key)) {
+        if let Some(t) = Instant::now().checked_sub(Duration::from_secs(120)) {
+            e.at = t;
+        }
+    }
+    let _ = public_profile(user);
+}
+
 /// Publica mi perfil (texto e imágenes; None = no tocar esa imagen, Some(vacío) = quitarla).
 pub fn publish_profile(json: String, avatar: Option<Vec<u8>>, banner: Option<Vec<u8>>, frame: Option<Vec<u8>>) {
     send(AccReq::SetProfile { json });

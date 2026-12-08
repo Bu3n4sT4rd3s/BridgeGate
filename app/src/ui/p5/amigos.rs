@@ -39,6 +39,9 @@ pub struct Data<'a> {
     pub msg: Option<(String, bool)>,
     pub add_name: &'a mut String,
     pub group_name: &'a mut String,
+    /// Fotos y fondos de perfil (por nombre en minúsculas).
+    pub avatars: std::collections::HashMap<String, egui::TextureHandle>,
+    pub banners: std::collections::HashMap<String, egui::TextureHandle>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -313,8 +316,13 @@ impl Amigos {
                 Kind::Group { .. } => (G3, "#".to_string()),
                 _ => (B.gamma_multiply(fade.max(0.5)), e.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()),
             };
-            app.circle_filled(c, l.s(av), circle_bg);
-            text(&app, &l, x0 + 30.0 + av, y0 + h / 2.0 + 2.0, Align2::CENTER_CENTER, &letter, inter(), av * 0.95, 0.0, N);
+            match d.avatars.get(&e.name.to_lowercase()).filter(|_| !matches!(e.kind, Kind::Group { .. })) {
+                Some(tex) => super::salon::avatar(&app, &l, c, av * 2.0, &e.name, Some(tex), circle_bg, N, av),
+                None => {
+                    app.circle_filled(c, l.s(av), circle_bg);
+                    text(&app, &l, x0 + 30.0 + av, y0 + h / 2.0 + 2.0, Align2::CENTER_CENTER, &letter, inter(), av * 0.95, 0.0, N);
+                }
+            }
             let tx0 = x0 + 50.0 + av * 2.0;
             let gname = galley(&app, &l, &e.name.to_uppercase(), inter(), if rel == 0 { 40.0 } else { 32.0 }, -1.0, fg);
             for kk in 0..=3 {
@@ -387,7 +395,10 @@ impl Amigos {
 
         // ---- ficha del elegido
         if let Some(e) = d.tabs[self.tab].get(self.sel) {
-            if let Some(a) = self.detail(ui, &app, &l, e, t) {
+            let key = e.name.to_lowercase();
+            let group = matches!(e.kind, Kind::Group { .. });
+            let (av, bn) = if group { (None, None) } else { (d.avatars.get(&key), d.banners.get(&key)) };
+            if let Some(a) = self.detail(ui, &app, &l, e, t, av, bn) {
                 act = Some(a);
             }
         }
@@ -420,14 +431,18 @@ impl Amigos {
     }
 
     /// Ficha de la derecha.
-    fn detail(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, e: &Entry, t: f32) -> Option<Action> {
+    #[allow(clippy::too_many_arguments)]
+    fn detail(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, e: &Entry, t: f32, avatar: Option<&egui::TextureHandle>, banner_tex: Option<&egui::TextureHandle>) -> Option<Action> {
         let mut act = None;
         let x = 1004.0 + 300.0 * (1.0 - t);
         // cartel con rayas
         let banner = [l.p(x - 44.0, 188.0), l.p(x + 796.0, 172.0), l.p(x + 802.0, 408.0), l.p(x - 34.0, 436.0)];
         geom::fill(p, &banner.map(|v| v + l.v(14.0, 14.0)), Color32::from_rgb(0x2E, 0x2E, 0x33));
         geom::fill(p, &banner, Color32::from_rgb(0x1C, 0x1C, 0x20));
-        stripes(&p.with_clip_rect(egui::Rect::from_points(&banner)), l, egui::Rect::from_points(&banner), Color32::from_rgb(0x2C, 0x2C, 0x31), 60.0);
+        match banner_tex {
+            Some(bt) => super::ranking::tex_quad(p, &banner, bt, Color32::WHITE),
+            None => stripes(&p.with_clip_rect(egui::Rect::from_points(&banner)), l, egui::Rect::from_points(&banner), Color32::from_rgb(0x2C, 0x2C, 0x31), 60.0),
+        }
         p.add(Shape::closed_line(banner.to_vec(), l.stroke(4.0, B)));
         // avatar y nombre
         let c = l.p(x + 92.0, 436.0);
@@ -437,7 +452,12 @@ impl Amigos {
             Kind::Group { .. } => "#".to_string(),
             _ => e.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default(),
         };
-        text(p, l, x + 92.0, 440.0, Align2::CENTER_CENTER, &letter, inter(), 86.0, 0.0, N);
+        match avatar {
+            Some(tex) => super::salon::avatar(p, l, c, 168.0, &e.name, Some(tex), Color32::from_rgb(0x15, 0x15, 0x18), N, 86.0),
+            None => {
+                text(p, l, x + 92.0, 440.0, Align2::CENTER_CENTER, &letter, inter(), 86.0, 0.0, N);
+            }
+        }
         let gn = galley(p, l, &e.name.to_uppercase(), inter(), 78.0, -3.0, B);
         let clip = p.with_clip_rect(l.r(x + 196.0, 430.0, 620.0, 100.0).intersect(p.clip_rect()));
         for k in 0..=5 {
