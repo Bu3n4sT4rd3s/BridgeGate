@@ -11,3 +11,4 @@
 __pycache__/
 /servidor/informes/
 servidor/nombres-pcs.json
+/servidor/registros-archivo/

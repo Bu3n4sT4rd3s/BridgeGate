@@ -2446,6 +2446,15 @@ fn update_title(hwnd: HWND) {
         *at = Some(std::time::Instant::now());
         let gap = MAX_GAP_US.swap(0, Ordering::Relaxed) as f64 / 1000.0;
         let fr = FREEZES.swap(0, Ordering::Relaxed);
+        // (también al PC2: así su registro dice cómo le va a cada invitado, sin tener su registro)
+        let net_ms = s.rtt_us.load(Ordering::Relaxed) as f64 / 2000.0;
+        let summary = format!(
+            "latencia {e2e:.0} ms · red {net_ms:.0} ms · decod {dec:.1} ms · {fps} fps · {mbps:.1} Mbps · pérdida {:.1} % · pintar máx {:.1} ms · pantalla {} Hz",
+            s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
+            RENDER_MAX_US.load(Ordering::Relaxed) as f64 / 1000.0,
+            screen_refresh_hz()
+        );
+        send_stats(&summary);
         info!(
             "vídeo recibido: {fps} fps · {mbps:.1} Mbps · latencia {e2e:.0} ms · decod {dec:.1} ms · pérdida {:.1} % · FEC salvó {} · perdidos {} · hueco máx {gap:.0} ms · {fr} tirones (>100 ms) en 10 s · pantalla {} Hz",
             s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
@@ -2530,6 +2539,16 @@ pub fn test_screenshot(path: &std::path::Path) -> Option<f32> {
             let _ = img.save(path);
         }
         Some(magenta as f32 / (w * hh) as f32)
+    }
+}
+
+/// Manda al PC2 un resumen de lo que ve este PC (para su registro).
+fn send_stats(text: &str) {
+    if let Some(i) = INPUT.get() {
+        let st = i.lock().unwrap();
+        let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+        st.tx.lock().unwrap().seal(kind::CLIENT_STATS, text.as_bytes(), &mut out);
+        let _ = st.sock.send(&out);
     }
 }
 
