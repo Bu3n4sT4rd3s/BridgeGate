@@ -261,7 +261,9 @@ pub fn capture_loop(source: Source, stop: impl Fn() -> bool, mut send: impl FnMu
     let mut warned = false;
     while !stop() {
         match capture_session(source, &stop, &mut send) {
-            Ok(()) => return,
+            // (se ha abierto o cerrado Discord: se vuelve a empezar para dejarlo fuera o no)
+            Ok(true) => continue,
+            Ok(false) => return,
             Err(e) => {
                 if !warned {
                     warn!("audio: {e:#} (se reintenta)");
@@ -273,10 +275,86 @@ pub fn capture_loop(source: Source, stop: impl Fn() -> bool, mut send: impl FnMu
     }
 }
 
-fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Result<()> {
-    let dev = default_endpoint(if source == Source::Loopback { eRender } else { eCapture })?;
+/// Chats de voz que no se mandan al PC1: si no, la voz de cada uno le vuelve por el vídeo (eco).
+const VOICE_APPS: [&str; 3] = ["discord.exe", "discordptb.exe", "discordcanary.exe"];
+
+/// El proceso principal de Discord (el padre de los demás), si está abierto.
+fn voice_app_root() -> Option<u32> {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+    };
+    let mut all: Vec<(u32, u32, String)> = Vec::new();
     unsafe {
-        let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?;
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            all.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase()));
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    let name_of = |pid: u32| all.iter().find(|p| p.0 == pid).map(|p| p.2.clone()).unwrap_or_default();
+    all.iter().find(|(_, parent, name)| VOICE_APPS.contains(&name.as_str()) && name_of(*parent) != *name).map(|p| p.0)
+}
+
+#[windows::core::implement(IActivateAudioInterfaceCompletionHandler)]
+struct Activated(std::sync::Mutex<Option<mpsc::Sender<()>>>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(&self, _op: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> {
+        if let Some(tx) = self.0.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        Ok(())
+    }
+}
+
+/// Captura de todo lo que suena menos un programa y sus hijos (Windows 10 2004 o más nuevo).
+fn loopback_excluding(pid: u32) -> Result<IAudioClient> {
+    use windows::Win32::System::{Com::BLOB, Com::StructuredStorage::PROPVARIANT, Variant::VT_BLOB};
+    use windows::core::Interface;
+    unsafe {
+        let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } },
+        };
+        let mut pv = PROPVARIANT::default();
+        (*pv.Anonymous.Anonymous).vt = VT_BLOB;
+        (*pv.Anonymous.Anonymous).Anonymous.blob = BLOB { cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &params as *const _ as *mut u8 };
+        let (tx, rx) = mpsc::channel();
+        let handler: IActivateAudioInterfaceCompletionHandler = Activated(std::sync::Mutex::new(Some(tx))).into();
+        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&pv), &handler).context("ActivateAudioInterfaceAsync")?;
+        rx.recv_timeout(Duration::from_secs(5)).context("Windows no contesta")?;
+        let mut hr = windows::core::HRESULT(0);
+        let mut unk = None;
+        op.GetActivateResult(&mut hr, &mut unk)?;
+        hr.ok().context("captura por programa")?;
+        unk.context("sin IAudioClient")?.cast::<IAudioClient>().context("IAudioClient")
+    }
+}
+
+/// Devuelve true si hay que volver a empezar (se ha abierto o cerrado Discord).
+fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Result<bool> {
+    let dev = default_endpoint(if source == Source::Loopback { eRender } else { eCapture })?;
+    // (lo que suena en el PC2, sin Discord: si no, a quien habla le vuelve su voz por el vídeo)
+    let voice = if source == Source::Loopback { voice_app_root() } else { None };
+    let excluded = voice.and_then(|pid| match loopback_excluding(pid) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            warn!("audio: no se puede dejar fuera Discord ({e:#}); se manda todo");
+            None
+        }
+    });
+    let mut voice_check = Instant::now();
+    unsafe {
+        let is_excl = excluded.is_some();
+        let client: IAudioClient = match excluded {
+            Some(c) => c,
+            None => dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?,
+        };
         let fmt = wave_format();
         client
             .Initialize(
@@ -294,7 +372,7 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnM
         let mut enc = OpusEnc::new(if source == Source::Loopback { 128 } else { 64 })?;
         client.Start()?;
         match source {
-            Source::Loopback => info!("audio: capturando el sonido del PC2 (Opus 128 kbps, 10 ms)"),
+            Source::Loopback => info!("audio: capturando el sonido del PC2 (Opus 128 kbps, 10 ms){}", if is_excl { " · sin Discord" } else { "" }),
             Source::Microphone => info!("micrófono activado: «{}»", device_name(&dev)),
         }
         let mut acc: Vec<f32> = Vec::with_capacity(FRAME * CH * 8);
@@ -304,6 +382,15 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnM
         let mut payload = Vec::with_capacity(1500);
         while !stop() {
             std::thread::sleep(Duration::from_millis(4));
+            if source == Source::Loopback && voice_check.elapsed() > Duration::from_secs(5) {
+                voice_check = Instant::now();
+                let now = voice_app_root();
+                // (se ha abierto o cerrado: si falló la exclusión, no insistir mientras siga abierto)
+                if now.is_some() != voice.is_some() || (is_excl && now != voice) {
+                    let _ = client.Stop();
+                    return Ok(true);
+                }
+            }
             loop {
                 let n = cap.GetNextPacketSize()?;
                 if n == 0 {
@@ -336,7 +423,7 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnM
         }
         let _ = client.Stop();
     }
-    Ok(())
+    Ok(false)
 }
 
 // ---------------------------------------------------------------- PC1: reproducción
