@@ -83,7 +83,7 @@ impl App {
             Some(r) => {
                 let players: Vec<Player> = r.members.iter().map(|m| Player {
                     id: m.id,
-                    name: m.label(),
+                    name: m.shown(),
                     // (el PC va debajo del nombre, no al lado)
                     sub: if m.id == r.you { format!("{} · {}", t("tú", "you"), m.device) } else { m.device.clone() },
                     user: m.user.clone(),
@@ -114,9 +114,9 @@ impl App {
         if let (Some(r), true) = (&room, admin) {
             for m in r.members.iter().filter(|m| m.id != r.you && (m.wants_play || m.wants_keyboard)) {
                 reqs.push(if m.wants_play {
-                    Req { text: t(&format!("«{}» quiere jugar", m.label()), &format!("«{}» wants to play", m.label())), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
+                    Req { text: t(&format!("«{}» quiere jugar", m.shown()), &format!("«{}» wants to play", m.shown())), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
                 } else {
-                    Req { text: t(&format!("«{}» pide el teclado", m.label()), &format!("«{}» asks for the keyboard", m.label())), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
+                    Req { text: t(&format!("«{}» pide el teclado", m.shown()), &format!("«{}» asks for the keyboard", m.shown())), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
                 });
             }
         }
@@ -411,7 +411,7 @@ impl App {
         let frames: std::collections::HashMap<String, Vec<egui::Color32>> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().map(|u| { let f = self.user_frame(&u); (u, f) }).collect();
         let mut players: Vec<Player> = room.as_ref().map(|r| r.members.iter().map(|m| Player {
             id: m.id,
-            name: m.label(),
+            name: m.shown(),
             // (el PC va debajo del nombre, no al lado)
                     sub: if m.id == r.you { format!("{} · {}", t("tú", "you"), m.device) } else { m.device.clone() },
             user: m.user.clone(),
@@ -435,9 +435,9 @@ impl App {
         if let Some(r) = &room {
             for m in r.members.iter().filter(|m| m.id != r.you && (m.wants_play || m.wants_keyboard)) {
                 reqs.push(if m.wants_play {
-                    Req { text: t(&format!("«{}» quiere jugar", m.label()), &format!("«{}» wants to play", m.label())), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
+                    Req { text: t(&format!("«{}» quiere jugar", m.shown()), &format!("«{}» wants to play", m.shown())), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
                 } else {
-                    Req { text: t(&format!("«{}» pide el teclado", m.label()), &format!("«{}» asks for the keyboard", m.label())), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
+                    Req { text: t(&format!("«{}» pide el teclado", m.shown()), &format!("«{}» asks for the keyboard", m.shown())), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
                 });
             }
         }

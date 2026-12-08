@@ -133,7 +133,7 @@ fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, a
     if m.keyboard {
         t += "⌨ ";
     }
-    t += &m.label();
+    t += &m.shown();
     if mine {
         t += &tx!(" (tú)", " (you)");
     }
@@ -141,7 +141,7 @@ fn member_row(ui: &mut egui::Ui, room: &RoomView, m: &crate::room::MemberView, a
         t += " 🔇";
     }
     ui.horizontal(|ui| {
-        let a = avatar_circle(ui, &m.label(), avatars.get(&m.user), 26.0);
+        let a = avatar_circle(ui, &m.shown(), avatars.get(&m.user), 26.0);
         if a.clicked() {
             *view = Some(m.user.clone());
         }
