@@ -27,6 +27,8 @@ jobs:
   preparar:
     name: PC2 · IP y compilación
     runs-on: [self-hosted, windows, puente]
+    permissions:
+      contents: write   # (ver las Releases en borrador)
     outputs:
       ip: ${{ steps.p.outputs.ip }}
       tag: ${{ steps.p.outputs.tag }}
@@ -86,7 +88,7 @@ jobs:
           Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
           Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$base\salida\*" -DestinationPath "$base\cruzada.zip" -Force
-          gh release create "cruzada-${{ github.run_number }}" "$base\cruzada.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba cruzada ${{ github.run_number }}" --notes "PC1 y PC2 con ${{ needs.preparar.outputs.tag }}${{ inputs.mac && ' · PC1 con el cliente de Mac' || '' }}" --prerelease
+          gh release create "cruzada-${{ github.run_number }}" "$base\cruzada.zip" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba cruzada ${{ github.run_number }}" --notes "PC1 y PC2 con ${{ needs.preparar.outputs.tag }}${{ inputs.mac && ' · PC1 con el cliente de Mac' || '' }}" --draft
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba cruzada ha fallado (código $($p.ExitCode))" }
 
   pc1:
