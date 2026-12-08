@@ -252,6 +252,15 @@ impl MemberView {
             self.user.clone()
         }
     }
+
+    /// Para la pantalla: el nombre que se ha puesto en su perfil (si tiene), si no `label()`.
+    pub fn shown(&self) -> String {
+        match crate::account::display_name(&self.user) {
+            Some(n) if self.nth > 1 => format!("{n} ({})", self.nth),
+            Some(n) => n,
+            None => self.label(),
+        }
+    }
 }
 
 impl RoomView {

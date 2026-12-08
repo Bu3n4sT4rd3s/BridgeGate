@@ -48,6 +48,7 @@ pub struct Friend {
     pub online: bool,
     /// Miembros si es un grupo.
     pub members: Vec<String>,
+    pub avatar: Option<egui::TextureHandle>,
 }
 
 pub struct Vote {
@@ -396,7 +397,7 @@ impl Salon {
             return v;
         }
         // (silenciar para mí: lo guarda la pantalla; la acción es solo para cerrar la ficha)
-        v.push(it(tx("SILENCIAR PARA MÍ", "MUTE FOR ME"), String::new(), false, Action::Chat(format!("\u{0}mute:{}", p.name))));
+        v.push(it(tx("SILENCIAR PARA MÍ", "MUTE FOR ME"), String::new(), false, Action::Chat(format!("\u{0}mute:{}", if p.user.is_empty() { &p.name } else { &p.user }))));
         let me_plays = d.players.iter().any(|q| q.me && !q.spectator);
         if !p.admin && p.kickable && !p.spectator && me_plays && d.vote.is_none() {
             let voters = d.players.iter().filter(|q| !q.spectator).count();
@@ -951,7 +952,7 @@ impl Salon {
         let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
         // grupos: mensajes seguidos de la misma persona (los del sistema van sueltos)
         let mine_sys: Vec<(String, String)> = self.sys.iter().map(|m| (String::new(), m.clone())).collect();
-        let visible: Vec<&(String, String)> = d.chat.iter().filter(|(f, _)| !self.muted_me.contains(f)).chain(mine_sys.iter()).collect();
+        let visible: Vec<&(String, String)> = d.chat.iter().filter(|(f, _)| !self.muted_me.iter().any(|u| f == u || f.starts_with(&format!("{u}-")) || f.starts_with(&format!("{u} (")))).chain(mine_sys.iter()).collect();
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for (from, msg) in &visible {
             match groups.last_mut() {
@@ -984,7 +985,7 @@ impl Salon {
                 let ax = if mine { cx + w - 24.0 - 23.0 } else { cx + 24.0 + 23.0 };
                 avatar(&clip, l, l.p(ax, y0 + 23.0), 46.0, from, tex, B, N, 22.0);
                 let nx = if mine { cx + w - 24.0 - 58.0 } else { cx + 24.0 + 58.0 };
-                let who = if mine { tx("TÚ", "YOU") } else { from.to_uppercase() };
+                let who = if mine { tx("TÚ", "YOU") } else { pl.map(|p| p.name.as_str()).unwrap_or(from).to_uppercase() };
                 text(&clip, l, nx, y0 + 12.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, bc(), 21.0, 0.5, B.gamma_multiply(k));
                 // burbujas apiladas
                 let mut by = y0 + 30.0;
@@ -1328,7 +1329,7 @@ impl Salon {
                         p.add(Shape::closed_line(q, l.stroke(3.0, B)));
                     }
                     let cy = yy + 35.0;
-                    avatar(p, l, l.p(x + 36.0 + 36.0, cy), 44.0, &f.name, None, if f.online { B } else { G4 }, N, 24.0);
+                    avatar(p, l, l.p(x + 36.0 + 36.0, cy), 44.0, &f.name, f.avatar.as_ref(), if f.online { B } else { G4 }, N, 24.0);
                     text(p, l, x + 36.0 + 72.0, cy - 9.0, Align2::LEFT_CENTER, &f.name.to_uppercase(), bc(), 24.0, 0.0, B);
                     text(p, l, x + 36.0 + 72.0, cy + 14.0, Align2::LEFT_CENTER, &f.sub.to_uppercase(), mono(), 12.0, 2.0, G5);
                     let ck = l.r(x + w - 36.0 - 50.0, cy - 14.0, 28.0, 28.0);

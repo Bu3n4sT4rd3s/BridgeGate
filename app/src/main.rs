@@ -83,6 +83,13 @@ fn init_logging() {
     let stderr = fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr);
     let file_layer = file.map(|f| fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(f)));
     tracing_subscriber::registry().with(stderr.and_then(file_layer).with_filter(filter)).init();
+    // (si el programa se cae, que el registro diga dónde: sin esto solo salía por la consola)
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let th = std::thread::current();
+        tracing::error!("SE HA CAÍDO (hilo «{}»): {info}\n{}", th.name().unwrap_or("?"), std::backtrace::Backtrace::force_capture());
+        default(info);
+    }));
 }
 
 fn opt<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>> {

@@ -356,6 +356,11 @@ static PROFILES: Mutex<Option<HashMap<String, PublicProfile>>> = Mutex::new(None
 static PROFILE_ASKED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 /// Perfil de un usuario: el que hay en caché, y lo pide al servidor si no está o tiene más de 1 min.
+/// Nombre que se ha puesto `user` en su perfil (si es distinto de vacío).
+pub fn display_name(user: &str) -> Option<String> {
+    public_profile(user).and_then(|p| p.json["name"].as_str().map(|s| s.trim().to_string())).filter(|n| !n.is_empty())
+}
+
 pub fn public_profile(user: &str) -> Option<PublicProfile> {
     let key = user.to_lowercase();
     let cur = PROFILES.lock().unwrap().get_or_insert_with(HashMap::new).get(&key).cloned();

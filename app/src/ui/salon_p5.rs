@@ -11,7 +11,7 @@ static MUESTRA_LISTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 impl App {
     /// Amigos (y grupos) para el modal de invitar.
-    fn salon_friends(&self) -> (Vec<Friend>, Vec<Friend>) {
+    fn salon_friends(&mut self, ctx: &egui::Context) -> (Vec<Friend>, Vec<Friend>) {
         let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
         let info = crate::account::info().unwrap_or_default();
         let mut friends: Vec<Friend> = info
@@ -25,7 +25,14 @@ impl App {
                     (false, Some(g)) => t(&format!("EN LÍNEA · JUGANDO A {g}"), &format!("ONLINE · PLAYING {g}")),
                     (false, None) => t("EN LÍNEA", "ONLINE"),
                 };
-                Friend { id: f.name.clone(), name: f.name.clone(), sub, online: !on.is_empty(), members: Vec::new() }
+                (f.name.clone(), sub, !on.is_empty())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|(user, sub, online)| {
+                let avatar = self.user_avatar_tex(ctx, &user);
+                let name = crate::account::display_name(&user).unwrap_or_else(|| user.clone());
+                Friend { id: user, name, sub, online, members: Vec::new(), avatar }
             })
             .collect();
         friends.sort_by_key(|f| !f.online);
@@ -34,7 +41,7 @@ impl App {
             .iter()
             .map(|(name, members)| {
                 let online = members.iter().filter(|m| friends.iter().any(|f| f.id == **m && f.online)).count();
-                Friend { id: format!("\u{1}{name}"), name: t(&format!("GRUPO · {name}"), &format!("GROUP · {name}")), sub: t(&format!("GRUPO · {} PERSONAS · {online} EN LÍNEA", members.len()), &format!("GROUP · {} PEOPLE · {online} ONLINE", members.len())), online: online > 0, members: members.clone() }
+                Friend { id: format!("\u{1}{name}"), name: t(&format!("GRUPO · {name}"), &format!("GROUP · {name}")), sub: t(&format!("GRUPO · {} PERSONAS · {online} EN LÍNEA", members.len()), &format!("GROUP · {} PEOPLE · {online} ONLINE", members.len())), online: online > 0, members: members.clone(), avatar: None }
             })
             .collect();
         (friends, groups)
@@ -70,7 +77,7 @@ impl App {
                 if m.muted {
                     sub.push(t("SILENCIADO", "MUTED"));
                 }
-                Pl { id: m.id, name: m.label(), sub: sub.join(" · "), user: m.user.clone(), slot: m.slot, admin: m.admin, keyboard: m.keyboard, spectator: m.spectator, me, ready: m.ready, muted: m.muted, kickable: !m.owner, avatar: avatars.get(&m.user).cloned(), pc: m.device.clone() }
+                Pl { id: m.id, name: m.shown(), sub: sub.join(" · "), user: m.user.clone(), slot: m.slot, admin: m.admin, keyboard: m.keyboard, spectator: m.spectator, me, ready: m.ready, muted: m.muted, kickable: !m.owner, avatar: avatars.get(&m.user).cloned(), pc: m.device.clone() }
             })
             .collect();
         let admin = r.i_am_admin();
@@ -78,9 +85,9 @@ impl App {
         if admin {
             for m in r.members.iter().filter(|m| m.id != r.you && (m.wants_play || m.wants_keyboard)) {
                 reqs.push(if m.wants_play {
-                    Peticion { name: m.label(), sub: t("QUIERE JUGAR", "WANTS TO PLAY"), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
+                    Peticion { name: m.shown(), sub: t("QUIERE JUGAR", "WANTS TO PLAY"), yes: RoomCmd::Role { id: m.id, spectator: false }, no: RoomCmd::Deny { id: m.id } }
                 } else {
-                    Peticion { name: m.label(), sub: t("PIDE EL TECLADO", "ASKS FOR THE KEYBOARD"), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
+                    Peticion { name: m.shown(), sub: t("PIDE EL TECLADO", "ASKS FOR THE KEYBOARD"), yes: RoomCmd::Keyboard { id: m.id }, no: RoomCmd::Deny { id: m.id } }
                 });
             }
         }
@@ -103,11 +110,11 @@ impl App {
         let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
         let muestra = std::env::var_os("PUENTE_P5_MUESTRA").is_some();
         let since = *self.p5_salon_since.get_or_insert_with(std::time::Instant::now);
-        let (mut friends, mut groups) = self.salon_friends();
+        let (mut friends, mut groups) = self.salon_friends(&ctx);
         if muestra && friends.is_empty() {
-            let f = |n: &str, sub: &str, on: bool| Friend { id: n.into(), name: n.into(), sub: sub.into(), online: on, members: Vec::new() };
+            let f = |n: &str, sub: &str, on: bool| Friend { id: n.into(), name: n.into(), sub: sub.into(), online: on, members: Vec::new(), avatar: None };
             friends = vec![f("MARCOS", "EN LÍNEA · EN EL MENÚ", true), f("IRIS", "EN LÍNEA · JUGANDO A HOLLOW PEAKS", true), f("RAÚLITO_99", "AUSENTE · HACE 5 MIN", false)];
-            groups = vec![Friend { id: "\u{1}jueves".into(), name: "GRUPO · LOS DEL JUEVES".into(), sub: "GRUPO · 5 PERSONAS · 2 EN LÍNEA".into(), online: true, members: vec!["MARCOS".into(), "IRIS".into()] }];
+            groups = vec![Friend { id: "\u{1}jueves".into(), name: "GRUPO · LOS DEL JUEVES".into(), sub: "GRUPO · 5 PERSONAS · 2 EN LÍNEA".into(), online: true, members: vec!["MARCOS".into(), "IRIS".into()], avatar: None }];
         }
         // ---- datos de la sala
         let (room, asks, chat, games, notice, status_game): (Option<RoomView>, Vec<(u32, String)>, Vec<(String, String)>, Vec<Game>, Option<String>, String) = if host {
