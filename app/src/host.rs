@@ -307,8 +307,10 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     }
     // Vigila el juego abierto (también los abiertos aquí mismo, sin nadie conectado): tiempo jugado.
     std::thread::Builder::new().name("juegos".into()).spawn(|| loop {
+        // (aquí y no en el bucle de la sesión: recorrer los procesos tarda 40-500 ms y mientras
+        // tanto los mandos de los jugadores esperaban: delay)
         let _ = win::library::tick();
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_secs(1));
     })?;
     // Prioridad alta en la CPU: el juego no debe frenar el envío del vídeo.
     unsafe {
@@ -2169,7 +2171,7 @@ fn agent_launch(peer: &str, id: &str, denied: &[String]) {
 
 /// Envía el estado del juego al PC1 si cambió, cada 2 s, o si `now`.
 fn send_game_status(transport: &Transport, s: &mut Session, now: bool) {
-    let mut st = if win::desktop::is_agent() { UNLOCK_STATUS.lock().unwrap().clone().unwrap_or_default() } else { win::library::tick() };
+    let mut st = if win::desktop::is_agent() { UNLOCK_STATUS.lock().unwrap().clone().unwrap_or_default() } else { win::library::status() };
     st.desk = s.desk_why.clone();
     // al salir del juego, de vuelta a la pantalla de bloqueo si la sesión empezó ahí
     if RELOCK.load(Ordering::SeqCst)
