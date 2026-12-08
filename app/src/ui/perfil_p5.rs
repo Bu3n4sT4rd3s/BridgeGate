@@ -242,8 +242,11 @@ impl App {
             favs = list.into_iter().take(3).map(|n| Some((n, 0, None))).collect();
             let s = &json["stats"];
             let mut v = Vec::new();
+            // (lo que publica su perfil son solo las horas con Bridge;Gate: las de sus cuentas —Steam,
+            // Epic, fuera de la app— vienen del servidor de XP; salvo que haya ocultado sus horas)
             if let Some(h) = s["hours"].as_u64() {
-                v.push((t("horas jugadas", "hours played"), thousands_es(h)));
+                let total = x.as_ref().and_then(|x| x["hours"].as_u64()).unwrap_or(0).max(h);
+                v.push((t("horas jugadas", "hours played"), thousands_es(total)));
             }
             if let Some(g) = s["games"].as_u64() {
                 v.push((t("juegos", "games"), g.to_string()));
