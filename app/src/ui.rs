@@ -3606,6 +3606,11 @@ impl eframe::App for App {
             }
         }
         p5::frame_over(ui.ctx());
+        // (AVISOS de la barra de arriba: en todas las pantallas, no solo en el Inicio)
+        if p5::hud_notices_clicked() && !self.overlay && !self.p5_avisos {
+            p5::sfx::play("abrir");
+            self.p5_notices_req = true;
+        }
         if p5::hud_home_clicked() && !self.overlay && self.screen != Screen::Menu {
             p5::sfx::play("volver");
             self.screen = Screen::Menu;
@@ -4077,7 +4082,12 @@ impl App {
                     self.inicio_screen(ui);
                 });
                 ctx.input_mut(|i| i.events = ev);
-                self.avisos_p5_screen(ui);
+                // (en una capa por encima de todo: si no, partes del Inicio de detrás se quedaban los clics)
+                let full = ctx.content_rect();
+                egui::Area::new(egui::Id::new("avisos_capa")).order(egui::Order::Foreground).fixed_pos(full.min).show(&ctx, |ui| {
+                    ui.set_min_size(full.size());
+                    self.avisos_p5_screen(ui);
+                });
             });
         } else if p5_on && self.screen == Screen::Menu {
             // Inicio del rediseño: ocupa toda la ventana
