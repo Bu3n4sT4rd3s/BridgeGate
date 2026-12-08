@@ -151,6 +151,8 @@ struct App {
     p5_psub: u8,
     p5_medallas: Option<Box<p5::medallas::Medallas>>,
     p5_ranking: Option<Box<p5::ranking::Ranking>>,
+    /// Panel de colores abierto (Ajustes › General).
+    p5_tema_sel: Option<p5::tema::Selector>,
     /// Perfil ajeno abierto desde el ranking: Esc vuelve allí.
     profile_from_rank: Option<String>,
     p5_tareas: Option<Box<p5::tareas::Tareas>>,
@@ -716,6 +718,7 @@ impl App {
             p5_psub: 0,
             p5_medallas: None,
             p5_ranking: None,
+            p5_tema_sel: None,
             profile_from_rank: None,
             p5_tareas: None,
             p5_plat: None,
@@ -3391,6 +3394,12 @@ impl eframe::App for App {
         let focus_nav = p5::take_focus_nav();
         let hybrid = p5::take_own_list().filter(|_| !focus_nav);
         LAST_FOCUS_NAV.store(focus_nav || hybrid.is_some(), Ordering::Relaxed);
+        // temas de color: se repinta todo al final de cada fotograma (p5::tema)
+        static TEMA: std::sync::Once = std::sync::Once::new();
+        TEMA.call_once(|| {
+            ctx.add_plugin(p5::tema::Plugin);
+            p5::tema::set(&self.prof.p5_tema);
+        });
         static HOOK: std::sync::Once = std::sync::Once::new();
         HOOK.call_once(|| {
             // En las pantallas con su propia selección (Medallas, Ajustes…), egui no debe dar el foco a
@@ -3490,7 +3499,7 @@ impl eframe::App for App {
         // siempre opaco: con la ventana transparente, en Windows un fotograma sin fondo se ve blanco
         let mut c = visuals.panel_fill.to_normalized_gamma_f32();
         c[3] = 1.0;
-        c
+        p5::tema::clear(c)
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

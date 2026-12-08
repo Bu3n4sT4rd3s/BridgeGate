@@ -26,6 +26,7 @@ pub mod trans;
 pub mod plataformas;
 pub mod primera;
 pub mod ranking;
+pub mod tema;
 pub mod sala;
 pub mod salon;
 pub mod modo;
