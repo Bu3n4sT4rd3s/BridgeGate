@@ -1189,6 +1189,22 @@ pub fn migrate_legacy_clients() {
 }
 
 /// Ajustes de un PC1 emparejado (nombre, juegos permitidos, escritorio).
+/// Registro: qué parte del bucle de la sesión tarda más (si se para, los mandos esperan).
+struct Lento {
+    last: Instant,
+    worst: (&'static str, Duration),
+}
+
+impl Lento {
+    fn mark(&mut self, what: &'static str) {
+        let d = self.last.elapsed();
+        if d > self.worst.1 {
+            self.worst = (what, d);
+        }
+        self.last = Instant::now();
+    }
+}
+
 fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     use crate::profile::Level;
     // Permisos por niveles (Compartir este PC › Accesos): mis PCs, amigos, invitados con código;
@@ -1234,6 +1250,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
     let mut version_warned = false;
     // (diagnóstico de tirones y mandos: ¿se para este bucle o no llegan los paquetes?)
     let (mut dg_at, mut dg_work, mut dg_pad_last, mut dg_pad_gap, mut dg_pad_gaps) = (Instant::now(), Duration::ZERO, None::<Instant>, Duration::ZERO, 0u32);
+    let mut lento = Lento { last: Instant::now(), worst: ("", Duration::ZERO) };
     let mut dg_start = Instant::now();
     let mut mismatch_tx: Option<([u8; 32], Mutex<Crypto>)> = None;
     let mut buf = vec![0u8; 2048];
@@ -1292,6 +1309,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     info!("mando del teclado de «{}»: {} teclas, {} clics, {} movimientos de ratón en 10 s; pulsado ahora: [{}]; mandos virtuales de esta sesión: {}", s.who, st[0], st[1], st[2], s.keypad.held(), s.pads.count());
                 }
             }
+            // (lo de antes: atender el último paquete recibido —mandos, teclado…—)
+            lento.last = dg_start;
+            lento.mark("atender un paquete (mando, teclado…)");
             // La partida compartida: quién está, quién tiene el teclado, peticiones para unirse.
             if s.room_at.elapsed() > Duration::from_millis(250) {
                 s.room_at = Instant::now();
@@ -1364,6 +1384,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                 }
             }
+            lento.mark("partida");
             // Chat y voz de los demás jugadores
             while let Ok(r) = link.relay.try_recv() {
                 match r {
@@ -1379,6 +1400,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                 }
             }
+            lento.mark("chat y voz");
             // Permisos: se aplican al momento si el dueño los cambia (escritorio, horario, límite…).
             if s.perm_at.elapsed() > Duration::from_secs(2) {
                 s.perm_at = Instant::now();
@@ -1413,6 +1435,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     return Ok(());
                 }
             }
+            lento.mark("permisos");
             // Portapapeles: lo que se copie aquí va al PC1 (con permiso).
             if s.clip_ok && s.clip_at.elapsed() > Duration::from_millis(500) {
                 s.clip_at = Instant::now();
@@ -1427,6 +1450,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                 }
             }
+            lento.mark("portapapeles");
             // Mi perfil al PC1 (al empezar y a los 3 s).
             if s.profile_sent.0 < 2 && (s.profile_sent.0 == 0 || s.profile_sent.1.elapsed() > Duration::from_secs(3)) {
                 for p in crate::profile::my_profile_packets() {
@@ -1443,10 +1467,12 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 send(&transport, &s.tx, kind::HOSTINFO, info.as_bytes());
                 s.profile_sent = (s.profile_sent.0 + 1, Instant::now());
             }
+            lento.mark("perfil");
             // Estado del juego: al cambiar y cada 2 s (por si se pierde algún paquete).
             if s.game_sent.0.elapsed() > Duration::from_secs(1) {
                 send_game_status(&transport, s, false);
             }
+            lento.mark("estado del juego");
         } else if last_any.elapsed() > Duration::from_secs(15) {
             anyhow::bail!("el PC1 no inició el streaming");
         }
@@ -1461,7 +1487,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 if dg_at.elapsed() > Duration::from_secs(5) {
                     if session.is_some() && dg_pad_last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
                         let stale = session.as_mut().map(|s| std::mem::take(&mut s.pad_stale)).unwrap_or(0);
-                        info!("PC2 recibiendo: vuelta más larga del bucle {} ms · paquetes del mando: hueco máx {} ms, {} huecos >250 ms, {} llegados tarde y descartados en 5 s", dg_work.as_millis(), dg_pad_gap.as_millis(), dg_pad_gaps, stale);
+                        let lw = std::mem::replace(&mut lento.worst, ("", Duration::ZERO));
+                        info!("PC2 recibiendo: vuelta más larga del bucle {} ms (lo más lento: {} {} ms) · paquetes del mando: hueco máx {} ms, {} huecos >250 ms, {} llegados tarde y descartados en 5 s", dg_work.as_millis(), if lw.0.is_empty() { "—" } else { lw.0 }, lw.1.as_millis(), dg_pad_gap.as_millis(), dg_pad_gaps, stale);
                     }
                     (dg_at, dg_work, dg_pad_gap, dg_pad_gaps) = (Instant::now(), Duration::ZERO, Duration::ZERO, 0);
                 }
