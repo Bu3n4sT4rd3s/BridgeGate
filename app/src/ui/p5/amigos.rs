@@ -294,6 +294,7 @@ impl Amigos {
             let r = l.r(x0, y0, w, h);
             let q = skew_quad(r, -2.0).to_vec();
             let fg = B.gamma_multiply(fade);
+            let banner = d.banners.get(&e.name.to_lowercase()).filter(|_| !matches!(e.kind, Kind::Group { .. }));
             let resp = ui.interact(r, ui.id().with(("am_fila", k)), egui::Sense::click());
             hover_own(&resp);
             if rel == 0 {
@@ -303,13 +304,20 @@ impl Amigos {
                 }
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(12.0, 12.0)).collect(), Color32::from_rgb(0x2E, 0x2E, 0x33), Stroke::NONE));
                 app.add(Shape::convex_polygon(q.clone(), N, Stroke::NONE));
-                stripes(&app, &l, l.r(x0 + w * 0.45, y0, w * 0.55, h), Color32::from_rgb(0x22, 0x22, 0x26), 40.0);
+                match banner {
+                    // (su banner de fondo, oscurecido para que se lea el nombre)
+                    Some(bt) => super::ranking::tex_quad(&app, &q, bt, Color32::from_gray(105)),
+                    None => stripes(&app, &l, l.r(x0 + w * 0.45, y0, w * 0.55, h), Color32::from_rgb(0x22, 0x22, 0x26), 40.0),
+                }
                 app.add(Shape::closed_line(q, l.stroke(4.0, B)));
                 // flecha de selección
                 let a = l.p(80.0, y0 + h / 2.0);
                 app.add(Shape::convex_polygon(vec![a + l.v(0.0, -20.0), a + l.v(26.0, 0.0), a + l.v(0.0, 20.0)], B, Stroke::NONE));
             } else {
                 app.add(Shape::convex_polygon(q.clone(), Color32::from_rgb(0x13, 0x13, 0x16), Stroke::NONE));
+                if let Some(bt) = banner {
+                    super::ranking::tex_quad(&app, &q, bt, Color32::from_gray((70.0 * fade.max(0.4)) as u8));
+                }
                 app.add(Shape::closed_line(q, if resp.hovered() { l.stroke(3.0, B) } else { l.stroke(2.0, Color32::from_rgb(0x2A, 0x2A, 0x2E)) }));
             }
             let av = if rel == 0 { 42.0 } else { 36.0 };

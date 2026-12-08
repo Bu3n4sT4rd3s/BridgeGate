@@ -78,11 +78,83 @@ fn init_logging() {
         }
         std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
     } else {
-        std::fs::File::create(&path).ok()
+        // (si se cerró de golpe, lo último del registro anterior no llegó a subirse: va al principio)
+        let prev = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let err = std::fs::read(dir.join("puente-stderr.txt")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let f = std::fs::File::create(&path).ok();
+        if let Some(mut f) = f.as_ref() {
+            use std::io::Write;
+            let lines: Vec<&str> = prev.lines().collect();
+            if !lines.is_empty() {
+                let _ = writeln!(f, "—— final del registro anterior ——");
+                for l in &lines[lines.len().saturating_sub(40)..] {
+                    let _ = writeln!(f, "  | {l}");
+                }
+            }
+            let err = err.trim();
+            if !err.is_empty() {
+                let _ = writeln!(f, "—— la vez anterior el programa escribió esto al cerrarse ——");
+                for l in err.lines().take(60) {
+                    let _ = writeln!(f, "  ! {l}");
+                }
+            }
+            if !lines.is_empty() || !err.is_empty() {
+                let _ = writeln!(f, "—— registro nuevo ——");
+            }
+        }
+        f
     };
-    let stderr = fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr);
+    // Sin consola (la ventana normal): lo que Rust escribe al caerse (desbordamiento de pila…)
+    // va a un archivo, que se mira al abrir la próxima vez.
+    #[cfg(windows)]
+    let console = unsafe {
+        use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, SetStdHandle};
+        let h = GetStdHandle(STD_ERROR_HANDLE);
+        let has = h.as_ref().is_ok_and(|h| !h.is_invalid() && !h.0.is_null());
+        if !has && !name.contains("agente") && !name.contains("servicio") {
+            if let Ok(f) = std::fs::File::create(dir.join("puente-stderr.txt")) {
+                use std::os::windows::io::IntoRawHandle;
+                let _ = SetStdHandle(STD_ERROR_HANDLE, windows::Win32::Foundation::HANDLE(f.into_raw_handle()));
+            }
+        }
+        has
+    };
+    #[cfg(not(windows))]
+    let console = true;
+    let stderr = console.then(|| fmt::layer().with_target(false).with_ansi(false).with_writer(std::io::stderr));
     let file_layer = file.map(|f| fmt::layer().with_target(false).with_ansi(false).with_writer(std::sync::Mutex::new(f)));
-    tracing_subscriber::registry().with(stderr.and_then(file_layer).with_filter(filter)).init();
+    tracing_subscriber::registry().with(Layer::and_then(stderr, file_layer).with_filter(filter)).init();
+    #[cfg(windows)]
+    unsafe {
+        // (fallos que no son de Rust: memoria, controladores, librerías)
+        unsafe extern "system" fn caida(info: *const windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+            unsafe {
+                if let Some(r) = info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) {
+                    let base = windows::Win32::System::LibraryLoader::GetModuleHandleW(None).map(|h| h.0 as usize).unwrap_or(0);
+                    let addr = r.ExceptionAddress as usize;
+                    let mut module = [0u16; 260];
+                    let mut hm = windows::Win32::Foundation::HMODULE::default();
+                    let _ = windows::Win32::System::LibraryLoader::GetModuleHandleExW(
+                        windows::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | windows::Win32::System::LibraryLoader::GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        windows::core::PCWSTR(addr as *const u16),
+                        &mut hm,
+                    );
+                    let n = windows::Win32::System::LibraryLoader::GetModuleFileNameW(Some(hm), &mut module) as usize;
+                    let m = String::from_utf16_lossy(&module[..n]);
+                    tracing::error!(
+                        "SE HA CAÍDO (hilo «{}»): excepción 0x{:08X} en {} +0x{:X} (puente.exe +0x{:X})",
+                        std::thread::current().name().unwrap_or("?"),
+                        r.ExceptionCode.0 as u32,
+                        m.rsplit('\\').next().unwrap_or(""),
+                        addr.wrapping_sub(hm.0 as usize),
+                        addr.wrapping_sub(base)
+                    );
+                }
+            }
+            0 // EXCEPTION_CONTINUE_SEARCH
+        }
+        windows::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(caida));
+    }
     // (si el programa se cae, que el registro diga dónde: sin esto solo salía por la consola)
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
