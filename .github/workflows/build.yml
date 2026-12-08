@@ -140,7 +140,7 @@ jobs:
           Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
           Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$base\salida\*" -DestinationPath autoprueba.zip -Force
-          gh release create "autoprueba-${{ github.run_number }}" autoprueba.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Autoprueba ${{ github.run_number }}" --notes "Informe de la autoprueba" --prerelease
+          gh release create "autoprueba-${{ github.run_number }}" autoprueba.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Autoprueba ${{ github.run_number }}" --notes "Informe de la autoprueba" --draft
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la autoprueba ha fallado (código $($p.ExitCode))" }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -195,7 +195,7 @@ jobs:
           Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
           Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
           Compress-Archive -Path "$base\salida\*" -DestinationPath salida-ov.zip -Force
-          gh release create "prueba-overlay-${{ github.run_number }}" salida-ov.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba del overlay ${{ github.run_number }}" --notes "Informe y fotos de la prueba automática del overlay" --prerelease
+          gh release create "prueba-overlay-${{ github.run_number }}" salida-ov.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba del overlay ${{ github.run_number }}" --notes "Informe y fotos de la prueba automática del overlay" --draft
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba del overlay ha fallado (código $($p.ExitCode))" }
       # Prueba total (pruebatotal.rs, guiones en app/pruebas): solo a mano, usa la pantalla del PC2.
       - name: Prueba total
@@ -217,7 +217,7 @@ jobs:
           Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
           Remove-Item "$base\salida\appdata", "$base\salida\localappdata" -Recurse -Force -ErrorAction SilentlyContinue
           Compress-Archive -Path "$base\salida\*" -DestinationPath prueba-total.zip -Force
-          gh release create "prueba-total-${{ github.run_number }}" prueba-total.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba total ${{ github.run_number }}" --notes "Partes: ${{ inputs.prueba_total }}" --prerelease
+          gh release create "prueba-total-${{ github.run_number }}" prueba-total.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba total ${{ github.run_number }}" --notes "Partes: ${{ inputs.prueba_total }}" --draft
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba total tiene fallos (código $($p.ExitCode))" }
       - name: Publicar actualización (Release)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
@@ -225,7 +225,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "upd-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Actualizacion ${{ github.run_number }}" --notes "Paquete firmado de la compilación ${{ github.run_number }}" --prerelease
+          gh release create "upd-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Actualizacion ${{ github.run_number }}" --notes "Paquete firmado de la compilación ${{ github.run_number }}" --draft
           if ($LASTEXITCODE -ne 0) { exit 1 }
       # Descarga fija «Latest» (siempre el mismo enlace: releases/latest/download/BridgeGate-Instalador.exe
       # y puente-windows.zip).
