@@ -1762,8 +1762,28 @@ impl App {
             }).collect();
             let waiting = match e.wait { Some(Wait::Out(o)) => Some(o), _ => None };
             let pc = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() { "PC-Salón".to_string() } else { crate::account::my_label() };
-            let data = p5::controles::Data { game: e.game.clone(), pc, custom: e.choice.custom, rows, waiting, look: e.choice.layout.look, sens: e.choice.layout.sens, loading: info.is_none(), saved: e.saved };
-            let view = self.p5_ctl.get_or_insert_with(p5::controles::Controles::new);
+            let uses: Vec<(u32, String)> = p5::mando::ORD.iter().map(|b| {
+                let key = match *b { crate::controls::START => "Start", crate::controls::BACK => "Back", crate::controls::UP => "D↑", crate::controls::DOWN => "D↓", crate::controls::LEFT => "D←", crate::controls::RIGHT => "D→", o => p5::mando::xn(o) };
+                (*b, gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_default())
+            }).collect();
+            let mut pad_name = crate::pads::pads().first().map(|p| p.name.clone());
+            // (capturas: un DualSense con algunos botones cambiados)
+            if std::env::var("PUENTE_P5_MANDO").as_deref() == Ok("ps") && pad_name.is_none() {
+                use crate::controls::{A, LB, RB, X};
+                pad_name = Some("DualSense Wireless Controller".into());
+                if e.choice.layout.pad.is_empty() {
+                    e.choice.custom = true;
+                    e.choice.layout.pad = vec![(A, X), (X, A), (LB, RB), (RB, LB)];
+                    e.choice.layout.invert_ry = true;
+                }
+            }
+            let lay = &e.choice.layout;
+            let data = p5::controles::Data { game: e.game.clone(), pc, custom: e.choice.custom, rows, waiting, look: lay.look, sens: lay.sens, loading: info.is_none(), saved: e.saved, pad: lay.pad.clone(), invert_ry: lay.invert_ry, swap_sticks: lay.swap_sticks, vibra: lay.vibra, pad_name, uses };
+            let view = self.p5_ctl.get_or_insert_with(|| {
+                let mut c = p5::controles::Controles::new();
+                c.mando = std::env::var_os("PUENTE_P5_MANDO").is_some();
+                c
+            });
             let mut open = true;
             let mut save = false;
             match view.ui(ctx, ctx.content_rect(), &data) {
@@ -1802,6 +1822,31 @@ impl App {
                     open = false;
                 }
                 Some(Act::Close) => open = false,
+                Some(Act::PadSet(from, to)) => {
+                    e.choice.custom = true;
+                    e.choice.layout.set_pad(from, to);
+                    e.saved = false;
+                }
+                Some(Act::PadInvert(v)) => {
+                    e.choice.custom = true;
+                    e.choice.layout.invert_ry = v;
+                    e.saved = false;
+                }
+                Some(Act::PadSwap(v)) => {
+                    e.choice.custom = true;
+                    e.choice.layout.swap_sticks = v;
+                    e.saved = false;
+                }
+                Some(Act::PadVibra(v)) => {
+                    e.choice.custom = true;
+                    e.choice.layout.vibra = v;
+                    e.saved = false;
+                }
+                Some(Act::PadReset) => {
+                    let l = &mut e.choice.layout;
+                    (l.pad, l.invert_ry, l.swap_sticks, l.vibra) = (Vec::new(), false, false, 3);
+                    e.saved = false;
+                }
             }
             // (se guarda solo con cada cambio: al volver a este juego ya están; antes, al cerrar sin
             // pulsar «Guardar», se perdían)

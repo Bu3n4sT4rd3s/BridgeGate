@@ -124,6 +124,8 @@ static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
 static LOCK_PADS_REQ: AtomicBool = AtomicBool::new(false);
 /// El jugador ha cambiado sus controles: reenviarlos al PC2.
 static CONTROLS_DIRTY: AtomicBool = AtomicBool::new(false);
+/// Vibración elegida en los controles del juego (0 = no … 3 = alta, la de siempre).
+static VIBRA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3);
 
 pub fn controls_changed() {
     CONTROLS_DIRTY.store(true, Ordering::SeqCst);
@@ -1055,6 +1057,7 @@ fn net_loop(
                 let dirty = CONTROLS_DIRTY.swap(false, Ordering::SeqCst);
                 if !game.is_empty() && (dirty || game != controls_sent.0 || now - controls_sent.1 > Duration::from_secs(4)) {
                     let m = crate::profile::controls_msg(&game);
+                    VIBRA.store(m.layout.as_ref().map_or(3, |l| l.vibra.min(3)), Ordering::Relaxed);
                     if game != controls_sent.0 || dirty {
                         info!("controles para «{game}»: {}", if m.layout.is_some() { "personalizados" } else { "por defecto" });
                     }
@@ -1413,7 +1416,9 @@ fn net_loop(
                 };
             }
             kind::RUMBLE if payload.len() >= 3 => {
-                let _ = rumble_tx.send([payload[0], payload[1], payload[2]]);
+                let k = VIBRA.load(Ordering::Relaxed) as u32;
+                let sc = |v: u8| (v as u32 * k / 3) as u8;
+                let _ = rumble_tx.send([payload[0], sc(payload[1]), sc(payload[2])]);
             }
             kind::ERROR => {
                 let msg = String::from_utf8_lossy(payload).into_owned();
