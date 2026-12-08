@@ -61,6 +61,8 @@ pub enum Action {
     Sub(u8),
     /// Ir a Medallas con esta medalla elegida.
     Medal(String),
+    /// Nuevo orden de las medallas del expositor (arrastrándolas en tu perfil).
+    Reorder(Vec<String>),
     AddFriend,
     RemoveFriend,
     Block,
@@ -73,6 +75,8 @@ pub enum Action {
 }
 
 pub struct Perfil {
+    /// Medalla del expositor que se está arrastrando (índice).
+    drag: Option<usize>,
     enter: Anim,
     pub editing: bool,
     edit_at: Anim,
@@ -158,7 +162,7 @@ impl Perfil {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.5), editing: false, edit_at: Anim::new(0.3), form: Form::new("perfil_ed"), edit_focus: None, sessions: None, confirm: None, logo, user: user.to_string() }
+        Self { drag: None, enter: Anim::new(0.5), editing: false, edit_at: Anim::new(0.3), form: Form::new("perfil_ed"), edit_focus: None, sessions: None, confirm: None, logo, user: user.to_string() }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, atlas: &Atlas, rows: &mut [Row], input: bool) -> (Option<Action>, Option<(usize, Ev)>) {
@@ -531,13 +535,49 @@ impl Perfil {
         text(&app, &l, 1254.0, 622.0, Align2::LEFT_CENTER, &tx(&format!("// MEDALLAS · {} / {}", d.badge_count.0, d.badge_count.1), &format!("// BADGES · {} / {}", d.badge_count.0, d.badge_count.1)), mono(), 15.0, 3.0, G4);
         text(&app, &l, 1254.0, 752.0, Align2::LEFT_CENTER, &tx("// ACTIVIDAD", "// ACTIVITY"), mono(), 15.0, 3.0, G4);
         let mut top_badge: Option<(egui::Pos2, f32, &Badge)> = None;
+        // (en tu perfil se reordenan arrastrándolas: el resto se aparta para hacerle hueco)
+        let nb = d.badges.len().min(6);
+        let slot_x = |s: usize| 1292.0 + s as f32 * 88.0;
+        let ptr = ctx.input(|i| i.pointer.interact_pos());
+        let target = self.drag.zip(ptr).map(|(_, p)| (((l.inv(p).x - 1292.0) / 88.0).round().clamp(0.0, nb.saturating_sub(1) as f32)) as usize);
+        let mut ord: Vec<usize> = (0..nb).collect();
+        if let (Some(g), Some(t)) = (self.drag, target) {
+            if g < nb {
+                ord.retain(|i| *i != g);
+                ord.insert(t.min(ord.len()), g);
+            }
+        }
+        let mut dragged: Option<(&Badge, egui::Pos2)> = None;
+        let mut drop: Option<Vec<String>> = None;
         for i in 0..6 {
-            let c = l.p(1292.0 + i as f32 * 88.0, 684.0);
+            let c = l.p(slot_x(i), 684.0);
+            // (dónde se dibuja: su hueco en el orden provisional)
+            let cd = ord.iter().position(|k| *k == i).map(|s| l.p(slot_x(s), 684.0)).unwrap_or(c);
             match d.badges.get(i) {
                 Some(b) => {
                     // al pasar el ratón o el mando: la animación de la ficha de Medallas (entrada con
                     // rebote, levitación y halo dorado en las de oro o únicas)
-                    let resp = ui.interact(egui::Rect::from_center_size(c, egui::vec2(l.s(76.0), l.s(76.0))), ui.id().with(("pf_medalla", i)), egui::Sense::click());
+                    let sense = if d.mine && free && nb > 1 { egui::Sense::click_and_drag() } else { egui::Sense::click() };
+                    let resp = ui.interact(egui::Rect::from_center_size(c, egui::vec2(l.s(76.0), l.s(76.0))), ui.id().with(("pf_medalla", i)), sense);
+                    if resp.drag_started() {
+                        self.drag = Some(i);
+                        sfx::play("tic");
+                    }
+                    if resp.drag_stopped() && self.drag == Some(i) {
+                        self.drag = None;
+                        if ord != (0..nb).collect::<Vec<_>>() {
+                            drop = Some(ord.iter().map(|k| d.badges[*k].id.clone()).collect());
+                            sfx::play("encaje");
+                        }
+                    }
+                    if self.drag == Some(i) {
+                        if let Some(p) = ptr {
+                            dragged = Some((b, egui::pos2(p.x, c.y)));
+                        }
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                        continue;
+                    }
+                    let c = cd;
                     let on = hov(&resp);
                     let key = ui.id().with(("pf_medalla_t", i));
                     let since: Option<f64> = ctx.data(|m| m.get_temp(key));
@@ -569,6 +609,13 @@ impl Perfil {
                 }
                 None => medalla::draw(&app, &l, atlas, c, 62.0, "kilometros", "", 0, 3),
             }
+        }
+        if let Some(v) = drop {
+            act = Some(Action::Reorder(v));
+        }
+        if let Some((b, p)) = dragged {
+            medalla::draw(&app, &l, atlas, p + egui::vec2(0.0, l.s(-8.0)), 70.0, &b.id, &b.name, b.tier, b.tiers);
+            ctx.request_repaint();
         }
         if let Some((c, e, b)) = top_badge {
             // animación de la ficha de Medallas: entrada con rebote, levitación, aro que gira y
