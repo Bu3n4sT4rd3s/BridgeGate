@@ -1,48 +1,50 @@
 //! Temas de color. Toda la interfaz se dibuja en blanco y negro (con grises); al final de cada
-//! fotograma, si hay un tema, cada gris se cambia por su punto entre el color de fondo y el de
-//! tinta del tema. Las imágenes (carátulas, fotos, banners) y lo que ya tiene color propio no se
-//! tocan. El selector de color se dibuja en su propia capa, que tampoco se toca (enseña los colores
-//! de verdad).
+//! fotograma, si hay un tema, se cambian por sus colores: el texto va del fondo a la tinta (para
+//! leerse bien), y lo demás (placas, barras, bordes) del fondo a una superficie y, lo más claro, al
+//! acento del tema. Así el color del tema sale solo en lo destacado, no como un filtro. Las
+//! imágenes (carátulas, fotos, banners), Bit y lo que ya tiene color propio no se tocan. El
+//! selector de color tampoco (enseña los colores de verdad).
 
 use eframe::egui;
 use egui::{Color32, LayerId, Shape, TextureId};
 use std::sync::{Arc, Mutex};
 
+/// Fondo, tinta (texto) y acento.
+pub type Pal = [[u8; 3]; 3];
+
 pub struct Tema {
     pub id: &'static str,
     pub es: &'static str,
     pub en: &'static str,
-    pub bg: [u8; 3],
-    pub ink: [u8; 3],
+    pub pal: Pal,
 }
 
 /// El primero es el de siempre (sin cambios).
 pub const TEMAS: &[Tema] = &[
-    Tema { id: "", es: "NOCHE", en: "NIGHT", bg: [0x0B, 0x0B, 0x0C], ink: [0xF1, 0xF0, 0xEC] },
-    Tema { id: "papel", es: "PAPEL", en: "PAPER", bg: [0xF1, 0xEE, 0xE6], ink: [0x12, 0x12, 0x14] },
-    Tema { id: "sangre", es: "SANGRE", en: "BLOOD", bg: [0x14, 0x04, 0x05], ink: [0xFF, 0x3B, 0x3B] },
-    Tema { id: "medianoche", es: "MEDIANOCHE", en: "MIDNIGHT", bg: [0x06, 0x0A, 0x1C], ink: [0x9E, 0xC4, 0xFF] },
-    Tema { id: "ambar", es: "ÁMBAR", en: "AMBER", bg: [0x0E, 0x0A, 0x03], ink: [0xFF, 0xB0, 0x00] },
-    Tema { id: "fosforo", es: "FÓSFORO", en: "PHOSPHOR", bg: [0x03, 0x0D, 0x06], ink: [0x3D, 0xFF, 0x7E] },
-    Tema { id: "sepia", es: "SEPIA", en: "SEPIA", bg: [0x24, 0x1C, 0x14], ink: [0xF3, 0xE3, 0xC3] },
-    Tema { id: "neon", es: "NEÓN", en: "NEON", bg: [0x10, 0x05, 0x16], ink: [0xFF, 0x6E, 0xD8] },
-    Tema { id: "hielo", es: "HIELO", en: "ICE", bg: [0x03, 0x10, 0x18], ink: [0x7F, 0xE8, 0xFF] },
-    Tema { id: "oro", es: "ORO", en: "GOLD", bg: [0x0C, 0x0B, 0x08], ink: [0xE8, 0xC8, 0x6A] },
+    Tema { id: "", es: "NOCHE", en: "NIGHT", pal: [[0x0B, 0x0B, 0x0C], [0xF1, 0xF0, 0xEC], [0xF1, 0xF0, 0xEC]] },
+    Tema { id: "papel", es: "PAPEL", en: "PAPER", pal: [[0xF1, 0xEE, 0xE6], [0x14, 0x14, 0x16], [0x14, 0x14, 0x16]] },
+    Tema { id: "sangre", es: "SANGRE", en: "BLOOD", pal: [[0x0E, 0x0A, 0x0A], [0xF2, 0xEC, 0xEB], [0xE8, 0x26, 0x2E]] },
+    Tema { id: "medianoche", es: "MEDIANOCHE", en: "MIDNIGHT", pal: [[0x08, 0x0B, 0x16], [0xE8, 0xEE, 0xF8], [0x5B, 0x8C, 0xFF]] },
+    Tema { id: "ambar", es: "ÁMBAR", en: "AMBER", pal: [[0x0F, 0x0D, 0x0A], [0xF4, 0xEE, 0xE2], [0xFF, 0xB0, 0x00]] },
+    Tema { id: "fosforo", es: "FÓSFORO", en: "PHOSPHOR", pal: [[0x09, 0x0E, 0x0B], [0xE9, 0xF4, 0xEC], [0x2E, 0xE8, 0x7A]] },
+    Tema { id: "sepia", es: "SEPIA", en: "SEPIA", pal: [[0x1E, 0x18, 0x12], [0xF3, 0xE8, 0xD4], [0xC8, 0x8A, 0x4A]] },
+    Tema { id: "neon", es: "NEÓN", en: "NEON", pal: [[0x0E, 0x09, 0x13], [0xF4, 0xEE, 0xF8], [0xFF, 0x4F, 0xD8]] },
+    Tema { id: "hielo", es: "HIELO", en: "ICE", pal: [[0x09, 0x0F, 0x14], [0xEC, 0xF6, 0xFA], [0x4F, 0xD8, 0xFF]] },
+    Tema { id: "oro", es: "ORO", en: "GOLD", pal: [[0x0D, 0x0C, 0x0A], [0xF2, 0xEE, 0xE4], [0xE2, 0xB8, 0x4A]] },
 ];
 
-/// (fondo, tinta) del tema puesto; None = el de siempre.
-static CUR: Mutex<Option<([u8; 3], [u8; 3])>> = Mutex::new(None);
+/// Colores del tema puesto; None = el de siempre.
+static CUR: Mutex<Option<Pal>> = Mutex::new(None);
 
-/// Colores de un tema guardado en el perfil: id de la lista o "custom:RRGGBB:RRGGBB".
-pub fn colors_of(id: &str) -> ([u8; 3], [u8; 3]) {
+/// Colores de un tema guardado en el perfil: id de la lista o "custom:FONDO:TINTA[:ACENTO]".
+pub fn colors_of(id: &str) -> Pal {
     if let Some(rest) = id.strip_prefix("custom:") {
-        let mut it = rest.split(':').map(hex);
-        if let (Some(Some(b)), Some(Some(i))) = (it.next(), it.next()) {
-            return (b, i);
+        let v: Vec<[u8; 3]> = rest.split(':').filter_map(hex).collect();
+        if v.len() >= 2 {
+            return [v[0], v[1], *v.get(2).unwrap_or(&v[1])];
         }
     }
-    let t = TEMAS.iter().find(|t| t.id == id).unwrap_or(&TEMAS[0]);
-    (t.bg, t.ink)
+    TEMAS.iter().find(|t| t.id == id).unwrap_or(&TEMAS[0]).pal
 }
 
 pub fn hex(s: &str) -> Option<[u8; 3]> {
@@ -60,99 +62,141 @@ pub fn to_hex(c: [u8; 3]) -> String {
 
 /// Pone el tema (id de la lista o "custom:…"); el de siempre = sin repintar nada.
 pub fn set(id: &str) {
-    let c = colors_of(id);
-    *CUR.lock().unwrap() = if c == (TEMAS[0].bg, TEMAS[0].ink) { None } else { Some(c) };
+    preview(colors_of(id));
 }
 
 /// Pone unos colores sin guardarlos (vista previa mientras se eligen).
-pub fn preview(bg: [u8; 3], ink: [u8; 3]) {
-    *CUR.lock().unwrap() = if (bg, ink) == (TEMAS[0].bg, TEMAS[0].ink) { None } else { Some((bg, ink)) };
+pub fn preview(p: Pal) {
+    *CUR.lock().unwrap() = if p == TEMAS[0].pal { None } else { Some(p) };
 }
 
-/// Un gris de la interfaz (0x0B = fondo … 0xF1 = tinta) pasado al tema.
-pub fn map_with(bg: [u8; 3], ink: [u8; 3], c: Color32) -> Color32 {
+fn lerp3(a: [u8; 3], b: [u8; 3], t: f32) -> [f32; 3] {
+    let m = |i: usize| a[i] as f32 + (b[i] as f32 - a[i] as f32) * t;
+    [m(0), m(1), m(2)]
+}
+
+/// (t = 0 fondo … 1 lo más claro de la interfaz, y alfa) de un gris; None si tiene color propio.
+fn grey(c: Color32) -> Option<(f32, u8)> {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     if a == 0 {
-        return c;
+        return None;
     }
     let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
     if mx - mn > 18 {
-        return c; // con color propio (verde de «en línea», acento del perfil…)
+        return None; // con color propio (verde de «en línea», acento del perfil…)
     }
     let lum = (r as f32 + g as f32 + b as f32) / 3.0;
-    let t = ((lum - 11.0) / (241.0 - 11.0)).clamp(0.0, 1.0);
-    let mix = |i: usize| (bg[i] as f32 + (ink[i] as f32 - bg[i] as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(mix(0), mix(1), mix(2), a)
+    Some((((lum - 11.0) / (241.0 - 11.0)).clamp(0.0, 1.0), a))
 }
 
-fn stroke(s: &mut egui::Stroke, f: &impl Fn(Color32) -> Color32) {
-    s.color = f(s.color);
+fn out(v: [f32; 3], a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(v[0].round() as u8, v[1].round() as u8, v[2].round() as u8, a)
 }
 
-fn path_stroke(s: &mut egui::epaint::PathStroke, f: &impl Fn(Color32) -> Color32) {
-    if let egui::epaint::ColorMode::Solid(c) = &mut s.color {
-        *c = f(*c);
+/// Texto: del fondo a la tinta.
+pub fn map_text(p: &Pal, c: Color32) -> Color32 {
+    match grey(c) {
+        Some((t, a)) => out(lerp3(p[0], p[1], t), a),
+        None => c,
     }
 }
 
-fn shape(s: &mut Shape, f: &impl Fn(Color32) -> Color32) {
+/// Lo demás: del fondo a una superficie (gris del tema, con un poco de acento) y, lo más claro,
+/// al acento.
+pub fn map_fill(p: &Pal, c: Color32) -> Color32 {
+    let Some((t, a)) = grey(c) else { return c };
+    const K: f32 = 0.62;
+    let mid = lerp3(p[0], p[1], 0.55);
+    let surf = [0, 1, 2].map(|i| mid[i] + (p[2][i] as f32 - mid[i]) * 0.15);
+    let v = if t <= K {
+        let k = t / K;
+        [0, 1, 2].map(|i| p[0][i] as f32 + (surf[i] - p[0][i] as f32) * k)
+    } else {
+        let k = (t - K) / (1.0 - K);
+        [0, 1, 2].map(|i| surf[i] + (p[2][i] as f32 - surf[i]) * k)
+    };
+    out(v, a)
+}
+
+struct Map<'a> {
+    p: &'a Pal,
+}
+
+impl Map<'_> {
+    fn f(&self, c: Color32) -> Color32 {
+        map_fill(self.p, c)
+    }
+    fn t(&self, c: Color32) -> Color32 {
+        map_text(self.p, c)
+    }
+    fn stroke(&self, s: &mut egui::Stroke) {
+        s.color = self.f(s.color);
+    }
+    fn path_stroke(&self, s: &mut egui::epaint::PathStroke) {
+        if let egui::epaint::ColorMode::Solid(c) = &mut s.color {
+            *c = self.f(*c);
+        }
+    }
+}
+
+fn shape(s: &mut Shape, m: &Map) {
     match s {
         Shape::Noop | Shape::Callback(_) => {}
-        Shape::Vec(v) => v.iter_mut().for_each(|s| shape(s, f)),
+        Shape::Vec(v) => v.iter_mut().for_each(|s| shape(s, m)),
         Shape::Circle(c) => {
-            c.fill = f(c.fill);
-            stroke(&mut c.stroke, f);
+            c.fill = m.f(c.fill);
+            m.stroke(&mut c.stroke);
         }
         Shape::Ellipse(e) => {
-            e.fill = f(e.fill);
-            stroke(&mut e.stroke, f);
+            e.fill = m.f(e.fill);
+            m.stroke(&mut e.stroke);
         }
-        Shape::LineSegment { stroke: st, .. } => stroke(st, f),
+        Shape::LineSegment { stroke: st, .. } => m.stroke(st),
         Shape::Path(p) => {
-            p.fill = f(p.fill);
-            path_stroke(&mut p.stroke, f);
+            p.fill = m.f(p.fill);
+            m.path_stroke(&mut p.stroke);
         }
         Shape::Band(b) => {
-            b.fill = f(b.fill);
-            stroke(&mut b.stroke, f);
+            b.fill = m.f(b.fill);
+            m.stroke(&mut b.stroke);
         }
         Shape::Rect(r) => {
             // (con imagen dentro: es una carátula o una foto, se deja)
             if r.brush.as_ref().is_some_and(|b| b.fill_texture_id != TextureId::default()) {
                 return;
             }
-            r.fill = f(r.fill);
-            stroke(&mut r.stroke, f);
+            r.fill = m.f(r.fill);
+            m.stroke(&mut r.stroke);
         }
         Shape::Text(t) => {
-            t.fallback_color = f(t.fallback_color);
+            t.fallback_color = m.t(t.fallback_color);
             if let Some(c) = &mut t.override_text_color {
-                *c = f(*c);
+                *c = m.t(*c);
             }
-            stroke(&mut t.underline, f);
+            t.underline.color = m.t(t.underline.color);
             let g = Arc::make_mut(&mut t.galley);
             for row in &mut g.rows {
                 let row = Arc::make_mut(&mut row.row);
                 for v in &mut row.visuals.mesh.vertices {
-                    v.color = f(v.color);
+                    v.color = m.t(v.color);
                 }
             }
         }
-        Shape::Mesh(m) => {
-            if m.texture_id != TextureId::default() {
+        Shape::Mesh(me) => {
+            if me.texture_id != TextureId::default() {
                 return; // imagen
             }
-            for v in &mut Arc::make_mut(m).vertices {
-                v.color = f(v.color);
+            for v in &mut Arc::make_mut(me).vertices {
+                v.color = m.f(v.color);
             }
         }
         Shape::QuadraticBezier(b) => {
-            b.fill = f(b.fill);
-            path_stroke(&mut b.stroke, f);
+            b.fill = m.f(b.fill);
+            m.path_stroke(&mut b.stroke);
         }
         Shape::CubicBezier(b) => {
-            b.fill = f(b.fill);
-            path_stroke(&mut b.stroke, f);
+            b.fill = m.f(b.fill);
+            m.path_stroke(&mut b.stroke);
         }
     }
 }
@@ -161,7 +205,7 @@ fn shape(s: &mut Shape, f: &impl Fn(Color32) -> Color32) {
 const MARK: egui::Rect = egui::Rect { min: egui::pos2(-98765.0, -98765.0), max: egui::pos2(-98764.0, -98764.0) };
 
 /// Marca el principio o el final de lo que no se repinta (en su capa): llamar antes y después de
-/// dibujar el selector.
+/// dibujarlo (el selector, Bit).
 pub fn mark(ctx: &egui::Context, layer: LayerId) {
     ctx.graphics_mut(|g| {
         g.entry(layer).add(MARK, Shape::Noop);
@@ -176,8 +220,8 @@ impl egui::plugin::Plugin for Plugin {
         "tema"
     }
     fn output_hook(&mut self, _ctx: &egui::Context, out: &mut egui::FullOutput) {
-        let Some((bg, ink)) = *CUR.lock().unwrap() else { return };
-        let f = move |c: Color32| map_with(bg, ink, c);
+        let Some(p) = *CUR.lock().unwrap() else { return };
+        let m = Map { p: &p };
         let mut inside = false;
         for cs in &mut out.shapes {
             if cs.clip_rect == MARK {
@@ -185,7 +229,7 @@ impl egui::plugin::Plugin for Plugin {
                 continue;
             }
             if !inside {
-                shape(&mut cs.shape, &f);
+                shape(&mut cs.shape, &m);
             }
         }
     }
@@ -193,9 +237,9 @@ impl egui::plugin::Plugin for Plugin {
 
 /// Color de fondo de la ventana con el tema (para el borrado entre fotogramas).
 pub fn clear(c: [f32; 4]) -> [f32; 4] {
-    let Some((bg, ink)) = *CUR.lock().unwrap() else { return c };
+    let Some(p) = *CUR.lock().unwrap() else { return c };
     let col = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
-    let m = map_with(bg, ink, col);
+    let m = map_fill(&p, col);
     [m.r() as f32 / 255.0, m.g() as f32 / 255.0, m.b() as f32 / 255.0, c[3]]
 }
 
@@ -215,8 +259,8 @@ pub enum Out {
 pub struct Selector {
     /// 0..TEMAS.len() = uno de la lista; TEMAS.len() = el tuyo.
     pub sel: usize,
-    custom: [HsvaGamma; 2],
-    /// Qué color del tuyo se edita: 0 fondo, 1 tinta.
+    custom: [HsvaGamma; 3],
+    /// Qué color del tuyo se edita: 0 fondo, 1 tinta, 2 acento.
     edit: usize,
 }
 
@@ -235,22 +279,22 @@ fn c32(c: [u8; 3]) -> Color32 {
 
 impl Selector {
     pub fn new(saved: &str) -> Self {
-        let (bg, ink) = colors_of(saved);
+        let pal = colors_of(saved);
         let sel = if saved.starts_with("custom:") { TEMAS.len() } else { TEMAS.iter().position(|t| t.id == saved).unwrap_or(0) };
-        Self { sel, custom: [hsv(bg), hsv(ink)], edit: 0 }
+        Self { sel, custom: pal.map(hsv), edit: 0 }
     }
 
-    fn colors(&self) -> ([u8; 3], [u8; 3]) {
+    fn colors(&self) -> Pal {
         match TEMAS.get(self.sel) {
-            Some(t) => (t.bg, t.ink),
-            None => (rgb(self.custom[0]), rgb(self.custom[1])),
+            Some(t) => t.pal,
+            None => self.custom.map(rgb),
         }
     }
 
     fn id(&self) -> String {
         match TEMAS.get(self.sel) {
             Some(t) => t.id.to_string(),
-            None => format!("custom:{}:{}", to_hex(rgb(self.custom[0])), to_hex(rgb(self.custom[1]))),
+            None => format!("custom:{}:{}:{}", to_hex(rgb(self.custom[0])), to_hex(rgb(self.custom[1])), to_hex(rgb(self.custom[2]))),
         }
     }
 
@@ -292,15 +336,15 @@ impl Selector {
             for i in 0..n {
                 let (col, row) = ((i % 3) as f32, (i / 3) as f32);
                 let r = l.r(x0 + 40.0 + col * (cw + gap), y0 + 140.0 + row * (ch + gap), cw, ch);
-                let (bg, ink, name) = match TEMAS.get(i) {
-                    Some(t) => (t.bg, t.ink, if en { t.en } else { t.es }),
-                    None => (rgb(self.custom[0]), rgb(self.custom[1]), tx("EL TUYO", "YOURS")),
+                let (pal, name) = match TEMAS.get(i) {
+                    Some(t) => (t.pal, if en { t.en } else { t.es }),
+                    None => (self.custom.map(rgb), tx("EL TUYO", "YOURS")),
                 };
+                let [bg, ink, acc] = pal;
                 p.rect_filled(r, 0.0, c32(bg));
                 let bar = Rect::from_min_size(r.left_bottom() + l.v(14.0, -30.0), l.v(cw * 0.42, 14.0));
-                p.add(Shape::convex_polygon(super::skew_quad(bar, -12.0).to_vec(), c32(ink), egui::Stroke::NONE));
-                let mid = |a: u8, b: u8| ((a as u16 + b as u16) / 2) as u8;
-                p.circle_filled(r.right_bottom() + l.v(-26.0, -24.0), l.s(9.0), Color32::from_rgb(mid(bg[0], ink[0]), mid(bg[1], ink[1]), mid(bg[2], ink[2])));
+                p.add(Shape::convex_polygon(super::skew_quad(bar, -12.0).to_vec(), c32(acc), egui::Stroke::NONE));
+                p.circle_filled(r.right_bottom() + l.v(-26.0, -24.0), l.s(9.0), map_fill(&pal, Color32::from_gray(0x77)));
                 p.text(r.left_top() + l.v(14.0, 12.0), Align2::LEFT_TOP, name, l.font(bcb(), 26.0), c32(ink));
                 let on = i == self.sel;
                 if on {
@@ -321,15 +365,16 @@ impl Selector {
             // ---- el tuyo: fondo y tinta
             let yc = y0 + 140.0 + 4.0 * (ch + gap) + 6.0;
             text(&p, &l, x0 + 40.0, yc + 10.0, Align2::LEFT_CENTER, tx("EL TUYO", "YOURS"), bcb(), 22.0, 0.0, B);
-            for k_ in 0..2 {
-                let r = l.r(x0 + 40.0 + k_ as f32 * 330.0, yc + 30.0, 316.0, 54.0);
+            for k_ in 0..3 {
+                let r = l.r(x0 + 40.0 + k_ as f32 * 222.0, yc + 30.0, 210.0, 54.0);
                 let c = rgb(self.custom[k_]);
                 let on = self.sel == TEMAS.len() && self.edit == k_;
                 p.rect_filled(r, 0.0, Color32::from_rgb(0x15, 0x15, 0x18));
                 p.rect_filled(Rect::from_min_size(r.min + l.v(8.0, 8.0), l.v(38.0, 38.0)), 0.0, c32(c));
                 p.rect_stroke(Rect::from_min_size(r.min + l.v(8.0, 8.0), l.v(38.0, 38.0)), 0.0, l.stroke(1.5, G4), egui::StrokeKind::Inside);
-                let lab = format!("{} · #{}", if k_ == 0 { tx("FONDO", "BACKGROUND") } else { tx("TINTA", "INK") }, to_hex(c));
-                p.text(r.left_center() + l.v(60.0, 0.0), Align2::LEFT_CENTER, lab, l.font(bcb(), 22.0), B);
+                let lab = [tx("FONDO", "BACKGROUND"), tx("TEXTO", "TEXT"), tx("ACENTO", "ACCENT")][k_];
+                p.text(r.left_center() + l.v(56.0, -9.0), Align2::LEFT_CENTER, lab, l.font(bcb(), 20.0), B);
+                p.text(r.left_center() + l.v(56.0, 12.0), Align2::LEFT_CENTER, format!("#{}", to_hex(c)), l.font(mono(), 13.0), G4);
                 p.rect_stroke(r, 0.0, l.stroke(if on { 4.0 } else { 1.5 }, if on { B } else { Color32::from_rgb(0x3A, 0x3A, 0x40) }), egui::StrokeKind::Inside);
                 let resp = ui.interact(r, id.with(("c", k_)), egui::Sense::click());
                 hover_own(&resp);
@@ -337,7 +382,7 @@ impl Selector {
                     if self.sel < TEMAS.len() {
                         // (se parte del tema que se estaba mirando)
                         let t = &TEMAS[self.sel];
-                        self.custom = [hsv(t.bg), hsv(t.ink)];
+                        self.custom = t.pal.map(hsv);
                     }
                     self.sel = TEMAS.len();
                     self.edit = k_;
@@ -420,8 +465,7 @@ impl Selector {
             }
         });
         mark(ctx, layer);
-        let (bg, ink) = self.colors();
-        preview(bg, ink);
+        preview(self.colors());
         out
     }
 
@@ -429,7 +473,7 @@ impl Selector {
     fn start_custom(&mut self) {
         if self.sel < TEMAS.len() {
             let t = &TEMAS[self.sel];
-            self.custom = [hsv(t.bg), hsv(t.ink)];
+            self.custom = t.pal.map(hsv);
             self.sel = TEMAS.len();
         }
     }

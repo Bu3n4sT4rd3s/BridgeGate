@@ -270,7 +270,10 @@ impl Inicio {
             }
             _ => (-0.7, ((170.0 + self.sel as f32 * 104.0 + 52.0) / 980.0 - 0.5) * 2.0),
         };
+        // (Bit con sus colores de siempre, sea cual sea el tema)
+        super::tema::mark(app.ctx(), app.layer_id());
         self.bit.paint(&app, &l, look, motion);
+        super::tema::mark(app.ctx(), app.layer_id());
         // diagonal blanca (entra estirándose)
         let dg = ease((self.enter.start.elapsed().as_secs_f32() / 0.3).min(1.0));
         let dm = base.then(Af::translate(1003.0, -40.0)).then(Af::rotate(14.0)).then(Af::scale(1.0, dg));
