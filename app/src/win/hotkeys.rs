@@ -73,6 +73,27 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 O_UP.store(true, Ordering::SeqCst);
             }
         }
+        // Overlay abierto encima del juego a pantalla completa sin quitarle el foco: las teclas son
+        // del overlay (no del juego). Ctrl, Mayús y Alt pasan también, para los atajos.
+        if code >= 0 && crate::win::overlay_fx::NOFOCUS.load(Ordering::Relaxed) {
+            let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            if k.dwExtraInfo != crate::win::inject::MARK {
+                let down = !(wp.0 as u32 == WM_KEYUP || wp.0 as u32 == WM_SYSKEYUP);
+                let vk = k.vkCode;
+                let modifier = matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5 | 0x5B | 0x5C);
+                let ctrl_shift = windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) as u16 & 0x8000 != 0
+                    && windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x10) as u16 & 0x8000 != 0;
+                let text = if down && !modifier { crate::win::overlay_fx::key_text(vk, k.scanCode) } else { None };
+                if let Ok(mut q) = crate::win::overlay_fx::KEYS.lock() {
+                    q.push((vk, down, text));
+                }
+                // (los atajos Ctrl+Mayús+O/B siguen funcionando; Win y Alt+Tab, también)
+                let alt_tab = vk == 0x09 && windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x12) as u16 & 0x8000 != 0;
+                if !modifier && !alt_tab && !(ctrl_shift && (vk == 'O' as u32 || vk == 'B' as u32)) {
+                    return LRESULT(1);
+                }
+            }
+        }
         if code >= 0 && GAME_FG.load(Ordering::Relaxed) {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
             // (lo que inyecta Puente lleva su marca: ni las teclas de los PC1 ni sus propios remapeos)

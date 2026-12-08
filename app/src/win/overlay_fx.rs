@@ -621,3 +621,70 @@ fn grab_dxgi(r: (i32, i32, i32, i32), ow: u32, oh: u32, n: usize) -> anyhow::Res
     }
     Ok(out)
 }
+
+
+// ---------------------------------------------------------------- sin quitarle el foco al juego
+
+/// El overlay de la sesión local está abierto encima de un juego a pantalla completa SIN quitarle
+/// el foco (si no, el juego se minimiza): el ratón llega al overlay sin activarlo y las teclas las
+/// recoge el gancho de teclado (`hotkeys`) y las mete aquí.
+pub static NOFOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Teclas recogidas por el gancho: (tecla virtual, pulsada, texto que escribe).
+pub static KEYS: std::sync::Mutex<Vec<(u32, bool, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+
+/// ¿El juego en primer plano ocupa su monitor entero (pantalla completa)?
+pub fn game_fullscreen() -> bool {
+    use windows::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect},
+    };
+    let Some(g) = crate::win::library::game_window() else { return false };
+    unsafe {
+        if GetForegroundWindow() != g {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(g, &mut r).is_err() {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(g, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+}
+
+/// La ventana del overlay no se activa al pulsarla (WS_EX_NOACTIVATE).
+pub fn set_noactivate(thread: u32, on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE};
+    let Some(h) = our_window(thread) else { return };
+    unsafe {
+        let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+        let ex = if on { ex | WS_EX_NOACTIVATE.0 } else { ex & !WS_EX_NOACTIVATE.0 };
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex as isize);
+    }
+}
+
+/// Texto que escribe una tecla con la distribución y las mayúsculas de ahora.
+pub fn key_text(vk: u32, scan: u32) -> Option<String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let mut st = [0u8; 256];
+        for k in [0x10u32, 0xA0, 0xA1, 0x11, 0xA2, 0xA3, 0x12, 0xA4, 0xA5] {
+            if GetAsyncKeyState(k as i32) as u16 & 0x8000 != 0 {
+                st[k as usize] = 0x80;
+            }
+        }
+        if GetKeyState(0x14) & 1 != 0 {
+            st[0x14] = 1;
+        }
+        let tid = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let mut buf = [0u16; 8];
+        let n = ToUnicodeEx(vk, scan, &st, &mut buf, 4, Some(GetKeyboardLayout(tid)));
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize])).filter(|t| t.chars().all(|c| !c.is_control()))
+    }
+}
