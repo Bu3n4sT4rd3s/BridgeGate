@@ -71,7 +71,7 @@ impl Cuentas {
         let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count());
         let _ = &self.logo;
         if let (Some(u), Some(t0)) = (unlock, self.unlocked) {
-            return self.unlock_ui(ui, &app, &l, u, t0);
+            return self.unlock_ui(ui, &app, &l, u, t0, cards);
         }
         let el = self.start.elapsed().as_secs_f32();
         primera::floor(&app, &l, if reduce_motion() { 0.0 } else { el });
@@ -149,7 +149,7 @@ impl Cuentas {
         act
     }
 
-    fn unlock_ui(&mut self, ui: &mut egui::Ui, app: &Painter, l: &Lienzo, u: &Unlock, t0: std::time::Instant) -> Option<Action> {
+    fn unlock_ui(&mut self, ui: &mut egui::Ui, app: &Painter, l: &Lienzo, u: &Unlock, t0: std::time::Instant, cards: &[Card]) -> Option<Action> {
         let ctx = ui.ctx().clone();
         let el = if reduce_motion() { 99.0 } else { t0.elapsed().as_secs_f32() };
         // rayos de fondo
@@ -162,15 +162,16 @@ impl Cuentas {
                 app.add(Shape::convex_polygon(vec![c, c + vec2(a0.cos(), a0.sin()) * rr, c + vec2(a1.cos(), a1.sin()) * rr], Color32::from_rgb(0x16, 0x16, 0x19), Stroke::NONE));
             }
         }
-        // título
-        let tr = l.r(130.0, 100.0, 600.0, 66.0);
-        app.add(Shape::convex_polygon(skew_quad(tr, -3.0).to_vec(), B, Stroke::NONE));
-        text(app, l, 150.0, 134.0, Align2::LEFT_CENTER, &tx("ESTO ES LO QUE HAS DESBLOQUEADO", "THIS IS WHAT YOU'VE UNLOCKED"), bcb(), 40.0, 0.0, N);
-        text(app, l, 140.0, 86.0, Align2::LEFT_CENTER, &tx("TU HISTORIAL YA CUENTA", "YOUR HISTORY COUNTS NOW"), mono(), 12.0, 5.0, G5);
+        if !u.waiting {
+            // título
+            let tr = l.r(130.0, 100.0, 600.0, 66.0);
+            app.add(Shape::convex_polygon(skew_quad(tr, -3.0).to_vec(), B, Stroke::NONE));
+            text(app, l, 150.0, 134.0, Align2::LEFT_CENTER, &tx("ESTO ES LO QUE HAS DESBLOQUEADO", "THIS IS WHAT YOU'VE UNLOCKED"), bcb(), 40.0, 0.0, N);
+            text(app, l, 140.0, 86.0, Align2::LEFT_CENTER, &tx("TU HISTORIAL YA CUENTA", "YOUR HISTORY COUNTS NOW"), mono(), 12.0, 5.0, G5);
+        }
         if u.waiting {
-            text(app, l, 960.0, 540.0, Align2::CENTER_CENTER, &tx("SUMANDO TU HISTORIAL…", "ADDING UP YOUR HISTORY…"), bcb(), 40.0, 2.0, B);
-            text(app, l, 960.0, 590.0, Align2::CENTER_CENTER, &tx("Steam y RetroAchievements tardan unos segundos en responder.", "Steam and RetroAchievements take a few seconds to answer."), inter(), 18.0, 0.0, G5);
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            self.waiting_ui(app, l, el, cards);
+            ctx.request_repaint();
         } else {
             if !self.snd {
                 // línea de tiempo de sonidos (zo_cuentas): barrido, golpe+cuenta por fuente, medallas
@@ -283,6 +284,78 @@ impl Cuentas {
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
         None
+    }
+}
+
+impl Cuentas {
+    /// Mientras llegan las estadísticas: cada cuenta en su placa leyéndose, un contador de XP que
+    /// baraja cifras, una barra a rayas que avanza y consejos que van cambiando.
+    fn waiting_ui(&self, app: &Painter, l: &Lienzo, el: f32, cards: &[Card]) {
+        let ctx = app.ctx().clone();
+        let rm = reduce_motion();
+        let tt = if rm { 1.0 } else { el };
+        // título grande con golpe de entrada
+        let a = ease((tt / 0.4).clamp(0.0, 1.0));
+        text(app, l, 960.0, 300.0 - 30.0 * (1.0 - a), Align2::CENTER_CENTER, &tx("SUMANDO TU HISTORIAL", "ADDING UP YOUR HISTORY"), bcb(), 64.0, 2.0, Color32::from_white_alpha((255.0 * a) as u8));
+        // contador que baraja cifras
+        let mut seed = (tt * 14.0) as u64;
+        let digits: String = (0..7u64).map(|i| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407 + i);
+            if i == 3 { '.' } else { char::from(b'0' + ((seed >> 33) % 10) as u8) }
+        }).collect();
+        let xr = l.r(760.0, 352.0, 400.0, 92.0);
+        app.add(Shape::convex_polygon(skew_quad(xr, -6.0).iter().map(|v| *v + l.v(8.0, 8.0)).collect(), G3, Stroke::NONE));
+        app.add(Shape::convex_polygon(skew_quad(xr, -6.0).to_vec(), B, Stroke::NONE));
+        text(app, l, 790.0, 398.0, Align2::LEFT_CENTER, "XP", mono(), 16.0, 4.0, G3);
+        text(app, l, 1130.0, 398.0, Align2::RIGHT_CENTER, &digits, bcb(), 64.0, 0.0, N);
+        // placas de las cuentas que se leen
+        let list: Vec<&Card> = cards.iter().filter(|c| c.found).collect();
+        let n = list.len().max(1) as f32;
+        let (w, gap) = (300.0, 20.0);
+        let x0 = 960.0 - (n * w + (n - 1.0) * gap) / 2.0;
+        for (i, c) in list.iter().enumerate() {
+            let a = ease(((tt - 0.25 - i as f32 * 0.1) / 0.35).clamp(0.0, 1.0));
+            let x = x0 + i as f32 * (w + gap);
+            let y = 520.0 + 40.0 * (1.0 - a);
+            let r = l.r(x, y, w, 120.0);
+            let q = skew_quad(r, -4.0).to_vec();
+            app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(8.0, 8.0)).collect(), G3, Stroke::NONE));
+            app.add(Shape::convex_polygon(q, Color32::from_rgb(0x12, 0x12, 0x15), l.stroke(2.0, B)));
+            // barrido de lectura
+            let clip = app.with_clip_rect(r.intersect(app.clip_rect()));
+            let sx = ((tt * 0.8 + i as f32 * 0.37) % 1.4) - 0.2;
+            let bx = r.left() + r.width() * sx;
+            clip.add(Shape::convex_polygon(vec![pos2(bx - l.s(60.0), r.bottom()), pos2(bx - l.s(20.0), r.top()), pos2(bx + l.s(10.0), r.top()), pos2(bx - l.s(30.0), r.bottom())], Color32::from_white_alpha(28), Stroke::NONE));
+            let ir = l.r(x + 22.0, y + 20.0, 46.0, 46.0);
+            app.rect_filled(ir, 0.0, B);
+            plat_logo(&ctx, app, ir.shrink(l.s(4.0)), &c.name, false);
+            text(app, l, x + 82.0, y + 34.0, Align2::LEFT_CENTER, &c.name.to_uppercase(), bcb(), 24.0, 0.0, B);
+            let clip2 = app.with_clip_rect(l.r(x + 80.0, y + 44.0, w - 100.0, 30.0));
+            text(&clip2, l, x + 82.0, y + 58.0, Align2::LEFT_CENTER, &c.user, inter(), 15.0, 0.0, G5);
+            let dots = ".".repeat(1 + ((tt * 3.0) as usize + i) % 3);
+            let lab = if c.linked { tx("LEYENDO LOGROS Y HORAS", "READING ACHIEVEMENTS AND HOURS") } else { tx("LEYENDO TUS JUEGOS", "READING YOUR GAMES") };
+            text(app, l, x + 24.0, y + 96.0, Align2::LEFT_CENTER, &format!("{lab}{dots}"), mono(), 11.0, 3.0, G4);
+        }
+        // barra a rayas que avanza (no se sabe cuánto falta)
+        let br = l.r(560.0, 712.0, 800.0, 22.0);
+        app.add(Shape::convex_polygon(skew_quad(br, -10.0).to_vec(), Color32::from_rgb(0x12, 0x12, 0x15), l.stroke(2.0, B)));
+        let clip = app.with_clip_rect(br.shrink(l.s(3.0)).intersect(app.clip_rect()));
+        let off = (tt * 90.0) % 36.0;
+        for k in -2..26 {
+            let x = br.left() + l.s(k as f32 * 36.0 + off);
+            clip.add(Shape::convex_polygon(vec![pos2(x, br.bottom()), pos2(x + l.s(14.0), br.top()), pos2(x + l.s(30.0), br.top()), pos2(x + l.s(16.0), br.bottom())], B, Stroke::NONE));
+        }
+        // consejos
+        let tips = [
+            tx("Las horas de Steam y de este PC suman XP.", "Hours on Steam and on this PC add XP."),
+            tx("Cada logro de RetroAchievements cuenta.", "Every RetroAchievements achievement counts."),
+            tx("Las medallas de saga salen por los juegos que tienes.", "Series badges come from the games you own."),
+            tx("Lo que conectes más tarde también sumará.", "Whatever you connect later will add up too."),
+        ];
+        let ti = (tt / 3.5) as usize % tips.len();
+        let fa = (((tt % 3.5) / 0.3).min(1.0)).min(((3.5 - tt % 3.5) / 0.3).min(1.0));
+        text(app, l, 960.0, 790.0, Align2::CENTER_CENTER, &tips[ti], inter(), 19.0, 0.0, Color32::from_white_alpha((200.0 * fa.clamp(0.0, 1.0)) as u8));
+        text(app, l, 960.0, 840.0, Align2::CENTER_CENTER, &tx("STEAM Y RETROACHIEVEMENTS TARDAN UNOS SEGUNDOS EN RESPONDER", "STEAM AND RETROACHIEVEMENTS TAKE A FEW SECONDS TO ANSWER"), mono(), 11.0, 4.0, G4);
     }
 }
 

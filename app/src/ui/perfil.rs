@@ -597,6 +597,9 @@ impl App {
             self.ov_tab = if self.overlay_local { 2 } else { 4 };
         }
         let me = crate::account::my_name().unwrap_or_default();
+        if !user.eq_ignore_ascii_case(&me) {
+            crate::account::refresh_profile(&user);
+        }
         self.screen = if user.eq_ignore_ascii_case(&me) { Screen::Profile } else { Screen::UserProfile(user) };
     }
 

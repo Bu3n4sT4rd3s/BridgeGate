@@ -2510,6 +2510,21 @@ impl App {
         let groups: Vec<Entry> = info.groups.iter().map(|(g, m)| Entry { name: g.clone(), sub: m.join(" · "), badge: String::new(), kind: Kind::Group { members: m.clone() } }).collect();
         let blocked: Vec<Entry> = info.blocked.iter().map(|b| Entry { name: b.clone(), sub: t("bloqueado", "blocked"), badge: String::new(), kind: Kind::Blocked }).collect();
         let names: Vec<String> = info.friends.iter().map(|f| f.name.clone()).collect();
+        // fotos y fondos de perfil de todos los que salen (menos los grupos)
+        let (mut avatars, mut banners) = (HashMap::new(), HashMap::new());
+        let people: Vec<String> = [&online, &all, &reqs, &blocked].iter().flat_map(|v| v.iter().map(|e| e.name.clone())).collect();
+        for u in people {
+            let k = u.to_lowercase();
+            if avatars.contains_key(&k) || banners.contains_key(&k) {
+                continue;
+            }
+            if let Some(t) = self.user_avatar_tex(&ctx, &u) {
+                avatars.insert(k.clone(), t);
+            }
+            if let Some(t) = self.user_banner_tex(&ctx, &u) {
+                banners.insert(k, t);
+            }
+        }
         let input = self.p5_prev == Screen::Friends && self.p5_sweep.is_none();
         let notices = self.notice_count();
         let mut add = std::mem::take(&mut self.f_friend);
@@ -2523,6 +2538,8 @@ impl App {
             msg: crate::account::message(),
             add_name: &mut add,
             group_name: &mut group,
+            avatars,
+            banners,
         };
         let act = scr.ui(ui, data, input);
         self.f_friend = add;
