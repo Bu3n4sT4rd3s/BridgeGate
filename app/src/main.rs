@@ -84,13 +84,16 @@ fn init_logging() {
         let f = std::fs::File::create(&path).ok();
         if let Some(mut f) = f.as_ref() {
             use std::io::Write;
-            let lines: Vec<&str> = prev.lines().collect();
+            // (solo lo de esa vez: no lo que ella a su vez copió de la anterior)
+            let lines: Vec<&str> = prev.lines().filter(|l| !l.starts_with("  | ") && !l.starts_with("  ! ") && !l.starts_with("——")).collect();
             if !lines.is_empty() {
                 let _ = writeln!(f, "—— final del registro anterior ——");
                 for l in &lines[lines.len().saturating_sub(40)..] {
                     let _ = writeln!(f, "  | {l}");
                 }
             }
+            // (las líneas normales del registro que salen también por ahí no aportan nada)
+            let err: String = err.lines().filter(|l| !(l.len() > 30 && l.as_bytes()[4] == b'-' && l.contains("Z  INFO "))).collect::<Vec<_>>().join("\n");
             let err = err.trim();
             if !err.is_empty() {
                 let _ = writeln!(f, "—— la vez anterior el programa escribió esto al cerrarse ——");
