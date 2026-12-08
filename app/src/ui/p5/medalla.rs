@@ -12,6 +12,7 @@ const ICONS: &[&str] = &[
     "coleccionista", "veterano", "monotematico", "variado", "retro", "maraton", "cazador", "rareza", "perfeccionista", "hardcore", "multitienda",
     "racha", "semana_completa", "aniversario", "fundador", "probador",
     "g_shooter", "g_moba", "g_lucha", "g_carreras", "g_souls", "g_estrategia", "g_mmo", "g_supervivencia", "g_deportes", "g_terror",
+    "dos_puntos_tres",
 ];
 
 /// Familias: (clave, nombre ES, nombre EN, forma ES, forma EN).
@@ -26,6 +27,9 @@ pub const FAMILIES: [(&str, &str, &str, &str, &str); 6] = [
 
 /// Familia (0-5) de una medalla por su id.
 pub fn family(id: &str) -> usize {
+    if id == "dos_puntos_tres" {
+        return 0;
+    }
     if id.starts_with("g_") {
         return 4;
     }

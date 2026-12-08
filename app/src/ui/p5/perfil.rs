@@ -59,6 +59,8 @@ pub enum Action {
     Back,
     /// 1 medallas, 2 ranking, 3 tareas, 4 plataformas
     Sub(u8),
+    /// Ir a Medallas con esta medalla elegida.
+    Medal(String),
     AddFriend,
     RemoveFriend,
     Block,
@@ -559,7 +561,7 @@ impl Perfil {
                     }
                     super::no_frame(resp.id);
                     if resp.clicked() && free {
-                        act = Some(Action::Sub(1));
+                        act = Some(Action::Medal(b.id.clone()));
                     }
                     if on {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
