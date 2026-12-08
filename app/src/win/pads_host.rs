@@ -16,6 +16,8 @@ use windows::{
 /// Lo mínimo que dura una pulsación en el PC2.
 const MIN_HOLD: std::time::Duration = std::time::Duration::from_millis(50);
 
+use std::os::windows::process::CommandExt;
+
 const INSTALLER: &str = "ViGEmBus_1.22.0_x64_x86_arm64.exe";
 
 pub struct Pads {
@@ -262,6 +264,42 @@ impl Pads {
     }
 }
 
+/// ¿Está ya el driver de mandos virtuales?
+pub fn bus_installed() -> bool {
+    std::process::Command::new("sc")
+        .args(["query", "ViGEmBus"])
+        .creation_flags(0x0800_0000)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Instala ViGEmBus sin preguntar nada (desde la instalación de Bridge;Gate, que ya es
+/// administrador): así no hay que hacerlo al entrar en la primera sesión.
+pub fn install_silent() {
+    if bus_installed() {
+        return;
+    }
+    let path = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(INSTALLER)));
+    let Some(path) = path.filter(|p| p.exists()) else {
+        warn!("mandos: falta {INSTALLER} junto a puente.exe");
+        return;
+    };
+    match std::process::Command::new(&path).args(["/quiet", "/norestart"]).spawn() {
+        Ok(mut c) => {
+            let t = std::time::Instant::now();
+            while t.elapsed() < std::time::Duration::from_secs(180) {
+                if let Ok(Some(st)) = c.try_wait() {
+                    info!("mandos: ViGEmBus instalado con la instalación ({st})");
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            warn!("mandos: el instalador de ViGEmBus no acaba en 3 min");
+        }
+        Err(e) => warn!("mandos: no se pudo lanzar el instalador de ViGEmBus ({e})"),
+    }
+}
+
 fn install() {
     // (en la autoprueba no: el instalador se quedaría esperando y colgaría la prueba)
     if std::env::var_os("PUENTE_PRUEBA").is_some() {
@@ -274,8 +312,9 @@ fn install() {
         return;
     };
     println!("  Ha llegado un mando: Bridge;Gate va a instalar ViGEmBus (el driver de mandos virtuales).");
-    println!("  Acepta el permiso de Windows y sigue el instalador EN EL PC2 (Siguiente → Instalar).");
-    let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL) };
+    println!("  Acepta el permiso de Windows EN EL PC2 (se instala solo, sin pasos).");
+    // (sin asistente: solo el permiso de Windows)
+    let r = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(path.as_os_str()), w!("/quiet /norestart"), None, SW_SHOWNORMAL) };
     if r.0 as isize <= 32 {
         warn!("mandos: no se pudo abrir el instalador de ViGEmBus");
     } else {
