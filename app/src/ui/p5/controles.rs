@@ -38,6 +38,13 @@ pub struct Data {
     pub sens: f32,
     pub loading: bool,
     pub saved: bool,
+    /// Mando: (botón tuyo, botón que recibe el juego), opciones y para qué sirve cada botón.
+    pub pad: Vec<(u32, u32)>,
+    pub invert_ry: bool,
+    pub swap_sticks: bool,
+    pub vibra: u8,
+    pub pad_name: Option<String>,
+    pub uses: Vec<(u32, String)>,
 }
 
 pub enum Act {
@@ -51,13 +58,26 @@ pub enum Act {
     ClearAll,
     Save,
     Close,
+    PadSet(u32, u32),
+    PadInvert(bool),
+    PadSwap(bool),
+    PadVibra(u8),
+    PadReset,
 }
 
 pub struct Controles {
-    at: Instant,
+    pub(super) at: Instant,
     pub sel: usize,
     scroll: f32,
     drag_sens: bool,
+    /// Pestaña MANDO (si no, TECLADO Y RATÓN).
+    pub mando: bool,
+    /// Mando: botón elegido para reasignar, lo pulsado antes, pulsaciones recientes, el último.
+    pub(super) psel: Option<u32>,
+    pub(super) prev_bits: u32,
+    pub(super) pulses: Vec<(u32, Instant)>,
+    pub(super) last: Option<u32>,
+    pub(super) start_at: Option<Instant>,
 }
 
 impl Default for Controles {
@@ -76,10 +96,49 @@ const KB: [(&str, u16, u8); 46] = [
 
 impl Controles {
     pub fn new() -> Self {
-        Self { at: Instant::now(), sel: 0, scroll: 0.0, drag_sens: false }
+        Self { at: Instant::now(), sel: 0, scroll: 0.0, drag_sens: false, mando: false, psel: None, prev_bits: u32::MAX, pulses: Vec::new(), last: None, start_at: None }
+    }
+
+    /// Secciones TECLADO Y RATÓN | MANDO (en pantalla, esquina arriba a la izq. en (x, y) del
+    /// lienzo). Devuelve true si se ha cambiado.
+    pub(super) fn sections(&mut self, p: &Painter, l: &Lienzo, ui: &egui::Ui, ctx: &egui::Context, x: f32, y: f32) -> bool {
+        let mut changed = false;
+        let mut cx = x;
+        for (i, t) in [tx("TECLADO Y RATÓN", "KEYBOARD & MOUSE"), tx("MANDO", "CONTROLLER")].iter().enumerate() {
+            let on = self.mando == (i == 1);
+            let g = galley(p, l, t, bc(), 28.0, 0.0, B);
+            let w = g.size().x / l.scale;
+            let r = ui.interact(l.r(cx, y, w, 36.0), ui.id().with(("zzsec", i)), egui::Sense::click());
+            hover_own(&r);
+            if r.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let c = if on { B } else if r.hovered() { G5 } else { G4 };
+            text(p, l, cx, y, Align2::LEFT_TOP, t, bc(), 28.0, 0.0, c);
+            if on {
+                p.rect_filled(l.r(cx, y + 34.0, w, 4.0), 0.0, B);
+            }
+            if r.clicked() && !on {
+                self.mando = i == 1;
+                self.psel = None;
+                self.prev_bits = u32::MAX;
+                changed = true;
+            }
+            cx += w + 30.0;
+        }
+        changed
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, screen: Rect, d: &Data) -> Option<Act> {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) && d.waiting.is_none() {
+            self.mando = !self.mando;
+            self.psel = None;
+            self.prev_bits = u32::MAX;
+            sfx::nav("pestana");
+        }
+        if self.mando {
+            return self.ui_mando(ctx, screen, d);
+        }
         let l = Lienzo::fit(screen);
         let mut act = None;
         let el = self.at.elapsed().as_secs_f32();
@@ -188,14 +247,17 @@ impl Controles {
                 }
                 x += w + 8.0;
             }
+            if self.sections(&p, &l, ui, ctx, wx + 40.0, wy + 168.0) {
+                sfx::play("pestana");
+            }
             // tabla
             let (tx0, tw) = (40.0, 960.0);
             let cols = [tx0 + 14.0, tx0 + 14.0 + 314.0, tx0 + 14.0 + 528.0];
-            txt(&tx("ACCIÓN", "ACTION"), mono(), 13.0, 3.0, G4, cols[0] - wx + wx, 180.0, Align2::LEFT_TOP);
-            txt(&tx("EN EL JUEGO", "IN THE GAME"), mono(), 13.0, 3.0, G4, cols[1], 180.0, Align2::LEFT_TOP);
-            txt(&tx("TUS TECLAS · ENTER CAMBIA · SUPR QUITA", "YOUR KEYS · ENTER CHANGES · DEL REMOVES"), mono(), 13.0, 3.0, G4, cols[2], 180.0, Align2::LEFT_TOP);
-            p.rect_filled(l.r(wx + tx0, wy + 204.0, tw, 2.0), 0.0, G3);
-            let top = 212.0;
+            txt(&tx("ACCIÓN", "ACTION"), mono(), 13.0, 3.0, G4, cols[0] - wx + wx, 222.0, Align2::LEFT_TOP);
+            txt(&tx("EN EL JUEGO", "IN THE GAME"), mono(), 13.0, 3.0, G4, cols[1], 222.0, Align2::LEFT_TOP);
+            txt(&tx("TUS TECLAS · ENTER CAMBIA · SUPR QUITA", "YOUR KEYS · ENTER CHANGES · DEL REMOVES"), mono(), 13.0, 3.0, G4, cols[2], 222.0, Align2::LEFT_TOP);
+            p.rect_filled(l.r(wx + tx0, wy + 246.0, tw, 2.0), 0.0, G3);
+            let top = 254.0;
             let view_h = ((WH - 28.0 - 60.0 - top - 10.0) / ROW_H).floor() * ROW_H;
             let content = n as f32 * ROW_H;
             let over_table = ui.rect_contains_pointer(l.r(wx + tx0, wy + top, tw, view_h));
@@ -322,28 +384,28 @@ impl Controles {
             }
             // ---- derecha: ratón
             let (dx, dw) = (1040.0, 560.0);
-            let c1 = l.r(wx + dx, wy + 180.0, dw, 200.0);
+            let c1 = l.r(wx + dx, wy + 222.0, dw, 200.0);
             p.rect_filled(c1, 0.0, D1);
             p.rect_stroke(c1, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Outside);
-            txt(&tx("EL RATÓN MUEVE LA CÁMARA", "THE MOUSE MOVES THE CAMERA"), bc(), 26.0, 0.0, B, dx + 20.0, 198.0, Align2::LEFT_TOP);
-            let swr = hit(dx + dw - 20.0 - 46.0, 200.0, 46.0, 22.0, "look");
+            txt(&tx("EL RATÓN MUEVE LA CÁMARA", "THE MOUSE MOVES THE CAMERA"), bc(), 26.0, 0.0, B, dx + 20.0, 240.0, Align2::LEFT_TOP);
+            let swr = hit(dx + dw - 20.0 - 46.0, 242.0, 46.0, 22.0, "look");
             let sc = if d.custom { B } else { G4 };
-            p.rect_stroke(l.r(wx + dx + dw - 66.0, wy + 200.0, 46.0, 22.0), 0.0, l.stroke(2.0, sc), egui::StrokeKind::Inside);
-            p.rect_filled(l.r(wx + dx + dw - 66.0 + if d.look { 24.0 } else { 4.0 }, wy + 205.0, 18.0, 12.0), 0.0, sc);
+            p.rect_stroke(l.r(wx + dx + dw - 66.0, wy + 242.0, 46.0, 22.0), 0.0, l.stroke(2.0, sc), egui::StrokeKind::Inside);
+            p.rect_filled(l.r(wx + dx + dw - 66.0 + if d.look { 24.0 } else { 4.0 }, wy + 247.0, 18.0, 12.0), 0.0, sc);
             if swr.clicked() && d.custom {
                 act = Some(Act::Look(!d.look));
                 sfx::play("interruptor");
             }
             // sensibilidad
             let (sx, sw) = (dx + 20.0 + 130.0, dw - 40.0 - 130.0 - 90.0);
-            txt(&tx("SENSIBILIDAD", "SENSITIVITY"), mono(), 14.0, 2.0, G5, dx + 20.0, 262.0, Align2::LEFT_CENTER);
+            txt(&tx("SENSIBILIDAD", "SENSITIVITY"), mono(), 14.0, 2.0, G5, dx + 20.0, 304.0, Align2::LEFT_CENTER);
             let k = ((d.sens - 0.2) / 3.8).clamp(0.0, 1.0);
             let lo = if d.look && d.custom { 1.0 } else { 0.4 };
-            p.rect_filled(l.r(wx + sx, wy + 259.0, sw, 6.0), 0.0, G3);
-            p.rect_filled(l.r(wx + sx, wy + 259.0, sw * k, 6.0), 0.0, B.gamma_multiply(lo));
-            let knob = l.r(wx + sx + sw * k - 8.0, wy + 250.0, 16.0, 24.0);
+            p.rect_filled(l.r(wx + sx, wy + 301.0, sw, 6.0), 0.0, G3);
+            p.rect_filled(l.r(wx + sx, wy + 301.0, sw * k, 6.0), 0.0, B.gamma_multiply(lo));
+            let knob = l.r(wx + sx + sw * k - 8.0, wy + 292.0, 16.0, 24.0);
             p.add(Shape::convex_polygon(skew_quad(knob, -12.0).to_vec(), B.gamma_multiply(lo), Stroke::NONE));
-            let sr = ui.interact(l.r(wx + sx - 10.0, wy + 246.0, sw + 20.0, 32.0), ui.id().with("zzsens"), egui::Sense::click_and_drag());
+            let sr = ui.interact(l.r(wx + sx - 10.0, wy + 288.0, sw + 20.0, 32.0), ui.id().with("zzsens"), egui::Sense::click_and_drag());
             hover_own(&sr);
             if sr.hovered() && d.custom {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -358,10 +420,10 @@ impl Controles {
                 }
                 self.drag_sens = true;
             }
-            txt(&format!("{:.2}×", d.sens).replace('.', if en() { "." } else { "," }), bc(), 28.0, 0.0, B, dx + dw - 20.0, 262.0, Align2::RIGHT_CENTER);
+            txt(&format!("{:.2}×", d.sens).replace('.', if en() { "." } else { "," }), bc(), 28.0, 0.0, B, dx + dw - 20.0, 304.0, Align2::RIGHT_CENTER);
             // ratón dibujado + botones asignados
             let mx = wx + dx + 20.0;
-            let my = wy + 290.0;
+            let my = wy + 332.0;
             let mr = l.r(mx + 4.0 * 0.7, my + 4.0 * 0.7, 62.0 * 0.7, 92.0 * 0.7);
             p.rect_stroke(mr, l.s(21.0), l.stroke(3.0, B), egui::StrokeKind::Middle);
             p.line_segment([l.p(mx + 35.0 * 0.7, my + 4.0 * 0.7), l.p(mx + 35.0 * 0.7, my + 44.0 * 0.7)], l.stroke(3.0, B));
@@ -381,10 +443,10 @@ impl Controles {
                 mouse_lines.push(tx("SIN BOTONES DEL RATÓN ASIGNADOS", "NO MOUSE BUTTONS ASSIGNED"));
             }
             for (j, s) in mouse_lines.iter().take(4).enumerate() {
-                txt(s, mono(), 13.0, 2.0, G5, dx + 20.0 + 70.0, 300.0 + j as f32 * 22.0, Align2::LEFT_TOP);
+                txt(s, mono(), 13.0, 2.0, G5, dx + 20.0 + 70.0, 342.0 + j as f32 * 22.0, Align2::LEFT_TOP);
             }
             // ---- derecha: teclado
-            let c2y = 180.0 + 200.0 + 22.0;
+            let c2y = 222.0 + 200.0 + 22.0;
             let c2 = l.r(wx + dx, wy + c2y, dw, 285.0);
             p.rect_filled(c2, 0.0, D1);
             p.rect_stroke(c2, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Outside);

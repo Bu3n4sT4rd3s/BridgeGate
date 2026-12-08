@@ -138,6 +138,38 @@ pub struct PadInfo {
 
 static PADS: std::sync::Mutex<Vec<PadInfo>> = std::sync::Mutex::new(Vec::new());
 
+/// Lo que se está pulsando ahora en cada mando, tal cual (para probarlo en «Controles · Mando»).
+static LIVE: std::sync::Mutex<[Option<PadState>; MAX_PADS]> = std::sync::Mutex::new([None; MAX_PADS]);
+/// Hasta cuándo (ms desde el arranque) la pestaña «Mando» está abierta: el mando no navega ni va al juego.
+static CAPTURE_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    T0.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// La pestaña «Mando» sigue abierta (llamar en cada fotograma; caduca sola a los 400 ms).
+pub fn capture() {
+    CAPTURE_UNTIL.store(now_ms() + 400, Ordering::Relaxed);
+}
+
+fn capturing() -> bool {
+    now_ms() < CAPTURE_UNTIL.load(Ordering::Relaxed)
+}
+
+/// Botones pulsados ahora en todos los mandos juntos (bits de XInput + LT/RT como en `controls`)
+/// y los sticks del primero.
+pub fn live() -> Option<(u32, PadState)> {
+    let l = LIVE.lock().unwrap();
+    let mut bits = 0u32;
+    let mut first = None;
+    for st in l.iter().flatten() {
+        bits |= st.buttons as u32 | if st.lt > 100 { crate::controls::LT } else { 0 } | if st.rt > 100 { crate::controls::RT } else { 0 };
+        first.get_or_insert(*st);
+    }
+    first.map(|f| (bits, f))
+}
+
 /// Mandos conectados a este PC ahora mismo.
 pub fn pads() -> Vec<PadInfo> {
     PADS.lock().unwrap().clone()
@@ -400,6 +432,7 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                                 let old = s.take().unwrap();
                                 (sdl.SDL_CloseGamepad)(old.pad);
                                 info!("mando {} desconectado", i + 1);
+                                LIVE.lock().unwrap()[i] = None;
                                 send(&PadState { slot: i as u8, connected: false, ..Default::default() });
                             }
                         }
@@ -503,6 +536,7 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                         st.ry = flip((sdl.SDL_GetGamepadAxis)(s.pad, 3));
                         st.lt = trigger((sdl.SDL_GetGamepadAxis)(s.pad, 4));
                         st.rt = trigger((sdl.SDL_GetGamepadAxis)(s.pad, 5));
+                        LIVE.lock().unwrap()[i] = Some(st);
                         // SELECT+START: abrir/cerrar el overlay (y esa pulsación no va al juego)
                         let combo = st.buttons & 0x0030 == 0x0030;
                         if combo && !s.combo_on {
@@ -525,7 +559,11 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                             s.select_at = None;
                         }
                         // con el overlay abierto, el mando navega por él y al juego le llega en reposo
-                        if NAV.load(Ordering::Relaxed) || FOCUS.load(Ordering::Relaxed) {
+                        if capturing() {
+                            s.nav_prev = 0xFFFF;
+                            s.nav_rep = None;
+                            st = PadState { slot: i as u8, connected: true, ..Default::default() };
+                        } else if NAV.load(Ordering::Relaxed) || FOCUS.load(Ordering::Relaxed) {
                             nav_from(&st, &mut s.nav_prev, &mut s.nav_rep);
                             st = PadState { slot: i as u8, connected: true, ..Default::default() };
                         } else {
@@ -557,6 +595,7 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
                 }
             }
             PADS.lock().unwrap().clear();
+            *LIVE.lock().unwrap() = [None; MAX_PADS];
             // Fin de la sesión: avisar de que ya no hay mandos.
             for (i, s) in slots.iter_mut().enumerate() {
                 if let Some(s) = s.take() {

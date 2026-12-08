@@ -59,6 +59,19 @@ pub struct Layout {
     /// (botón de tu mando, botón que recibe el juego)
     #[serde(default)]
     pub pad: Vec<(u32, u32)>,
+    /// Stick derecho con la Y invertida.
+    #[serde(default)]
+    pub invert_ry: bool,
+    /// Los sticks cambiados (el izquierdo hace de derecho y al revés).
+    #[serde(default)]
+    pub swap_sticks: bool,
+    /// Vibración: 0 = no, 1 = baja, 2 = media, 3 = alta (la de siempre).
+    #[serde(default = "three")]
+    pub vibra: u8,
+}
+
+fn three() -> u8 {
+    3
 }
 
 fn yes() -> bool {
@@ -103,7 +116,7 @@ impl Default for Layout {
             (0x04, b(LEFT)),
             (0x05, b(RIGHT)),
         ];
-        Self { to_pad, look: true, sens: 1.0, keys: Vec::new(), pad: Vec::new() }
+        Self { to_pad, look: true, sens: 1.0, keys: Vec::new(), pad: Vec::new(), invert_ry: false, swap_sticks: false, vibra: 3 }
     }
 }
 
@@ -155,6 +168,14 @@ impl Layout {
 
     /// El mando con los botones remapeados.
     pub fn map_pad(&self, st: &PadState) -> PadState {
+        let mut st = *st;
+        if self.swap_sticks {
+            (st.lx, st.ly, st.rx, st.ry) = (st.rx, st.ry, st.lx, st.ly);
+        }
+        if self.invert_ry {
+            st.ry = st.ry.saturating_neg().max(-32767);
+        }
+        let st = &st;
         if self.pad.is_empty() {
             return *st;
         }
@@ -264,6 +285,8 @@ impl Msg {
             v.extend_from_slice(&a.to_le_bytes());
             v.extend_from_slice(&b.to_le_bytes());
         }
+        // (añadido después: un PC2 antiguo no lo lee y uno nuevo, sin él, toma lo de siempre)
+        v.push(l.invert_ry as u8 | (l.swap_sticks as u8) << 1 | (l.vibra.min(3)) << 2);
         v
     }
 
@@ -302,7 +325,8 @@ impl Msg {
             let e = take(8)?;
             pad.push((u32_(&e[0..4]), u32_(&e[4..8])));
         }
-        Some(Self { game, layout: Some(Layout { to_pad, look, sens, keys, pad }) })
+        let extra = take(1).map(|b| b[0]).unwrap_or(3 << 2);
+        Some(Self { game, layout: Some(Layout { to_pad, look, sens, keys, pad, invert_ry: extra & 1 != 0, swap_sticks: extra & 2 != 0, vibra: (extra >> 2) & 3 }) })
     }
 }
 

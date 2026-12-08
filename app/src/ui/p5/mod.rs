@@ -32,6 +32,7 @@ pub mod salon;
 pub mod modo;
 pub mod horario;
 pub mod controles;
+pub mod mando;
 pub mod recorte;
 pub mod marco;
 pub mod favorito;
