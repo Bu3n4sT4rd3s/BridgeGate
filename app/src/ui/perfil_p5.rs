@@ -29,6 +29,9 @@ fn sample_xp() -> serde_json::Value {
         b("g_carreras", "Carreras", 1, 3, now - 110000),
         b("g_estrategia", "Estrategia", 0, 3, 0),
     ];
+    if std::env::var_os("PUENTE_P5_33").is_some() {
+        badges.insert(0, serde_json::json!({ "id": "dos_puntos_tres", "name": ":3", "desc": "Buen4sT4rd3s", "tier": 1, "tiers": 1, "ts": now, "value": 1, "next": null }));
+    }
     for id in ["director", "fotografo", "mensajero", "explorador", "sala_llena", "embajador", "coleccionista", "monotematico", "variado", "retro", "maraton", "rareza", "perfeccionista", "hardcore", "multitienda", "semana_completa", "aniversario", "fundador", "probador", "g_moba", "g_lucha", "g_souls", "g_mmo", "g_supervivencia", "g_deportes", "multiplataforma", "teclado"] {
         badges.push(b(id, &id.replace('_', " "), 0, 3, 0));
     }
@@ -110,6 +113,12 @@ impl App {
         let user = other.clone().unwrap_or_else(|| me.clone());
         let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
         let notices = self.notice_count();
+        // (capturas: abrir Medallas con la «:3» elegida)
+        static M33: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if std::env::var("PUENTE_P5_33").as_deref() == Ok("medallas") && !M33.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            self.p5_psub = 1;
+            self.p5_medal_focus = Some("dos_puntos_tres".into());
+        }
         match self.p5_psub {
             1 => return self.medallas_p5(ui, &user, other.is_none(), input, notices),
             2 if other.is_none() => return self.ranking_p5(ui, input, notices),

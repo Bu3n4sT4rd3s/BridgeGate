@@ -230,6 +230,15 @@ fn initials(name: &str) -> String {
 /// Una medalla centrada en `c`; `size` es lo que mide la forma (100 unidades) en px de lienzo.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, id: &str, name: &str, tier: u8, tiers: u8) {
+    draw_t(p, l, atlas, c, size, id, name, tier, tiers, None)
+}
+
+/// Como `draw`, con `t` = segundos de animación (al pasar el ratón / ficha). Solo la «:3» la usa.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_t(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, id: &str, name: &str, tier: u8, tiers: u8, t: Option<f32>) {
+    if id == "dos_puntos_tres" && tier > 0 {
+        return draw_33(p, l, atlas, c, size, t);
+    }
     let fam = family(id);
     let k = l.s(size) / 100.0;
     let at = |x: f32, y: f32| c + vec2((x - 50.0) * k, (y - 50.0) * k);
@@ -304,5 +313,56 @@ pub fn draw(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, id: &str
                 p.add(Shape::closed_line(q, Stroke::new(2.0 * k, col)));
             }
         }
+    }
+}
+
+/// Marco de la «:3» (zz7_marco33.html, C · engranaje invertido): engranaje blanco de 12 dientes,
+/// centro negro con estrella de 8 puntas (dos cuadrados) y el icono en blanco; con `t`, el
+/// engranaje gira, los cuadrados contragiran, el rombo de abajo parpadea y orbitan 3 rombos.
+fn draw_33(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, t: Option<f32>) {
+    use std::f32::consts::TAU;
+    let k = l.s(size) / 100.0;
+    let at = |x: f32, y: f32| c + vec2((x - 50.0) * k, (y - 50.0) * k);
+    let tt = t.unwrap_or(0.0);
+    let rg = if t.is_some() { tt / 9.0 * TAU } else { 0.0 };
+    let rq = if t.is_some() { -tt / 6.0 * TAU } else { 0.0 };
+    let polar = |r: f32, a: f32| at(50.0 + r * a.cos(), 50.0 + r * a.sin());
+    let gear: Vec<(f32, f32)> = (0..12).flat_map(|i| {
+        let a = i as f32 / 12.0 * TAU - TAU / 4.0 + rg;
+        let d = |deg: f32| deg.to_radians();
+        [(44.0, a - d(11.0)), (53.0, a - d(7.0)), (53.0, a + d(7.0)), (44.0, a + d(11.0))]
+    }).collect();
+    let pts: Vec<Pos2> = gear.iter().map(|(r, a)| polar(*r, *a)).collect();
+    let shadow: Vec<Pos2> = pts.iter().map(|q| *q + vec2(7.0 * k, 7.0 * k)).collect();
+    geom::fill(p, &shadow, Color32::from_rgb(0x2A, 0x2A, 0x2F));
+    geom::fill(p, &pts, B);
+    geom::line(p, &pts, true, Stroke::new(2.5 * k, N));
+    p.circle_filled(c, 40.0 * k, B);
+    p.circle_filled(c, 36.0 * k, N);
+    for off in [-TAU / 4.0, -TAU / 8.0] {
+        let sq: Vec<Pos2> = (0..4).map(|i| polar(31.0, off + rq + i as f32 * TAU / 4.0)).collect();
+        geom::fill(p, &sq, B);
+        geom::line(p, &sq, true, Stroke::new(2.0 * k, N));
+    }
+    p.circle_filled(c, 25.0 * k, N);
+    atlas.icon(p, "dos_puntos_tres", Rect::from_center_size(c, vec2(46.0 * k, 46.0 * k)), B);
+    // rombo de abajo (parpadea con animación)
+    let on = t.is_none_or(|t| (t * 2.5) as i32 % 2 == 0);
+    let rh = |q: Pos2, r: f32| vec![q + vec2(0.0, -r * k), q + vec2(r * k, 0.0), q + vec2(0.0, r * k), q + vec2(-r * k, 0.0)];
+    let q = at(50.0, 92.0);
+    geom::fill(p, &rh(q, 4.5), N);
+    geom::line(p, &rh(q, 4.5), true, Stroke::new(1.5 * k, B));
+    if on {
+        p.circle_filled(q, 2.0 * k, B);
+    }
+    if t.is_some() {
+        let a0 = tt / 5.0 * TAU;
+        for (x, y) in [(50.0, -14.0), (105.0, 82.0), (-5.0, 82.0)] {
+            let (dx, dy) = (x - 50.0, y - 50.0);
+            let (sa, ca) = a0.sin_cos();
+            let q = at(50.0 + dx * ca - dy * sa, 50.0 + dx * sa + dy * ca);
+            geom::fill(p, &rh(q, 3.5), B);
+        }
+        p.ctx().request_repaint();
     }
 }
