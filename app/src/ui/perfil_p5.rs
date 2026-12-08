@@ -427,6 +427,17 @@ impl App {
                 self.p5_psub = s;
                 p5::sfx::play("abrir");
             }
+            Some(Action::Reorder(ids)) => {
+                // (el expositor pasa a ser estas, en este orden; si había más fijadas, detrás)
+                let mut s = ids;
+                for p in &self.prof.card.showcase {
+                    if !s.contains(p) && s.len() < 6 {
+                        s.push(p.clone());
+                    }
+                }
+                self.prof.card.showcase = s;
+                self.profile_edited();
+            }
             Some(Action::Medal(id)) => {
                 self.p5_psub = 1;
                 self.p5_medal_focus = Some(id);

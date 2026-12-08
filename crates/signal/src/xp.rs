@@ -946,7 +946,7 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
     // medalla única de la cuenta del autor
     if user == "buen4st4rd3s" {
         list.push(serde_json::json!({
-            "id": "dos_puntos_tres", "name": ":3", "desc": "Solo hay una y es del que hizo Bridge;Gate", "tier": 1, "tiers": 1,
+            "id": "dos_puntos_tres", "name": ":3", "desc": "Buen4sT4rd3s", "tier": 1, "tiers": 1,
             "ts": 1_796_688_000u64, "value": 1, "next": null,
         }));
     }
