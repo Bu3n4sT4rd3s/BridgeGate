@@ -22,8 +22,9 @@ impl App {
         let mut code = std::mem::take(&mut self.f_code);
         let scr = self.p5_primera.get_or_insert_with(|| Box::new(p5::primera::Primera::new(&ctx)));
         if done.is_some() {
-            let t = *scr.done_at.get_or_insert_with(std::time::Instant::now);
-            if t.elapsed() > Duration::from_millis(2200) && !muestra {
+            // (sin la pantalla «Cuenta creada · LISTO»: directo a «Estas son tus cuentas» / la intro)
+            let _ = scr.done_at.get_or_insert_with(std::time::Instant::now);
+            if !muestra {
                 self.p5_primera = None;
                 self.p5_intro_pending = true;
                 return false;
