@@ -2511,12 +2511,15 @@ impl App {
         let blocked: Vec<Entry> = info.blocked.iter().map(|b| Entry { name: b.clone(), sub: t("bloqueado", "blocked"), badge: String::new(), kind: Kind::Blocked }).collect();
         let names: Vec<String> = info.friends.iter().map(|f| f.name.clone()).collect();
         // fotos y fondos de perfil de todos los que salen (menos los grupos)
-        let (mut avatars, mut banners) = (HashMap::new(), HashMap::new());
+        let (mut avatars, mut banners, mut shown) = (HashMap::new(), HashMap::new(), HashMap::new());
         let people: Vec<String> = [&online, &all, &reqs, &blocked].iter().flat_map(|v| v.iter().map(|e| e.name.clone())).collect();
         for u in people {
             let k = u.to_lowercase();
-            if avatars.contains_key(&k) || banners.contains_key(&k) {
+            if shown.contains_key(&k) || avatars.contains_key(&k) || banners.contains_key(&k) {
                 continue;
+            }
+            if let Some(n) = crate::account::public_profile(&u).and_then(|p| p.json["name"].as_str().map(|s| s.trim().to_string())).filter(|n| !n.is_empty()) {
+                shown.insert(k.clone(), n);
             }
             if let Some(t) = self.user_avatar_tex(&ctx, &u) {
                 avatars.insert(k.clone(), t);
@@ -2540,6 +2543,7 @@ impl App {
             group_name: &mut group,
             avatars,
             banners,
+            names: shown,
         };
         let act = scr.ui(ui, data, input);
         self.f_friend = add;
