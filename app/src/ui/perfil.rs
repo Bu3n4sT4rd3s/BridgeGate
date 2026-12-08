@@ -304,6 +304,12 @@ impl App {
         if !self.profile_synced {
             return;
         }
+        // (nombre sin tocar —el del PC, el de por defecto—: el de la cuenta)
+        if self.prof.name.trim().is_empty() || self.prof.name == crate::store::computer_name() {
+            self.prof.name = me.clone();
+            let _ = profile::save_profile(&self.prof);
+            self.profile_edited();
+        }
         let due = self.profile_dirty || self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
         if !due {
             return;
