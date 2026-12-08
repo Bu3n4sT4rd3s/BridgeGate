@@ -3397,7 +3397,7 @@ impl eframe::App for App {
         // temas de color: se repinta todo al final de cada fotograma (p5::tema)
         static TEMA: std::sync::Once = std::sync::Once::new();
         TEMA.call_once(|| {
-            ctx.add_plugin(p5::tema::Plugin);
+            ctx.add_plugin(p5::tema::Plugin::default());
             p5::tema::set(&self.prof.p5_tema);
         });
         static HOOK: std::sync::Once = std::sync::Once::new();
