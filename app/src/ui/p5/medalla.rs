@@ -325,7 +325,6 @@ fn draw_33(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, t: Option
     let at = |x: f32, y: f32| c + vec2((x - 50.0) * k, (y - 50.0) * k);
     let tt = t.unwrap_or(0.0);
     let rg = if t.is_some() { tt / 9.0 * TAU } else { 0.0 };
-    let rq = if t.is_some() { -tt / 6.0 * TAU } else { 0.0 };
     let polar = |r: f32, a: f32| at(50.0 + r * a.cos(), 50.0 + r * a.sin());
     let gear: Vec<(f32, f32)> = (0..12).flat_map(|i| {
         let a = i as f32 / 12.0 * TAU - TAU / 4.0 + rg;
@@ -339,13 +338,7 @@ fn draw_33(p: &Painter, l: &Lienzo, atlas: &Atlas, c: Pos2, size: f32, t: Option
     geom::line(p, &pts, true, Stroke::new(2.5 * k, N));
     p.circle_filled(c, 40.0 * k, B);
     p.circle_filled(c, 36.0 * k, N);
-    for off in [-TAU / 4.0, -TAU / 8.0] {
-        let sq: Vec<Pos2> = (0..4).map(|i| polar(31.0, off + rq + i as f32 * TAU / 4.0)).collect();
-        geom::fill(p, &sq, B);
-        geom::line(p, &sq, true, Stroke::new(2.0 * k, N));
-    }
-    p.circle_filled(c, 25.0 * k, N);
-    atlas.icon(p, "dos_puntos_tres", Rect::from_center_size(c, vec2(46.0 * k, 46.0 * k)), B);
+    atlas.icon(p, "dos_puntos_tres", Rect::from_center_size(c, vec2(72.0 * k, 72.0 * k)), B);
     // rombo de abajo (parpadea con animación)
     let on = t.is_none_or(|t| (t * 2.5) as i32 % 2 == 0);
     let rh = |q: Pos2, r: f32| vec![q + vec2(0.0, -r * k), q + vec2(r * k, 0.0), q + vec2(0.0, r * k), q + vec2(-r * k, 0.0)];
