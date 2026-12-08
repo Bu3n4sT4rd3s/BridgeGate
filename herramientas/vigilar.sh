@@ -67,7 +67,7 @@ for d in sorted(glob.glob(f"{raiz}/servidor/registros/*/")):
     v = None
     try:
         with open(os.path.join(d, "puente.log"), "rb") as f:
-            m = re.search(rb"Puente v[\d.]+\.(\d+)", f.read(4000))
+            m = re.search(rb"(?m)^\d{4}-\S+ +INFO Puente v[\d.]+\.(\d+)", f.read(20000))
             v = int(m.group(1)) if m else None
     except Exception:
         pass
