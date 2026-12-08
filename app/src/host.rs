@@ -1695,6 +1695,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
             }
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
+            kind::CLIENT_STATS if payload.len() < 600 => {
+                let who = link.room.lock().unwrap().get(link.id).map(|m| m.label()).unwrap_or_else(|| format!("jugador {}", link.id));
+                info!("lo que ve «{who}»: {}", String::from_utf8_lossy(payload));
+            }
             kind::FEEDBACK => {
                 if let Some(fb) = net::Feedback::decode(payload) {
                     s.shared.feedback.lock().unwrap().push(fb);
