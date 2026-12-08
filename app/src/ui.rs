@@ -4072,6 +4072,9 @@ impl App {
             });
             return;
         }
+        if std::env::var_os("PUENTE_VIDEO_CUENTA").is_some() {
+            crate::account::simulated_server();
+        }
         if std::env::var_os("PUENTE_P5_CONTROLES").is_some() && self.ctl.is_none() && !MUESTRA_CTL.swap(true, std::sync::atomic::Ordering::Relaxed) {
             self.open_controls("Iron Tide");
         }
