@@ -632,6 +632,13 @@ pub fn set_hud_placa(on: bool) {
 /// Se ha pulsado el logo + «bridge;gate» del HUD: volver al menú (lo recoge la app).
 static HUD_HOME_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// «AVISOS · N» de la barra de arriba pulsado (en cualquier pantalla: lo abre la App).
+static HUD_NOTICES_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn hud_notices_clicked() -> bool {
+    HUD_NOTICES_CLICK.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn hud_home_clicked() -> bool {
     HUD_HOME_CLICK.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
@@ -914,6 +921,9 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     if h.notices > 0 {
         let c = chip(ui, p, l, right, cy, &if en() { format!("NOTICES · {} [V]", h.notices) } else { format!("AVISOS · {} [V]", h.notices) }, true, "hud_avs");
         out.notices = c.1;
+        if c.1 {
+            HUD_NOTICES_CLICK.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         right = c.0 - 20.0;
     }
     // hora, rombo y fecha
