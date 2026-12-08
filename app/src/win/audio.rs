@@ -317,17 +317,23 @@ fn loopback_excluding(pid: u32) -> Result<IAudioClient> {
     use windows::Win32::System::{Com::BLOB, Com::StructuredStorage::PROPVARIANT, Variant::VT_BLOB};
     use windows::core::Interface;
     unsafe {
-        let params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        let params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } },
-        };
-        let mut pv = PROPVARIANT::default();
+        });
+        // (sin soltarlo al final: PROPVARIANT liberaría el blob, que es memoria de la pila → el
+        // programa se cerraba de golpe al entrar alguien con Discord abierto)
+        let mut pv = std::mem::ManuallyDrop::new(PROPVARIANT::default());
         (*pv.Anonymous.Anonymous).vt = VT_BLOB;
-        (*pv.Anonymous.Anonymous).Anonymous.blob = BLOB { cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &params as *const _ as *mut u8 };
+        (*pv.Anonymous.Anonymous).Anonymous.blob = BLOB { cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &*params as *const _ as *mut u8 };
         let (tx, rx) = mpsc::channel();
         let handler: IActivateAudioInterfaceCompletionHandler = Activated(std::sync::Mutex::new(Some(tx))).into();
-        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&pv), &handler).context("ActivateAudioInterfaceAsync")?;
-        rx.recv_timeout(Duration::from_secs(5)).context("Windows no contesta")?;
+        let op = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*pv), &handler).context("ActivateAudioInterfaceAsync")?;
+        if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            // (Windows aún podría leerlos más tarde: no se liberan)
+            std::mem::forget(params);
+            bail!("Windows no contesta");
+        }
         let mut hr = windows::core::HRESULT(0);
         let mut unk = None;
         op.GetActivateResult(&mut hr, &mut unk)?;
