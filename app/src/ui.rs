@@ -4125,6 +4125,16 @@ impl App {
             });
         } else if p5_on && self.cuentas_due() {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.cuentas_p5(ui));
+        } else if p5_on && self.p5_intro_pending && self.p5_intro.is_none() && self.cuentas_unknown() {
+            // (recién creada la cuenta, mientras se mira qué cuentas hay en el PC: el suelo de la
+            // bienvenida, no el menú, que solo sale después de la intro)
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter().rect_filled(r, 0.0, p5::N);
+                let l = p5::Lienzo::fit(r);
+                p5::primera::floor(ui.painter(), &l, ui.ctx().input(|i| i.time) as f32);
+                ui.ctx().request_repaint();
+            });
         } else if self.sala_muestra(&ctx) {
         } else if p5_on && self.p5_end.is_some() {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.sesion_p5(ui));

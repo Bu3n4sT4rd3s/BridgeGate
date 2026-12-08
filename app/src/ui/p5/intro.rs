@@ -12,9 +12,10 @@ const AUTOR: &str = "Buen4sT4rd3s";
 const SIM: &[char] = &['<', '>', '/', '\\', '#', '$', '%', '&', '@', '*', '+', '=', '?', '!', '0', '1'];
 const BLUE: Color32 = Color32::from_rgb(0x00, 0x78, 0xD7);
 /// (antes rojo; el programa es monocromo: decisión del usuario 2026-12-04)
-const RED: Color32 = Color32::from_rgb(0x8C, 0x8C, 0x92);
+const RED: Color32 = Color32::from_rgb(0xC4, 0x37, 0x2D);
 
-/// Desatura un fotograma RGBA (el vídeo del logo trae el sigilo en rojo; dentro del programa, gris).
+/// Desatura un fotograma RGBA (ya no se usa: el sigilo del logo se queda en rojo).
+#[allow(dead_code)]
 fn gray(px: &mut [u8]) {
     for p in px.chunks_exact_mut(4) {
         let y = ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8;
@@ -47,7 +48,6 @@ impl Video {
         // muestra para capturas (sin decodificador compatible): un fotograma fijo de disco
         if let Some(img) = std::env::var_os("PUENTE_P5_INTRO_FOTO").and_then(|p| image::open(p).ok()) {
             let mut i = img.to_rgba8();
-            gray(&mut i);
             *frame.lock().unwrap() = Some((1, crate::portatil::video::Rgba { w: i.width() as usize, h: i.height() as usize, px: i.into_raw() }));
             return Self { frame, shown: 0, tex: None };
         }
@@ -69,7 +69,6 @@ impl Video {
                     std::thread::sleep(due - now);
                 }
                 if let Ok(Some(mut rgba)) = dec.decode(&data[w[0]..w[1]]) {
-                    gray(&mut rgba.px);
                     *f2.lock().unwrap() = Some((i + 1, rgba));
                 }
             }
@@ -185,7 +184,7 @@ impl Intro {
             let (_, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
             let p = ui.painter_at(screen);
             let l = Lienzo::fit(screen);
-            if (1.7..2.1).contains(&t) || (6.4..6.9).contains(&t) || (13.75..14.0).contains(&t) {
+            if t < 2.1 || (6.4..6.9).contains(&t) || (13.75..14.0).contains(&t) {
                 p.rect_filled(screen, 0.0, Color32::BLACK);
             } else if (2.1..6.4).contains(&t) {
                 self.bsod(&p, &l, screen, t);
