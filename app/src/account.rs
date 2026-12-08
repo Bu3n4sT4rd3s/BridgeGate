@@ -841,3 +841,37 @@ pub fn admit_owner(noise_key: &str, device_id: &str, device_label: &str) -> Resu
 pub fn owner(noise_key: &str) -> Option<(String, String, usize)> {
     OWNERS.lock().unwrap().as_ref()?.get(noise_key).cloned()
 }
+
+/// Vídeos de demostración en Linux (PUENTE_VIDEO_CUENTA): un servidor de cuentas simulado en
+/// memoria (crear la cuenta, contraseña, consultas) para grabar la primera vez sin tocar el de verdad.
+pub fn simulated_server() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut info = AccountInfo::default();
+        set_online(true);
+        on_resp(AccResp::Info { info: info.clone() });
+        loop {
+            for req in take_queue() {
+                match req {
+                    AccReq::Register { name, label, password } => {
+                        std::thread::sleep(Duration::from_millis(700));
+                        info.name = Some(name.to_lowercase());
+                        info.has_password = !password.is_empty();
+                        info.devices = vec![puente_proto::DeviceInfo { id: "pc-video".into(), label, online: true, status: String::new(), wake: false }];
+                        on_resp(AccResp::Ok { what: "register".into() });
+                    }
+                    AccReq::Get => on_resp(AccResp::Info { info: info.clone() }),
+                    AccReq::GetXp { user } => {
+                        let json = serde_json::json!({ "user": user, "xp": 0, "level": 1, "from": 0, "to": 36, "badges": [], "hours": 0, "week_xp": 0, "rank": 1, "rank_name": "Cojo", "rank_from": 1, "rank_next": 5, "ranks": 9, "platforms": {} }).to_string();
+                        on_resp(AccResp::Xp { user, json, news: vec![] });
+                    }
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+}
