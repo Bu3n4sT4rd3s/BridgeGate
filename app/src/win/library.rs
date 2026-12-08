@@ -1349,6 +1349,44 @@ pub fn path_of(id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Si el juego no se puede abrir aún: no está instalado o su tienda lo está instalando o
+/// actualizando (abrirlo así fallaría o lanzaría la descarga).
+fn not_ready(e: &Entry) -> Option<String> {
+    if e.dir.as_ref().is_some_and(|d| !d.exists()) {
+        return Some("no está instalado en este PC".into());
+    }
+    if let Some(appid) = e.game.id.strip_prefix("steam:") {
+        let lib = e.dir.as_ref()?.parent()?.parent()?;
+        let t = std::fs::read_to_string(lib.join(format!("appmanifest_{appid}.acf"))).ok()?;
+        let flags: u32 = vdf_pairs(&t).into_iter().find(|(k, _)| k.eq_ignore_ascii_case("StateFlags"))?.1.trim().parse().ok()?;
+        // (Steam: 4 = instalado; 2 = le falta una actualización; el resto, instalando/actualizando/verificando)
+        const BUSY: u32 = 256 | 512 | 1024 | 2048 | 131072 | 262144 | 524288 | 1048576 | 2097152 | 4194304;
+        if flags & BUSY != 0 {
+            return Some("Steam lo está instalando o actualizando: espera a que acabe".into());
+        }
+        if flags & 2 != 0 {
+            return Some("le falta una actualización en Steam: actualízalo primero".into());
+        }
+        if flags & 4 == 0 || flags & (32 | 128) != 0 {
+            return Some("no está instalado del todo en Steam".into());
+        }
+        return None;
+    }
+    if let Some(app) = e.game.id.strip_prefix("epic:") {
+        let base = std::env::var_os("PROGRAMDATA").map(PathBuf::from).unwrap_or_else(|| r"C:\ProgramData".into());
+        for f in std::fs::read_dir(base.join(r"Epic\EpicGamesLauncher\Data\Manifests")).ok()?.flatten() {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&std::fs::read(f.path()).unwrap_or_default()) else { continue };
+            if v["AppName"].as_str() == Some(app) {
+                if v["bIsIncompleteInstall"].as_bool() == Some(true) {
+                    return Some("Epic lo está instalando o actualizando: espera a que acabe".into());
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
 pub fn launch_from(id: &str, remote: bool) {
     let (_, all) = entries();
     let mut st = STATE.lock().unwrap();
@@ -1371,6 +1409,11 @@ pub fn launch_from(id: &str, remote: bool) {
     if is_blocked(&e.game.id, files.iter().map(String::as_str).chain(exe_name.as_deref())) {
         warn!("juego bloqueado: {}", e.game.name);
         set_status(&mut st, "bloqueado", &e.game.name, "este juego no se puede abrir desde Bridge;Gate");
+        return;
+    }
+    if let Some(why) = not_ready(&e) {
+        warn!("juego no listo: {} ({why})", e.game.name);
+        set_status(&mut st, "error", &e.game.name, &why);
         return;
     }
     // Había otro juego abierto: se cierra (solo uno a la vez).

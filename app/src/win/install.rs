@@ -155,6 +155,7 @@ pub fn install_admin(autostart: bool) -> bool {
         .output()
         .is_ok_and(|o| o.status.success());
     super::firewall::fix();
+    super::pads_host::install_silent();
     if autostart {
         super::autostart::set(true); // ahora apunta a la copia instalada
     }
