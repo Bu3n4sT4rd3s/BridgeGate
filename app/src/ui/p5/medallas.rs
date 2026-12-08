@@ -300,7 +300,7 @@ impl Medallas {
                 let k = self.sel_at.start.elapsed().as_secs_f32() / 0.6;
                 let sc = if reduce_motion() || k >= 1.0 { 1.0 } else if k < 0.7 { 0.6 + 0.48 * ease(k / 0.7) } else { 1.08 - 0.08 * ease((k - 0.7) / 0.3) };
                 let lev = if reduce_motion() { 0.0 } else { -2.0 - 10.0 * (el * std::f32::consts::TAU / 2.8).sin() };
-                medalla::draw(&app, &l, atlas, l.p(sx + 296.0, 380.0 + lev), 200.0 * sc, &b.id, &b.name, b.tier, b.tiers);
+                medalla::draw_t(&app, &l, atlas, l.p(sx + 296.0, 380.0 + lev), 200.0 * sc, &b.id, &b.name, b.tier, b.tiers, Some(el));
                 ctx.request_repaint();
                 let (_, n_es, n_en, ..) = FAMILIES[f];
                 let kind = if b.tiers <= 1 { tx("ÚNICA", "UNIQUE") } else { tx("3 NIVELES", "3 TIERS") };
@@ -318,6 +318,8 @@ impl Medallas {
                 geom::fill(&app, &box_, N);
                 let (state, sub) = if b.tier == 0 {
                     (tx("SIN CONSEGUIR", "NOT EARNED"), b.next.map(|n| format!("{} / {n} {}", b.value, b.unit)).unwrap_or_default())
+                } else if b.id == "dos_puntos_tres" {
+                    (tx("CONSEGUIDA", "EARNED"), "1/1".to_string())
                 } else if b.tiers <= 1 {
                     (tx("CONSEGUIDA", "EARNED"), tx("MEDALLA ÚNICA", "UNIQUE BADGE"))
                 } else {

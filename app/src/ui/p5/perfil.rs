@@ -623,7 +623,7 @@ impl Perfil {
             let k = e / 0.6;
             let size = 62.0 * if k >= 1.0 { 1.25 } else if k < 0.7 { 0.8 + 0.6 * ease(k / 0.7) } else { 1.4 - 0.15 * ease((k - 0.7) / 0.3) };
             let cc = c + egui::vec2(0.0, l.s(-6.0 - 5.0 * (e * std::f32::consts::TAU / 2.8).sin()));
-            let n = 28;
+            let n = if b.id == "dos_puntos_tres" { 0 } else { 28 };
             for j in 0..n {
                 if j % 2 == 0 {
                     let a0 = -e * 0.6 + j as f32 / n as f32 * std::f32::consts::TAU;
@@ -631,7 +631,7 @@ impl Perfil {
                     app.line_segment([cc + egui::vec2(a0.cos(), a0.sin()) * l.s(46.0), cc + egui::vec2(a1.cos(), a1.sin()) * l.s(46.0)], l.stroke(2.0, G4));
                 }
             }
-            if b.tier > 0 && (b.tiers <= 1 || b.tier >= 3) {
+            if b.tier > 0 && (b.tiers <= 1 || b.tier >= 3) && b.id != "dos_puntos_tres" {
                 for j in 0..6 {
                     let ang = e * 0.6 + j as f32 * std::f32::consts::TAU / 6.0;
                     let q = cc + egui::vec2(ang.cos(), ang.sin()) * l.s(52.0);
@@ -639,7 +639,7 @@ impl Perfil {
                     app.add(Shape::convex_polygon(vec![q + egui::vec2(0.0, -dd), q + egui::vec2(dd, 0.0), q + egui::vec2(0.0, dd), q + egui::vec2(-dd, 0.0)], B, Stroke::NONE));
                 }
             }
-            medalla::draw(&app, &l, atlas, cc, size, &b.id, &b.name, b.tier, b.tiers);
+            medalla::draw_t(&app, &l, atlas, cc, size, &b.id, &b.name, b.tier, b.tiers, Some(e));
             ctx.request_repaint();
         }
         // (el número de medallas va en el título)
