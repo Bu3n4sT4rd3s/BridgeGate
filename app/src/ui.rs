@@ -1803,9 +1803,13 @@ impl App {
                 }
                 Some(Act::Close) => open = false,
             }
-            if save && !e.saved {
+            // (se guarda solo con cada cambio: al volver a este juego ya están; antes, al cerrar sin
+            // pulsar «Guardar», se perdían)
+            let _ = save;
+            if !e.saved && e.wait.is_none() {
                 match profile::set_controls_choice(&e.game, &e.choice) {
                     Ok(()) => {
+                        e.saved = true;
                         tracing::info!("controles de «{}» guardados: {}", e.game, if e.choice.custom { "personalizados" } else { "por defecto" });
                         backend::controls_changed();
                     }
