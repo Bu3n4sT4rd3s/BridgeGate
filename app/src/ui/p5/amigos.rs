@@ -81,6 +81,8 @@ pub struct Amigos {
     logo: Option<egui::TextureHandle>,
     /// Cuándo se copió «TU CÓDIGO» (para enseñar «COPIADO»).
     copied: Option<std::time::Instant>,
+    /// Último aviso de error del servidor (p. ej. «no existe ningún usuario…»): cuándo salió.
+    err: Option<(String, std::time::Instant)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -102,7 +104,7 @@ impl Amigos {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.5), tab: 1, sel: 0, sel_at: Anim::new(0.3), dlg: None, confirm: None, logo, copied: None }
+        Self { enter: Anim::new(0.5), tab: 1, sel: 0, sel_at: Anim::new(0.3), dlg: None, confirm: None, logo, copied: None, err: None }
     }
 
     /// Fondo (zz3 ?p=3): banda oscura y rayada abajo a la izquierda, puntos arriba a la derecha que
@@ -400,8 +402,35 @@ impl Amigos {
         if copied {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
-        if let Some((m, err)) = &d.msg {
-            text(&app, &l, 990.0, 156.0, Align2::LEFT_CENTER, m, inter(), 16.0, 0.0, if *err { B } else { G5 });
+        match &d.msg {
+            // (los errores —usuario que no existe, ya sois amigos…—: un aviso grande, con sonido)
+            Some((m, true)) => {
+                if self.err.as_ref().is_none_or(|(x, _)| x != m) {
+                    self.err = Some((m.clone(), std::time::Instant::now()));
+                    sfx::play("error");
+                }
+            }
+            Some((m, false)) => {
+                text(&app, &l, 990.0, 156.0, Align2::LEFT_CENTER, m, inter(), 16.0, 0.0, G5);
+            }
+            None => {}
+        }
+        if let Some((m, at)) = &self.err {
+            let e = at.elapsed().as_secs_f32();
+            if e > 5.0 {
+                self.err = None;
+            } else {
+                let a = ease((e / 0.25).min(1.0)) * ((5.0 - e) / 0.4).min(1.0);
+                let g = galley(&app, &l, &m.to_uppercase(), bc(), 30.0, 0.5, N);
+                let w = g.size().x / l.scale + 80.0;
+                let (x, y) = (960.0 - w / 2.0, 120.0 - 30.0 * (1.0 - a));
+                let q = skew_quad(l.r(x, y, w, 72.0), -6.0).to_vec();
+                app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(8.0, 8.0)).collect(), Color32::from_black_alpha((200.0 * a) as u8), Stroke::NONE));
+                app.add(Shape::convex_polygon(q.clone(), B.gamma_multiply(a), Stroke::NONE));
+                app.add(Shape::closed_line(q, l.stroke(3.0, N.gamma_multiply(a))));
+                app.galley(l.p(x + 40.0, y + 36.0) - egui::vec2(0.0, g.size().y / 2.0), g, N.gamma_multiply(a));
+                ctx.request_repaint();
+            }
         }
 
         // ---- ficha del elegido
