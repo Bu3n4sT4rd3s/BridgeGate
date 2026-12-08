@@ -153,6 +153,10 @@ struct App {
     p5_ranking: Option<Box<p5::ranking::Ranking>>,
     /// Panel de colores abierto (Ajustes › General).
     p5_tema_sel: Option<p5::tema::Selector>,
+    /// Qué se ve detrás del panel de colores, la sala de muestra y desde cuándo salen los avisos de muestra.
+    p5_tema_vista: usize,
+    p5_tema_sala: Option<Box<p5::sala::Sala>>,
+    p5_tema_t: Option<std::time::Instant>,
     /// Perfil ajeno abierto desde el ranking: Esc vuelve allí.
     profile_from_rank: Option<String>,
     p5_tareas: Option<Box<p5::tareas::Tareas>>,
@@ -719,6 +723,9 @@ impl App {
             p5_medallas: None,
             p5_ranking: None,
             p5_tema_sel: None,
+            p5_tema_vista: 0,
+            p5_tema_sala: None,
+            p5_tema_t: None,
             profile_from_rank: None,
             p5_tareas: None,
             p5_plat: None,
@@ -3564,7 +3571,13 @@ impl eframe::App for App {
                 self.p5_intro = None;
             }
         }
+        // (con el panel de colores abierto, lo de detrás es solo para verlo: sin teclas)
+        let tema_ev = self.p5_tema_sel.is_some().then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
         self.ui_main(ui, frame);
+        if let Some(ev) = tema_ev {
+            ctx.input_mut(|i| i.events = ev);
+            self.tema_selector_step(&ctx);
+        }
         self.volver_partida_placa(ui.ctx());
         // sonido cuando llega un aviso nuevo (w_avisos: «llega»)
         {

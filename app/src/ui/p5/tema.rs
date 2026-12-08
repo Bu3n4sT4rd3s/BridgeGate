@@ -391,6 +391,18 @@ use super::{Lienzo, bc, bcb, hover_own, mono, sfx, text, B, G4, N};
 use egui::ecolor::HsvaGamma;
 use egui::{Align2, Key, Pos2, Rect, pos2};
 
+/// Qué se puede ver detrás del panel mientras se eligen los colores (es, en).
+pub const VISTAS: [(&str, &str); 8] = [
+    ("AJUSTES", "SETTINGS"),
+    ("INICIO", "HOME"),
+    ("BIBLIOTECA", "LIBRARY"),
+    ("PERFIL", "PROFILE"),
+    ("AMIGOS", "FRIENDS"),
+    ("AVISOS", "NOTICES"),
+    ("OVERLAY", "OVERLAY"),
+    ("NOTIFICACIONES", "POP-UPS"),
+];
+
 pub enum Out {
     /// Guardar este tema (lo que va al perfil).
     Save(String),
@@ -411,6 +423,12 @@ pub struct Selector {
     ov: [Option<HsvaGamma>; 10],
     /// Qué parte se edita (por partes).
     part: usize,
+    /// Qué se ve detrás (`VISTAS`).
+    pub vista: usize,
+    /// Panel a la izquierda (para ver lo de la derecha).
+    left: bool,
+    /// Panel escondido (para verlo todo).
+    hidden: bool,
 }
 
 fn hsv(c: Rgb) -> HsvaGamma {
@@ -434,7 +452,7 @@ impl Selector {
         let b = saved.split('|').next().unwrap_or("");
         let sel = if b.starts_with("custom:") { TEMAS.len() } else { TEMAS.iter().position(|t| t.id == b).unwrap_or(0) };
         let partes = ov.iter().any(Option::is_some);
-        Self { partes, sel, custom: base.map(hsv), edit: 0, ov: ov.map(|o| o.map(hsv)), part: 0 }
+        Self { partes, sel, custom: base.map(hsv), edit: 0, ov: ov.map(|o| o.map(hsv)), part: 0, vista: 0, left: false, hidden: false }
     }
 
     fn base(&self) -> Base {
@@ -479,6 +497,15 @@ impl Selector {
         }
     }
 
+    fn set_vista(&mut self, v: usize) {
+        if v != self.vista {
+            self.vista = v;
+            // (el overlay y los avisos emergentes salen a la derecha: el panel se aparta)
+            self.left = v >= 6;
+            sfx::play("interruptor");
+        }
+    }
+
     fn editing_now(&self) -> HsvaGamma {
         if self.partes {
             self.ov[self.part].unwrap_or_else(|| hsv(self.full()[self.part]))
@@ -493,10 +520,49 @@ impl Selector {
     pub fn ui(&mut self, ctx: &egui::Context, en: bool) -> Option<Out> {
         let tx = |es: &'static str, e: &'static str| if en { e } else { es };
         let mut out = None;
-        // teclado / mando: flechas por la cuadrícula, Q/E o Tab cambia de modo, Enter guarda, Esc cancela
+        // teclado / mando: flechas por la cuadrícula, Q/E cambia de modo, Tab lo de detrás, P el lado
+        // del panel, H lo esconde, Enter guarda, Esc cancela
         let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count()) as isize;
-        if k(Key::Q) + k(Key::E) + k(Key::Tab) > 0 {
+        let screen = ctx.content_rect();
+        let l = Lienzo::fit(screen);
+        let id = egui::Id::new("p5_tema_selector");
+        let layer = LayerId::new(egui::Order::Foreground, id);
+        if self.hidden {
+            mark(ctx, layer);
+            let mut show = k(Key::H) + k(Key::Escape) + k(Key::Enter) > 0;
+            egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+                let p = ui.painter().clone();
+                let r = l.r(660.0, 1000.0, 600.0, 44.0);
+                p.add(Shape::convex_polygon(super::skew_quad(r, -8.0).to_vec(), N, l.stroke(2.0, B)));
+                p.text(r.center(), Align2::CENTER_CENTER, tx("COLORES · H O CLIC PARA VOLVER", "COLOURS · H OR CLICK TO GO BACK"), l.font(bcb(), 20.0), B);
+                if ui.interact(screen, id.with("bloqueo"), egui::Sense::click()).clicked() {
+                    show = true;
+                }
+            });
+            mark(ctx, layer);
+            if show {
+                self.hidden = false;
+                sfx::play("interruptor");
+            }
+            preview(self.full());
+            return None;
+        }
+        if k(Key::Q) + k(Key::E) > 0 {
             self.partes = !self.partes;
+            sfx::play("interruptor");
+        }
+        let shift = ctx.input(|i| i.modifiers.shift);
+        if k(Key::Tab) > 0 {
+            let n = VISTAS.len();
+            self.set_vista(if shift { (self.vista + n - 1) % n } else { (self.vista + 1) % n });
+        }
+        if k(Key::P) > 0 {
+            self.left = !self.left;
+            sfx::play("interruptor");
+        }
+        if k(Key::H) > 0 {
+            self.hidden = true;
             sfx::play("interruptor");
         }
         let (cols, n) = if self.partes { (2, 10) } else { (3, TEMAS.len() + 1) };
@@ -515,15 +581,11 @@ impl Selector {
         if self.partes && k(Key::R) > 0 {
             self.ov[self.part] = None;
         }
-        let screen = ctx.content_rect();
-        let l = Lienzo::fit(screen);
-        let id = egui::Id::new("p5_tema_selector");
-        let layer = LayerId::new(egui::Order::Foreground, id);
         mark(ctx, layer);
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             ui.set_min_size(screen.size());
             let p = ui.painter().clone();
-            let (x0, y0, w, h) = (1112.0, 112.0, 740.0, 900.0);
+            let (x0, y0, w, h) = (if self.left { 68.0 } else { 1112.0 }, 70.0, 740.0, 980.0);
             p.rect_filled(l.r(x0 + 16.0, y0 + 16.0, w, h), 0.0, Color32::from_black_alpha(160));
             p.rect_filled(l.r(x0, y0, w, h), 0.0, N);
             p.rect_stroke(l.r(x0, y0, w, h), 0.0, l.stroke(4.0, B), egui::StrokeKind::Inside);
@@ -553,11 +615,46 @@ impl Selector {
                 tx("// ELIGE UN TEMA O HAZ EL TUYO · DETRÁS SE VE CÓMO QUEDA", "// PICK A THEME OR MAKE YOUR OWN · SEE IT BEHIND")
             };
             text(&p, &l, x0 + 42.0, y0 + 104.0, Align2::LEFT_CENTER, sub, mono(), 12.0, 2.5, G4);
+            // ---- qué se ve detrás, lado del panel y esconderlo
+            let yv = y0 + 124.0;
+            text(&p, &l, x0 + 40.0, yv + 12.0, Align2::LEFT_CENTER, tx("VER DETRÁS · TAB", "SHOW BEHIND · TAB"), bcb(), 20.0, 0.0, B);
+            for (j, lab) in [tx("CAMBIAR LADO · P", "SWITCH SIDE · P"), tx("ESCONDER · H", "HIDE · H")].iter().enumerate() {
+                let r = l.r(x0 + 380.0 + j as f32 * 162.0, yv - 2.0, 154.0, 28.0);
+                p.rect_stroke(r, 0.0, l.stroke(1.5, GRIS), egui::StrokeKind::Inside);
+                p.text(r.center(), Align2::CENTER_CENTER, *lab, l.font(bcb(), 16.0), G4);
+                let rr = ui.interact(r, id.with(("lado", j)), egui::Sense::click());
+                hover_own(&rr);
+                if rr.clicked() {
+                    if j == 0 {
+                        self.left = !self.left;
+                    } else {
+                        self.hidden = true;
+                    }
+                    sfx::play("interruptor");
+                }
+            }
+            for (j, v) in VISTAS.iter().enumerate() {
+                let r = l.r(x0 + 40.0 + (j % 4) as f32 * 166.0, yv + 34.0 + (j / 4) as f32 * 36.0, 158.0, 30.0);
+                let on = j == self.vista;
+                if on {
+                    p.add(Shape::convex_polygon(super::skew_quad(r, -6.0).to_vec(), B, egui::Stroke::NONE));
+                } else {
+                    p.rect_stroke(r, 0.0, l.stroke(1.5, GRIS), egui::StrokeKind::Inside);
+                }
+                p.text(r.center(), Align2::CENTER_CENTER, if en { v.1 } else { v.0 }, l.font(bcb(), 17.0), if on { N } else { G4 });
+                let rr = ui.interact(r, id.with(("vista", j)), egui::Sense::click());
+                hover_own(&rr);
+                if rr.clicked() {
+                    self.set_vista(j);
+                }
+            }
+            // (lo de abajo, como antes pero 110 más abajo)
+            let (y0, h) = (y0 + 110.0, h - 110.0);
             let full = self.full();
             let yc;
             if !self.partes {
                 // ---- tarjetas de temas
-                let (cw, ch, gap) = (206.0, 92.0, 14.0);
+                let (cw, ch, gap) = (206.0, 84.0, 14.0);
                 for i in 0..TEMAS.len() + 1 {
                     let (col, row) = ((i % 3) as f32, (i / 3) as f32);
                     let r = l.r(x0 + 40.0 + col * (cw + gap), y0 + 130.0 + row * (ch + gap), cw, ch);

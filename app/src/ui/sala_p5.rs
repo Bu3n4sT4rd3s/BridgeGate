@@ -580,3 +580,76 @@ impl App {
         close
     }
 }
+
+impl App {
+    /// Overlay de muestra para el panel de colores: la sala con jugadores y chat de ejemplo (no
+    /// toca ninguna sesión de verdad ni responde a nada).
+    pub(super) fn tema_vista_sala(&mut self, ctx: &egui::Context) {
+        use p5::sala::{GameCard, Player, Req};
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let me = crate::account::my_name().unwrap_or_default();
+        let me_label = if self.prof.name.is_empty() { "JUGADOR".to_string() } else { self.prof.name.clone() };
+        let (avatar, banner, frame) = (self.avatar_tex(ctx), self.user_banner_tex(ctx, &me), self.user_frame(&me));
+        let pl = |id: u32, name: &str, sub: String, slot: u8, spectator: bool| Player { id, name: name.into(), sub, user: String::new(), slot, admin: false, keyboard: false, spectator, muted: false, me: false, queued: 0, avatar: None, banner: None, frame: Vec::new() };
+        let mut players = vec![Player { id: 1, name: me_label.clone(), sub: t("tú · PORTÁTIL", "you · LAPTOP"), user: me, slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar, banner, frame }];
+        players.push(pl(2, "ANA", "PC-ESTUDIO".into(), 2, false));
+        players.push(pl(3, "KAI", "MÓVIL".into(), 0, true));
+        let names = ["Iron Tide", "Neon Drift", "Hollow Peaks", "Grid Zero", "Ashfall", "Paper Moon"];
+        let local = self.local.clone();
+        let cards: Vec<GameCard> = if local.is_empty() {
+            names.iter().enumerate().map(|(i, n)| GameCard { name: n.to_string(), tex: None, playing: i == 0 }).collect()
+        } else {
+            local.iter().take(12).enumerate().map(|(i, g)| GameCard { name: g.name.clone(), tex: self.local_tex(ctx, &g.id), playing: i == 0 }).collect()
+        };
+        let game = cards.first().map(|c| c.name.clone()).unwrap_or_default();
+        let mut chat_input = String::new();
+        let mut search = String::new();
+        let screen = ctx.content_rect();
+        let scr = self.p5_tema_sala.get_or_insert_with(|| Box::new(p5::sala::Sala::new(ctx)));
+        let data = p5::sala::Data {
+            local: false,
+            covered: false,
+            game,
+            pc: "PC-SALÓN".into(),
+            time: "1:12:05".into(),
+            role: t("TIENES EL MANDO J1 · ERES EL ADMIN", "YOU HAVE PAD P1 · YOU'RE THE ADMIN"),
+            stats: vec!["RETRASO 14 MS · FPS 60".into(), "MBPS 24 · PÉRDIDA 0,1 %".into(), "CALIDAD AUTOMÁTICA · 1080P".into()],
+            code: Some("BG-704K".into()),
+            status: "jugando".into(),
+            closed: false,
+            max: 4,
+            max_spec: 4,
+            pads_locked: false,
+            guests_launch: false,
+            others_invite: false,
+            players,
+            reserved: Vec::new(),
+            admin: true,
+            can_invite: true,
+            reqs: vec![Req { text: t("«LUCÍA» quiere unirse a la partida", "«LUCÍA» wants to join the game"), yes: RoomCmd::Approve { id: 9, ok: true }, no: RoomCmd::Approve { id: 9, ok: false } }],
+            vote: None,
+            last_vote: None,
+            chat: vec![("ANA".into(), t("¿otra partida?", "another round?")), (me_label.clone(), t("venga, la última", "ok, last one")), (String::new(), t("KAI mira la partida", "KAI is watching"))],
+            me_label,
+            chat_input: &mut chat_input,
+            notice: None,
+            games: cards,
+            search: &mut search,
+            in_game: true,
+            notices: 2,
+        };
+        egui::Area::new(egui::Id::new("p5_tema_sala")).order(egui::Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            // (de fondo, como si hubiera un juego detrás con el velo del overlay)
+            let p = ui.painter();
+            p.rect_filled(screen, 0.0, Color32::from_rgb(0x20, 0x26, 0x30));
+            for i in 0..12 {
+                let y = screen.top() + screen.height() * (0.55 + i as f32 * 0.04);
+                p.line_segment([Pos2::new(screen.left(), y), Pos2::new(screen.right(), y)], egui::Stroke::new(1.0, Color32::from_rgb(0x30, 0x38, 0x44)));
+            }
+            p.rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+            let _ = scr.ui(&mut ui, data, false);
+        });
+    }
+}
