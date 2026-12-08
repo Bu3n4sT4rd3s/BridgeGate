@@ -42,6 +42,8 @@ pub struct Data<'a> {
     /// Fotos y fondos de perfil (por nombre en minúsculas).
     pub avatars: std::collections::HashMap<String, egui::TextureHandle>,
     pub banners: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Nombre que cada uno se ha puesto en su perfil (por id en minúsculas).
+    pub names: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -324,7 +326,8 @@ impl Amigos {
                 }
             }
             let tx0 = x0 + 50.0 + av * 2.0;
-            let gname = galley(&app, &l, &e.name.to_uppercase(), inter(), if rel == 0 { 40.0 } else { 32.0 }, -1.0, fg);
+            let shown = d.names.get(&e.name.to_lowercase()).filter(|_| !matches!(e.kind, Kind::Group { .. })).unwrap_or(&e.name);
+            let gname = galley(&app, &l, &shown.to_uppercase(), inter(), if rel == 0 { 40.0 } else { 32.0 }, -1.0, fg);
             for kk in 0..=3 {
                 app.galley(l.p(tx0 + 0.5 * kk as f32, y0 + h / 2.0 - (if rel == 0 { 42.0 } else { 34.0 })), gname.clone(), fg);
             }
@@ -398,7 +401,8 @@ impl Amigos {
             let key = e.name.to_lowercase();
             let group = matches!(e.kind, Kind::Group { .. });
             let (av, bn) = if group { (None, None) } else { (d.avatars.get(&key), d.banners.get(&key)) };
-            if let Some(a) = self.detail(ui, &app, &l, e, t, av, bn) {
+            let shown = if group { None } else { d.names.get(&key).cloned() };
+            if let Some(a) = self.detail(ui, &app, &l, e, t, av, bn, shown) {
                 act = Some(a);
             }
         }
@@ -432,7 +436,7 @@ impl Amigos {
 
     /// Ficha de la derecha.
     #[allow(clippy::too_many_arguments)]
-    fn detail(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, e: &Entry, t: f32, avatar: Option<&egui::TextureHandle>, banner_tex: Option<&egui::TextureHandle>) -> Option<Action> {
+    fn detail(&mut self, ui: &egui::Ui, p: &Painter, l: &Lienzo, e: &Entry, t: f32, avatar: Option<&egui::TextureHandle>, banner_tex: Option<&egui::TextureHandle>, shown: Option<String>) -> Option<Action> {
         let mut act = None;
         let x = 1004.0 + 300.0 * (1.0 - t);
         // cartel con rayas
@@ -458,7 +462,11 @@ impl Amigos {
                 text(p, l, x + 92.0, 440.0, Align2::CENTER_CENTER, &letter, inter(), 86.0, 0.0, N);
             }
         }
-        let gn = galley(p, l, &e.name.to_uppercase(), inter(), 78.0, -3.0, B);
+        let gn = galley(p, l, &shown.as_deref().unwrap_or(&e.name).to_uppercase(), inter(), 78.0, -3.0, B);
+        // (si se ha puesto otro nombre, su id debajo)
+        if shown.as_deref().is_some_and(|n| !n.eq_ignore_ascii_case(&e.name)) {
+            text(p, l, x + 206.0, 530.0, Align2::LEFT_CENTER, &format!("@{}", e.name), mono(), 16.0, 2.0, G4);
+        }
         let clip = p.with_clip_rect(l.r(x + 196.0, 430.0, 620.0, 100.0).intersect(p.clip_rect()));
         for k in 0..=5 {
             clip.galley(l.p(x + 204.0 + 0.6 * k as f32, 436.0), gn.clone(), B);
