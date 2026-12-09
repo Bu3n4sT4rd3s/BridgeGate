@@ -37,6 +37,7 @@ pub mod recorte;
 pub mod marco;
 pub mod favorito;
 pub mod sesion;
+pub mod sesiones;
 pub mod tareas;
 pub mod tickets;
 pub mod novedades;
@@ -922,9 +923,13 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     let chip_sfx = chip(ui, p, l, right, cy, if h.sfx_on { "SFX ON" } else { "SFX OFF" }, false, "hud_sfx");
     out.sfx = chip_sfx.1;
     right = chip_sfx.0 - 20.0;
-    // (siempre a la vista, también con 0: relleno si hay sin leer, solo borde si no)
+    // (siempre a la vista: con sin leer, relleno y con el número; con 0, el apagado de zz13 A)
     {
-        let c = chip(ui, p, l, right, cy, &if en() { format!("NOTICES · {} [V]", h.notices) } else { format!("AVISOS · {} [V]", h.notices) }, h.notices > 0, "hud_avs");
+        let c = if h.notices > 0 {
+            chip(ui, p, l, right, cy, &if en() { format!("NOTICES · {} [V]", h.notices) } else { format!("AVISOS · {} [V]", h.notices) }, true, "hud_avs")
+        } else {
+            chip_quiet(ui, p, l, right, cy, &tx_en("AVISOS", "NOTICES"), "hud_avs")
+        };
         out.notices = c.1;
         if c.1 {
             HUD_NOTICES_CLICK.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1003,6 +1008,33 @@ pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: 
     (right - w, resp.clicked())
 }
 
+/// Chip apagado (AVISOS sin nada por leer, zz13 A): «TEXTO [V]» en G5/G4, borde G4 de 2 px,
+/// fondo N y sombra G3; con el ratón encima se invierte como los demás.
+pub fn chip_quiet(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: &str, id: &str) -> (f32, bool) {
+    let mut job = LayoutJob::default();
+    let font = l.font(bc(), 20.0);
+    let w = galley(p, l, &format!("{label} [V]"), bc(), 20.0, 0.0, B).size().x / l.scale + 24.0;
+    let r = l.r(right - w, cy - 16.0, w, 32.0);
+    let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
+    hover_own(&resp);
+    let on = hov(&resp);
+    let (c1, c2, bg, border) = if on { (N, N, B, B) } else { (G5, G4, N, G4) };
+    job.append(label, 0.0, TextFormat { font_id: font.clone(), color: c1, ..Default::default() });
+    job.append(" [V]", 0.0, TextFormat { font_id: font, color: c2, ..Default::default() });
+    let g = p.layout_job(job);
+    p.rect_filled(r.translate(l.v(3.0, 3.0)), 0.0, G3);
+    p.rect(r, 0.0, bg, l.stroke(2.0, border), egui::StrokeKind::Inside);
+    p.galley(r.center() - g.size() / 2.0, g, c1);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (right - w, resp.clicked())
+}
+
+fn tx_en(es: &str, en_: &str) -> String {
+    if en() { en_.to_string() } else { es.to_string() }
+}
+
 /// Botón con el ratón encima: un poco más grande (prototipos: `#bini:hover{scale(1.07)}`).
 pub fn grow(q: Vec<Pos2>, on: bool) -> Vec<Pos2> {
     if !on {
@@ -1057,8 +1089,17 @@ pub fn hover_sound(ctx: &egui::Context) {
 
 /// (año, mes, día, hora, minuto) en hora local.
 pub fn chrono_now() -> (i32, u32, u32, u32, u32) {
-    let off = crate::xp::utc_offset();
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) + off as i64;
+    local_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+}
+
+/// (año, mes, día, hora, minuto) en hora local de un instante unix.
+pub fn local_date(unix: u64) -> (i32, u32, u32, u32, u32) {
+    local_date_off(unix, crate::xp::utc_offset())
+}
+
+/// Como [`local_date`] con el desfase horario ya calculado (`utc_offset` no es gratis).
+pub fn local_date_off(unix: u64, off: i64) -> (i32, u32, u32, u32, u32) {
+    let t = unix as i64 + off;
     let days = t.div_euclid(86400);
     let secs = t.rem_euclid(86400);
     // días desde 1970 → fecha civil (Howard Hinnant)

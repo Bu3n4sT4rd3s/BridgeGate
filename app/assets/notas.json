@@ -1,5 +1,43 @@
 [
   {
+    "build": 438,
+    "fecha": "09.12",
+    "items": [
+      [
+        "nuevo",
+        "Compartir rediseñado: TU PC, SESIÓN y LAS ÚLTIMAS VECES"
+      ],
+      [
+        "nuevo",
+        "Mis sesiones: lista por meses con desplazamiento suave (perfil e historial)"
+      ],
+      [
+        "nuevo",
+        "Perfil: sesiones, juegos y horas con Bridge;Gate en todos los perfiles"
+      ],
+      [
+        "arreglo",
+        "Avisos: CERRAR funciona; V o un clic fuera cierra el panel"
+      ],
+      [
+        "arreglo",
+        "El botón AVISOS se queda visible aunque esté todo leído"
+      ],
+      [
+        "arreglo",
+        "Tras actualizar se ven las notas de todas las versiones nuevas"
+      ],
+      [
+        "nuevo",
+        "«Conectados» del inicio lleva a Amigos"
+      ],
+      [
+        "rendimiento",
+        "Tu perfil calcula sus datos cada 2 s (más FPS)"
+      ]
+    ]
+  },
+  {
     "build": 437,
     "fecha": "09.12",
     "items": [

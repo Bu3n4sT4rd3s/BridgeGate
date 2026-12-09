@@ -478,12 +478,54 @@ impl App {
             _ if muestra => ("Iron Tide".into(), t("ABIERTO AHORA EN ESTE PC", "OPEN NOW ON THIS PC")),
             _ => (String::new(), String::new()),
         };
-        let history = profile::room_history()
-            .iter()
-            .rev()
-            .take(15)
-            .map(|r| (profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.players.join(", "), r.games.join(", ")))
-            .collect();
+        // (usuario de verdad detrás de «usuario» o «usuario-PC»: yo o un amigo; para su foto)
+        let known = |label: &str| -> Option<String> {
+            let info = crate::account::info()?;
+            let lo = label.to_lowercase();
+            info.name.clone().into_iter().chain(info.friends.iter().map(|f| f.name.clone())).filter(|n| lo == n.to_lowercase() || lo.starts_with(&format!("{}-", n.to_lowercase()))).max_by_key(|n| n.len())
+        };
+        let remote_now = if let Some((who, _)) = &remote {
+            let since = self.host.as_ref().and_then(|h| h.playing_since());
+            let user = since.as_ref().map(|s| s.0.clone()).filter(|u| !u.is_empty()).or_else(|| known(who));
+            let avatar = user.as_deref().and_then(|u| self.user_avatar_tex(&ctx, u));
+            let st = backend::game_status();
+            let mins = since.map(|s| crate::store::now_secs().saturating_sub(s.1) / 60);
+            Some(p5::compartir::Remote { name: who.clone(), avatar, game: if matches!(st.state.as_str(), "abriendo" | "jugando") { st.name } else { String::new() }, mins })
+        } else if muestra && std::env::var_os("PUENTE_P5_REMOTO").is_some() {
+            Some(p5::compartir::Remote { name: "Ana".into(), avatar: None, game: "Iron Tide".into(), mins: Some(38) })
+        } else {
+            None
+        };
+        let mut last: Vec<p5::compartir::Last> = Vec::new();
+        for r in profile::room_history().iter().rev().take(4) {
+            let who = r.players.first().cloned().unwrap_or_default();
+            let user = known(&who);
+            let name = user.clone().unwrap_or_else(|| who.clone());
+            let game = r.games.first().cloned().unwrap_or_default();
+            let up = name.to_uppercase();
+            let line = if game.is_empty() { t(&format!("{up} entró"), &format!("{up} joined")) } else { t(&format!("{up} jugó a {game}"), &format!("{up} played {game}")) };
+            let sub = format!("{} · {}", profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60))).to_uppercase();
+            let avatar = user.as_deref().and_then(|u| self.user_avatar_tex(&ctx, u));
+            last.push(p5::compartir::Last { name, avatar, line, sub });
+        }
+        if muestra && last.is_empty() {
+            for (n, line, sub) in [("Ana", "ANA jugó a Iron Tide", "AYER · 2 H"), ("Kai", "KAI entró con código", "LUN · 40 MIN"), ("PC-Estudio", "PC-ESTUDIO vio el escritorio", "DOM · 15 MIN"), ("Marcos", "MARCOS jugó a Ashfall", "28 NOV · 1 H")] {
+                last.push(p5::compartir::Last { name: n.into(), avatar: None, line: line.into(), sub: sub.into() });
+            }
+        }
+        let log = p5::sesiones::muestra().unwrap_or_else(|| {
+            let en = p5::en();
+            profile::room_history()
+                .iter()
+                .rev()
+                .map(|r| p5::sesiones::Fila {
+                    start: r.start,
+                    what: if r.games.is_empty() { if en { "On this PC".into() } else { "En este PC".into() } } else { r.games.join(", ") },
+                    dur: profile::duration_text(r.end.saturating_sub(r.start).max(60)),
+                    who: r.players.join(", "),
+                })
+                .collect()
+        });
         let a = &self.prof.access;
         let lvl = |p: &crate::profile::Perms| if p.desktop { t("TODO", "ALL") } else { t("JUGAR", "PLAY") };
         let access = t(&format!("MIS PCS: {} · AMIGOS: {} · CÓDIGO: {}", lvl(&a.mine), lvl(&a.friends), lvl(&a.guests)), &format!("MY PCS: {} · FRIENDS: {} · CODE: {}", lvl(&a.mine), lvl(&a.friends), lvl(&a.guests)));
@@ -493,15 +535,22 @@ impl App {
             error: self.host_err.as_ref().map(|e| (e.clone(), e.contains("ya está abierto"))),
             room_on,
             slots,
+            remote_now,
+            friends: crate::account::info().map(|i| i.friends.len()).unwrap_or(if muestra { 4 } else { 0 }),
+            last,
             remote,
             game,
             game_state,
-            history,
+            log,
             access,
             notices: self.notice_count(),
             who: (self.prof.room_friends, self.prof.room_codes),
             max: self.prof.room_max.clamp(1, 8),
-            pc_lines: pc_lines(),
+            pc_lines: if muestra && !cfg!(windows) {
+                vec![(t("GRÁFICA", "GRAPHICS"), "RTX 4070 · RYZEN 7 7800X3D".into()), (t("PANTALLA", "SCREEN"), "2560×1440 · 144 HZ".into()), (t("RED", "NETWORK"), t("LAN · ENCENDIDO 4 H 12", "LAN · ON FOR 4 H 12"))]
+            } else {
+                pc_rows()
+            },
             levels: {
                 let lv = |p: &crate::profile::Perms| if p.desktop { t("TODO", "EVERYTHING") } else { t("SOLO JUGAR", "PLAY ONLY") };
                 let sched = |p: &crate::profile::Perms| p.schedule.map(|(a, b)| format!(" · {a}–{b} H")).unwrap_or_default();
@@ -2588,6 +2637,23 @@ impl App {
 }
 
 /// ESTE PC en Compartir: gráfica, pantalla, red y desde cuándo está encendido (se mira una vez).
+/// ESTE PC de Compartir en tres filas: GRÁFICA (gráfica · procesador), PANTALLA y RED (red · encendido).
+fn pc_rows() -> Vec<(String, String)> {
+    let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+    let v = pc_lines();
+    let get = |es: &str, en: &str| v.iter().find(|(k, _)| k == es || k == en).map(|(_, x)| x.clone());
+    let join = |a: Option<String>, b: Option<String>| {
+        let s = [a, b].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        if s.is_empty() { "—".to_string() } else { s }
+    };
+    let on = get("ENCENDIDO", "ON FOR").map(|x| if p5::en() { format!("ON FOR {x}") } else { x.replace("DESDE HACE ", "ENCENDIDO ") });
+    vec![
+        (t("GRÁFICA", "GRAPHICS"), join(get("GRÁFICA", "GRAPHICS"), get("PROCESADOR", "PROCESSOR"))),
+        (t("PANTALLA", "SCREEN"), join(get("PANTALLA", "SCREEN"), None)),
+        (t("RED", "NETWORK"), join(get("RED", "NETWORK"), on)),
+    ]
+}
+
 fn pc_lines() -> Vec<(String, String)> {
     let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
     static CACHE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
