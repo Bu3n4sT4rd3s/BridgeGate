@@ -147,6 +147,8 @@ struct App {
     p5_perfil: Option<Box<p5::perfil::Perfil>>,
     /// Datos de mi perfil ya calculados (cuándo, favoritos elegidos, datos).
     p5_own_cache: Option<Box<(std::time::Instant, [String; 3], perfil_p5::OwnCache)>>,
+    /// Lista de la Biblioteca ya calculada (sin carátulas: esas se resuelven en cada fotograma).
+    p5_bib_cache: Option<Box<pantallas::BibCache>>,
     p5_atlas: Option<p5::medalla::Atlas>,
     /// Clips de la sesión terminada (contados una vez).
     p5_end_clips: Option<u32>,
@@ -722,6 +724,7 @@ impl App {
             p5_amigos: None,
             p5_perfil: None,
             p5_own_cache: None,
+            p5_bib_cache: None,
             p5_atlas: None,
             p5_end_clips: None,
             p5_psub: 0,
@@ -2372,15 +2375,19 @@ impl App {
         let here: std::collections::HashSet<String> = self.local_all.iter().map(|(g, _)| norm(&g.name)).collect();
         let ids: std::collections::HashSet<&str> = self.local_all.iter().map(|(g, _)| g.id.as_str()).collect();
         let mut out: Vec<Game> = Vec::new();
+        // (nombres ya puestos: con cientos de juegos, buscarlos en `out` uno a uno era cuadrático)
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for v in x["owned"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             let (Some(src), Some(id), Some(name)) = (v[0].as_str(), v[1].as_str(), v[2].as_str()) else { continue };
             let local_id = format!("{}:{id}", src.to_lowercase());
-            if name.is_empty() || name.starts_with("App ") || ids.contains(local_id.as_str()) || here.contains(&norm(name)) || out.iter().any(|g| norm(&g.name) == norm(name)) {
+            let nn = norm(name);
+            if name.is_empty() || name.starts_with("App ") || ids.contains(local_id.as_str()) || here.contains(&nn) || seen.contains(&nn) {
                 continue;
             }
             if src == "Steam" && crate::library::steam_is_tool(id, name) {
                 continue;
             }
+            seen.insert(nn);
             out.push(Game { id: format!("cuenta:{local_id}"), name: name.to_string(), source: src.to_string(), played: v[3].as_u64().unwrap_or(0) * 60, ..Default::default() });
         }
         // (registro para diagnosticar, una vez por cambio)
@@ -2394,18 +2401,9 @@ impl App {
 
     /// Carátula de un juego de la biblioteca (los de la cuenta, por nombre).
     pub(crate) fn any_tex(&mut self, ctx: &egui::Context, g: &Game) -> Option<egui::TextureHandle> {
-        if let Some(raw) = g.id.strip_prefix("cuenta:") {
-            let n = g.name.replace('#', " ");
-            let req = if let Some(app) = raw.strip_prefix("steam:") {
-                format!("steam#{app}#{n}")
-            } else if let Some(u) = raw.strip_prefix("epic:").and_then(crate::epic::cover_url) {
-                format!("url#{}#{n}", u.replace('#', ""))
-            } else {
-                n
-            };
-            self.name_cover_tex(ctx, &req)
-        } else {
-            self.local_tex(ctx, &g.id)
+        match account_cover_req(g) {
+            Some(req) => self.name_cover_tex(ctx, &req),
+            None => self.local_tex(ctx, &g.id),
         }
     }
 
@@ -6615,6 +6613,20 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     ui.painter().circle_filled(Pos2::new(x, rect.center().y), 9.0, Color32::WHITE);
     r
+}
+
+/// Lo que se pide para la carátula de un juego de la cuenta («steam#ID#nombre», «url#…#nombre» o el
+/// nombre); None si es un juego de este PC (va por su ID).
+fn account_cover_req(g: &Game) -> Option<String> {
+    let raw = g.id.strip_prefix("cuenta:")?;
+    let n = g.name.replace('#', " ");
+    Some(if let Some(app) = raw.strip_prefix("steam:") {
+        format!("steam#{app}#{n}")
+    } else if let Some(u) = raw.strip_prefix("epic:").and_then(crate::epic::cover_url) {
+        format!("url#{}#{n}", u.replace('#', ""))
+    } else {
+        n
+    })
 }
 
 /// Registro de rendimiento: cada 20 s, fotogramas por segundo reales y CPU por fotograma de la

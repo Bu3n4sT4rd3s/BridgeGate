@@ -66,6 +66,8 @@ fn service_main(_args: Vec<OsString>) {
     };
     let _ = status.set_service_status(st.clone());
     info!("servicio en marcha");
+    // (con permisos de sistema: la regla del firewall pasa a llamarse Bridge;Gate)
+    std::thread::spawn(crate::win::firewall::rename_old_rule);
     if migrate() {
         // (Windows lo vuelve a abrir en 5 s, ya desde Archivos de programa)
         std::process::exit(1);

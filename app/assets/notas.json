@@ -1,5 +1,31 @@
 [
   {
+    "build": 440,
+    "fecha": "09.12",
+    "items": [
+      [
+        "rendimiento",
+        "Biblioteca: calcula la lista cada 2 s en vez de en cada fotograma (más FPS)"
+      ],
+      [
+        "arreglo",
+        "Pase de sala: el nombre largo ya no pisa el código de barras"
+      ],
+      [
+        "nuevo",
+        "Compartir sin la fila de atajos de abajo"
+      ],
+      [
+        "nuevo",
+        "Avisos: ACTUALIZACIONES y TODO LEÍDO en la fila de los filtros"
+      ],
+      [
+        "nuevo",
+        "Windows: regla del firewall y tarea de inicio con el nombre Bridge;Gate"
+      ]
+    ]
+  },
+  {
     "build": 439,
     "fecha": "09.12",
     "items": [

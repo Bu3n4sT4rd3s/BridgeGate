@@ -170,21 +170,6 @@ impl Avisos {
         text_rot(&app, br.center(), galley(&app, &l, &unread.to_string(), bcb(), 22.0, 0.0, N), ang.to_degrees(), N);
         let tw = text(&app, &l, px + 124.0, 152.0, Align2::LEFT_CENTER, &tx("AVISOS", "NOTICES"), inter(), 64.0, -3.0, B);
         text(&app, &l, l.inv(tw.right_center()).x + 18.0, 168.0, Align2::LEFT_CENTER, &tx(&format!("{} AVISOS · {unread} SIN LEER", d.items.len()), &format!("{} NOTICES · {unread} UNREAD", d.items.len())), mono(), 13.0, 4.0, G4);
-        // «VER ACTUALIZACIONES» y «TODO LEÍDO», juntos arriba a la derecha
-        let lab_n = tx("VER ACTUALIZACIONES [N]", "SEE UPDATES [N]");
-        let lab_m = tx("TODO LEÍDO [M]", "ALL READ [M]");
-        let wn = galley(&app, &l, &lab_n, bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
-        let wm = galley(&app, &l, &lab_m, bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
-        // (borde derecho: el mismo que tenía «MARCAR TODO COMO LEÍDO»)
-        let right = 1560.0 + off + galley(&app, &l, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
-        let (rm, _) = button(ui, &app, &l, right - wm, 120.0, &lab_m, false, 18.0, "av_m");
-        if rm.clicked() && input {
-            act = Some(Action::MarkAll);
-        }
-        let (rn, _) = button(ui, &app, &l, right - wm - 14.0 - wn, 120.0, &lab_n, false, 18.0, "av_n");
-        if rn.clicked() && input {
-            act = Some(Action::Notes);
-        }
         // pestañas
         let names = [tx("TODOS", "ALL"), tx("PETICIONES", "REQUESTS"), tx("PARTIDA", "GAME"), tx("SISTEMA", "SYSTEM")];
         let mut x = px + 30.0;
@@ -209,8 +194,39 @@ impl Avisos {
             }
             x += w + 8.0;
         }
+        // «ACTUALIZACIONES» y «TODO LEÍDO»: a la altura de las pestañas, pegados a la derecha
+        // (con su mismo aspecto, en blanco; si no caben, la letra baja un poco)
+        let labs = [tx("ACTUALIZACIONES [N]", "UPDATES [N]"), tx("TODO LEÍDO [M]", "ALL READ [M]")];
+        // (borde derecho: el de las tarjetas)
+        let room = 1800.0 - (x + 16.0);
+        let width_at = |fs: f32| labs.iter().map(|t| galley(&app, &l, t, bcb(), fs, 0.0, B).size().x / l.scale + 32.0).sum::<f32>() + 8.0;
+        let mut fs = 19.0;
+        while fs > 14.0 && width_at(fs) > room {
+            fs -= 0.5;
+        }
+        let mut bx = 1800.0;
+        for (i, t) in labs.iter().enumerate().rev() {
+            let w = galley(&app, &l, t, bcb(), fs, 0.0, B).size().x / l.scale + 32.0;
+            bx -= w;
+            let r = l.r(bx, 204.0, w, 30.0);
+            let resp = ui.interact(r, ui.id().with(("av_btn", i)), egui::Sense::click());
+            let on = resp.hovered();
+            let q = skew_quad(r, -8.0).to_vec();
+            if on {
+                app.add(Shape::convex_polygon(q, B, Stroke::NONE));
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            } else {
+                app.add(Shape::closed_line(q, l.stroke(2.0, B)));
+            }
+            let g = galley(&app, &l, t, bcb(), fs, 0.0, if on { N } else { B });
+            app.galley(r.center() - g.size() / 2.0, g, N);
+            if resp.clicked() && input {
+                act = Some(if i == 0 { Action::Notes } else { Action::MarkAll });
+            }
+            bx -= 8.0;
+        }
         if let Some((m, err)) = &d.msg {
-            text(&app, &l, 1880.0, 220.0, Align2::RIGHT_CENTER, m, inter(), 15.0, 0.0, if *err { B } else { G5 });
+            text(&app, &l, 1800.0, 252.0, Align2::RIGHT_CENTER, m, inter(), 15.0, 0.0, if *err { B } else { G5 });
         }
         if n == 0 {
             text(&app, &l, px + 40.0, 300.0, Align2::LEFT_CENTER, &tx("Nada pendiente.", "Nothing pending."), inter(), 22.0, 0.0, G4);
