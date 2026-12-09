@@ -98,4 +98,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete "mac-${{ steps.n.outputs.n }}" --repo "${{ github.repository }}" -y --cleanup-tag 2>/dev/null || true
-          gh release create "mac-${{ steps.n.outputs.n }}" dist/puente-mac-${{ steps.n.outputs.n }}.zip dist/ultima.txt --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Puente para Mac ${{ steps.n.outputs.n }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --draft
+          gh release create "mac-${{ steps.n.outputs.n }}" dist/puente-mac-${{ steps.n.outputs.n }}.zip dist/ultima.txt --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Bridge;Gate para Mac ${{ steps.n.outputs.n }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --draft
