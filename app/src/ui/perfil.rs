@@ -201,10 +201,23 @@ impl App {
     pub(super) fn bytes_tex(&mut self, ctx: &egui::Context, key: String, bytes: &[u8]) -> Option<egui::TextureHandle> {
         if profile::is_gif(bytes) {
             if !self.anims.contains_key(&key) {
-                let frames: Vec<(egui::TextureHandle, u32)> = profile::gif_frames(bytes, 120)
+                // (en la memoria de la gráfica: a lo sumo 60 imágenes y 960 px de ancho; antes eran hasta
+                // 120 a tamaño completo, cientos de MB, y en gráficas integradas se hundían los FPS)
+                let raw = profile::gif_frames(bytes, 120);
+                let step = raw.len().div_ceil(60).max(1);
+                let mut merged: Vec<(image::RgbaImage, u32)> = Vec::new();
+                for (i, (img, ms)) in raw.into_iter().enumerate() {
+                    if i % step == 0 {
+                        merged.push((img, ms));
+                    } else if let Some(last) = merged.last_mut() {
+                        last.1 += ms;
+                    }
+                }
+                let frames: Vec<(egui::TextureHandle, u32)> = merged
                     .into_iter()
                     .enumerate()
                     .map(|(i, (img, ms))| {
+                        let img = fit_width(img, 960);
                         let size = [img.width() as usize, img.height() as usize];
                         (ctx.load_texture(format!("{key}#{i}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), SMOOTH), ms)
                     })
@@ -229,7 +242,7 @@ impl App {
             return t.clone();
         }
         let t = image::load_from_memory(bytes).ok().map(|img| {
-            let img = img.to_rgba8();
+            let img = fit_width(img.to_rgba8(), 1600);
             let size = [img.width() as usize, img.height() as usize];
             ctx.load_texture(&key, egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), SMOOTH)
         });
@@ -1108,4 +1121,13 @@ fn xp_ranking_ui(ui: &mut egui::Ui) {
 fn dur(secs: u64) -> String {
     let m = secs / 60;
     if m >= 60 { format!("{} h {} min", m / 60, m % 60) } else { format!("{m} min") }
+}
+
+/// Achica una imagen a `max` px de ancho como mucho (las de perfil nunca se ven más grandes).
+fn fit_width(img: image::RgbaImage, max: u32) -> image::RgbaImage {
+    if img.width() <= max {
+        return img;
+    }
+    let h = (img.height() as u64 * max as u64 / img.width() as u64).max(1) as u32;
+    image::imageops::resize(&img, max, h, image::imageops::FilterType::Triangle)
 }

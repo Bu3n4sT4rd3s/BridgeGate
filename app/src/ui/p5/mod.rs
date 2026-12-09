@@ -809,7 +809,9 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
     let (pressed, dbl, at) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.button_double_clicked(egui::PointerButton::Primary), i.pointer.interact_pos()));
     if (pressed || dbl) && at.is_some_and(|p| band.contains(p) && win.shrink(8.0).contains(p)) {
         let top = ctx.interaction_snapshot(|s| s.hovered.iter().next().copied());
-        let busy = top.and_then(|id| ctx.read_response(id)).is_some_and(|r| r.sense.senses_click() || r.sense.senses_drag());
+        // (el fondo de un Area —p. ej. el aviso de novedades, que ocupa toda la ventana— no cuenta:
+        // egui le da el id «capa + move»; si contara, con el aviso abierto la ventana no se podía mover)
+        let busy = top.and_then(|id| ctx.read_response(id)).is_some_and(|r| r.id != r.layer_id.id.with("move") && (r.sense.senses_click() || r.sense.senses_drag()));
         static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             tracing::info!("ventana: clic en la franja de arriba · encima hay algo pulsable: {busy} (maximizada: {maxd})");
