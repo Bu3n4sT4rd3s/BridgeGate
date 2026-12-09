@@ -82,6 +82,25 @@ fn pc_state_line(pc: &crate::account::MyPc) -> String {
     }
 }
 
+/// Lista de la Biblioteca ya calculada (ver `biblioteca_screen`).
+pub(super) struct BibCache {
+    at: std::time::Instant,
+    key: u64,
+    /// Pestaña efectiva (la pedida puede no existir ya).
+    tab: u8,
+    items: Vec<p5::biblioteca::Item>,
+    /// De dónde sale la carátula de cada juego de `items`.
+    tex: Vec<BibTex>,
+    pc_tabs: Vec<String>,
+    uninstalled: usize,
+    notices: usize,
+}
+
+enum BibTex {
+    Local(String),
+    Name(String),
+}
+
 impl App {
     /// Avisos pendientes (puntito de la foto y «Mi perfil»).
     /// Solo cuentan los que no se han visto aún en «Mi perfil».
@@ -1236,11 +1255,9 @@ impl App {
         }
     }
 
-    /// P-10 · Biblioteca del rediseño.
-    pub(super) fn biblioteca_screen(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let tab = self.p5_bib.as_ref().map(|b| b.tab).unwrap_or(self.game_filter);
-        self.game_filter = tab;
+    /// Calcula la lista de la Biblioteca (sin carátulas) para una pestaña.
+    fn bib_build(&self, raw_tab: u8, key: u64) -> BibCache {
+        let tab = raw_tab;
         let filter = self.search.to_lowercase();
         let cfg = profile::games_cfg();
         // juegos de mis otros PCs (los vistos la última vez que me conecté a cada uno)
@@ -1283,7 +1300,7 @@ impl App {
                 hidden: cfg.get(&g.id).is_some_and(|c| c.hidden),
                 played: g.played,
                 last: if g.last > 0 { profile::ago(g.last) } else { String::new() },
-                tex: self.local_tex(&ctx, &g.id),
+                tex: None,
                 here: true,
                 on: on_of(&g.name),
                 install: None,
@@ -1298,27 +1315,76 @@ impl App {
                     if items.iter().any(|i| i.name.eq_ignore_ascii_case(n)) || !(filter.is_empty() || n.to_lowercase().contains(&filter)) {
                         continue;
                     }
-                    items.push(p5::biblioteca::Item { id: format!("pc:{}:{n}", o.1), name: n.clone(), source: o.0.clone(), fav: false, hidden: false, played: *secs, last: String::new(), tex: self.name_cover_tex(&ctx, n), here: false, on: on_of(n), install: None });
+                    items.push(p5::biblioteca::Item { id: format!("pc:{}:{n}", o.1), name: n.clone(), source: o.0.clone(), fav: false, hidden: false, played: *secs, last: String::new(), tex: None, here: false, on: on_of(n), install: None });
                 }
             }
         }
         // pestaña NO INSTALADOS: los de tus cuentas (Steam/Epic) sin instalar (en TODOS no salen)
         let uninstalled = acc_all.len();
+        let mut acc_req: HashMap<String, String> = HashMap::new();
         if tab == NI {
             let mut acc = acc_all;
             acc.retain(|g| !items.iter().any(|i| i.name.eq_ignore_ascii_case(&g.name)) && (filter.is_empty() || g.name.to_lowercase().contains(&filter)));
             crate::library::sort_games(&mut acc, self.sort_by);
             for g in acc {
+                if let Some(r) = account_cover_req(&g) {
+                    acc_req.insert(g.id.clone(), r);
+                }
                 let raw = g.id.trim_start_matches("cuenta:").to_string();
                 let install = if let Some(app) = raw.strip_prefix("steam:") { format!("steam://install/{app}") } else { format!("com.epicgames.launcher://apps/{}?action=install", raw.trim_start_matches("epic:")) };
-                let tex = self.any_tex(&ctx, &g);
-                items.push(p5::biblioteca::Item { id: g.id.clone(), name: g.name.clone(), source: g.source.clone(), fav: false, hidden: false, played: g.played, last: String::new(), tex, here: false, on: Vec::new(), install: Some(install) });
+                items.push(p5::biblioteca::Item { id: g.id.clone(), name: g.name.clone(), source: g.source.clone(), fav: false, hidden: false, played: g.played, last: String::new(), tex: None, here: false, on: Vec::new(), install: Some(install) });
             }
         }
-        let input = self.p5_prev == Screen::Home && self.p5_sweep.is_none();
+        // carátulas: las de este PC por su ID; las de otros PCs y las de la cuenta, por nombre
+        let tex = items
+            .iter()
+            .map(|i| {
+                if i.here {
+                    BibTex::Local(i.id.clone())
+                } else if i.install.is_some() {
+                    BibTex::Name(acc_req.get(&i.id).cloned().unwrap_or_else(|| i.name.clone()))
+                } else {
+                    BibTex::Name(i.name.clone())
+                }
+            })
+            .collect();
+        BibCache { at: std::time::Instant::now(), key, tab, items, tex, pc_tabs, uninstalled, notices: self.notice_count() }
+    }
+
+    /// P-10 · Biblioteca del rediseño.
+    pub(super) fn biblioteca_screen(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let raw_tab = self.p5_bib.as_ref().map(|b| b.tab).unwrap_or(self.game_filter);
+        self.game_filter = raw_tab;
+        // (la lista lee archivos, mis PCs y los juegos de las cuentas: se calcula de nuevo si cambia
+        // lo que la define —pestaña, búsqueda, orden, juegos de este PC— o cada 2 s; las carátulas, siempre)
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (raw_tab, &self.search, self.sort_by).hash(&mut h);
+            for g in &self.local {
+                (&g.id, &g.name, &g.source, g.fav, g.played, g.last).hash(&mut h);
+            }
+            for (g, c) in &self.local_all {
+                (&g.id, &g.name, &g.source, g.fav, g.played, g.last, c.hidden, &c.name).hash(&mut h);
+            }
+            h.finish()
+        };
+        let mut cache = match self.p5_bib_cache.take() {
+            Some(c) if c.key == key && c.at.elapsed() < Duration::from_secs(2) => c,
+            _ => Box::new(self.bib_build(raw_tab, key)),
+        };
+        for (it, src) in cache.items.iter_mut().zip(&cache.tex) {
+            it.tex = match src {
+                BibTex::Local(id) => self.local_tex(&ctx, id),
+                BibTex::Name(n) => self.name_cover_tex(&ctx, n),
+            };
+        }
+        let tab = cache.tab;
         let msg = self.msg.clone();
         let total = self.local.len();
-        let notices = self.notice_count();
+        let notices = cache.notices;
+        let input = self.p5_prev == Screen::Home && self.p5_sweep.is_none();
         let mut search = std::mem::take(&mut self.search);
         let sort = self.sort_by;
         let bib = self.p5_bib.get_or_insert_with(|| {
@@ -1326,7 +1392,8 @@ impl App {
             b.tab = tab;
             b
         });
-        let act = bib.ui(ui, p5::biblioteca::Data { items, pc_tabs, total, notices, msg, search: &mut search, sort, uninstalled }, input);
+        let act = bib.ui(ui, p5::biblioteca::Data { items: &cache.items, pc_tabs: &cache.pc_tabs, total, notices, msg, search: &mut search, sort, uninstalled: cache.uninstalled }, input);
+        self.p5_bib_cache = Some(cache);
         self.search = search;
         use p5::biblioteca::Action;
         match act {

@@ -9,15 +9,19 @@ use windows::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const TASK: &str = "Puente";
+const TASK: &str = "Bridge;Gate";
+/// Nombre antiguo (antes de llamarse Bridge;Gate): se sigue reconociendo y se borra al cambiarlo.
+const OLD_TASK: &str = "Puente";
 
 /// ¿Está activado?
 pub fn enabled() -> bool {
-    Command::new("schtasks").args(["/Query", "/TN", TASK]).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
+    [TASK, OLD_TASK].iter().any(|t| Command::new("schtasks").args(["/Query", "/TN", t]).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success()))
 }
 
 /// Crea o borra la tarea (proceso con administrador).
 pub fn set(on: bool) -> bool {
+    // (la tarea con el nombre viejo, fuera siempre)
+    let _ = Command::new("schtasks").args(["/Delete", "/TN", OLD_TASK, "/F"]).creation_flags(CREATE_NO_WINDOW).output();
     let ok = if on {
         let Ok(exe) = std::env::current_exe() else { return false };
         let tr = format!("\"{}\" --segundo-plano", exe.display());

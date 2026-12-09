@@ -152,7 +152,15 @@ fn pase(p: &Painter, l: &Lienzo, x: f32, y: f32, d: &Data) {
     }
     // textos
     rot(30.0, 24.0, galley(p, l, &tx("PASE DE SALA", "ROOM PASS"), mono(), 12.0, 5.0, G4), G4);
-    let gn = galley(p, l, &d.pc.to_uppercase(), bc(), 56.0, 0.0, B);
+    // (el nombre no llega al código de barras: si es largo, la letra baja)
+    let name = d.pc.to_uppercase();
+    let max_w = w - 26.0 - 70.0 - 16.0 - 30.0;
+    let mut fs = 56.0;
+    let mut gn = galley(p, l, &name, bc(), fs, 0.0, B);
+    while fs > 24.0 && gn.size().x / l.scale > max_w {
+        fs -= 2.0;
+        gn = galley(p, l, &name, bc(), fs, 0.0, B);
+    }
     let nh = gn.size().y / l.scale;
     rot(30.0, 24.0 + 16.0 + 6.0, gn, B);
     let (_, mo, dd, hh, mi) = chrono_now();
@@ -758,28 +766,6 @@ impl Compartir {
         if open_hist {
             self.hist = Some((Anim::new(0.25), Default::default()));
             sfx::play("abrir");
-        }
-
-        // ================= atajos
-        let keys = [
-            ("ESPACIO", "ABRIR / CERRAR", "SPACE", "OPEN / CLOSE"),
-            ("ENTER", "CREAR SALA", "ENTER", "CREATE ROOM"),
-            ("1-8", "JUGADORES", "1-8", "PLAYERS"),
-            ("A", "ACCESOS", "A", "ACCESS"),
-            ("H", "HISTORIAL", "H", "HISTORY"),
-            ("S", "AJUSTES", "S", "SETTINGS"),
-            ("ESC", "VOLVER", "ESC", "BACK"),
-        ];
-        let mut kx = 360.0;
-        for (ke, le, kn, ln) in keys {
-            let (kk, lab) = if en() { (kn, ln) } else { (ke, le) };
-            let g = galley(app, l, kk, mono(), 13.0, 3.0, B);
-            let kw = g.size().x / l.scale + 12.0;
-            let kr = l.r(kx, 979.0, kw, 18.0);
-            app.rect_stroke(kr, 0.0, l.stroke(1.0, G3), egui::StrokeKind::Inside);
-            app.galley(kr.center() - g.size() / 2.0, g, B);
-            let r = text(app, l, kx + kw + 6.0, 988.0, Align2::LEFT_CENTER, lab, mono(), 13.0, 3.0, G4);
-            kx = l.inv(r.right_center()).x + 24.0;
         }
     }
 

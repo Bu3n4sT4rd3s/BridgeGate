@@ -101,7 +101,7 @@ pub fn run() -> String {
     let t = Instant::now();
     let ok = crate::signal_client::tls_stream(crate::signal_client::SIGNAL_ADDR, crate::signal_client::SIGNAL_CERT_SHA256, std::time::Duration::from_secs(10)).is_ok();
     r.line(Some(ok), "Servidor de Bridge;Gate", if ok { format!("responde ({} ms)", t.elapsed().as_millis()) } else { "no responde".into() });
-    let fw = std::process::Command::new("netsh").args(["advfirewall", "firewall", "show", "rule", "name=Puente"]).creation_flags(NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false);
+    let fw = ["name=Bridge;Gate", "name=Puente"].iter().any(|n| std::process::Command::new("netsh").args(["advfirewall", "firewall", "show", "rule", n]).creation_flags(NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false));
     r.line(Some(fw), "Regla del cortafuegos", if fw { "existe" } else { "no existe" });
 
     let head = format!("Autodiagnóstico de Bridge;Gate · {} · {} fallos · {:.1} s\n", crate::update::version_text(), r.fails, t0.elapsed().as_secs_f32());

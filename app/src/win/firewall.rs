@@ -16,7 +16,9 @@ use windows::{
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const RULE_NAME: &str = "Puente";
+const RULE_NAME: &str = "Bridge;Gate";
+/// Nombre antiguo de la regla (antes de llamarse Bridge;Gate).
+const OLD_RULE: &str = "Puente";
 
 fn exe() -> Option<String> {
     std::env::current_exe().ok().map(|p| p.display().to_string())
@@ -52,10 +54,19 @@ pub fn fix() -> bool {
     // Fuera las reglas anteriores de ESTE .exe (incluidas las de bloqueo) y las nuestras viejas.
     netsh(&["advfirewall", "firewall", "delete", "rule", "name=all", &program]);
     netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={RULE_NAME}")]);
+    netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={OLD_RULE}")]);
     netsh(&[
         "advfirewall", "firewall", "add", "rule", &format!("name={RULE_NAME}"), "dir=in", "action=allow",
         &program, "protocol=udp", "profile=any", "enable=yes",
     ])
+}
+
+/// Cambia el nombre de la regla vieja «Puente» a «Bridge;Gate» (necesita administrador: lo hace el servicio).
+pub fn rename_old_rule() {
+    let out = Command::new("netsh").args(["advfirewall", "firewall", "set", "rule", &format!("name={OLD_RULE}"), "new", &format!("name={RULE_NAME}")]).creation_flags(CREATE_NO_WINDOW).output();
+    if out.is_ok_and(|o| o.status.success()) {
+        info!("firewall de Windows: regla «{OLD_RULE}» renombrada a «{RULE_NAME}»");
+    }
 }
 
 /// Comprueba en segundo plano y, si hace falta, pide permiso de administrador para arreglarlo.

@@ -25,9 +25,9 @@ pub struct Item {
 }
 
 pub struct Data<'a> {
-    pub items: Vec<Item>,
+    pub items: &'a [Item],
     /// Pestañas por PC (la primera, este PC); vacío si solo hay este.
-    pub pc_tabs: Vec<String>,
+    pub pc_tabs: &'a [String],
     /// Cuántos juegos hay en total (para el HUD).
     pub total: usize,
     pub notices: usize,
