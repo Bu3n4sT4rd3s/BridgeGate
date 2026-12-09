@@ -60,6 +60,8 @@ pub struct Data<'a> {
     pub others_invite: bool,
     pub players: Vec<Player>,
     pub reserved: Vec<(u8, String, u16)>,
+    /// Foto y banner de quien se está reconectando, por plaza.
+    pub reserved_tex: Vec<(u8, Option<egui::TextureHandle>, Option<egui::TextureHandle>)>,
     pub admin: bool,
     pub can_invite: bool,
     pub reqs: Vec<Req>,
@@ -108,6 +110,8 @@ pub struct Sala {
     chat_at: Option<std::time::Instant>,
     /// Cuándo apareció cada jugador (entrada de su plaza, r_sala «entra» 500 ms).
     pl_in: std::collections::HashMap<u32, std::time::Instant>,
+    /// Pestañas pintadas en este fotograma (borde derecho arriba, arriba, abajo), para que el chat no las tape.
+    tabs: Vec<(f32, f32, f32)>,
 }
 
 fn tx(es: &str, en_: &str) -> String {
@@ -125,7 +129,7 @@ impl Sala {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo, chat_n: None, chat_at: None, pl_in: Default::default() }
+        Self { enter: Anim::new(0.35), tab: 0, sel: 0, ficha: None, options: None, gsel: 0, close_armed: false, logo, chat_n: None, chat_at: None, pl_in: Default::default(), tabs: Vec::new() }
     }
 
     /// Opciones de la ficha de un jugador: (texto, orden, pide confirmar).
@@ -190,7 +194,7 @@ impl Sala {
                 order.push(i);
             }
         }
-        for (i, pl) in d.players.iter().enumerate() {
+        for i in 0..d.players.len() {
             if !order.contains(&i) {
                 order.push(i);
             }
@@ -244,11 +248,41 @@ impl Sala {
                 act = Some(Action::Close);
             }
             if self.tab == 0 && !d.covered {
-                let n = order.len();
-                let mv = k(Key::ArrowRight) - k(Key::ArrowLeft) + 4 * (k(Key::ArrowDown) - k(Key::ArrowUp));
-                if mv != 0 && n > 0 {
-                    self.sel = (self.sel as isize + mv).clamp(0, n as isize - 1) as usize;
-                    sfx::nav("mover");
+                // (como la rejilla: ← → dentro de la pareja, ↑ ↓ por filas; los espectadores, una fila más abajo)
+                let (dx, dy) = (k(Key::ArrowRight) - k(Key::ArrowLeft), k(Key::ArrowDown) - k(Key::ArrowUp));
+                if (dx != 0 || dy != 0) && !order.is_empty() {
+                    let g = Rejilla::new(d.max);
+                    let mut spec = 0;
+                    let at: Vec<(isize, isize)> = order.iter().map(|&i| {
+                        let pl = &d.players[i];
+                        if !pl.spectator && (1..=g.seats).contains(&pl.slot) {
+                            (((pl.slot - 1) % 2) as isize, ((pl.slot - 1) / 2) as isize)
+                        } else {
+                            spec += 1;
+                            (spec - 1, g.rows as isize)
+                        }
+                    }).collect();
+                    let mut sel = self.sel.min(order.len() - 1);
+                    for (dx, dy) in [(dx.signum(), 0), (0, dy.signum())] {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let cur = at[sel];
+                        let best = (0..at.len()).filter(|&o| {
+                            let c = at[o];
+                            if dx != 0 { c.1 == cur.1 && (c.0 - cur.0).signum() == dx } else { (c.1 - cur.1).signum() == dy }
+                        }).min_by_key(|&o| {
+                            let c = at[o];
+                            if dx != 0 { ((c.0 - cur.0).abs(), 0) } else { ((c.1 - cur.1).abs(), (c.0 - cur.0).abs()) }
+                        });
+                        if let Some(b) = best {
+                            sel = b;
+                        }
+                    }
+                    if sel != self.sel {
+                        self.sel = sel;
+                        sfx::nav("mover");
+                    }
                 }
                 if k(Key::Enter) > 0 {
                     if let Some(&i) = order.get(self.sel) {
@@ -355,6 +389,7 @@ impl Sala {
         // ---- pestañas
         text(&p, &l, 790.0, 212.0, Align2::CENTER_CENTER, "Q · E", mono(), 12.0, 4.0, G4);
         let mut row = 0;
+        self.tabs.clear();
         for (i, (es, en_)) in TABS.iter().enumerate() {
             if d.local && (i == 2 || i == 3) {
                 continue;
@@ -369,6 +404,7 @@ impl Sala {
             let g = galley(&p, &l, label, bcb(), 26.0, 0.0, if on { N } else { B });
             let w = g.size().x / l.scale + 44.0;
             let r = l.r(x, y, w, 46.0);
+            self.tabs.push((x + w + 46.0 * 8f32.to_radians().tan() / 2.0, y, y + 46.0));
             let q = skew_quad(r, -8.0).to_vec();
             if on {
                 p.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
@@ -438,15 +474,14 @@ impl Sala {
         text(p, l, x, 176.0, Align2::LEFT_CENTER, &extra, mono(), 13.0, 4.0, G5);
         text(p, l, cx, 218.0, Align2::LEFT_CENTER, &format!("{} {players} / {}", tx("JUGADORES", "PLAYERS"), d.max), mono(), 13.0, 5.0, G5);
         p.line_segment([l.p(cx + 200.0, 218.0), l.p(1824.0, 218.0)], l.stroke(1.0, G3));
-        // plazas: rejilla de 4 × 2 (J1-J4 arriba, J5-J8 abajo), todas iguales
-        let slots = d.max.clamp(1, 8);
-        const CW: f32 = (866.0 - 30.0) / 4.0;
-        const CH: f32 = 124.0;
-        for n in 1..=slots {
+        // plazas: 2 columnas por parejas (J1 J2 / J3 J4 / …) en filas inclinadas cuyo alto se adapta
+        // a cuántas filas hay (zz11 v2)
+        let g = Rejilla::new(d.max);
+        let now = std::time::Instant::now();
+        let first = self.pl_in.is_empty();
+        for n in 1..=g.seats {
             let i = (n - 1) as usize;
             let pl = d.players.iter().enumerate().find(|(_, pl)| pl.slot == n && !pl.spectator);
-            let now = std::time::Instant::now();
-            let first = self.pl_in.is_empty();
             let ein = pl.map(|(_, pl)| {
                 let t0 = *self.pl_in.entry(pl.id).or_insert(if first { now + std::time::Duration::from_millis(90 * i as u64) } else { now });
                 if reduce_motion() { 1.0 } else { (now.saturating_duration_since(t0).as_secs_f32() / 0.5).clamp(0.0, 1.0) }
@@ -454,66 +489,47 @@ impl Sala {
             if ein < 1.0 {
                 ui.ctx().request_repaint();
             }
-            let (x, y) = (cx + (i % 4) as f32 * (CW + 10.0) + 30.0 * (1.0 - ease(ein)), 238.0 + (i / 4) as f32 * (CH + 10.0));
-            let r = l.r(x, y, CW, CH);
-            let on = pl.is_some_and(|(pi, _)| order.get(self.sel) == Some(&pi));
-            let num = |p: &Painter| {
-                p.text(l.p(x + CW - 10.0, y + 4.0), Align2::RIGHT_TOP, format!("J{n}"), l.font(bc(), 40.0), Color32::from_white_alpha(20));
-            };
+            let (x0, y) = g.pos(cx, i);
+            let x = x0 + 30.0 * (1.0 - ease(ein));
+            let r = l.r(x, y, Rejilla::W, g.h);
             match pl {
                 Some((pi, pl)) => {
-                    p.rect_filled(r, 0.0, Color32::from_rgb(0x14, 0x14, 0x16));
-                    // (su banner de fondo, recortado al tamaño de la ficha y oscurecido para leer el texto)
-                    if let Some(t) = &pl.banner {
-                        let [tw, th] = t.size();
-                        let (ia, ra) = (tw as f32 / th.max(1) as f32, r.width() / r.height());
-                        let uv = if ia > ra {
-                            let w = ra / ia;
-                            Rect::from_min_max(pos2(0.5 - w / 2.0, 0.0), pos2(0.5 + w / 2.0, 1.0))
-                        } else {
-                            let h = ia / ra;
-                            Rect::from_min_max(pos2(0.0, 0.5 - h / 2.0), pos2(1.0, 0.5 + h / 2.0))
-                        };
-                        p.image(t.id(), r, uv, Color32::WHITE);
-                        p.rect_filled(r, 0.0, Color32::from_black_alpha(150));
+                    let on = order.get(self.sel) == Some(&pi);
+                    let mut rp = p.clone();
+                    rp.multiply_opacity(ease(ein));
+                    if on {
+                        // (la elegida con el teclado: sombra G3 como las placas elegidas)
+                        rp.add(Shape::convex_polygon(skew_quad(r.translate(l.v(6.0, 6.0)), -8.0).to_vec(), G3, Stroke::NONE));
                     }
-                    num(p);
-                    p.rect_stroke(r, 0.0, l.stroke(3.0, if on || pl.me { B } else { G3 }), egui::StrokeKind::Inside);
-                    self.card(p, l, x, y, n, pl);
-                    if ein < 1.0 {
-                        p.rect_filled(r.expand(l.s(3.0)), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * (1.0 - ease(ein))) as u8));
+                    fila(&rp, l, x, y, g.h, n, Fila::Jugador(pl));
+                    if on || pl.me {
+                        rp.add(Shape::closed_line(skew_quad(r.expand(l.s(4.5)), -8.0).to_vec(), l.stroke(3.0, B)));
                     }
-                    if ui.interact(r, ui.id().with(("sala_pl", n)), egui::Sense::click()).clicked() && input {
+                    let resp = ui.interact(r, ui.id().with(("sala_pl", n)), egui::Sense::click());
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() && input {
                         self.sel = order.iter().position(|o| *o == pi).unwrap_or(0);
                         self.ficha = Some((pl.id, 0, None));
                     }
                 }
                 None => {
                     if let Some((_, name, secs)) = d.reserved.iter().find(|r| r.0 == n) {
-                        // reconectando: la ficha apagada con la cuenta atrás
-                        p.rect_filled(r, 0.0, Color32::from_rgb(0x12, 0x12, 0x14));
-                        num(p);
-                        p.rect_stroke(r, 0.0, l.stroke(3.0, G3), egui::StrokeKind::Inside);
-                        let c = l.p(x + 33.0, y + 33.0);
-                        p.circle_filled(c, l.s(21.0), G5.gamma_multiply(0.6));
-                        let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                        p.text(c, Align2::CENTER_CENTER, letter, l.font(bc(), 24.0), N);
-                        let clip = p.with_clip_rect(l.r(x + 60.0, y + 8.0, CW - 70.0, 40.0).intersect(p.clip_rect()));
-                        text(&clip, l, x + 64.0, y + 24.0, Align2::LEFT_CENTER, &name.to_uppercase(), inter(), 22.0, -0.5, G5);
-                        text(p, l, x + 12.0, y + CH - 16.0, Align2::LEFT_CENTER, &format!("{} · {}:{:02}", tx("RECONECTANDO", "RECONNECTING"), secs / 60, secs % 60), mono(), 10.0, 1.5, G4);
+                        // reconectando: la fila apagada (55 %) y el banner en gris, con la cuenta atrás
+                        let (avatar, banner) = d.reserved_tex.iter().find(|t| t.0 == n).map(|t| (t.1.as_ref(), t.2.as_ref())).unwrap_or((None, None));
+                        let mut rp = p.clone();
+                        rp.multiply_opacity(0.55);
+                        fila(&rp, l, x, y, g.h, n, Fila::Reconecta { name, secs: *secs, avatar, banner });
                     } else {
-                        let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
-                        for k in 0..4 {
-                            p.extend(Shape::dashed_line(&[pts[k], pts[(k + 1) % 4]], l.stroke(3.0, G3), l.s(8.0), l.s(6.0)));
-                        }
-                        p.text(l.p(x + CW - 10.0, y + 4.0), Align2::RIGHT_TOP, format!("J{n}"), l.font(bc(), 40.0), Color32::from_white_alpha(16));
-                        text(p, l, x + 12.0, y + CH / 2.0, Align2::LEFT_CENTER, &tx("LIBRE", "FREE"), inter(), 22.0, -0.5, Color32::from_rgb(0x55, 0x55, 0x5B));
+                        fila(p, l, x, y, g.h, n, Fila::Libre);
                     }
                 }
             }
         }
         // espectadores
-        let mut y = 238.0 + ((slots as f32) / 4.0).ceil() * (CH + 10.0) + 14.0;
+        let esp = g.end() + 22.0;
+        let mut y = esp + 14.0;
         let specs: Vec<(usize, &Player)> = d.players.iter().enumerate().filter(|(_, pl)| pl.spectator).collect();
         let tr = text(p, l, cx, y, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 13.0, 5.0, G5);
         // (los chips, tras el texto: con 13 px y espaciado 5 ocupaba más de lo previsto y tapaba el «/ 4»)
@@ -537,7 +553,7 @@ impl Sala {
             }
             sx += gw / l.scale + 44.0;
         }
-        y += 38.0;
+        y = esp + 46.0;
         // peticiones / votación
         let banner = if let Some(r) = d.reqs.first() {
             Some((r.text.clone(), tx("[Y] SÍ · [N] NO", "[Y] YES · [N] NO")))
@@ -591,12 +607,33 @@ impl Sala {
             hx = l.inv(tr.right_center()).x + 26.0;
         }
         // chat
-        let top = (y + 40.0).max(640.0);
-        let box_ = [l.p(cx - 340.0, top + 14.0), l.p(1830.0, top), l.p(1836.0, 952.0), l.p(cx - 334.0, 958.0)];
-        geom::fill(p, &box_.map(|v| v + l.v(10.0, 10.0)), G3);
+        // (empieza 96 por debajo de «ESPECTADORES» y crece con menos filas; si sube a la altura de
+        // las pestañas, su esquina de arriba a la izquierda se recorta en diagonal para no tocarlas)
+        let top = y + 50.0;
+        let (lx0, rx0) = (cx - 340.0, 1830.0);
+        let top_at = |x: f32| top + 14.0 * (rx0 - x) / (rx0 - lx0);
+        let near: Vec<&(f32, f32, f32)> = self.tabs.iter().filter(|t| t.2 + 6.0 > top).collect();
+        let notch = (!near.is_empty()).then(|| {
+            let xa = near.iter().map(|t| t.0 + 0.2 * (t.2 - top)).fold(lx0, f32::max) + 18.0;
+            let yb = near.iter().map(|t| t.2).fold(top, f32::max) + 14.0;
+            (xa, yb)
+        });
+        // x del corte a la altura `yy` (o el borde izquierdo si ya está por debajo)
+        let cut_x = |yy: f32| match notch {
+            Some((xa, yb)) if yy < yb => xa - 0.2 * (yy.max(top) - top),
+            _ => lx0,
+        };
+        let box_: Vec<Pos2> = match notch {
+            Some((xa, yb)) => vec![l.p(xa, top_at(xa)), l.p(rx0, top), l.p(1836.0, 952.0), l.p(cx - 334.0, 958.0), l.p(lx0, yb + 6.0), l.p(xa - 0.2 * (yb - top), yb)],
+            None => vec![l.p(lx0, top + 14.0), l.p(rx0, top), l.p(1836.0, 952.0), l.p(cx - 334.0, 958.0)],
+        };
+        let shadow: Vec<Pos2> = box_.iter().map(|v| *v + l.v(10.0, 10.0)).collect();
+        geom::fill(p, &shadow, G3);
         geom::fill(p, &box_, Color32::from_rgb(0x13, 0x13, 0x16));
         geom::line(p, &box_, true, l.stroke(4.0, B));
-        text(p, l, cx - 306.0, top + 40.0, Align2::LEFT_CENTER, &tx("CHAT DE LA SESIÓN", "SESSION CHAT"), mono(), 13.0, 5.0, G4);
+        // desplazamiento de lo que va pegado a la izquierda a la altura `yy` (por el corte)
+        let shift = |yy: f32| (cut_x(yy) - lx0).max(0.0);
+        text(p, l, cx - 306.0 + shift(top + 30.0), top + 40.0, Align2::LEFT_CENTER, &tx("CHAT DE LA SESIÓN", "SESSION CHAT"), mono(), 13.0, 5.0, G4);
         let clip = p.with_clip_rect(l.r(cx - 330.0, top + 56.0, 1160.0, 952.0 - top - 66.0));
         let mut yy = 936.0;
         if let Some(n) = self.chat_n {
@@ -628,7 +665,8 @@ impl Sala {
                 if ci == 0 {
                     yy += 24.0 * (1.0 - ease(ct));
                 }
-                let bx = if mine { 1740.0 - w } else { cx - 236.0 };
+                let sh = if mine { 0.0 } else { shift(yy) };
+                let bx = if mine { 1740.0 - w } else { cx - 236.0 + sh };
                 let r = l.r(bx, yy + 18.0, w, h);
                 if mine {
                     clip.rect_filled(r, 0.0, B);
@@ -641,7 +679,7 @@ impl Sala {
                 text(&clip, l, if mine { 1736.0 } else { bx }, yy + 8.0, if mine { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }, &who, mono(), 11.0, 3.0, G4);
                 {
                     // (foto de quien escribe; la mía, a la derecha)
-                    let ar = if mine { l.r(1752.0, yy + 18.0, 48.0, 40.0) } else { l.r(cx - 300.0, yy + 18.0, 48.0, 40.0) };
+                    let ar = if mine { l.r(1752.0, yy + 18.0, 48.0, 40.0) } else { l.r(cx - 300.0 + sh, yy + 18.0, 48.0, 40.0) };
                     clip.rect_filled(ar, 0.0, G3);
                     // (la foto de perfil de quien escribe, si la tiene)
                     if let Some(t) = d.players.iter().find(|p| if mine { p.me } else { p.name == *from || p.user == *from || (!p.user.is_empty() && from.starts_with(&p.user)) }).and_then(|p| p.avatar.as_ref()) {
@@ -658,7 +696,7 @@ impl Sala {
             }
         }
         if d.chat.is_empty() {
-            text(p, l, cx - 306.0, top + 90.0, Align2::LEFT_CENTER, &tx("Aún no hay mensajes.", "No messages yet."), inter(), 18.0, 0.0, G4);
+            text(p, l, cx - 306.0 + shift(top + 76.0), top + 90.0, Align2::LEFT_CENTER, &tx("Aún no hay mensajes.", "No messages yet."), inter(), 18.0, 0.0, G4);
         }
         // escribir
         let fr = l.r(cx - 330.0, 970.0, 1190.0, 40.0);
@@ -775,61 +813,6 @@ impl Sala {
         }
     }
 
-    /// Ficha de un jugador en la rejilla (zz8 `.cj`): foto, nombre, etiquetas y su mando virtual.
-    fn card(&self, p: &Painter, l: &Lienzo, x: f32, y: f32, n: u8, pl: &Player) {
-        let c = l.p(x + 33.0, y + 33.0);
-        p.circle_filled(c, l.s(21.0), B);
-        // marco del perfil: aro con sus colores (en degradado alrededor)
-        if !pl.frame.is_empty() {
-            let segs = 40;
-            let r = l.s(23.5);
-            for k in 0..segs {
-                let (a0, a1) = (k as f32 / segs as f32 * std::f32::consts::TAU, (k + 1) as f32 / segs as f32 * std::f32::consts::TAU);
-                let f = k as f32 / segs as f32 * pl.frame.len() as f32;
-                let (i0, t) = (f.floor() as usize % pl.frame.len(), f.fract());
-                let col = pl.frame[i0].lerp_to_gamma(pl.frame[(i0 + 1) % pl.frame.len()], t);
-                p.line_segment([c + egui::vec2(a0.cos(), a0.sin()) * r, c + egui::vec2(a1.cos(), a1.sin()) * r], egui::Stroke::new(l.s(3.5), col));
-            }
-        }
-        if let Some(t) = &pl.avatar {
-            let r = Rect::from_center_size(c, l.v(40.0, 40.0));
-            p.add(egui::epaint::RectShape::filled(r, l.s(20.0), Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
-        } else {
-            let letter: String = pl.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(c, Align2::CENTER_CENTER, letter, l.font(bc(), 24.0), N);
-        }
-        let w = (866.0 - 30.0) / 4.0;
-        let name = if pl.me { tx("TÚ", "YOU") } else { pl.name.to_uppercase() };
-        let clip = p.with_clip_rect(l.r(x + 60.0, y + 6.0, w - 66.0, 36.0).intersect(p.clip_rect()));
-        text(&clip, l, x + 64.0, y + 24.0, Align2::LEFT_CENTER, &name, inter(), 22.0, -0.5, B);
-        let mut tags: Vec<(String, bool)> = Vec::new();
-        if pl.admin {
-            tags.push(("ADMIN".to_string(), true));
-        }
-        tags.push((if pl.keyboard { tx("TECLADO", "KEYBOARD") } else { tx("MANDO", "PAD") }, false));
-        if pl.muted {
-            tags.push((tx("SILENCIADO", "MUTED"), false));
-        }
-        let mut tx_ = x + 64.0;
-        for (t, filled) in tags {
-            let g = galley(p, l, &t, bc(), 11.0, 0.0, if filled { N } else { B });
-            let tw = g.size().x / l.scale + 8.0;
-            if tx_ + tw > x + w - 6.0 {
-                break;
-            }
-            let r = l.r(tx_, y + 39.0, tw, 16.0);
-            if filled {
-                p.rect_filled(r, 0.0, B);
-            } else {
-                p.rect_stroke(r, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
-            }
-            p.galley(r.center() - g.size() / 2.0, g, N);
-            tx_ += tw + 4.0;
-        }
-        let clip = p.with_clip_rect(l.r(x + 8.0, y + 96.0, w - 16.0, 24.0).intersect(p.clip_rect()));
-        text(&clip, l, x + 12.0, y + 124.0 - 16.0, Align2::LEFT_CENTER, &tx(&format!("MANDO VIRTUAL {n}"), &format!("VIRTUAL PAD {n}")), mono(), 10.0, 1.5, G5);
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn juegos(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, input: bool, typing: bool, act: &mut Option<Action>) {
         let ctx = ui.ctx().clone();
@@ -916,4 +899,173 @@ impl Sala {
 
 fn screen_of(l: &Lienzo) -> Rect {
     l.r(0.0, 0.0, 1920.0, 1080.0)
+}
+
+/// Fondo de las filas de jugadores (`#141416`, como PERSONAS de Accesos).
+const FONDO_FILA: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
+
+/// Rejilla de plazas del overlay (zz11 v2): 2 columnas por parejas (J1 J2 / J3 J4 / …) desde
+/// y = 236; plazas = máximo de la sala redondeado a par; el alto de fila depende de cuántas filas hay.
+struct Rejilla {
+    seats: u8,
+    rows: u8,
+    h: f32,
+}
+
+impl Rejilla {
+    /// Ancho de cada fila: (865 − 22 de hueco) / 2.
+    const W: f32 = (865.0 - 22.0) / 2.0;
+
+    fn new(max: u8) -> Self {
+        let m = max.clamp(1, 8);
+        let seats = (m + m % 2).min(8);
+        let rows = seats / 2;
+        Self { seats, rows, h: [130.0, 100.0, 72.0, 54.0][rows as usize - 1] }
+    }
+
+    /// Esquina de arriba a la izquierda de la plaza `i` (0 = J1).
+    fn pos(&self, cx: f32, i: usize) -> (f32, f32) {
+        (cx + 1.0 + (i % 2) as f32 * (Self::W + 22.0), 236.0 + (i / 2) as f32 * (self.h + 8.0))
+    }
+
+    /// Dónde acaba la rejilla (abajo).
+    fn end(&self) -> f32 {
+        236.0 + self.rows as f32 * self.h + (self.rows as f32 - 1.0) * 8.0
+    }
+}
+
+/// Lo que va en una fila de la rejilla.
+enum Fila<'a> {
+    Jugador(&'a Player),
+    Reconecta { name: &'a str, secs: u16, avatar: Option<&'a egui::TextureHandle>, banner: Option<&'a egui::TextureHandle> },
+    Libre,
+}
+
+/// Una fila de jugador (zz11 v2 · A): paralelogramo inclinado −8° con el banner de fondo (oscurecido
+/// hacia la izquierda), chip «J#», foto con aro, nombre con etiquetas y debajo su mando virtual.
+fn fila(p: &Painter, l: &Lienzo, x: f32, y: f32, h: f32, n: u8, f: Fila) {
+    let r = l.r(x, y, Rejilla::W, h);
+    let q = skew_quad(r, -8.0).to_vec();
+    let cy = y + h / 2.0;
+    let av = (h * 0.68).min(96.0).round();
+    let fname = (18.0 + h * 0.13).min(40.0).round();
+    let fsmall = if h >= 90.0 { 13.0 } else { 11.0 };
+    let libre = matches!(f, Fila::Libre);
+    // fondo y banner
+    if libre {
+        let qi = skew_quad(r.shrink(l.s(1.5)), -8.0);
+        for k in 0..4 {
+            p.extend(Shape::dashed_line(&[qi[k], qi[(k + 1) % 4]], l.stroke(3.0, G3), l.s(9.0), l.s(6.0)));
+        }
+    } else {
+        p.add(Shape::convex_polygon(q.clone(), FONDO_FILA, Stroke::NONE));
+        let (banner, gris) = match &f {
+            Fila::Jugador(pl) => (pl.banner.as_ref(), false),
+            Fila::Reconecta { banner, .. } => (*banner, true),
+            Fila::Libre => (None, false),
+        };
+        if let Some(t) = banner {
+            let area = Rect::from_points(&q);
+            if gris {
+                // (en gris: teñido y con un velo gris encima que le quita el color)
+                super::persona::banner_poly_tint(p, t, area, &q, Color32::from_gray(150));
+                p.add(Shape::convex_polygon(q.clone(), Color32::from_rgba_unmultiplied(0x50, 0x50, 0x54, 150), Stroke::NONE));
+            } else {
+                super::persona::banner_poly(p, t, area, &q);
+            }
+            // degradado #141416 a lo ancho de la fila (las líneas de igual tono van inclinadas como
+            // los lados, igual que en el prototipo, donde el degradado se inclina con la fila)
+            let k = 8f32.to_radians().tan();
+            let from = l.p(x, cy);
+            let to = from + egui::vec2(1.0, k) * (l.s(Rejilla::W) / (1.0 + k * k));
+            super::persona::grad_poly(p, &q, from, to, FONDO_FILA, &[(0.0, 1.0), (0.32, 0.933), (0.75, 0.333), (1.0, 0.2)]);
+        }
+    }
+    // chip «J#»
+    let chip = skew_quad(l.r(x + 12.0, cy - 14.0, 40.0, 28.0), -12.0);
+    if libre {
+        for k in 0..4 {
+            p.extend(Shape::dashed_line(&[chip[k], chip[(k + 1) % 4]], l.stroke(2.0, G3), l.s(5.0), l.s(4.0)));
+        }
+    } else {
+        p.add(Shape::convex_polygon(chip.to_vec(), B, Stroke::NONE));
+    }
+    text(p, l, x + 32.0, cy, Align2::CENTER_CENTER, &format!("J{n}"), bc(), 20.0, 0.0, if libre { G4 } else { N });
+    // foto: aro N de 3 px y contorno B de 2 px
+    let (name, letter_of, avatar, frame): (String, &str, Option<&egui::TextureHandle>, &[Color32]) = match &f {
+        Fila::Jugador(pl) => (if pl.me { tx("TÚ", "YOU") } else { pl.name.to_uppercase() }, pl.name.as_str(), pl.avatar.as_ref(), &pl.frame),
+        Fila::Reconecta { name, avatar, .. } => (name.to_uppercase(), name, *avatar, &[]),
+        Fila::Libre => (tx("LIBRE", "FREE"), "", None, &[]),
+    };
+    let mut tx0 = x + 66.0;
+    if !libre {
+        let c = l.p(x + 66.0 + av / 2.0 + 3.0, cy);
+        p.circle_filled(c, l.s(av / 2.0 + 5.0), B);
+        p.circle_filled(c, l.s(av / 2.0 + 3.0), N);
+        // marco del perfil: el aro con sus colores (en degradado alrededor)
+        if !frame.is_empty() {
+            let segs = 48;
+            let rr = l.s(av / 2.0 + 1.5);
+            for k in 0..segs {
+                let (a0, a1) = (k as f32 / segs as f32 * std::f32::consts::TAU, (k + 1) as f32 / segs as f32 * std::f32::consts::TAU);
+                let fi = k as f32 / segs as f32 * frame.len() as f32;
+                let (i0, t) = (fi.floor() as usize % frame.len(), fi.fract());
+                let col = frame[i0].lerp_to_gamma(frame[(i0 + 1) % frame.len()], t);
+                p.line_segment([c + egui::vec2(a0.cos(), a0.sin()) * rr, c + egui::vec2(a1.cos(), a1.sin()) * rr], Stroke::new(l.s(3.0), col));
+            }
+        }
+        match avatar {
+            Some(t) => circle_image(p, c, l.s(av / 2.0), t.id()),
+            None => {
+                p.circle_filled(c, l.s(av / 2.0), B);
+                let letter: String = letter_of.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                let lc = l.inv(c);
+                heavy(p, l, lc.x, lc.y, Align2::CENTER_CENTER, &letter, (av * 0.48).round(), N);
+            }
+        }
+        tx0 = x + 66.0 + av + 6.0 + 14.0;
+    }
+    // nombre (con las etiquetas en la misma línea) y debajo el mando virtual
+    let right = x + Rejilla::W - 16.0;
+    let clip = p.with_clip_rect(l.r(tx0, y, (right - tx0).max(0.0), h).intersect(p.clip_rect()));
+    let small = match &f {
+        Fila::Jugador(_) => Some(tx(&format!("MANDO VIRTUAL {n}"), &format!("VIRTUAL PAD {n}"))),
+        Fila::Reconecta { secs, .. } => Some(format!("{} · {}:{:02}", tx("RECONECTANDO", "RECONNECTING"), secs / 60, secs % 60)),
+        Fila::Libre => None,
+    };
+    let (nh, sh) = (fname * 1.2, fsmall * 1.2);
+    let total = if small.is_some() { nh + 3.0 + sh } else { nh };
+    let name_cy = cy - total / 2.0 + nh / 2.0;
+    let nr = heavy(&clip, l, tx0, name_cy, Align2::LEFT_CENTER, &name, fname, if libre { Color32::from_rgb(0x55, 0x55, 0x5B) } else { B });
+    if let Fila::Jugador(pl) = &f {
+        let mut tags: Vec<(String, bool)> = Vec::new();
+        if pl.admin {
+            tags.push(("ADMIN".to_string(), true));
+        }
+        tags.push((if pl.keyboard { tx("TECLADO", "KEYBOARD") } else { tx("MANDO", "PAD") }, false));
+        if pl.muted {
+            tags.push((tx("SILENCIADO", "MUTED"), false));
+        }
+        let mut tgx = l.inv(nr.right_center()).x + 8.0;
+        let tcy = name_cy + 0.35 * fname - 9.0;
+        for (t, filled) in tags {
+            let g = galley(p, l, &t, bc(), 12.0, 0.0, if filled { N } else { B });
+            let tw = g.size().x / l.scale + 14.0;
+            if tgx + tw > right {
+                break;
+            }
+            let tr = l.r(tgx, tcy - 9.0, tw, 18.0);
+            if filled {
+                p.rect_filled(tr, 0.0, B);
+            } else {
+                p.rect_filled(tr, 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 0x88));
+                p.rect_stroke(tr, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
+            }
+            p.galley(tr.center() - g.size() / 2.0, g, N);
+            tgx += tw + 4.0;
+        }
+    }
+    if let Some(s) = small {
+        text(&clip, l, tx0, cy + total / 2.0 - sh / 2.0, Align2::LEFT_CENTER, &s, mono(), fsmall, 2.0, G5);
+    }
 }

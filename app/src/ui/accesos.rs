@@ -520,14 +520,15 @@ impl App {
     }
 }
 
-/// (muestra) banners de ejemplo en Accesos: `PUENTE_P5_BANNER` (con `PUENTE_P5_MUESTRA`).
+/// (muestra) banners de ejemplo en Accesos y en el overlay: `PUENTE_P5_BANNER` (con
+/// `PUENTE_P5_MUESTRA` o `PUENTE_P5_OCHO`).
 fn muestra_banner_on() -> bool {
-    std::env::var_os("PUENTE_P5_MUESTRA").is_some() && std::env::var_os("PUENTE_P5_BANNER").is_some()
+    (std::env::var_os("PUENTE_P5_MUESTRA").is_some() || std::env::var_os("PUENTE_P5_OCHO").is_some()) && std::env::var_os("PUENTE_P5_BANNER").is_some()
 }
 
 impl App {
     /// (muestra) un banner de ejemplo (degradado o rayas) para cada persona, como los del prototipo zz10.
-    fn muestra_banner(&mut self, ctx: &egui::Context, user: &str) -> Option<egui::TextureHandle> {
+    pub(super) fn muestra_banner(&mut self, ctx: &egui::Context, user: &str) -> Option<egui::TextureHandle> {
         if !muestra_banner_on() {
             return None;
         }
