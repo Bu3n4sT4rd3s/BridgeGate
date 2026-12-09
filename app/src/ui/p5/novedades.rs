@@ -693,9 +693,8 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
     }
     let mut p = ui.painter_at(screen).with_clip_rect(app_rect(&l));
     p.multiply_opacity(e);
-    let lines: Vec<&(String, String)> = t.notes.iter().flat_map(|v| v.items.iter()).collect();
-    let shown = lines.len().min(3);
-    let h = 106.0 + 28.0 * shown as f32;
+    // (sin líneas de cambios: se leen con VER NOTAS)
+    let h = 106.0;
     let (x0, x1) = (1260.0, 1820.0);
     let y1 = 990.0 + 60.0 * (1.0 - e);
     let y0 = y1 - h;
@@ -719,20 +718,6 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
     let mins = (left / 60.0).ceil().max(1.0) as u32;
     tf.text(&p, 1800.0 + sx(y + 22.0), y + 22.0, Align2::RIGHT_CENTER, &tx(&format!("EN {mins} MIN · AL CERRAR"), &format!("IN {mins} MIN · ON CLOSE")), mono(), 12.0, 3.0, G4);
     y += 36.0;
-    for (tt, s) in lines.iter().take(3) {
-        let ti = tipo_idx(tt);
-        let c = y + 14.0;
-        let ew = if ti == 1 || ti == 3 { 104.0 } else { 100.0 };
-        let eh = et_h(ti) - 2.0;
-        let er = Rect::from_min_size(pos2(1280.0 + sx(c), c - eh / 2.0), vec2(ew, eh));
-        etiqueta(&p, &tf, er, ti, 13.0);
-        let x = er.right() + 14.0;
-        let w = 1800.0 + sx(c) - x;
-        let g = galley(&p, &l, s, inter(), 16.0, 0.0, B);
-        let g = if g.size().x / l.scale > w { galley(&p, &l, &elide16(&p, &l, s, w), inter(), 16.0, 0.0, B) } else { g };
-        tf.galley(&p, x, c, Align2::LEFT_CENTER, g, B);
-        y += 28.0;
-    }
     y += 10.0;
     let c = y + 14.0;
     let mut x = 1280.0 + sx(c);
@@ -762,25 +747,10 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
         }
         x = r.right() + 10.0;
     }
-    if lines.len() > 3 {
-        tf.text(&p, 1800.0 + sx(c), c, Align2::RIGHT_CENTER, &format!("+ {} {}", lines.len() - 3, tx("MÁS", "MORE")), mono(), 12.0, 2.0, G4);
-    }
     if hand {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     act
-}
-
-fn elide16(p: &Painter, l: &Lienzo, s: &str, w: f32) -> String {
-    let mut v: Vec<char> = s.chars().collect();
-    while v.len() > 1 {
-        v.pop();
-        let t: String = v.iter().collect::<String>() + "…";
-        if galley(p, l, &t, inter(), 16.0, 0.0, B).size().x / l.scale <= w {
-            return t;
-        }
-    }
-    s.to_string()
 }
 
 // ------------------------------------------------------------------ estado y entrada desde la App
