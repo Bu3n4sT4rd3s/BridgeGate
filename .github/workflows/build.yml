@@ -159,6 +159,8 @@ jobs:
           New-Item -ItemType Directory -Force dist\upd | Out-Null
           $zip = "dist\upd\puente-${{ github.run_number }}.zip"
           Compress-Archive -Path dist\puente\* -DestinationPath $zip
+          # notas de versión (las enseña el aviso «HAY VERSIÓN NUEVA» antes de actualizar)
+          if (Test-Path app\assets\notas.json) { Copy-Item app\assets\notas.json dist\upd\notas.json }
       # La actualización va a una Release (no cuenta para el espacio de paquetes de GitHub, que se
       # llenaba y bloqueaba las publicaciones). El servidor la recoge con publicar-actualizacion.sh.
       # Prueba automática del overlay (prueba_overlay.rs) en este portátil (gráfica de verdad), solo si

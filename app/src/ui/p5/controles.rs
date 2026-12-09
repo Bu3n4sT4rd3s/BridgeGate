@@ -45,6 +45,19 @@ pub struct Data {
     pub vibra: u8,
     pub pad_name: Option<String>,
     pub uses: Vec<(u32, String)>,
+    /// Plazas de la sala (J1-J8) para la pestaña MANDOS DE LA SALA; vacía = no hay sala.
+    pub seats: Vec<Seat>,
+}
+
+/// Una plaza de la sala: quién juega, con qué pulsa y su mando virtual (zz8 ?v=re).
+pub struct Seat {
+    pub slot: u8,
+    pub name: String,
+    pub sub: String,
+    /// Con qué pulsa («TECLADO», «MANDO 2»…); vacío si la plaza está libre.
+    pub device: String,
+    /// Plaza por encima del máximo de la sala.
+    pub closed: bool,
 }
 
 pub enum Act {
@@ -72,6 +85,10 @@ pub struct Controles {
     drag_sens: bool,
     /// Pestaña MANDO (si no, TECLADO Y RATÓN).
     pub mando: bool,
+    /// Pestaña MANDOS DE LA SALA (manda sobre `mando`); solo si hay plazas.
+    pub sala: bool,
+    /// Hay plazas de la sala (se enseña la tercera pestaña).
+    pub(super) has_seats: bool,
     /// Mando: botón elegido para reasignar, lo pulsado antes, pulsaciones recientes, el último.
     pub(super) psel: Option<u32>,
     pub(super) prev_bits: u32,
@@ -96,16 +113,21 @@ const KB: [(&str, u16, u8); 46] = [
 
 impl Controles {
     pub fn new() -> Self {
-        Self { at: Instant::now(), sel: 0, scroll: 0.0, drag_sens: false, mando: false, psel: None, prev_bits: u32::MAX, pulses: Vec::new(), last: None, start_at: None }
+        Self { at: Instant::now(), sel: 0, scroll: 0.0, drag_sens: false, mando: false, sala: false, has_seats: false, psel: None, prev_bits: u32::MAX, pulses: Vec::new(), last: None, start_at: None }
     }
 
-    /// Secciones TECLADO Y RATÓN | MANDO (en pantalla, esquina arriba a la izq. en (x, y) del
-    /// lienzo). Devuelve true si se ha cambiado.
+    /// Secciones TECLADO Y RATÓN | MANDO | MANDOS DE LA SALA (en pantalla, esquina arriba a la izq.
+    /// en (x, y) del lienzo). Devuelve true si se ha cambiado.
     pub(super) fn sections(&mut self, p: &Painter, l: &Lienzo, ui: &egui::Ui, ctx: &egui::Context, x: f32, y: f32) -> bool {
         let mut changed = false;
         let mut cx = x;
-        for (i, t) in [tx("TECLADO Y RATÓN", "KEYBOARD & MOUSE"), tx("MANDO", "CONTROLLER")].iter().enumerate() {
-            let on = self.mando == (i == 1);
+        let mut labels = vec![tx("TECLADO Y RATÓN", "KEYBOARD & MOUSE"), tx("MANDO", "CONTROLLER")];
+        if self.has_seats {
+            labels.push(tx("MANDOS DE LA SALA", "ROOM CONTROLLERS"));
+        }
+        let cur = self.section();
+        for (i, t) in labels.iter().enumerate() {
+            let on = cur == i;
             let g = galley(p, l, t, bc(), 28.0, 0.0, B);
             let w = g.size().x / l.scale;
             let r = ui.interact(l.r(cx, y, w, 36.0), ui.id().with(("zzsec", i)), egui::Sense::click());
@@ -119,9 +141,7 @@ impl Controles {
                 p.rect_filled(l.r(cx, y + 34.0, w, 4.0), 0.0, B);
             }
             if r.clicked() && !on {
-                self.mando = i == 1;
-                self.psel = None;
-                self.prev_bits = u32::MAX;
+                self.set_section(i);
                 changed = true;
             }
             cx += w + 30.0;
@@ -129,12 +149,27 @@ impl Controles {
         changed
     }
 
+    /// Pestaña actual: 0 teclado y ratón, 1 mando, 2 mandos de la sala.
+    fn section(&self) -> usize {
+        if self.sala && self.has_seats { 2 } else if self.mando { 1 } else { 0 }
+    }
+
+    fn set_section(&mut self, i: usize) {
+        self.mando = i == 1;
+        self.sala = i == 2;
+        self.psel = None;
+        self.prev_bits = u32::MAX;
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context, screen: Rect, d: &Data) -> Option<Act> {
+        self.has_seats = !d.seats.is_empty();
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab)) && d.waiting.is_none() {
-            self.mando = !self.mando;
-            self.psel = None;
-            self.prev_bits = u32::MAX;
+            let n = if self.has_seats { 3 } else { 2 };
+            self.set_section((self.section() + 1) % n);
             sfx::nav("pestana");
+        }
+        if self.sala && self.has_seats {
+            return self.ui_sala(ctx, screen, d);
         }
         if self.mando {
             return self.ui_mando(ctx, screen, d);

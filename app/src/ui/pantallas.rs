@@ -500,7 +500,7 @@ impl App {
             access,
             notices: self.notice_count(),
             who: (self.prof.room_friends, self.prof.room_codes),
-            max: self.prof.room_max.clamp(2, 4),
+            max: self.prof.room_max.clamp(1, 8),
             pc_lines: pc_lines(),
             levels: {
                 let lv = |p: &crate::profile::Perms| if p.desktop { t("TODO", "EVERYTHING") } else { t("SOLO JUGAR", "PLAY ONLY") };

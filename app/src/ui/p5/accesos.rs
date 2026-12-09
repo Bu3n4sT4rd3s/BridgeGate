@@ -26,6 +26,8 @@ pub struct Person {
     pub kind: String,
     pub badge: String,
     pub avatar: Option<egui::TextureId>,
+    /// Banner de su perfil: fondo de la fila (zz10 ?v=A).
+    pub banner: Option<egui::TextureHandle>,
 }
 
 pub struct Data {
@@ -61,6 +63,9 @@ pub struct Accesos {
     /// Valor de cada celda el fotograma anterior y cuándo cambió (sello, 450 ms).
     cells: std::collections::HashMap<(usize, usize), (String, Option<bool>, Option<std::time::Instant>)>,
 }
+
+/// Fondo de las filas con banner (`#141416`, como el prototipo).
+const FILA_B: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
 
 fn tx(es: &str, en_: &str) -> String {
     if en() { en_.to_string() } else { es.to_string() }
@@ -254,7 +259,7 @@ impl Accesos {
                 app.rect_filled(l.r(90.0, y_row - 2.0, 1360.0, 42.0), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (255.0 * (1.0 - ka)) as u8));
                 ctx.request_repaint();
             }
-            y += 45.0;
+            y += 44.0;
         }
         // ayuda de la celda elegida
         if let Some(row) = d.rows.get(self.row) {
@@ -281,7 +286,23 @@ impl Accesos {
             let y = 168.0 + (k - start) as f32 * 80.0;
             let sel = self.zone == 1 && k == self.person;
             let r = l.r(px, y, 350.0, 70.0);
-            app.add(Shape::convex_polygon(skew_quad(r, -3.0).to_vec(), if sel { B } else { FILA }, Stroke::NONE));
+            let rq = skew_quad(r, -3.0).to_vec();
+            app.add(Shape::convex_polygon(rq.clone(), if sel { B } else { FILA }, Stroke::NONE));
+            if let Some(tex) = &pe.banner {
+                if sel {
+                    // fila elegida (blanca): el banner asoma en el 42 % de la derecha con corte inclinado
+                    let bx = px + 350.0 * 0.58;
+                    let bw = 350.0 * 0.42;
+                    let cut = [l.p(bx + bw * 0.18, y), l.p(px + 360.0, y), l.p(px + 360.0, y + 70.0), l.p(bx, y + 70.0)];
+                    let poly = super::persona::clip_poly(&rq, &cut);
+                    super::persona::banner_poly(&app, tex, Rect::from_min_max(l.p(bx, y), l.p(px + 352.0, y + 70.0)), &poly);
+                    super::persona::grad_poly(&app, &poly, l.p(bx, y), l.p(bx + bw, y), B, &[(0.0, 1.0), (0.5, 0.0)]);
+                } else {
+                    // el banner de fondo, oscurecido hacia la izquierda para leer el nombre
+                    super::persona::banner_poly(&app, tex, r, &rq);
+                    super::persona::grad_poly(&app, &rq, l.p(px, y), l.p(px + 350.0, y), FILA_B, &[(0.0, 1.0), (0.3, 0.933), (0.75, 0.333), (1.0, 0.2)]);
+                }
+            }
             let fg = if sel { N } else { B };
             let c = l.p(px + 40.0, y + 35.0);
             app.circle(c, l.s(26.0), if sel { N } else { B }, l.stroke(2.0, if sel { B } else { N }));
@@ -293,7 +314,7 @@ impl Accesos {
                 }
             }
             text(&app, &l, px + 80.0, y + 26.0, Align2::LEFT_CENTER, &pe.name.to_uppercase(), bc(), 24.0, 0.0, fg);
-            text(&app, &l, px + 80.0, y + 50.0, Align2::LEFT_CENTER, &pe.kind.to_uppercase(), mono(), 12.0, 2.0, if sel { G3 } else { G4 });
+            text(&app, &l, px + 80.0, y + 50.0, Align2::LEFT_CENTER, &pe.kind.to_uppercase(), mono(), 12.0, 2.0, if sel { G3 } else if pe.banner.is_some() { G5 } else { G4 });
             if !pe.badge.is_empty() {
                 let g = galley(&app, &l, &pe.badge, bc(), 15.0, 0.0, if sel { B } else { N });
                 let br = l.r(px + 330.0 - g.size().x / l.scale - 14.0, y + 26.0, g.size().x / l.scale + 12.0, 20.0);

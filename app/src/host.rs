@@ -529,6 +529,11 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         info!("«{}» no puede unirse: {why}", c.shown_name());
                         return Some(why);
                     }
+                    // (Accesos: «Hasta N jugadores» para esta persona)
+                    if !guest.as_ref().is_some_and(|g| g.spectator) && room.player_count() + 1 > c.multi_max as usize {
+                        info!("«{}» no puede unirse: su máximo es de {} jugadores", c.shown_name(), c.multi_max);
+                        return Some(format!("en este PC solo puedes jugar en partidas de hasta {} jugadores", c.multi_max));
+                    }
                     // quién puede entrar en las salas (Compartir): con código / amigos (mis PCs siempre)
                     if guest.is_some() && !prof.room_codes {
                         return Some("en este PC no se entra con código ahora".into());
@@ -1188,6 +1193,7 @@ pub fn migrate_legacy_clients() {
                 desktop: Some(c.desktop),
                 locked: Some(c.locked),
                 multi: Some(c.multi),
+                multi_max: None,
                 power: Some(c.power),
                 clipboard: Some(c.clipboard),
                 files: Some(c.files),
@@ -1241,6 +1247,7 @@ fn peer_cfg(key: &str) -> Option<store::PairedClient> {
         desktop: p.desktop,
         locked: p.locked,
         multi: p.multi,
+        multi_max: p.multi_max,
         schedule: p.schedule,
         days: p.days,
         daily_limit_min: p.daily_min,
@@ -1380,7 +1387,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                     s.shared.has_keyboard.store(s.kb_ok, Ordering::Relaxed);
                     s.admin = room.is_admin(link.id);
-                    (room.version, (room.version != s.room_sent || resend).then(|| room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite, prof.room_spectators)))
+                    // (mandos PS4 virtuales: la sala avisa si el juego puede no verlos)
+                    let ds4 = ds4_live();
+                    let changed = ds4 != s.ds4_sent;
+                    s.ds4_sent = ds4;
+                    (room.version, (room.version != s.room_sent || resend || changed).then(|| {
+                        let mut v = room.view(link.id, prof.room_max, prof.room_guests_launch, prof.room_others_invite, prof.room_spectators);
+                        v.ps4_extra = ds4;
+                        v
+                    }))
                 };
                 if let Some(v) = view {
                     s.room_sent = version;
@@ -1600,6 +1615,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     mouse: None,
                     room_at: Instant::now() - Duration::from_secs(1),
                     room_sent: 0,
+                    ds4_sent: 0,
                     room_resent: Instant::now(),
                     kb_ok: false,
                     want_desktop: false,
@@ -2055,6 +2071,8 @@ struct Session {
     /// Partida compartida: última comprobación, versión enviada, permisos de este jugador.
     room_at: Instant,
     room_sent: u64,
+    /// Mandos PS4 virtuales que se dijeron en la última sala enviada.
+    ds4_sent: u8,
     kb_ok: bool,
     /// El PC1 quiere ver el escritorio («Ver el escritorio»).
     want_desktop: bool,
@@ -3052,3 +3070,11 @@ pub fn wake_test() {
     });
 }
 
+
+/// Mandos PS4 virtuales enchufados en este PC (del 5.º jugador en adelante).
+fn ds4_live() -> u8 {
+    #[cfg(windows)]
+    return win::pads_host::DS4_LIVE.load(Ordering::SeqCst).min(255) as u8;
+    #[cfg(not(windows))]
+    0
+}

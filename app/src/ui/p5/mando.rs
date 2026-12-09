@@ -761,3 +761,102 @@ fn draw_name(p: &Painter, l: &Lienzo, ps: bool, b: u32, at: Pos2, px: f32, c: Co
     p.galley(at - egui::vec2(0.0, g.size().y / 2.0), g, c);
     w
 }
+
+impl Controles {
+    /// Pestaña MANDOS DE LA SALA (zz8 ?v=re): qué mando ve el juego de cada jugador.
+    /// JUGADOR | PULSA CON | EL JUEGO VE («MANDO VIRTUAL n»), J1-J8 todos iguales.
+    pub fn ui_sala(&mut self, ctx: &egui::Context, screen: Rect, d: &Data) -> Option<Act> {
+        let l = Lienzo::fit(screen);
+        let mut act = None;
+        let k = |key: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        if k(Key::Escape) || k(Key::Enter) {
+            act = Some(Act::Close);
+        }
+        egui::Area::new(egui::Id::new("zz_controles")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            let p = ui.painter_at(screen);
+            p.rect_filled(screen, 0.0, Color32::from_black_alpha(210));
+            let win = l.r(WX, WY, WW, WH);
+            p.rect_filled(win.translate(l.v(16.0, 16.0)), 0.0, G3);
+            p.rect_filled(win, 0.0, N);
+            p.rect_stroke(win.expand(l.s(2.0)), 0.0, l.stroke(4.0, B), egui::StrokeKind::Middle);
+            let txt = |s: &str, fam: FontFamily, px: f32, sp: f32, c: Color32, x: f32, y: f32, an: Align2| text(&p, &l, WX + x, WY + y, an, s, fam, px, sp, c);
+            // ---- cabecera (como la de las otras pestañas)
+            txt(&tx(&format!("// AJUSTES DEL JUEGO · {}", d.pc.to_uppercase()), &format!("// GAME SETTINGS · {}", d.pc.to_uppercase())), mono(), 14.0, 4.0, G4, 44.0, 24.0, Align2::LEFT_TOP);
+            txt(&tx(&format!("CONTROLES · {}", d.game.to_uppercase()), &format!("CONTROLS · {}", d.game.to_uppercase())), bc(), 60.0, 0.0, B, 44.0, 42.0, Align2::LEFT_TOP);
+            let gx = galley(&p, &l, "ESC", bc(), 20.0, 0.0, N);
+            let xw = gx.size().x / l.scale + 24.0;
+            let rx = ui.interact(l.r(WX + WW - 28.0 - xw, WY + 28.0, xw, 28.0), ui.id().with(("zzs", "esc")), egui::Sense::click());
+            hover_own(&rx);
+            p.add(Shape::convex_polygon(skew_quad(l.r(WX + WW - 28.0 - xw, WY + 28.0, xw, 28.0), -12.0).to_vec(), if rx.hovered() { Color32::WHITE } else { B }, Stroke::NONE));
+            txt("ESC", bc(), 20.0, 0.0, N, WW - 28.0 - xw / 2.0, 42.0, Align2::CENTER_CENTER);
+            if rx.clicked() {
+                act = Some(Act::Close);
+            }
+            txt(&tx("// QUÉ MANDO VE EL JUEGO DE CADA JUGADOR", "// WHICH CONTROLLER THE GAME SEES FOR EACH PLAYER"), mono(), 14.0, 4.0, G4, 44.0, 132.0, Align2::LEFT_CENTER);
+            if self.sections(&p, &l, ui, ctx, WX + 44.0, WY + 168.0) {
+                sfx::play("pestana");
+            }
+            // ---- tabla
+            let (x0, w) = (44.0, 900.0);
+            let (c_who, c_dev, c_arrow, c_vir) = (76.0, 300.0, 600.0, 640.0);
+            for (t, cx) in [(tx("JUGADOR", "PLAYER"), c_who), (tx("PULSA CON", "PRESSES WITH"), c_dev), (tx("EL JUEGO VE", "THE GAME SEES"), c_vir)] {
+                txt(&t, mono(), 12.0, 3.0, G4, x0 + cx, 248.0, Align2::LEFT_CENTER);
+            }
+            for (i, s) in d.seats.iter().take(8).enumerate() {
+                let y = 268.0 + i as f32 * 72.0;
+                let cy = y + 33.0;
+                let r = l.r(WX + x0, WY + y, w, 66.0);
+                let q = skew_quad(r, -8.0).to_vec();
+                let free = s.device.is_empty();
+                let a = if s.closed { 0.35 } else { 1.0 };
+                if free {
+                    let mut pts = q.clone();
+                    pts.push(q[0]);
+                    p.add(Shape::dashed_line(&pts, l.stroke(2.0, G3.gamma_multiply(a)), l.s(6.0), l.s(5.0)));
+                } else {
+                    p.add(Shape::convex_polygon(q, D2, Stroke::NONE));
+                }
+                // número de jugador (relleno si hay alguien; discontinuo si no)
+                let jr = l.r(WX + x0 + 16.0, WY + cy - 15.0, 44.0, 30.0);
+                let jq = skew_quad(jr, -12.0).to_vec();
+                if free {
+                    let mut pts = jq.clone();
+                    pts.push(jq[0]);
+                    p.add(Shape::dashed_line(&pts, l.stroke(2.0, G3.gamma_multiply(a)), l.s(4.0), l.s(3.0)));
+                } else {
+                    p.add(Shape::convex_polygon(jq, B, Stroke::NONE));
+                }
+                let g = galley(&p, &l, &format!("J{}", s.slot), bc(), 22.0, 0.0, if free { G4.gamma_multiply(a) } else { N });
+                p.galley(jr.center() - g.size() / 2.0, g, N);
+                let fg = if free { G4.gamma_multiply(a) } else { B };
+                if free {
+                    txt(&if s.closed { tx("CERRADA", "CLOSED") } else { tx("LIBRE", "FREE") }, bc(), 22.0, 0.0, fg, x0 + c_who, cy, Align2::LEFT_CENTER);
+                    txt("—", mono(), 15.0, 0.0, fg, x0 + c_dev, cy, Align2::LEFT_CENTER);
+                } else {
+                    let clip = p.with_clip_rect(l.r(WX + x0 + c_who, WY + y, c_dev - c_who - 12.0, 66.0).intersect(p.clip_rect()));
+                    text(&clip, &l, WX + x0 + c_who, WY + cy - 9.0, Align2::LEFT_CENTER, &s.name.to_uppercase(), bc(), 22.0, 0.0, B);
+                    text(&clip, &l, WX + x0 + c_who, WY + cy + 13.0, Align2::LEFT_CENTER, &s.sub.to_uppercase(), mono(), 11.0, 2.0, G5);
+                    let g = galley(&p, &l, &s.device.to_uppercase(), bcb(), 17.0, 0.0, B);
+                    let dw = (g.size().x / l.scale + 20.0).min(c_arrow - c_dev - 16.0);
+                    let dr = l.r(WX + x0 + c_dev, WY + cy - 14.0, dw, 28.0);
+                    p.add(Shape::closed_line(skew_quad(dr, -12.0).to_vec(), l.stroke(2.0, G3)));
+                    p.with_clip_rect(dr.intersect(p.clip_rect())).galley(dr.center() - g.size() / 2.0, g, B);
+                }
+                txt("→", bc(), 22.0, 0.0, G4.gamma_multiply(a), x0 + c_arrow, cy + 2.0, Align2::LEFT_CENTER);
+                txt(&tx(&format!("MANDO VIRTUAL {}", s.slot), &format!("VIRTUAL PAD {}", s.slot)), bc(), 18.0, 0.0, fg, x0 + c_vir, cy - 8.0, Align2::LEFT_CENTER);
+                let st = if s.closed { tx("PLAZA CERRADA", "SEAT CLOSED") } else if free { tx("SE CREA AL ENTRAR", "CREATED ON JOIN") } else { tx("LISTO", "READY") };
+                txt(&st, mono(), 10.0, 2.0, G4.gamma_multiply(a), x0 + c_vir, cy + 13.0, Align2::LEFT_CENTER);
+            }
+            // ---- a la derecha, para qué sirve
+            let hx = WX + 1010.0;
+            text(&p, &l, hx, WY + 248.0, Align2::LEFT_CENTER, &tx("// CÓMO FUNCIONA", "// HOW IT WORKS"), mono(), 12.0, 3.0, G4);
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = l.s(700.0);
+            job.append(&tx("Cada jugador tiene su propio mando virtual en este PC: el juego ve MANDO VIRTUAL 1, 2, 3… aunque cada uno pulse con su teclado o con el mando que tenga.", "Each player gets their own virtual controller on this PC: the game sees VIRTUAL PAD 1, 2, 3… whatever each one presses with, keyboard or controller."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 18.0), color: G5, line_height: Some(l.s(28.0)), ..Default::default() });
+            p.galley(l.p(hx, WY + 268.0), p.layout_job(job), G5);
+            txt(&tx("TAB · CAMBIAR DE PESTAÑA · ESC · CERRAR", "TAB · SWITCH TAB · ESC · CLOSE"), mono(), 12.0, 3.0, G4, 44.0, WH - 32.0, Align2::LEFT_CENTER);
+        });
+        act
+    }
+}

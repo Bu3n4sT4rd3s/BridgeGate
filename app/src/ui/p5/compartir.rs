@@ -413,6 +413,32 @@ impl Compartir {
             self.hist = Some(Anim::new(0.25));
             sfx::play("abrir");
         }
+        // ---- plazas de jugador: selector 1-8 en bloques grandes (zz8 `.sel8`), encendidos hasta el elegido
+        let hy = by + 70.0;
+        head(lx, hy, lw, &tx("JUGADORES A LA VEZ", "PLAYERS AT ONCE"), &tx("MÁXIMO EN ESTE PC", "MAX ON THIS PC"));
+        let n = d.max.clamp(1, 8) as usize;
+        for i in 0..8usize {
+            let r = l.r(lx + 6.0 + i as f32 * 76.0, hy + 34.0, 66.0, 74.0);
+            let resp = ui.interact(r, ui.id().with(("comp_max", i)), egui::Sense::click());
+            hover_own(&resp);
+            let lift = if resp.hovered() { l.s(-4.0) } else { 0.0 };
+            let q = skew_quad(r.translate(egui::vec2(0.0, lift)), -12.0);
+            let on = i < n;
+            if on {
+                geom::fill(app, &q, B);
+            } else {
+                geom::line(app, &q, true, l.stroke(3.0, if resp.hovered() { G5 } else { G3 }));
+            }
+            let g = galley(app, l, &(i + 1).to_string(), bc(), 46.0, 0.0, if on { N } else { G4 });
+            app.galley(r.center() + egui::vec2(0.0, lift) - g.size() / 2.0, g, N);
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() && i + 1 != n {
+                sfx::play("mover");
+                *act = Some(Action::Max(i as u8 + 1));
+            }
+        }
 
         // ---- derecha: interruptor grande, duración, ABRIR Y CREAR SALA, nota y autoarranque
         let cx = 1308.0;
@@ -614,16 +640,38 @@ impl Compartir {
         job.wrap.max_width = l.s(560.0);
         job.append(&tx("Abre una sala: invitas a amigos, compartís chat y mandos, y elegís el juego juntos.", "Open a room: invite friends, share chat and controllers, and pick the game together."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 17.0), color: f(G5), line_height: Some(l.s(26.0)), ..Default::default() });
         app.galley(l.p(qx, 294.0), app.layout_job(job), f(G5));
-        let n = d.max.clamp(2, 4) as usize;
-        for i in 0..4 {
-            let r = l.r(qx + i as f32 * 164.0, 372.0, 150.0, 178.0);
-            let q = skew_quad(r, -6.0);
-            let c = if i < n { f(G5) } else { f(G3) };
-            for k in 0..4 {
-                let (a, b) = (q[k], q[(k + 1) % 4]);
-                p_dashed(app, a, b, l.stroke(3.0, c), l.s(9.0));
+        // plazas de jugador: selector 1-8 en bloques grandes (zz8 `.sel8`); se encienden hasta el elegido
+        text(app, l, qx, 378.0, Align2::LEFT_CENTER, &tx("JUGADORES · MÁXIMO EN ESTE PC", "PLAYERS · MAX ON THIS PC"), mono(), 13.0, 4.0, f(G4));
+        let n = d.max.clamp(1, 8) as usize;
+        for i in 0..8usize {
+            let r = l.r(qx + 8.0 + i as f32 * 79.0, 398.0, 70.0, 92.0);
+            let resp = ui.interact(r, ui.id().with(("comp_max", i)), egui::Sense::click());
+            hover_own(&resp);
+            let lift = if resp.hovered() { l.s(-4.0) } else { 0.0 };
+            let q = skew_quad(r.translate(egui::vec2(0.0, lift)), -12.0);
+            let on = i < n;
+            if on {
+                geom::fill(app, &q, f(B));
+            } else {
+                geom::line(app, &q, true, l.stroke(3.0, f(if resp.hovered() { G5 } else { G3 })));
             }
-            text(app, l, qx + i as f32 * 164.0 + 136.0, 520.0, Align2::RIGHT_CENTER, &format!("J{}", i + 1), bc(), 40.0, 0.0, c);
+            let g = galley(app, l, &(i + 1).to_string(), bc(), 52.0, 0.0, f(if on { N } else { G4 }));
+            app.galley(r.center() + egui::vec2(0.0, lift) - g.size() / 2.0, g, f(N));
+            if resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() && i + 1 != n {
+                sfx::play("mover");
+                *act = Some(Action::Max(i as u8 + 1));
+            }
+        }
+        {
+            let c = l.p(qx + 16.0, 524.0);
+            let rb: Vec<Pos2> = [(0.0, -10.0), (10.0, 0.0), (0.0, 10.0), (-10.0, 0.0)].iter().map(|(dx, dy)| c + l.v(*dx, *dy)).collect();
+            geom::line(app, &rb, true, l.stroke(2.0, f(G5)));
+            let g = galley(app, l, "!", bc(), 12.0, 0.0, f(G5));
+            app.galley(c - g.size() / 2.0, g, f(G5));
+            text(app, l, qx + 36.0, 524.0, Align2::LEFT_CENTER, &tx("CUÁNTAS PERSONAS PUEDEN JUGAR A LA VEZ EN ESTE PC", "HOW MANY PEOPLE CAN PLAY AT ONCE ON THIS PC"), mono(), 12.0, 2.0, f(G5));
         }
         // CREAR SALA: caja blanca inclinada con sombra, título grande y [ENTER] pequeño
         let big = galley(app, l, &tx("CREAR SALA", "CREATE ROOM"), bc(), 62.0, 0.0, f(N));
@@ -648,13 +696,6 @@ impl Compartir {
             *create = true;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
-    }
-}
-
-fn p_dashed(p: &Painter, a: Pos2, b: Pos2, st: Stroke, dash: f32) {
-    let n = (a.distance(b) / dash).max(1.0) as usize;
-    for j in (0..n).step_by(2) {
-        p.line_segment([a + (b - a) * (j as f32 / n as f32), a + (b - a) * (((j + 1) as f32 / n as f32).min(1.0))], st);
     }
 }
 

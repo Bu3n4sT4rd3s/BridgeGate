@@ -39,6 +39,7 @@ pub mod favorito;
 pub mod sesion;
 pub mod tareas;
 pub mod tickets;
+pub mod novedades;
 pub mod geom;
 pub mod inicio;
 pub mod sfx;

@@ -472,6 +472,7 @@ fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -
         desktop: false,
         locked: false,
         multi: true,
+        multi_max: 8,
         schedule: None,
         days: Vec::new(),
         daily_limit_min: None,

@@ -171,8 +171,9 @@ impl App {
             let playing = matches!(gs.state.as_str(), "abriendo" | "jugando");
             status = if playing && self.prof.card.show_game { t(&format!("jugando · {}", gs.name), &format!("playing · {}", gs.name)) } else { t("en línea", "online") };
             online = true;
-            avatar = profile::avatar().and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));
-            banner = profile::banner().and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
+            let (my_a, my_b) = self.my_images();
+            avatar = my_a.and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));
+            banner = my_b.and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
             // favoritos: los 3 huecos que elige el usuario
             let mut slots = self.prof.card.favorites();
             if muestra() && slots.iter().all(|s| s.is_empty()) {
@@ -317,11 +318,12 @@ impl App {
             add("name", Row::Text { title: t("Nombre", "Name"), help: t("El que ven los demás", "The one others see"), value: self.prof.name.clone(), hint: String::new() });
             add("phrase", Row::Text { title: t("Frase", "Phrase"), help: t("80 caracteres como mucho", "80 characters at most"), value: self.prof.card.phrase.clone(), hint: t("¿Una partidita?", "Up for a game?") });
             add("photo", Row::Button { title: t("Foto", "Photo"), help: t("Puedes moverla y hacer zoom; vale un GIF", "You can move and zoom it; GIFs work"), label: t("CAMBIAR…", "CHANGE…") });
-            if profile::avatar().is_some() {
+            let (my_a, my_b) = self.my_images();
+            if my_a.is_some() {
                 add("photo_x", Row::Button { title: t("Quitar la foto", "Remove the photo"), help: String::new(), label: t("QUITAR", "REMOVE") });
             }
             add("banner", Row::Button { title: t("Fondo", "Banner"), help: t("La imagen del cartel de arriba", "The image at the top"), label: t("CAMBIAR…", "CHANGE…") });
-            if profile::banner().is_some() {
+            if my_b.is_some() {
                 add("banner_x", Row::Button { title: t("Quitar el fondo", "Remove the banner"), help: String::new(), label: t("QUITAR", "REMOVE") });
             }
             add("", Row::Group(t("ASPECTO", "LOOK")));

@@ -46,6 +46,11 @@ impl App {
                 self.update_notice = Some(tx!("Bridge;Gate se ha actualizado ({v}).", "Bridge;Gate has been updated ({v})."));
                 self.toast_once("actualizacion", format!("upd{build}"), "Bridge;Gate".into(), tx!("Se ha actualizado a la versión {v}.", "Updated to version {v}."), &[]);
             }
+            // (quien ya tenía Bridge;Gate no tiene aún «notas vistas»: la versión anterior vale como vista,
+            // así el aviso de novedades sale ya en esta actualización)
+            if self.prof.last_build != 0 && build > self.prof.last_build && crate::notas::seen().is_none() {
+                crate::notas::set_seen(self.prof.last_build);
+            }
             self.prof.last_build = build;
             let _ = profile::save_profile(&self.prof);
         }

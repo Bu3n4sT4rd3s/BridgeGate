@@ -1781,7 +1781,7 @@ impl App {
                 }
             }
             let lay = &e.choice.layout;
-            let data = p5::controles::Data { game: e.game.clone(), pc, custom: e.choice.custom, rows, waiting, look: lay.look, sens: lay.sens, loading: info.is_none(), saved: e.saved, pad: lay.pad.clone(), invert_ry: lay.invert_ry, swap_sticks: lay.swap_sticks, vibra: lay.vibra, pad_name, uses };
+            let data = p5::controles::Data { game: e.game.clone(), pc, custom: e.choice.custom, rows, waiting, look: lay.look, sens: lay.sens, loading: info.is_none(), saved: e.saved, pad: lay.pad.clone(), invert_ry: lay.invert_ry, swap_sticks: lay.swap_sticks, vibra: lay.vibra, pad_name, uses, seats: self.controls_seats() };
             let view = self.p5_ctl.get_or_insert_with(|| {
                 let mut c = p5::controles::Controles::new();
                 c.mando = std::env::var_os("PUENTE_P5_MANDO").is_some();
@@ -2467,6 +2467,19 @@ impl App {
         let t = data.and_then(|d| load_tex(ctx, &format!("r:{id}"), &d, 264, 396));
         self.remote_tex.insert(id.to_string(), t.clone());
         t
+    }
+
+    /// Mi foto y mi fondo (bytes), leídos del disco solo cuando cambian (`banner_rev`) o cada 10 s
+    /// (por si se cambian desde otro PC). Antes el Perfil los leía en cada fotograma y se hundían los FPS.
+    pub(super) fn my_images(&self) -> (Option<Arc<Vec<u8>>>, Option<Arc<Vec<u8>>>) {
+        type Cache = Option<(u32, std::time::Instant, Option<Arc<Vec<u8>>>, Option<Arc<Vec<u8>>>)>;
+        static C: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+        let mut c = C.lock().unwrap();
+        if c.as_ref().is_none_or(|(rev, t, _, _)| *rev != self.banner_rev || t.elapsed() > std::time::Duration::from_secs(10)) {
+            *c = Some((self.banner_rev, std::time::Instant::now(), profile::avatar().map(Arc::new), profile::banner().map(Arc::new)));
+        }
+        let (_, _, a, b) = c.as_ref().unwrap();
+        (a.clone(), b.clone())
     }
 
     fn avatar_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -3645,12 +3658,20 @@ impl eframe::App for App {
                 self.p5_intro = None;
             }
         }
+        // notas de versión (ZZ9): A tras actualizar, solo en el Inicio normal (nada de la primera vez
+        // encima); B «HAY VERSIÓN NUEVA», en cualquier pantalla nueva. El aviso grande se queda las teclas.
+        let notas_a = p5_style() && self.screen == Screen::Menu && !self.overlay && self.p5_intro.is_none() && !self.p5_intro_pending && self.p5_primera.is_none() && !primera_due() && !self.p5_avisos && self.p5_end.is_none() && self.p5_tema_sel.is_none() && self.p5demo.is_none() && !self.cuentas_due() && !self.cuentas_unknown();
+        let notas_b = p5_style() && !self.overlay && self.p5_intro.is_none() && self.p5_primera.is_none() && !primera_due();
+        let notas_ev = (p5::novedades::wants_keys(notas_a) && self.p5_tema_sel.is_none()).then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
         // (con el panel de colores abierto, lo de detrás es solo para verlo: sin teclas)
         let tema_ev = self.p5_tema_sel.is_some().then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
         self.ui_main(ui, frame);
         if let Some(ev) = tema_ev {
             ctx.input_mut(|i| i.events = ev);
             self.tema_selector_step(&ctx);
+        }
+        if let Some(ev) = notas_ev {
+            ctx.input_mut(|i| i.events = ev);
         }
         self.volver_partida_placa(ui.ctx());
         // sonido cuando llega un aviso nuevo (w_avisos: «llega»)
@@ -3663,6 +3684,7 @@ impl eframe::App for App {
                 p5::sfx::play("aviso");
             }
         }
+        p5::novedades::show(&ctx, notas_a, notas_b);
         p5::frame_over(ui.ctx());
         // (AVISOS de la barra de arriba: en todas las pantallas, no solo en el Inicio)
         if p5::hud_notices_clicked() && !self.overlay && !self.p5_avisos {
@@ -5815,6 +5837,7 @@ impl App {
             desktop: false,
             locked: true,
             multi: true,
+            multi_max: 8,
             schedule: Some((17, 22)),
             days: Vec::new(),
             week: None,
@@ -5838,6 +5861,7 @@ impl App {
                 max: 4,
                 closed: false,
                 pads_locked: false,
+                ps4_extra: 0,
                 guests_launch: false,
                 others_invite: true,
                 max_spectators: 4,

@@ -73,6 +73,8 @@ impl App {
                 }
                 if !m.spectator && !m.keyboard && m.slot > 0 {
                     sub.push(t(&format!("MANDO {}", m.slot), &format!("PAD {}", m.slot)));
+                } else if !m.spectator && m.keyboard {
+                    sub.push(t("TECLADO", "KEYBOARD"));
                 }
                 if m.muted {
                     sub.push(t("SILENCIADO", "MUTED"));
@@ -143,12 +145,18 @@ impl App {
             None => (Vec::new(), Vec::new(), None, None),
         };
         let muestra_noadmin = muestra && std::env::var_os("PUENTE_P5_NOADMIN").is_some();
+        // (muestra de 8 jugadores: PUENTE_P5_OCHO, prototipo zz8_ocho)
+        let muestra_ocho = muestra && room.is_none() && std::env::var_os("PUENTE_P5_OCHO").is_some();
         let cast = *MUESTRA_VOTO.lock().unwrap();
         let vote = if muestra && cast.is_some_and(|(_, t)| t.elapsed().as_secs_f32() > 0.7) {
             None
         } else if muestra && vote.is_none() && std::env::var_os("PUENTE_P5_VOTO").is_some() {
             let left = 30u64.saturating_sub(since.elapsed().as_secs() % 40) as u8;
-            (left > 0).then(|| Vote { question: "¿ECHAR A KAI?".into(), by: "ANA".into(), needed: 2, voters: 3, yes: 1, no: 0, secs_left: left, mine: None, can: true })
+            if muestra_ocho {
+                (left > 0).then(|| Vote { question: "¿CAMBIAR A RIVET RACERS?".into(), by: "ANA".into(), needed: 4, voters: 6, yes: 3, no: 1, secs_left: left, mine: None, can: true })
+            } else {
+                (left > 0).then(|| Vote { question: "¿ECHAR A KAI?".into(), by: "ANA".into(), needed: 2, voters: 3, yes: 1, no: 0, secs_left: left, mine: None, can: true })
+            }
         } else {
             vote
         };
@@ -161,7 +169,9 @@ impl App {
             let tex = self.avatar_tex(&ctx);
             if muestra {
                 let mk = |id: u32, name: &str, sub: &str, slot: u8, admin: bool, kb: bool, spec: bool, me: bool| Pl { id, name: name.into(), sub: sub.into(), user: name.into(), slot, admin, keyboard: kb, spectator: spec, me, ready: false, muted: false, kickable: !admin, avatar: None, pc: "PC-SALÓN".into() };
-                if muestra_noadmin {
+                if muestra_ocho {
+                    players = vec![mk(1, "JUGADOR", "TÚ · ANFITRIÓN · TECLADO", 1, true, true, false, true), mk(2, "ANA", "AMIGA · MANDO 2", 2, false, false, false, false), mk(3, "KAI", "CON CÓDIGO · MANDO 3", 3, false, false, false, false), mk(4, "MARCOS", "AMIGO · MANDO 4", 4, false, false, false, false), mk(5, "IRIS", "AMIGA · MANDO 5", 5, false, false, false, false), mk(6, "LEO", "AMIGO · TECLADO", 6, false, true, false, false), mk(7, "LUNA", "AMIGA", 0, false, false, true, false)];
+                } else if muestra_noadmin {
                     players = vec![mk(1, "LEO", "ANFITRIÓN · DUEÑO DE PC-SALÓN", 1, true, true, false, false), mk(2, "JUGADOR", "TÚ · MANDO 2", 2, false, false, false, true), mk(3, "KAI", "CON CÓDIGO · MANDO 3", 3, false, false, false, false), mk(4, "LUNA", "AMIGA", 0, false, false, true, false)];
                 } else {
                     players = vec![mk(1, "JUGADOR", "TÚ · ANFITRIÓN", 1, true, true, false, true), mk(2, "ANA", "AMIGA · MANDO 2", 2, false, false, false, false), mk(3, "KAI", "CON CÓDIGO · MANDO 3", 3, false, false, false, false), mk(4, "LUNA", "AMIGA", 0, false, false, true, false)];
@@ -250,8 +260,9 @@ impl App {
             game: game_name.clone(),
             game_tex,
             players,
-            max: room.as_ref().map(|r| r.max).unwrap_or(4),
+            max: room.as_ref().map(|r| r.max).unwrap_or(if muestra_ocho { 8 } else { 4 }),
             max_spec: room.as_ref().map(|r| r.max_spectators).unwrap_or(4),
+            ps4_extra: room.as_ref().map(|r| r.ps4_extra).unwrap_or(if muestra_ocho { 2 } else { 0 }),
             reqs,
             code: code_view,
             guests_launch: room.as_ref().is_some_and(|r| r.guests_launch),
@@ -461,3 +472,50 @@ impl App {
 
 /// Aviso al darle a JUGAR con alguien sin estar listo (y cuándo: la segunda pulsación empieza).
 static PLAY_WARN: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+impl App {
+    /// Plazas J1-J8 de la sala para la pestaña MANDOS DE LA SALA de los controles (vacía sin sala).
+    pub(super) fn controls_seats(&self) -> Vec<p5::controles::Seat> {
+        use p5::controles::Seat;
+        let t = |es: &str, en: &str| if p5::en() { en.to_string() } else { es.to_string() };
+        let room = self.host.as_ref().and_then(|h| h.room_view()).or_else(|| self.shared.as_ref().and_then(|s| s.lock().unwrap().room.clone()));
+        // (muestra de 8 jugadores, prototipo zz8 ?v=re)
+        if room.is_none() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() && std::env::var_os("PUENTE_P5_OCHO").is_some() {
+            let s = |slot: u8, name: &str, sub: &str, device: &str| Seat { slot, name: name.into(), sub: sub.into(), device: device.into(), closed: false };
+            return vec![
+                s(1, "JUGADOR", "TÚ · ANFITRIÓN", "TECLADO"),
+                s(2, "ANA", "AMIGA", "MANDO 2 · 8BITDO"),
+                s(3, "KAI", "CON CÓDIGO", "MANDO 3 · XBOX USB"),
+                s(4, "MARCOS", "AMIGO", "MANDO 4 · DUALSENSE"),
+                s(5, "IRIS", "AMIGA", "MANDO 5 · DUALSHOCK 4"),
+                s(6, "LEO", "AMIGO", "TECLADO (SU PC)"),
+                s(7, "", "", ""),
+                s(8, "", "", ""),
+            ];
+        }
+        let Some(r) = room else { return Vec::new() };
+        let max = r.max.clamp(1, 8);
+        let my_pad = crate::pads::pads().first().map(|p| p.name.to_uppercase());
+        (1..=8u8)
+            .map(|slot| match r.members.iter().find(|m| !m.spectator && m.slot == slot) {
+                Some(m) => {
+                    let me = m.id == r.you;
+                    let mut sub = Vec::new();
+                    if me {
+                        sub.push(t("TÚ", "YOU"));
+                    }
+                    sub.push(if m.owner { t("ANFITRIÓN", "HOST") } else if m.guest { t("CON CÓDIGO", "WITH A CODE") } else { t("AMIGO", "FRIEND") });
+                    let device = if m.keyboard {
+                        t("TECLADO", "KEYBOARD")
+                    } else if let (true, Some(n)) = (me, my_pad.as_ref()) {
+                        t(&format!("MANDO {slot} · {n}"), &format!("PAD {slot} · {n}"))
+                    } else {
+                        t(&format!("MANDO {slot}"), &format!("PAD {slot}"))
+                    };
+                    Seat { slot, name: m.shown(), sub: sub.join(" · "), device, closed: false }
+                }
+                None => Seat { slot, name: String::new(), sub: String::new(), device: String::new(), closed: slot > max },
+            })
+            .collect()
+    }
+}
