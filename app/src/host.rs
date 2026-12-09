@@ -490,6 +490,14 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     info!("conexión de «{}» rechazada: sin permiso con el PC bloqueado", c.shown_name());
                     return Some("el PC2 está bloqueado y no tienes permiso para entrar así (pídeselo a su dueño)".into());
                 }
+                // Vigía (PC desbloqueado pero sin el Puente del usuario): el agente enseñaría el
+                // escritorio entero. Sin permiso de escritorio, no se entra: se abre el Puente del
+                // usuario (que solo enseña el juego) y se vuelve a conectar en unos segundos.
+                if win::desktop::is_agent() && win::service::watch_mode() && !c.desktop {
+                    VIGIA_PIDE.store(true, Ordering::SeqCst);
+                    info!("conexión de «{}» en vigía sin permiso de escritorio: abro el Puente del usuario", c.shown_name());
+                    return Some("Bridge;Gate se está abriendo en ese PC: vuelve a conectar en unos segundos".into());
+                }
                 if let Some(why) = locked_without_agent() {
                     info!("conexión de «{}» rechazada: {why}", c.shown_name());
                     return Some(why);
@@ -992,6 +1000,8 @@ static BYE_RECONNECT: AtomicBool = AtomicBool::new(false);
 /// Agente de vigía (PC desbloqueado con Puente cerrado): al cerrarse, el PC1 sabe que se está
 /// abriendo el Puente del usuario y espera más (BYE [2]).
 static VIGIA: AtomicBool = AtomicBool::new(false);
+/// (vigía) alguien sin permiso de escritorio quiso entrar: abrir el Puente del usuario.
+static VIGIA_PIDE: AtomicBool = AtomicBool::new(false);
 
 /// ¿Atiende este proceso? El agente, siempre (el servicio decide cuándo existe); el Puente del
 /// usuario cede mientras el PC está bloqueado si el servicio está instalado.
@@ -1042,7 +1052,8 @@ pub fn run_agent() -> Result<()> {
                 } else if win::desktop::session_locked() {
                     VIGIA.store(false, Ordering::SeqCst);
                 }
-                if someone && watch && last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                let asked = VIGIA_PIDE.swap(false, Ordering::SeqCst);
+                if (someone || asked) && watch && last.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
                     last = Some(Instant::now());
                     win::service::open_user_puente();
                 }

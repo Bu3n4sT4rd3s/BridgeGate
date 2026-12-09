@@ -577,6 +577,10 @@ async fn log_upload(axum::extract::Path(name): axum::extract::Path<String>, head
         info!("logs de {id} rechazados (no está en permitidos.txt)");
         return StatusCode::FORBIDDEN;
     }
+    // (cuerpo vacío = solo preguntar si este PC puede subir: el cliente no manda nada sin permiso)
+    if body.is_empty() {
+        return StatusCode::NO_CONTENT;
+    }
     let d = dir.join(&id);
     if std::fs::create_dir_all(&d).and_then(|_| std::fs::write(d.join(&name), &body)).is_err() {
         return StatusCode::INTERNAL_SERVER_ERROR;

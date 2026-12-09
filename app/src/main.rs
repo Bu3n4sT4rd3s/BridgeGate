@@ -351,7 +351,7 @@ fn main() {
         Some("--servicio-instalar") => {
             unsafe { std::env::set_var("PUENTE_LOG_NAME", "puente-servicio-instalar.log") };
             init_logging();
-            std::process::exit(if win::service::set_installed(std::env::args().nth(2).as_deref() == Some("si")) { 0 } else { 1 });
+            std::process::exit(if win::service::set_installed(std::env::args().nth(2).as_deref() == Some("si"), std::env::args().nth(3).as_deref()) { 0 } else { 1 });
         }
         _ => {}
     }
