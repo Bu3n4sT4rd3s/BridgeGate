@@ -211,13 +211,15 @@ struct Modal {
     dirty: bool,
     /// Tras actualizar: al cerrar se apunta la versión como vista.
     mark_seen: bool,
+    /// Abierto a mano desde Avisos (se ve encima de cualquier pantalla).
+    manual: bool,
 }
 
 impl Modal {
     fn new(offer: bool, from: u32, to: u32, base: Vec<Version>, hist: Vec<Version>, mark_seen: bool) -> Self {
         let open = base.iter().take(3).map(|v| v.build).collect();
         sfx::play("abrir");
-        Modal { enter: Instant::now(), offer, from, to, base, hist, full: false, mixed: false, filt: None, open, more: HashSet::new(), scroll: 0.0, target: 0.0, list_t0: Instant::now(), rows: Vec::new(), content_h: 0.0, counts: [0; 4], dirty: true, mark_seen }
+        Modal { enter: Instant::now(), offer, from, to, base, hist, full: false, mixed: false, filt: None, open, more: HashSet::new(), scroll: 0.0, target: 0.0, list_t0: Instant::now(), rows: Vec::new(), content_h: 0.0, counts: [0; 4], dirty: true, mark_seen, manual: false }
     }
 
     fn vers(&self) -> &[Version] {
@@ -355,7 +357,7 @@ impl Modal {
             if k(Key::Tab) > 0.0 {
                 self.toggle_mode();
             }
-            if k(Key::H) > 0.0 && !self.hist.is_empty() {
+            if k(Key::H) > 0.0 && !self.hist.is_empty() && !self.manual {
                 self.toggle_full();
             }
             let mv = (k(Key::ArrowDown) - k(Key::ArrowUp)) * 60.0 + scroll_steps(&ctx, "p5_notas") as f32 * 50.0;
@@ -525,7 +527,9 @@ impl Modal {
         }
 
         // ---- cuña: título, versiones y totales
-        let title = if self.offer { [tx("BRIDGE;GATE", "BRIDGE;GATE"), tx("HAY VERSIÓN", "NEW VERSION"), tx("NUEVA", "AVAILABLE")] } else { [tx("BRIDGE;GATE", "BRIDGE;GATE"), tx("SE HA", "HAS BEEN"), tx("ACTUALIZADO", "UPDATED")] };
+        let title = if self.manual {
+            [tx("BRIDGE;GATE", "BRIDGE;GATE"), tx("NOTAS DE", "RELEASE"), tx("VERSIÓN", "NOTES")]
+        } else if self.offer { [tx("BRIDGE;GATE", "BRIDGE;GATE"), tx("HAY VERSIÓN", "NEW VERSION"), tx("NUEVA", "AVAILABLE")] } else { [tx("BRIDGE;GATE", "BRIDGE;GATE"), tx("SE HA", "HAS BEEN"), tx("ACTUALIZADO", "UPDATED")] };
         for (i, s) in title.iter().enumerate() {
             tf.text(&p, 28.0, 30.0 + 20.24 + 40.48 * i as f32, Align2::LEFT_CENTER, s, bc(), 44.0, 0.0, N);
         }
@@ -634,7 +638,7 @@ impl Modal {
                 close = true;
             }
         }
-        if !self.hist.is_empty() {
+        if !self.hist.is_empty() && !self.manual {
             let hl = if self.full { tx("SOLO LAS NUEVAS [H]", "ONLY THE NEW ONES [H]") } else { tx("HISTORIAL COMPLETO [H]", "FULL HISTORY [H]") };
             let w2 = tf.width(&p, &hl, bc(), 22.0, 0.0) + 56.0;
             let r2 = Rect::from_min_size(pos2(r.right() + 16.0, 733.0), vec2(w2, 34.0));
@@ -803,6 +807,23 @@ fn decide(st: &mut State) {
     }
 }
 
+/// Abre el historial de notas de versión (desde Avisos).
+pub fn open_history() {
+    ST.with(|s| {
+        let mut st = s.borrow_mut();
+        if st.modal.is_some() {
+            return;
+        }
+        let all = crate::notas::all().to_vec();
+        let build = crate::update::BUILD;
+        let from = all.last().map_or(build, |v| v.build);
+        let mut m = Modal::new(false, from, build, all.clone(), all, false);
+        m.manual = true;
+        m.full = true;
+        st.modal = Some(m);
+    })
+}
+
 /// Llamar antes de pintar la pantalla: true = el aviso grande está abierto (las teclas son suyas).
 /// `can_a`: en el Inicio normal, sin nada encima (ni la primera vez, ni la intro, ni otros paneles).
 pub fn wants_keys(can_a: bool) -> bool {
@@ -816,7 +837,7 @@ pub fn wants_keys(can_a: bool) -> bool {
             crate::update::offer_sample(412, crate::notas::parse(MUESTRA_B.as_bytes()));
         }
         // (el de tras actualizar solo en el Inicio; el de VER NOTAS, encima de cualquier pantalla)
-        st.modal.as_ref().is_some_and(|m| m.offer || can_a)
+        st.modal.as_ref().is_some_and(|m| m.offer || m.manual || can_a)
     })
 }
 
@@ -831,11 +852,14 @@ pub fn show(ctx: &egui::Context, can_a: bool, can_b: bool) {
     ST.with(|s| {
         let mut st = s.borrow_mut();
         let full = ctx.content_rect();
-        if st.modal.as_ref().is_some_and(|m| m.offer || can_a) {
+        if st.modal.as_ref().is_some_and(|m| m.offer || m.manual || can_a) {
             let mut closed = false;
             egui::Area::new(egui::Id::unique("notas_capa")).order(egui::Order::Foreground).fixed_pos(full.min).show(ctx, |ui| {
                 ui.set_min_size(full.size());
-                hover_own(&ui.interact(full, egui::Id::unique("notas_velo"), egui::Sense::click_and_drag()));
+                // (el velo no cubre la franja de arriba: si no, la ventana no se podía mover con el aviso abierto)
+                let mut velo = full;
+                velo.min.y = Lienzo::fit(full).p(0.0, 50.0 + 64.0 + 8.0).y;
+                hover_own(&ui.interact(velo, egui::Id::unique("notas_velo"), egui::Sense::click_and_drag()));
                 if let Some(m) = st.modal.as_mut() {
                     closed = m.ui(ui);
                 }

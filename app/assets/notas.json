@@ -1,5 +1,19 @@
 [
   {
+    "build": 436,
+    "fecha": "09.12",
+    "items": [
+      [
+        "nuevo",
+        "Acceso a las notas de versión desde Avisos"
+      ],
+      [
+        "arreglo",
+        "Bug arreglado relacionado con mover la ventana con el aviso de actualización abierto"
+      ]
+    ]
+  },
+  {
     "build": 435,
     "fecha": "09.12",
     "items": [

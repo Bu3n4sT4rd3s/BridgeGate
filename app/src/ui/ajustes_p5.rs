@@ -718,6 +718,7 @@ impl App {
             None => {}
             Some(Action::Back) => close(self),
             Some(Action::MarkAll) => self.mark_notices_seen(),
+            Some(Action::Notes) => p5::novedades::open_history(),
             Some(Action::Button(key, b)) => {
                 let (kind, rest) = key.split_once(':').unwrap_or((key.as_str(), ""));
                 match (kind, b.as_str()) {
