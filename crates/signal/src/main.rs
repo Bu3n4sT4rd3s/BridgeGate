@@ -420,6 +420,20 @@ async fn handle_msg(
                 reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await;
                 return true;
             }
+            // cuentas nuevas: como mucho 5 al día por IP (cada clave de PC nueva podía crear una)
+            if matches!(&req, AccReq::Register { name, .. } if !name.trim().to_ascii_lowercase().starts_with(accounts::TEST_PREFIX)) {
+                let key = format!("reg:{ip}");
+                let n = {
+                    let mut q = st.acc_rate.entry(key.clone()).or_default();
+                    prune(&mut q, Duration::from_secs(86_400));
+                    q.len()
+                };
+                if n >= 5 {
+                    reply(ServerMsg::Acc { resp: AccResp::Err { what: "register".into(), msg: "se han creado demasiadas cuentas desde esta red hoy; prueba mañana".into() } }).await;
+                    return true;
+                }
+                st.acc_rate.entry(key).or_default().push_back(Instant::now());
+            }
             for (to, resp) in handle_acc(st, &me, req) {
                 match to {
                     None => reply(ServerMsg::Acc { resp }).await,

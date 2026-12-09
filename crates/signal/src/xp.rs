@@ -267,6 +267,16 @@ fn path(user: &str) -> PathBuf {
     dir().join(format!("{user}.json"))
 }
 
+/// Al borrar un usuario: su progreso se aparta (si alguien coge luego ese nombre, empieza de cero
+/// y sin las cuentas de Steam/RetroAchievements del anterior).
+pub fn forget(user: &str) {
+    let p = path(user);
+    if p.exists() {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = std::fs::rename(&p, dir().join(format!("{user}.json.borrado-{ts}")));
+    }
+}
+
 pub fn load(user: &str) -> Prog {
     std::fs::read(path(user)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
 }
