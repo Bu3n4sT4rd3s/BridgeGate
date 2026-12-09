@@ -802,7 +802,9 @@ fn decide(st: &mut State) {
     if build == 0 {
         return;
     }
-    match crate::notas::seen() {
+    // (sin «notas vistas» —instalado antes de que existieran—: vale la última versión abierta)
+    let seen = crate::notas::seen().or_else(|| Some(crate::profile::profile_cached().last_build).filter(|&b| b > 0 && b < build));
+    match seen {
         None => crate::notas::set_seen(build),
         Some(s) if s < build => {
             let v = crate::notas::between(s, build);

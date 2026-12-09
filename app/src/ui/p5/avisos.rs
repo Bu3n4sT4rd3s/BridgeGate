@@ -71,6 +71,7 @@ impl Avisos {
             self.sel = n.saturating_sub(1);
         }
         let unread = d.items.iter().filter(|i| i.unread).count();
+        let el_open = self.enter.start.elapsed().as_secs_f32();
         if input {
             let k = |key: Key| ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, .. } if *kk == key)).count()) as isize;
             let t = k(Key::E) - k(Key::Q);
@@ -105,6 +106,10 @@ impl Avisos {
             if k(Key::M) > 0 {
                 act = Some(Action::MarkAll);
             }
+            // (V abre y cierra)
+            if k(Key::V) > 0 && el_open > 0.3 {
+                act = Some(Action::Back);
+            }
             if k(Key::N) > 0 {
                 act = Some(Action::Notes);
             }
@@ -123,8 +128,25 @@ impl Avisos {
         if clicks.sfx {
             sfx::set_on(!sfx::on());
         }
+        // (otra vez AVISOS de la barra: se cierra)
+        if clicks.notices && input && el > 0.3 {
+            // (y que la App no lo tome como «abrir» en este mismo fotograma)
+            let _ = hud_notices_clicked();
+            act = Some(Action::Back);
+        }
         let off = 900.0 * (1.0 - t);
         let px = 1010.0 + off;
+        // clic fuera del panel (en el Inicio oscurecido de la izquierda): se cierra
+        if input && el > 0.3 {
+            if let Some(q) = ctx.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }) {
+                let d = l.inv(q);
+                // (borde izquierdo del panel inclinado a esa altura)
+                let edge = px + 14.0 - (d.y - 116.0) / (1040.0 - 116.0) * 120.0;
+                if d.y > 122.0 && d.x < edge - 10.0 && d.x > 60.0 {
+                    act = Some(Action::Back);
+                }
+            }
+        }
         let panel = [l.p(px + 14.0, 116.0), l.p(1900.0, 116.0), l.p(1900.0, 1040.0), l.p(px - 106.0, 1040.0)];
         geom::fill(&app, &panel, Color32::from_rgb(0x0B, 0x0B, 0x0D));
         app.line_segment([panel[0], panel[3]], l.stroke(4.0, B));
@@ -148,15 +170,18 @@ impl Avisos {
         text_rot(&app, br.center(), galley(&app, &l, &unread.to_string(), bcb(), 22.0, 0.0, N), ang.to_degrees(), N);
         let tw = text(&app, &l, px + 124.0, 152.0, Align2::LEFT_CENTER, &tx("AVISOS", "NOTICES"), inter(), 64.0, -3.0, B);
         text(&app, &l, l.inv(tw.right_center()).x + 18.0, 168.0, Align2::LEFT_CENTER, &tx(&format!("{} AVISOS · {unread} SIN LEER", d.items.len()), &format!("{} NOTICES · {unread} UNREAD", d.items.len())), mono(), 13.0, 4.0, G4);
-        let (rm, _) = button(ui, &app, &l, 1560.0 + off, 206.0, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), false, 18.0, "av_m");
+        // «VER ACTUALIZACIONES» y «TODO LEÍDO», juntos arriba a la derecha
+        let lab_n = tx("VER ACTUALIZACIONES [N]", "SEE UPDATES [N]");
+        let lab_m = tx("TODO LEÍDO [M]", "ALL READ [M]");
+        let wn = galley(&app, &l, &lab_n, bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
+        let wm = galley(&app, &l, &lab_m, bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
+        // (borde derecho: el mismo que tenía «MARCAR TODO COMO LEÍDO»)
+        let right = 1560.0 + off + galley(&app, &l, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
+        let (rm, _) = button(ui, &app, &l, right - wm, 120.0, &lab_m, false, 18.0, "av_m");
         if rm.clicked() && input {
             act = Some(Action::MarkAll);
         }
-        // notas de versión (arriba a la derecha, sobre «marcar todo»)
-        let lab_n = tx("VER ACTUALIZACIONES [N]", "SEE UPDATES [N]");
-        let wn = galley(&app, &l, &lab_n, bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
-        let wm = galley(&app, &l, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
-        let (rn, _) = button(ui, &app, &l, 1560.0 + off + wm - wn, 120.0, &lab_n, false, 18.0, "av_n");
+        let (rn, _) = button(ui, &app, &l, right - wm - 14.0 - wn, 120.0, &lab_n, false, 18.0, "av_n");
         if rn.clicked() && input {
             act = Some(Action::Notes);
         }
@@ -240,6 +265,13 @@ impl Avisos {
             text(&clip, &l, x0 + 28.0, y + 48.0, Align2::LEFT_CENTER, &it.title, bcb(), 26.0, 0.0, fg);
             let bclip = clip.with_clip_rect(l.r(x0, y, 1780.0 - x0, h).intersect(clip.clip_rect()));
             text(&bclip, &l, x0 + 28.0, y + 74.0, Align2::LEFT_CENTER, &it.body, inter(), 17.0, 0.0, if on { G3 } else { G5 });
+            // (la tarjeta, antes que sus botones: si no, quedaba encima y se tragaba el clic de «CERRAR»)
+            let rr = egui::Rect::from_min_max(cr[0], cr[2]);
+            if ui.interact(rr, ui.id().with(("av_it", i)), egui::Sense::click()).clicked() && input && !on {
+                self.sel = i;
+                self.bsel = 0;
+                sfx::nav("mover");
+            }
             let mut bx = x0 + 26.0;
             for (bi, (lab, id)) in it.buttons.iter().enumerate() {
                 let main = on && bi == self.bsel;
@@ -248,12 +280,6 @@ impl Avisos {
                     act = Some(Action::Button(it.key.clone(), id.clone()));
                 }
                 bx += w + 12.0;
-            }
-            let rr = egui::Rect::from_min_max(cr[0], cr[2]);
-            if ui.interact(rr, ui.id().with(("av_it", i)), egui::Sense::click()).clicked() && input && !on {
-                self.sel = i;
-                self.bsel = 0;
-                sfx::nav("mover");
             }
             if veil > 0.0 {
                 geom::fill(&clip, &[l.p(x0 - 30.0, y - 4.0), l.p(1830.0, y - 4.0), l.p(1830.0, y + h + 12.0), l.p(x0 - 36.0, y + h + 12.0)], Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * veil) as u8));

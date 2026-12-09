@@ -545,6 +545,7 @@ impl Inicio {
         let beat = 0.62 + 0.38 * (self.started.elapsed().as_secs_f32() * std::f32::consts::TAU / 1.2).cos();
         p.circle_filled(m.t(cx + 6.0, h / 2.0), l.s(6.0), N.gamma_multiply(beat));
         cx += 12.0 + 14.0;
+        let chip_x = cx;
         if let Some(g) = gr {
             let gw = g.size().x / l.scale;
             let r = [m.t(cx + 6.0, 18.0), m.t(cx + gw + 30.0, 18.0), m.t(cx + gw + 24.0, 48.0), m.t(cx, 48.0)];
@@ -553,7 +554,15 @@ impl Inicio {
         }
         let hit = Rect::from_min_max(l.p(x, y), l.p(x + w, y + h));
         let resp = ui.interact(hit, ui.id().with("p5ult"), egui::Sense::click());
-        (resp.clicked() && *room).then_some(Action::Room)
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if !resp.clicked() {
+            return None;
+        }
+        // la sala (si hay) en su etiqueta de la derecha; el resto de la placa lleva a Amigos
+        let on_chip = *room && resp.interact_pointer_pos().is_some_and(|q| l.inv(q).x >= x + chip_x - 4.0);
+        Some(if on_chip { Action::Room } else { Action::Open(3) })
     }
 
     fn back_plate(&self, ui: &egui::Ui, p: &Painter, l: &Lienzo, d: &Data) -> Option<Action> {

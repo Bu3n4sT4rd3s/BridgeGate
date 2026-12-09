@@ -179,56 +179,81 @@ impl App {
             if muestra() && slots.iter().all(|s| s.is_empty()) {
                 slots = ["Iron Tide".into(), "Ashfall".into(), String::new()];
             }
-            favs = slots.iter().map(|name| {
-                if name.is_empty() {
-                    return None;
-                }
-                let g = self.local.iter().find(|g| g.name == *name).map(|g| (g.id.clone(), profile::playtime(&g.id).0));
-                if g.is_none() {
+            // (todo esto se recalculaba en cada fotograma —135 juegos de tus cuentas, historial,
+            // tiempos del disco— y tu perfil iba a 18 FPS: ahora se guarda 2 s)
+            let fresh = self.p5_own_cache.as_ref().is_some_and(|c| c.0.elapsed() < Duration::from_secs(2) && c.1 == slots);
+            if !fresh {
+                let acc = self.account_games();
+                profile::LIBRARY_COUNT.store(self.local_all.len() + acc.len(), std::sync::atomic::Ordering::Relaxed);
+                let fav_src: Vec<Option<(String, u64, FavTex)>> = slots.iter().map(|name| {
+                    if name.is_empty() {
+                        return None;
+                    }
+                    if let Some(g) = self.local.iter().find(|g| g.name == *name) {
+                        return Some((name.clone(), profile::playtime(&g.id).0 / 3600, FavTex::Local(g.id.clone())));
+                    }
                     // (de tu cuenta, sin instalar: sus horas de la plataforma y su carátula por nombre)
-                    if let Some(a) = self.account_games().into_iter().find(|g| g.name == *name) {
-                        let tex = self.any_tex(&ctx, &a);
-                        return Some((name.clone(), a.played / 3600, tex));
+                    if let Some(a) = acc.iter().find(|g| g.name == *name) {
+                        return Some((name.clone(), a.played / 3600, FavTex::Acc(Box::new(a.clone()))));
+                    }
+                    Some((name.clone(), 0, FavTex::None))
+                }).collect();
+                let st = profile::stats_json(&me);
+                let hours = x.as_ref().and_then(|x| x["hours"].as_u64()).unwrap_or(0).max(st["hours"].as_u64().unwrap_or(0));
+                let stats = vec![
+                    (t("horas jugadas", "hours played"), thousands_es(hours)),
+                    (t("sesiones", "sessions"), st["sessions"].as_u64().unwrap_or(0).to_string()),
+                    (t("juegos", "games"), st["games"].as_u64().unwrap_or(0).to_string()),
+                    (t("horas con Bridge;Gate", "hours with Bridge;Gate"), thousands_es(st["bg_hours"].as_u64().unwrap_or(0))),
+                ];
+                // horas por día de esta semana (de mis partidas)
+                let off = crate::xp::utc_offset();
+                let now = crate::store::now_secs() as i64 + off;
+                let today = now.div_euclid(86400);
+                let monday = today - (today + 3).rem_euclid(7);
+                let mut w = vec![0f32; 7];
+                let list = profile::my_sessions(&me);
+                for (start, d, ..) in &list {
+                    let day = (*start as i64 + off).div_euclid(86400);
+                    if day >= monday && day < monday + 7 {
+                        w[(day - monday) as usize] += *d as f32 / 3600.0;
                     }
                 }
-                let tex = g.as_ref().and_then(|(id, _)| self.local_tex(&ctx, id));
-                Some((name.clone(), g.map(|x| x.1 / 3600).unwrap_or(0), tex))
-            }).collect::<Vec<_>>();
-            let st = profile::stats_json(&me);
-            let friends = crate::account::info().map(|i| i.friends.len()).unwrap_or(0);
-            let hours = x.as_ref().and_then(|x| x["hours"].as_u64()).unwrap_or(0).max(st["hours"].as_u64().unwrap_or(0));
-            stats = vec![(t("horas jugadas", "hours played"), thousands_es(hours)), (t("partidas", "sessions"), st["sessions"].as_u64().unwrap_or(0).to_string()), (t("amigos", "friends"), friends.to_string()), ("PCs".to_string(), crate::account::my_pc_count().to_string())];
-            // horas por día de esta semana (de mis partidas)
-            let off = crate::xp::utc_offset();
-            let now = crate::store::now_secs() as i64 + off;
-            let today = now.div_euclid(86400);
-            let monday = today - (today + 3).rem_euclid(7);
-            let mut w = vec![0f32; 7];
-            let list = profile::my_sessions(&me);
-            for (start, d, ..) in &list {
-                let day = (*start as i64 + off).div_euclid(86400);
-                if day >= monday && day < monday + 7 {
-                    w[(day - monday) as usize] += *d as f32 / 3600.0;
+                if muestra() && w.iter().all(|v| *v == 0.0) {
+                    w = vec![0.4, 1.2, 0.2, 0.1, 1.4, 2.6, 1.6];
                 }
+                let activity = x.as_ref().and_then(|x| x["ledger"].as_array().cloned()).unwrap_or_default().iter().take(4).map(|e| (day_label(e["ts"].as_u64().unwrap_or(0)), format!("{} · +{} XP", e["text"].as_str().unwrap_or(""), e["xp"].as_u64().unwrap_or(0)))).collect::<Vec<_>>();
+                let mut pp: Vec<String> = st["partners"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                if pp.is_empty() && muestra() {
+                    pp = vec!["Lucía".into(), "Ana".into(), "Teo".into()];
+                }
+                let sessions = list.iter().take(200).map(|(start, d, pc, games, players)| {
+                    let place = if pc.is_empty() { t("En este PC", "On this PC") } else { t(&format!("En «{pc}»"), &format!("On «{pc}»")) };
+                    let what = if games.is_empty() { place } else { format!("{place} · {}", games.join(", ")) };
+                    [profile::ago(*start), what, profile::duration_text((*d).max(60)), if players.is_empty() { t("solo", "alone") } else { players.join(", ") }]
+                }).collect::<Vec<_>>();
+                self.p5_own_cache = Some(Box::new((std::time::Instant::now(), slots.clone(), OwnCache { fav_src, stats, week: w, activity, partners: pp, sessions })));
             }
-            if muestra() && w.iter().all(|v| *v == 0.0) {
-                w = vec![0.4, 1.2, 0.2, 0.1, 1.4, 2.6, 1.6];
-            }
-            week = w;
-            activity = x.as_ref().and_then(|x| x["ledger"].as_array().cloned()).unwrap_or_default().iter().take(4).map(|e| (day_label(e["ts"].as_u64().unwrap_or(0)), format!("{} · +{} XP", e["text"].as_str().unwrap_or(""), e["xp"].as_u64().unwrap_or(0)))).collect::<Vec<_>>();
-            let mut pp: Vec<String> = st["partners"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-            if pp.is_empty() && muestra() {
-                pp = vec!["Lucía".into(), "Ana".into(), "Teo".into()];
-            }
-            partners = pp;
+            let c = self.p5_own_cache.take().unwrap();
+            favs = c.2.fav_src.iter().map(|f| {
+                f.as_ref().map(|(name, h, src)| {
+                    let tex = match src {
+                        FavTex::Local(id) => self.local_tex(&ctx, id),
+                        FavTex::Acc(g) => self.any_tex(&ctx, g),
+                        FavTex::None => None,
+                    };
+                    (name.clone(), *h, tex)
+                })
+            }).collect::<Vec<_>>();
+            stats = c.2.stats.clone();
+            week = c.2.week.clone();
+            activity = c.2.activity.clone();
+            partners = c.2.partners.clone();
+            sessions = c.2.sessions.clone();
+            self.p5_own_cache = Some(c);
             friend = false;
             blocked = false;
             wake = Vec::new();
-            sessions = list.iter().take(200).map(|(start, d, pc, games, players)| {
-                let place = if pc.is_empty() { t("En este PC", "On this PC") } else { t(&format!("En «{pc}»"), &format!("On «{pc}»")) };
-                let what = if games.is_empty() { place } else { format!("{place} · {}", games.join(", ")) };
-                [profile::ago(*start), what, profile::duration_text((*d).max(60)), if players.is_empty() { t("solo", "alone") } else { players.join(", ") }]
-            }).collect::<Vec<_>>();
         } else {
             let pp = crate::account::public_profile(&user);
             let json = pp.as_ref().map(|p| p.json.clone()).unwrap_or(serde_json::Value::Null);
@@ -263,14 +288,15 @@ impl App {
                 };
                 v.push((t("horas jugadas", "hours played"), shown));
             }
+            if let Some(n) = s["sessions"].as_u64() {
+                v.push((t("sesiones", "sessions"), n.to_string()));
+            }
             if let Some(g) = s["games"].as_u64() {
                 v.push((t("juegos", "games"), g.to_string()));
             }
-            if let Some(n) = s["sessions"].as_u64() {
-                v.push((t("partidas", "sessions"), n.to_string()));
-            }
-            if let Some(x) = &xp {
-                v.push((t("nivel", "level"), x.level.to_string()));
+            // (antes el nivel; las versiones viejas no publican estas horas: «—»)
+            if s["hours"].is_u64() {
+                v.push((t("horas con Bridge;Gate", "hours with Bridge;Gate"), s["bg_hours"].as_u64().map(thousands_es).unwrap_or_else(|| "—".into())));
             }
             stats = v;
             week = Vec::new();
@@ -336,7 +362,7 @@ impl App {
             }
             add("", Row::Group(t("QUÉ SE VE EN MI PERFIL", "WHAT MY PROFILE SHOWS")));
             add("show_game", Row::Switch { title: t("A qué estoy jugando", "What I'm playing"), help: t("Si lo quitas, nadie lo verá (tampoco tus amigos)", "If off, nobody sees it (not even friends)"), on: self.prof.card.show_game });
-            for (k, es, en) in [("hours", "Horas jugadas", "Hours played"), ("games", "Cuántos juegos he jugado", "How many games I've played"), ("sessions", "Partidas compartidas", "Shared sessions"), ("partners", "Con quién juego más", "Who I play with most"), ("fav_game", "Mi juego favorito", "My favorite game")] {
+            for (k, es, en) in [("hours", "Horas jugadas", "Hours played"), ("games", "Mis juegos", "My games"), ("sessions", "Sesiones", "Sessions"), ("partners", "Con quién juego más", "Who I play with most"), ("fav_game", "Mi juego favorito", "My favorite game")] {
                 let on = !self.prof.card.hide.iter().any(|h| h == k);
                 add(k, Row::Switch { title: t(es, en), help: String::new(), on });
             }
@@ -884,4 +910,21 @@ impl App {
             None => {}
         }
     }
+}
+
+/// Carátula de un favorito: de un juego instalado o de uno de mis cuentas.
+pub(super) enum FavTex {
+    Local(String),
+    Acc(Box<crate::library::Game>),
+    None,
+}
+
+/// Lo calculado de mi perfil (se guarda 2 s: ver `perfil_p5`).
+pub(super) struct OwnCache {
+    fav_src: Vec<Option<(String, u64, FavTex)>>,
+    stats: Vec<(String, String)>,
+    week: Vec<f32>,
+    activity: Vec<(String, String)>,
+    partners: Vec<String>,
+    sessions: Vec<[String; 4]>,
 }

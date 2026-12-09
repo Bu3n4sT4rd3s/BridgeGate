@@ -527,7 +527,7 @@ impl Amigos {
                 if together.1 > 0 {
                     // (con juego, a la derecha de su carátula; si no, en su propia franja)
                     let (sx0, sy0) = if game.is_empty() { (x, y) } else { (x + 150.0, y - 90.0) };
-                    for (i, (v, k)) in [(format!("{} H", (together.0 + 1800) / 3600), tx("HORAS JUNTOS", "HOURS TOGETHER")), (together.1.to_string(), tx("PARTIDAS", "SESSIONS"))].iter().enumerate() {
+                    for (i, (v, k)) in [(format!("{} H", (together.0 + 1800) / 3600), tx("HORAS JUNTOS", "HOURS TOGETHER")), (together.1.to_string(), tx("SESIONES", "SESSIONS"))].iter().enumerate() {
                         let cx = sx0 + i as f32 * 200.0;
                         text(p, l, cx, sy0 + 6.0, Align2::LEFT_CENTER, k, mono(), 12.0, 3.0, G4);
                         heavy(p, l, cx, sy0 + 40.0, Align2::LEFT_CENTER, v, 40.0, B);

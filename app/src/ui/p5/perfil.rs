@@ -370,7 +370,7 @@ impl Perfil {
         // (zz4: en el mío, justo debajo de la tarjeta de rango y alineados con su borde derecho)
         let (mut bx, by) = if d.mine {
             let wof = |lab: &str, prim: bool| galley(&app, &l, lab, bc(), 24.0, 0.0, B).size().x / l.scale + 52.0 + if prim { galley(&app, &l, "[>] ", mono(), 24.0 * 0.7, 0.0, N).size().x / l.scale } else { 0.0 };
-            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS PARTIDAS", "MY SESSIONS"), false);
+            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS SESIONES", "MY SESSIONS"), false);
             if d.notices > 0 {
                 tw += 16.0 + wof(&tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false);
             }
@@ -388,7 +388,7 @@ impl Perfil {
                 self.editing = true;
                 self.edit_at = Anim::new(0.3);
             }
-            if btn(ui, tx("MIS PARTIDAS", "MY SESSIONS"), false, "ses") && free {
+            if btn(ui, tx("MIS SESIONES", "MY SESSIONS"), false, "ses") && free {
                 self.sessions = Some((Anim::new(0.25), 0));
             }
             if d.notices > 0 && btn(ui, tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false, "avisos") && free {
@@ -700,7 +700,7 @@ impl Perfil {
                 dialog_box(&fg, &l, screen, r, &a);
                 a.tick(&ctx);
                 let o = l.inv(r.min);
-                text(&fg, &l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("MIS PARTIDAS", "MY SESSIONS"), bc(), 40.0, 0.0, N);
+                text(&fg, &l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("MIS SESIONES", "MY SESSIONS"), bc(), 40.0, 0.0, N);
                 text(&fg, &l, o.x + 40.0, o.y + 90.0, Align2::LEFT_CENTER, &tx("Solo lo ves tú: se guarda en este PC y no sale en tu perfil público.", "Only you see this: it's kept on this PC and isn't on your public profile."), inter(), 17.0, 0.0, G3);
                 let st = scroll_steps(&ctx, "pf_ses");
                 let n = d.sessions.len();
