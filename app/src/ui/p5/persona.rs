@@ -179,6 +179,11 @@ fn clip_half(poly: &[Pos2], f: impl Fn(Pos2) -> f32) -> Vec<Pos2> {
 /// Rellena un polígono convexo con la imagen como `background-size: cover` sobre `area` (lo que
 /// sobra se recorta; la imagen no se deforma).
 pub fn banner_poly(p: &Painter, tex: &egui::TextureHandle, area: Rect, poly: &[Pos2]) {
+    banner_poly_tint(p, tex, area, poly, Color32::WHITE);
+}
+
+/// Como `banner_poly`, teñido con `tint` (p. ej. gris para un jugador que se está reconectando).
+pub fn banner_poly_tint(p: &Painter, tex: &egui::TextureHandle, area: Rect, poly: &[Pos2], tint: Color32) {
     if poly.len() < 3 {
         return;
     }
@@ -194,7 +199,7 @@ pub fn banner_poly(p: &Painter, tex: &egui::TextureHandle, area: Rect, poly: &[P
     let mut m = egui::Mesh::with_texture(tex.id());
     for q in poly {
         let (fx, fy) = ((q.x - area.left()) / area.width(), (q.y - area.top()) / area.height());
-        m.vertices.push(egui::epaint::Vertex { pos: *q, uv: pos2(u0 + fx * (u1 - u0), v0 + fy * (v1 - v0)), color: Color32::WHITE });
+        m.vertices.push(egui::epaint::Vertex { pos: *q, uv: pos2(u0 + fx * (u1 - u0), v0 + fy * (v1 - v0)), color: tint });
     }
     for i in 1..poly.len() as u32 - 1 {
         m.add_triangle(0, i, i + 1);

@@ -77,7 +77,7 @@ impl App {
         let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
         let to = self.connected_to.clone().unwrap_or_default();
         let avatars = room.as_ref().map(|r| self.room_avatars(ctx, r)).unwrap_or_default();
-        let banners: std::collections::HashMap<String, egui::TextureHandle> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|u| self.user_banner_tex(ctx, &u).map(|t| (u, t))).collect();
+        let banners: std::collections::HashMap<String, egui::TextureHandle> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|u| self.user_banner_tex(ctx, &u).or_else(|| self.muestra_banner(ctx, &u)).map(|t| (u, t))).collect();
         let frames: std::collections::HashMap<String, Vec<egui::Color32>> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().map(|u| { let f = self.user_frame(&u); (u, f) }).collect();
         let (players, admin, me_label, role) = match &room {
             Some(r) => {
@@ -134,6 +134,7 @@ impl App {
         let tab = (self.ov_tab as usize).min(4);
         let screen = ctx.content_rect();
         let input = !self.p5_sala_disc && self.ctl.is_none();
+        let reserved_tex = room.as_ref().map(|r| self.reserved_tex(ctx, r)).unwrap_or_default();
         let scr = self.p5_sala.get_or_insert_with(|| Box::new(p5::sala::Sala::new(ctx)));
         scr.tab = tab;
         let data = p5::sala::Data {
@@ -154,6 +155,7 @@ impl App {
             others_invite: room.as_ref().is_some_and(|r| r.others_invite),
             players,
             reserved: room.as_ref().map(|r| r.reserved.clone()).unwrap_or_default(),
+            reserved_tex,
             admin,
             can_invite: admin || room.as_ref().is_some_and(|r| r.others_invite),
             reqs,
@@ -382,6 +384,21 @@ impl App {
                 reserved: vec![(3, "MARCOS".into(), 105)],
                 ..Default::default()
             } };
+            // (muestra) `PUENTE_P5_PLAZAS=n` con la de 8: la misma sala con n plazas (como zz11 ?n=…;
+            // con menos de 6, tú pasas a J2)
+            let mut room = room;
+            if let Some(n) = std::env::var("PUENTE_P5_PLAZAS").ok().and_then(|v| v.parse::<u8>().ok()).filter(|_| ocho) {
+                let n = n.clamp(1, 8);
+                room.max = n;
+                if n < 6 {
+                    for mb in room.members.iter_mut() {
+                        mb.slot = match mb.user.as_str() { "JUGADOR" => 1, "LEO" => 2, "ANA" => 3, "KAI" => 4, _ => mb.slot };
+                    }
+                    room.reserved.clear();
+                }
+                room.members.retain(|mb| mb.spectator || mb.slot <= n);
+                room.reserved.retain(|r| r.0 <= n);
+            }
             let mut g = crate::library::LibShared::default();
             g.room = Some(room);
             g.chat = vec![(1, "MARCOS".into(), "se me ha ido el wifi".into()), (2, "MARCOS".into(), "vuelvo en nada".into()), (3, "JUGADOR".into(), "no cerréis la partida".into()), (4, String::new(), "Marcos se ha desconectado · su plaza se guarda 2:00".into())];
@@ -421,7 +438,7 @@ impl App {
         let chat: Vec<(String, String)> = chat.iter().rev().take(30).rev().cloned().collect();
         let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
         let avatars = room.as_ref().map(|r| self.room_avatars(ctx, r)).unwrap_or_default();
-        let banners: std::collections::HashMap<String, egui::TextureHandle> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|u| self.user_banner_tex(ctx, &u).map(|t| (u, t))).collect();
+        let banners: std::collections::HashMap<String, egui::TextureHandle> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().filter_map(|u| self.user_banner_tex(ctx, &u).or_else(|| self.muestra_banner(ctx, &u)).map(|t| (u, t))).collect();
         let frames: std::collections::HashMap<String, Vec<egui::Color32>> = room.as_ref().map(|r| r.members.iter().map(|m| m.user.clone()).collect::<Vec<_>>()).unwrap_or_default().into_iter().map(|u| { let f = self.user_frame(&u); (u, f) }).collect();
         let mut players: Vec<Player> = room.as_ref().map(|r| r.members.iter().map(|m| Player {
             id: m.id,
@@ -468,6 +485,7 @@ impl App {
         let tab = match self.ov_tab { 0 | 1 => self.ov_tab as usize, _ => 4 };
         let screen = ctx.content_rect();
         let input = !self.p5_sala_disc && self.ctl.is_none();
+        let reserved_tex = room.as_ref().map(|r| self.reserved_tex(ctx, r)).unwrap_or_default();
         let scr = self.p5_sala.get_or_insert_with(|| Box::new(p5::sala::Sala::new(ctx)));
         scr.tab = tab;
         let data = p5::sala::Data {
@@ -488,6 +506,7 @@ impl App {
             others_invite: room.as_ref().is_some_and(|r| r.others_invite),
             players,
             reserved: room.as_ref().map(|r| r.reserved.clone()).unwrap_or_default(),
+            reserved_tex,
             admin: true,
             can_invite: true,
             reqs,
@@ -638,6 +657,7 @@ impl App {
             others_invite: false,
             players,
             reserved: Vec::new(),
+            reserved_tex: Vec::new(),
             admin: true,
             can_invite: true,
             reqs: vec![Req { text: t("«LUCÍA» quiere unirse a la partida", "«LUCÍA» wants to join the game"), yes: RoomCmd::Approve { id: 9, ok: true }, no: RoomCmd::Approve { id: 9, ok: false } }],
@@ -665,5 +685,12 @@ impl App {
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
             let _ = scr.ui(&mut ui, data, false);
         });
+    }
+}
+
+impl App {
+    /// Foto y banner de quienes se están reconectando (por plaza; su nombre como usuario).
+    fn reserved_tex(&mut self, ctx: &egui::Context, r: &crate::room::RoomView) -> Vec<(u8, Option<egui::TextureHandle>, Option<egui::TextureHandle>)> {
+        r.reserved.iter().map(|(slot, name, _)| (*slot, self.user_avatar_tex(ctx, name), self.user_banner_tex(ctx, name).or_else(|| self.muestra_banner(ctx, name)))).collect()
     }
 }
