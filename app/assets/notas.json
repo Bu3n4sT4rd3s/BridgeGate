@@ -1,5 +1,15 @@
 [
   {
+    "build": 443,
+    "fecha": "09.12",
+    "items": [
+      [
+        "arreglo",
+        "Mac: se conecta al servidor (antes se quedaba en «Conectando con el servidor…»)"
+      ]
+    ]
+  },
+  {
     "build": 441,
     "fecha": "09.12",
     "items": [
