@@ -473,7 +473,14 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
             let active = active.clone();
             let approver = approver.clone();
             Box::new(move |key: &str| {
-                let c = peer_cfg(key)?;
+                // sin permisos (bloqueado, nivel sin «entrar» o desconocido): fuera. Antes `?`
+                // devolvía None, que aquí significa «aceptar». Los emparejados del sistema
+                // antiguo conservan sus permisos guardados.
+                let legacy = || Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key);
+                let Some(c) = peer_cfg(key).or_else(legacy) else {
+                    info!("conexión rechazada: sin permiso para entrar");
+                    return Some("no tienes permiso para entrar en este PC".into());
+                };
                 // (este PC está jugando en otro: no se le puede usar a la vez)
                 if crate::update::BUSY_CLIENT.load(Ordering::SeqCst) {
                     info!("conexión de «{}» rechazada: este PC está en otra sesión", c.shown_name());
@@ -1851,7 +1858,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     win::library::notice("Este PC no acepta archivos tuyos (pídele permiso)");
                 } else if let Ok(meta) = serde_json::from_slice::<crate::library::FileMeta>(payload) {
                     let fresh = !s.file.as_ref().is_some_and(|f| f.recv.meta.id == meta.id);
-                    if fresh && meta.size <= 4_000_000_000 {
+                    // (los trozos tienen que cuadrar con el tamaño: si no, un número enorme de trozos
+                    // agotaba la memoria)
+                    let chunks_ok = meta.chunks as u64 == meta.size.div_ceil(crate::library::FILE_CHUNK as u64).max(1);
+                    if fresh && chunks_ok && meta.size <= 2_000_000_000 {
                         let name: String = std::path::Path::new(&meta.name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archivo".into());
                         let dir = downloads_dir();
                         let _ = std::fs::create_dir_all(&dir);
@@ -1893,9 +1903,22 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         send(&transport, &s.tx, kind::FILE_ACK, &fin_ack);
                     }
                     s.file = None;
-                    let fin = part.with_file_name(&name);
-                    let _ = std::fs::remove_file(&fin);
+                    // (sin pisar uno que ya exista: «nombre (2).ext»…)
+                    let mut fin = part.with_file_name(&name);
+                    let (stem, ext) = { let p = std::path::Path::new(&name); (p.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default(), p.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default()) };
+                    let mut n = 2;
+                    while fin.exists() && n < 1000 {
+                        fin = part.with_file_name(format!("{stem} ({n}){ext}"));
+                        n += 1;
+                    }
                     let _ = std::fs::rename(&part, &fin);
+                    // marca «descargado de internet»: Windows avisa (SmartScreen) antes de abrir un .exe
+                    #[cfg(windows)]
+                    {
+                        let mut ads = fin.clone().into_os_string();
+                        ads.push(":Zone.Identifier");
+                        let _ = std::fs::write(&ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+                    }
                     info!("archivo recibido: {}", fin.display());
                     if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "archivo") {
                         let dir = fin.parent().map(|p| p.display().to_string()).unwrap_or_default();
@@ -1942,7 +1965,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         }
                         crate::library::action::LAUNCH => win::library::launch_from(&id, true),
                         crate::library::action::CLOSE => win::library::close(),
-                        crate::library::action::HIDE => win::library::hide(&id),
+                        crate::library::action::HIDE if may => win::library::hide(&id),
                         _ => {}
                     }
                 }
@@ -1983,8 +2006,17 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                     },
                     Ok(crate::room::Applied::VotePassed(crate::room::VoteKind::Game { id, name })) => {
-                        info!("la partida ha votado cambiar a «{name}»");
-                        win::library::launch_from(&id, true);
+                        // (con los mismos filtros que abrirlo a mano: juegos denegados y, con el PC
+                        // bloqueado, por el agente; nunca como SYSTEM)
+                        let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
+                        if win::desktop::is_agent() {
+                            agent_launch(&c_key, &id, &denied);
+                        } else if win::library::list_for(&denied).1.iter().any(|g| g.id == id) {
+                            info!("la partida ha votado cambiar a «{name}»");
+                            win::library::launch_from(&id, true);
+                        } else {
+                            warn!("votación para un juego al que no hay acceso: {id}");
+                        }
                     }
                     Ok(a) => apply_room_effect(a),
                     Err(e) => send(&transport, &s.tx, kind::NOTICE, e.as_bytes()),

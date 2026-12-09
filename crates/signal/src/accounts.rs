@@ -405,6 +405,7 @@ impl Accounts {
 
     fn delete_account(&mut self, acc: &str) {
         if let Some(a) = self.store.accounts.remove(acc) {
+            crate::xp::forget(acc);
             for d in a.devices {
                 self.by_device.remove(&d.id);
                 self.store.configs.remove(&d.id);
