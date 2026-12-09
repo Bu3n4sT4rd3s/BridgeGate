@@ -1,6 +1,7 @@
 //! P-90 · Sala / overlay de la partida (prototipo `r_sala.html`): a la izquierda el juego que corre
 //! detrás con un velo (nombre, tiempo, mi papel, estadísticas y «VOLVER AL JUEGO»); en medio las
-//! pestañas (Q/E); a la derecha la pestaña: jugadores J1-J4, espectadores, peticiones y el chat.
+//! pestañas (Q/E); a la derecha la pestaña: jugadores J1-J8 (4 × 2, `zz8_ocho.html?v=ov`),
+//! espectadores, peticiones y el chat.
 
 use super::*;
 use crate::room::RoomCmd;
@@ -182,7 +183,7 @@ impl Sala {
         let typing = ctx.text_edit_focused() || ctx.memory(|m| m.has_focus(egui::Id::new(("p5tf", "sala_chat"))));
         let k = |key: Key| if input && !typing { ctx.input(|i| i.events.iter().filter(|e| matches!(e, egui::Event::Key { key: kk, pressed: true, modifiers, .. } if *kk == key && !modifiers.ctrl)).count()) as isize } else { 0 };
         // orden de los jugadores en pantalla: J1..Jmax, luego espectadores
-        let slots = d.max.clamp(1, 4);
+        let slots = d.max.clamp(1, 8);
         let mut order: Vec<usize> = Vec::new();
         for n in 1..=slots {
             if let Some(i) = d.players.iter().position(|pl| pl.slot == n && !pl.spectator) {
@@ -244,7 +245,7 @@ impl Sala {
             }
             if self.tab == 0 && !d.covered {
                 let n = order.len();
-                let mv = k(Key::ArrowRight) - k(Key::ArrowLeft) + 2 * (k(Key::ArrowDown) - k(Key::ArrowUp));
+                let mv = k(Key::ArrowRight) - k(Key::ArrowLeft) + 4 * (k(Key::ArrowDown) - k(Key::ArrowUp));
                 if mv != 0 && n > 0 {
                     self.sel = (self.sel as isize + mv).clamp(0, n as isize - 1) as usize;
                     sfx::nav("mover");
@@ -437,27 +438,31 @@ impl Sala {
         text(p, l, x, 176.0, Align2::LEFT_CENTER, &extra, mono(), 13.0, 4.0, G5);
         text(p, l, cx, 218.0, Align2::LEFT_CENTER, &format!("{} {players} / {}", tx("JUGADORES", "PLAYERS"), d.max), mono(), 13.0, 5.0, G5);
         p.line_segment([l.p(cx + 200.0, 218.0), l.p(1824.0, 218.0)], l.stroke(1.0, G3));
-        // plazas
-        let slots = d.max.clamp(1, 4);
+        // plazas: rejilla de 4 × 2 (J1-J4 arriba, J5-J8 abajo), todas iguales
+        let slots = d.max.clamp(1, 8);
+        const CW: f32 = (866.0 - 30.0) / 4.0;
+        const CH: f32 = 124.0;
         for n in 1..=slots {
             let i = (n - 1) as usize;
             let pl = d.players.iter().enumerate().find(|(_, pl)| pl.slot == n && !pl.spectator);
             let now = std::time::Instant::now();
             let first = self.pl_in.is_empty();
             let ein = pl.map(|(_, pl)| {
-                let t0 = *self.pl_in.entry(pl.id).or_insert(if first { now + std::time::Duration::from_millis(120 * i as u64) } else { now });
+                let t0 = *self.pl_in.entry(pl.id).or_insert(if first { now + std::time::Duration::from_millis(90 * i as u64) } else { now });
                 if reduce_motion() { 1.0 } else { (now.saturating_duration_since(t0).as_secs_f32() / 0.5).clamp(0.0, 1.0) }
             }).unwrap_or(1.0);
             if ein < 1.0 {
                 ui.ctx().request_repaint();
             }
-            let (x, y) = (cx + (i % 2) as f32 * 446.0 + 40.0 * (1.0 - ease(ein)), 238.0 + (i / 2) as f32 * 132.0);
-            let r = l.r(x, y, 420.0, 116.0);
+            let (x, y) = (cx + (i % 4) as f32 * (CW + 10.0) + 30.0 * (1.0 - ease(ein)), 238.0 + (i / 4) as f32 * (CH + 10.0));
+            let r = l.r(x, y, CW, CH);
             let on = pl.is_some_and(|(pi, _)| order.get(self.sel) == Some(&pi));
-            p.text(l.p(x + 404.0, y + 34.0), Align2::RIGHT_CENTER, format!("J{n}"), l.font(bcb(), 46.0), G3);
+            let num = |p: &Painter| {
+                p.text(l.p(x + CW - 10.0, y + 4.0), Align2::RIGHT_TOP, format!("J{n}"), l.font(bc(), 40.0), Color32::from_white_alpha(20));
+            };
             match pl {
                 Some((pi, pl)) => {
-                    p.rect_filled(r, 0.0, Color32::from_rgb(0x16, 0x16, 0x19));
+                    p.rect_filled(r, 0.0, Color32::from_rgb(0x14, 0x14, 0x16));
                     // (su banner de fondo, recortado al tamaño de la ficha y oscurecido para leer el texto)
                     if let Some(t) = &pl.banner {
                         let [tw, th] = t.size();
@@ -472,8 +477,9 @@ impl Sala {
                         p.image(t.id(), r, uv, Color32::WHITE);
                         p.rect_filled(r, 0.0, Color32::from_black_alpha(150));
                     }
-                    p.rect_stroke(r, 0.0, l.stroke(if on { 4.0 } else { 2.0 }, if on { B } else { G3 }), egui::StrokeKind::Inside);
-                    self.member(ui, p, l, x, y, pl, true);
+                    num(p);
+                    p.rect_stroke(r, 0.0, l.stroke(3.0, if on || pl.me { B } else { G3 }), egui::StrokeKind::Inside);
+                    self.card(p, l, x, y, n, pl);
                     if ein < 1.0 {
                         p.rect_filled(r.expand(l.s(3.0)), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * (1.0 - ease(ein))) as u8));
                     }
@@ -484,21 +490,30 @@ impl Sala {
                 }
                 None => {
                     if let Some((_, name, secs)) = d.reserved.iter().find(|r| r.0 == n) {
+                        // reconectando: la ficha apagada con la cuenta atrás
                         p.rect_filled(r, 0.0, Color32::from_rgb(0x12, 0x12, 0x14));
-                        text(p, l, x + 104.0, y + 38.0, Align2::LEFT_CENTER, &name.to_uppercase(), inter(), 30.0, -1.0, G5);
-                        text(p, l, x + 104.0, y + 90.0, Align2::LEFT_CENTER, &format!("{} · {} {}:{:02}", tx("RECONECTANDO", "RECONNECTING"), tx("SE GUARDA", "KEPT"), secs / 60, secs % 60), mono(), 12.0, 3.0, G4);
+                        num(p);
+                        p.rect_stroke(r, 0.0, l.stroke(3.0, G3), egui::StrokeKind::Inside);
+                        let c = l.p(x + 33.0, y + 33.0);
+                        p.circle_filled(c, l.s(21.0), G5.gamma_multiply(0.6));
+                        let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        p.text(c, Align2::CENTER_CENTER, letter, l.font(bc(), 24.0), N);
+                        let clip = p.with_clip_rect(l.r(x + 60.0, y + 8.0, CW - 70.0, 40.0).intersect(p.clip_rect()));
+                        text(&clip, l, x + 64.0, y + 24.0, Align2::LEFT_CENTER, &name.to_uppercase(), inter(), 22.0, -0.5, G5);
+                        text(p, l, x + 12.0, y + CH - 16.0, Align2::LEFT_CENTER, &format!("{} · {}:{:02}", tx("RECONECTANDO", "RECONNECTING"), secs / 60, secs % 60), mono(), 10.0, 1.5, G4);
                     } else {
                         let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
                         for k in 0..4 {
-                            p.extend(Shape::dashed_line(&[pts[k], pts[(k + 1) % 4]], l.stroke(2.0, G3), l.s(8.0), l.s(6.0)));
+                            p.extend(Shape::dashed_line(&[pts[k], pts[(k + 1) % 4]], l.stroke(3.0, G3), l.s(8.0), l.s(6.0)));
                         }
-                        text(p, l, x + 28.0, y + 56.0, Align2::LEFT_CENTER, &tx("LIBRE", "FREE"), inter(), 30.0, -1.0, G3);
+                        p.text(l.p(x + CW - 10.0, y + 4.0), Align2::RIGHT_TOP, format!("J{n}"), l.font(bc(), 40.0), Color32::from_white_alpha(16));
+                        text(p, l, x + 12.0, y + CH / 2.0, Align2::LEFT_CENTER, &tx("LIBRE", "FREE"), inter(), 22.0, -0.5, Color32::from_rgb(0x55, 0x55, 0x5B));
                     }
                 }
             }
         }
         // espectadores
-        let mut y = 238.0 + ((slots as f32) / 2.0).ceil() * 132.0 + 18.0;
+        let mut y = 238.0 + ((slots as f32) / 4.0).ceil() * (CH + 10.0) + 14.0;
         let specs: Vec<(usize, &Player)> = d.players.iter().enumerate().filter(|(_, pl)| pl.spectator).collect();
         let tr = text(p, l, cx, y, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 13.0, 5.0, G5);
         // (los chips, tras el texto: con 13 px y espaciado 5 ocupaba más de lo previsto y tapaba el «/ 4»)
@@ -760,54 +775,59 @@ impl Sala {
         }
     }
 
-    fn member(&self, _ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, pl: &Player, _big: bool) {
-        let c = l.p(x + 54.0, y + 58.0);
-        p.circle_filled(c, l.s(36.0), B);
+    /// Ficha de un jugador en la rejilla (zz8 `.cj`): foto, nombre, etiquetas y su mando virtual.
+    fn card(&self, p: &Painter, l: &Lienzo, x: f32, y: f32, n: u8, pl: &Player) {
+        let c = l.p(x + 33.0, y + 33.0);
+        p.circle_filled(c, l.s(21.0), B);
         // marco del perfil: aro con sus colores (en degradado alrededor)
         if !pl.frame.is_empty() {
-            let n = 48;
-            let r = l.s(39.0);
-            for k in 0..n {
-                let (a0, a1) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
-                let f = k as f32 / n as f32 * pl.frame.len() as f32;
+            let segs = 40;
+            let r = l.s(23.5);
+            for k in 0..segs {
+                let (a0, a1) = (k as f32 / segs as f32 * std::f32::consts::TAU, (k + 1) as f32 / segs as f32 * std::f32::consts::TAU);
+                let f = k as f32 / segs as f32 * pl.frame.len() as f32;
                 let (i0, t) = (f.floor() as usize % pl.frame.len(), f.fract());
                 let col = pl.frame[i0].lerp_to_gamma(pl.frame[(i0 + 1) % pl.frame.len()], t);
-                p.line_segment([c + egui::vec2(a0.cos(), a0.sin()) * r, c + egui::vec2(a1.cos(), a1.sin()) * r], egui::Stroke::new(l.s(5.0), col));
+                p.line_segment([c + egui::vec2(a0.cos(), a0.sin()) * r, c + egui::vec2(a1.cos(), a1.sin()) * r], egui::Stroke::new(l.s(3.5), col));
             }
         }
         if let Some(t) = &pl.avatar {
-            let r = Rect::from_center_size(c, l.v(66.0, 66.0));
-            p.add(egui::epaint::RectShape::filled(r, l.s(33.0), Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+            let r = Rect::from_center_size(c, l.v(40.0, 40.0));
+            p.add(egui::epaint::RectShape::filled(r, l.s(20.0), Color32::WHITE).with_texture(t.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
         } else {
             let letter: String = pl.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(c, Align2::CENTER_CENTER, letter, l.font(inter(), 34.0), N);
+            p.text(c, Align2::CENTER_CENTER, letter, l.font(bc(), 24.0), N);
         }
+        let w = (866.0 - 30.0) / 4.0;
         let name = if pl.me { tx("TÚ", "YOU") } else { pl.name.to_uppercase() };
-        text(p, l, x + 104.0, y + 30.0, Align2::LEFT_CENTER, &name, inter(), 30.0, -1.0, B);
+        let clip = p.with_clip_rect(l.r(x + 60.0, y + 6.0, w - 66.0, 36.0).intersect(p.clip_rect()));
+        text(&clip, l, x + 64.0, y + 24.0, Align2::LEFT_CENTER, &name, inter(), 22.0, -0.5, B);
         let mut tags: Vec<(String, bool)> = Vec::new();
         if pl.admin {
-            tags.push((tx("◆ ADMIN", "◆ ADMIN"), true));
+            tags.push(("ADMIN".to_string(), true));
         }
-        tags.push((if pl.keyboard { tx("TECLADO", "KEYBOARD") } else { tx("MANDO", "CONTROLLER") }, pl.keyboard));
+        tags.push((if pl.keyboard { tx("TECLADO", "KEYBOARD") } else { tx("MANDO", "PAD") }, false));
         if pl.muted {
             tags.push((tx("SILENCIADO", "MUTED"), false));
         }
-        let mut tx_ = x + 104.0;
+        let mut tx_ = x + 64.0;
         for (t, filled) in tags {
-            let g = galley(p, l, &t, bcb(), 14.0, 0.0, if filled { N } else { B });
-            let r = l.r(tx_, y + 52.0, g.size().x / l.scale + 18.0, 22.0);
-            let q = skew_quad(r, -10.0).to_vec();
-            if filled {
-                p.add(Shape::convex_polygon(q, B, Stroke::NONE));
-            } else {
-                p.add(Shape::closed_line(q, l.stroke(1.5, B)));
+            let g = galley(p, l, &t, bc(), 11.0, 0.0, if filled { N } else { B });
+            let tw = g.size().x / l.scale + 8.0;
+            if tx_ + tw > x + w - 6.0 {
+                break;
             }
-            let gw = g.size().x;
+            let r = l.r(tx_, y + 39.0, tw, 16.0);
+            if filled {
+                p.rect_filled(r, 0.0, B);
+            } else {
+                p.rect_stroke(r, 0.0, l.stroke(2.0, B), egui::StrokeKind::Inside);
+            }
             p.galley(r.center() - g.size() / 2.0, g, N);
-            tx_ += gw / l.scale + 26.0;
+            tx_ += tw + 4.0;
         }
-        let clip = p.with_clip_rect(l.r(x + 100.0, y + 78.0, 310.0, 30.0));
-        text(&clip, l, x + 104.0, y + 92.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 12.0, 3.0, G4);
+        let clip = p.with_clip_rect(l.r(x + 8.0, y + 96.0, w - 16.0, 24.0).intersect(p.clip_rect()));
+        text(&clip, l, x + 12.0, y + 124.0 - 16.0, Align2::LEFT_CENTER, &tx(&format!("MANDO VIRTUAL {n}"), &format!("VIRTUAL PAD {n}")), mono(), 10.0, 1.5, G5);
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -354,7 +354,7 @@ impl App {
         let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
         const SCHED: [Option<(u8, u8)>; 5] = [None, Some((17, 21)), Some((16, 22)), Some((18, 23)), Some((10, 22))];
         const LIMIT: [Option<u32>; 7] = [None, Some(30), Some(60), Some(90), Some(120), Some(180), Some(240)];
-        let keys = ["enter", "ask", "multi", "schedule", "limit", "games", "desktop", "locked", "power", "clipboard", "files"];
+        let keys = ["enter", "ask", "multi", "multi_max", "schedule", "limit", "games", "desktop", "locked", "power", "clipboard", "files"];
         let levels = [self.prof.access.mine.clone(), self.prof.access.friends.clone(), self.prof.access.guests.clone()];
         let yes = t("SÍ", "YES");
         let rows_text: Vec<(String, String)> = perm_rows().into_iter().map(|(k, a, b)| (k.to_string(), format!("{a}\u{1}{b}"))).collect();
@@ -363,6 +363,7 @@ impl App {
                 "schedule" => (t("Horario", "Schedule"), t("Fuera de ese horario no puede entrar. Enter abre el horario por días.", "Outside those hours they can't come in. Enter opens the schedule by day.")),
                 "limit" => (t("Límite al día", "Daily limit"), t("Tiempo al día como mucho. Enter abre el horario por días.", "Time per day at most. Enter opens the schedule by day.")),
                 "games" => (t("Juegos que puede abrir", "Games they can open"), t("Enter abre la lista de juegos de este PC.", "Enter opens this PC's game list.")),
+                "multi_max" => (t("Hasta cuántos jugadores", "Up to how many players"), t("Cuántos pueden jugar a la vez en la partida a la que se une (2, 4, 6 u 8). Enter cambia.", "How many can play at once in the game they join (2, 4, 6 or 8). Enter changes it.")),
                 _ => rows_text.iter().find(|(kk, _)| kk == k).map(|(_, v)| {
                     let mut it = v.split('\u{1}');
                     (it.next().unwrap_or_default().to_string(), it.next().unwrap_or_default().trim_start_matches("⚠ ").to_string())
@@ -379,6 +380,7 @@ impl App {
                     "limit" => Cell { text: limit_text(&p.week_view()), on: None, na: false },
                     "games" => Cell { text: if p.denied.is_empty() { t("TODOS", "ALL") } else { t(&format!("TODOS MENOS {}", p.denied.len()), &format!("ALL BUT {}", p.denied.len())) }, on: None, na: false },
                     "ask" if c == 0 => Cell { text: String::new(), on: None, na: true },
+                    "multi_max" => Cell { text: t(&format!("HASTA {}", p.multi_max.clamp(2, 8)), &format!("UP TO {}", p.multi_max.clamp(2, 8))), on: None, na: !p.multi },
                     _ => {
                         let v = get(p, k);
                         Cell { text: if v { yes.clone() } else { "NO".into() }, on: Some(v), na: false }
@@ -387,7 +389,7 @@ impl App {
             });
             let group = match i {
                 0 => Some(t("ENTRADA", "ENTRY")),
-                6 => Some(t("CONTROL DEL PC", "PC CONTROL")),
+                7 => Some(t("CONTROL DEL PC", "PC CONTROL")),
                 _ => None,
             };
             rows.push(MRow { group, title, help, cells });
@@ -399,13 +401,19 @@ impl App {
             Some(o) if o.count() > 0 => format!("{} EXC.", o.count()),
             _ => String::new(),
         };
-        let mut people: Vec<Person> = friends.iter().map(|f| Person { name: f.clone(), kind: t("amigo", "friend"), badge: badge(f), avatar: None }).collect();
+        let mut people: Vec<Person> = friends.iter().map(|f| Person { name: f.clone(), kind: t("amigo", "friend"), badge: badge(f), avatar: None, banner: None }).collect();
         for u in self.prof.access_ex.keys().filter(|u| !friends.contains(u)) {
-            people.push(Person { name: u.clone(), kind: t("con código", "with a code"), badge: badge(u), avatar: None });
+            people.push(Person { name: u.clone(), kind: t("con código", "with a code"), badge: badge(u), avatar: None, banner: None });
         }
-        // (las fotos de perfil: antes solo salía la inicial)
+        if muestra_banner_on() {
+            for (n, k, b) in [("ANA", t("amigos", "friends"), "1 EXC."), ("LUCÍA", t("con código", "with a code"), "2 EXC."), ("KAI", t("con código · sin acceso", "with a code · no access"), "1 EXC.")] {
+                people.push(Person { name: n.into(), kind: k, badge: b.into(), avatar: None, banner: None });
+            }
+        }
+        // (las fotos y los banners de perfil: antes solo salía la inicial)
         for p in people.iter_mut() {
             p.avatar = self.user_avatar_tex(&ctx, &p.name).map(|t| t.id());
+            p.banner = self.user_banner_tex(&ctx, &p.name).or_else(|| self.muestra_banner(&ctx, &p.name));
         }
         let lvl = |p: &Perms| if p.desktop { t("TODO", "ALL") } else { t("SOLO JUGAR", "PLAY ONLY") };
         let summary = t(
@@ -493,6 +501,11 @@ impl App {
                         changed = false;
                         self.p5_acc_games = Some(c);
                     }
+                    "multi_max" => {
+                        // 2 → 4 → 6 → 8 → 2
+                        p.multi_max = if p.multi_max >= 8 { 2 } else { (p.multi_max.clamp(2, 8) / 2 + 1) * 2 };
+                        super::p5::sfx::play("interruptor");
+                    }
                     k => {
                         let v = get(p, k);
                         set(p, k, !v);
@@ -504,6 +517,59 @@ impl App {
         if changed {
             let _ = profile::save_profile(&self.prof);
         }
+    }
+}
+
+/// (muestra) banners de ejemplo en Accesos: `PUENTE_P5_BANNER` (con `PUENTE_P5_MUESTRA`).
+fn muestra_banner_on() -> bool {
+    std::env::var_os("PUENTE_P5_MUESTRA").is_some() && std::env::var_os("PUENTE_P5_BANNER").is_some()
+}
+
+impl App {
+    /// (muestra) un banner de ejemplo (degradado o rayas) para cada persona, como los del prototipo zz10.
+    fn muestra_banner(&mut self, ctx: &egui::Context, user: &str) -> Option<egui::TextureHandle> {
+        if !muestra_banner_on() {
+            return None;
+        }
+        let key = format!("muestra_banner:{user}");
+        if let Some(t) = self.textures.get(&key) {
+            return t.clone();
+        }
+        let (w, h) = (600usize, 200usize);
+        let kind = user.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) % 4;
+        let lerp = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+        let hex = |c: u32| [((c >> 16) & 255) as f32, ((c >> 8) & 255) as f32, (c & 255) as f32];
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+                let c = match if user == "ANA" { 0 } else { kind } {
+                    // 115° morado → rojo → naranja
+                    0 => {
+                        let t = (fx * 0.9 + fy * 0.42) / 1.32;
+                        if t < 0.55 { lerp(hex(0x3B1D4A), hex(0xB8324A), t / 0.55) } else { lerp(hex(0xB8324A), hex(0xF0A44A), (t - 0.55) / 0.45) }
+                    }
+                    // rayas a −55° sobre gris
+                    1 => {
+                        let base = lerp(hex(0x4A4A52), hex(0x141416), (fx * 0.8 + fy * 0.5) / 1.3);
+                        let s = ((x as f32 * 0.82 + y as f32 * 0.57) / 26.0).fract();
+                        if s < 0.38 { lerp(base, [255.0; 3], 0.13) } else { base }
+                    }
+                    // azul
+                    2 => lerp(hex(0x1C3550), hex(0x3F7A8C), fx),
+                    // anillos claros sobre gris oscuro
+                    _ => {
+                        let base = lerp(hex(0x2A2A2E), hex(0x101012), fy);
+                        let d = ((x as f32 - w as f32 * 0.2).powi(2) + (y as f32 - h as f32 * 1.2).powi(2)).sqrt();
+                        if (d / 18.0).fract() < 0.33 { lerp(base, [255.0; 3], 0.11) } else { base }
+                    }
+                };
+                px.extend_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, 255]);
+            }
+        }
+        let t = ctx.load_texture(key.clone(), egui::ColorImage::from_rgba_unmultiplied([w, h], &px), super::p5::TEX);
+        self.textures.insert(key, Some(t.clone()));
+        Some(t)
     }
 }
 
@@ -567,6 +633,11 @@ impl App {
                 let lv = if get(&base, k) { t("COMO SU NIVEL (SÍ)", "AS LEVEL (YES)") } else { t("COMO SU NIVEL (NO)", "AS LEVEL (NO)") };
                 let cur = match *over(&mut o, k) { None => 0, Some(true) => 1, Some(false) => 2 };
                 add(&format!("p:{k}"), Row::Chips { title, help: help.replace('⚠', "").trim().to_string(), opts: vec![lv, t("SÍ", "YES"), "NO".into()], cur });
+                if k == "multi" {
+                    // hasta cuántos jugadores a la vez (2/4/6/8) en la partida a la que se une
+                    let cur = match o.multi_max { None => 0, Some(n) => (n.clamp(2, 8) / 2) as usize };
+                    add("multi_max", Row::Chips { title: t("Hasta cuántos jugadores", "Up to how many players"), help: t("Cuántos pueden jugar a la vez en la partida a la que se une.", "How many can play at once in the game they join."), opts: vec![t(&format!("COMO SU NIVEL ({})", base.multi_max.clamp(2, 8)), &format!("AS LEVEL ({})", base.multi_max.clamp(2, 8))), "2".into(), "4".into(), "6".into(), "8".into()], cur });
+                }
             }
             add("", Row::Group(t("CUÁNDO Y CUÁNTO", "WHEN AND HOW LONG")));
             let own = o.week.is_some() || o.schedule.is_some() || o.daily_min.is_some() || o.days.is_some();
@@ -586,10 +657,11 @@ impl App {
         if !o.is_empty() {
             add("clear", Row::Button { title: t("Quitar sus excepciones", "Remove their exceptions"), help: t("Vuelve a seguir su nivel en todo.", "Back to following their level in everything."), label: t("QUITAR", "REMOVE") });
         }
-        let changes = [o.multi, o.desktop, o.locked, o.power, o.clipboard, o.files, o.ask].iter().filter(|x| x.is_some()).count() + (o.schedule.is_some() || o.week.is_some()) as usize + o.daily_min.is_some() as usize + o.denied.is_some() as usize;
+        let changes = [o.multi, o.desktop, o.locked, o.power, o.clipboard, o.files, o.ask].iter().filter(|x| x.is_some()).count() + o.multi_max.is_some() as usize + (o.schedule.is_some() || o.week.is_some()) as usize + o.daily_min.is_some() as usize + o.denied.is_some() as usize;
         let history: Vec<(String, String, String)> = profile::room_history().into_iter().filter(|r| r.players.iter().any(|p| p.contains(user))).rev().take(8).map(|r| (profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.games.join(", "))).collect();
         let avatar = self.user_avatar_tex(&ctx, user).map(|t| t.id());
-        let data = super::p5::persona::Data { user: user.to_string(), level: if friend { t("Amigos", "Friends") } else { t("Con código", "With a code") }, blocked: o.blocked, changes, history, avatar, notices: self.notice_count() };
+        let banner = self.user_banner_tex(&ctx, user).or_else(|| self.muestra_banner(&ctx, user));
+        let data = super::p5::persona::Data { user: user.to_string(), level: if friend { t("Amigos", "Friends") } else { t("Con código", "With a code") }, blocked: o.blocked, changes, history, avatar, banner, notices: self.notice_count() };
         let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
         let scr = self.p5_persona.get_or_insert_with(|| Box::new(super::p5::persona::Persona::new(&ctx, user)));
         if scr.user != user {
@@ -604,6 +676,7 @@ impl App {
             match (&rows[i], key.as_str()) {
                 (Row::Switch { on, .. }, "blocked") => o.blocked = !on,
                 (Row::Chips { cur, .. }, k) if k.starts_with("p:") => *over(&mut o, &k[2..]) = match cur { 1 => Some(true), 2 => Some(false), _ => None },
+                (Row::Chips { cur, .. }, "multi_max") => o.multi_max = (*cur > 0).then(|| *cur as u8 * 2),
                 (Row::Chips { cur: 0, .. }, "week") => {
                     o.week = None;
                     o.schedule = None;

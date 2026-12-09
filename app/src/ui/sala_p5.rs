@@ -358,7 +358,21 @@ impl App {
         if self.shared.is_none() {
             use crate::room::{MemberView, RoomView};
             let m = |id, user: &str, slot, admin, keyboard, spectator| MemberView { id, user: user.into(), device: String::new(), admin, keyboard, spectator, slot, pcs: 1, ..Default::default() };
-            let room = RoomView {
+            let ocho = std::env::var_os("PUENTE_P5_OCHO").is_some();
+            let room = if ocho {
+                // (muestra de 8 jugadores, prototipo zz8_ocho ?v=ov)
+                RoomView {
+                    you: 6,
+                    members: vec![m(1, "JUGADOR", 1, true, true, false), m(2, "ANA", 2, false, false, false), m(3, "KAI", 3, false, false, false), m(5, "IRIS", 5, false, false, false), m(6, "LEO", 6, false, true, false), m(7, "LUNA", 0, false, false, true)],
+                    max: 8,
+                    max_spectators: 4,
+                    ps4_extra: 2,
+                    status: "jugando".into(),
+                    game: "Iron Tide".into(),
+                    reserved: vec![(4, "MARCOS".into(), 105)],
+                    ..Default::default()
+                }
+            } else { RoomView {
                 you: 2,
                 members: vec![m(1, "ANA", 1, false, true, false), m(2, "JUGADOR", 2, true, false, false), m(4, "KAI", 0, false, false, true), m(5, "LUCÍA", 0, false, false, true)],
                 max: 4,
@@ -367,7 +381,7 @@ impl App {
                 game: "Iron Tide".into(),
                 reserved: vec![(3, "MARCOS".into(), 105)],
                 ..Default::default()
-            };
+            } };
             let mut g = crate::library::LibShared::default();
             g.room = Some(room);
             g.chat = vec![(1, "MARCOS".into(), "se me ha ido el wifi".into()), (2, "MARCOS".into(), "vuelvo en nada".into()), (3, "JUGADOR".into(), "no cerréis la partida".into()), (4, String::new(), "Marcos se ha desconectado · su plaza se guarda 2:00".into())];

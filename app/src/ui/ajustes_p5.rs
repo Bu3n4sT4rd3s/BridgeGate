@@ -133,7 +133,7 @@ impl App {
                     }
                 }
                 add("", Row::Group(t("REGLAS DE LA PARTIDA (POR DEFECTO)", "GAME RULES (DEFAULT)")));
-                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("Lo mismo que «Plazas de jugador» en Compartir. El admin puede cambiarlo durante la partida.", "Same as «Player seats» in Share. The admin can change it during the game."), opts: (2..=4).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(2, 4) - 2) as usize });
+                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("Lo mismo que «Plazas de jugador» en Compartir. El admin puede cambiarlo durante la partida.", "Same as «Player seats» in Share. The admin can change it during the game."), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(1, 8) - 1) as usize });
                 add("rr_appr", Row::Chips { title: t("Quién deja entrar a una partida en curso", "Who lets people into a game in progress"), help: String::new(), opts: vec![t("EL ADMIN", "THE ADMIN"), t("YO", "ME"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match self.prof.room_approval { 2 => 1, 0 => 2, _ => 0 } });
                 add("rr_own", Row::Switch { title: t("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking"), help: String::new(), on: self.prof.own_pcs_direct });
                 add("rr_spec", Row::Chips { title: t("Espectadores como máximo", "Max spectators"), help: String::new(), opts: RR_SPEC.iter().map(|n| n.to_string()).collect(), cur: RR_SPEC.iter().position(|n| *n >= self.prof.room_spectators).unwrap_or(RR_SPEC.len() - 1) });
@@ -424,7 +424,7 @@ impl App {
                 }
                 (_, "pin_del") => backend::set_unlock_pin(None),
                 (Row::Chips { cur, .. }, "rr_max") => {
-                    self.prof.room_max = *cur as u8 + 2;
+                    self.prof.room_max = *cur as u8 + 1;
                     save = true;
                 }
                 (Row::Chips { cur, .. }, "rr_appr") => {

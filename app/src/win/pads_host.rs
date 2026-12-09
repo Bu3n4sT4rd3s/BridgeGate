@@ -7,7 +7,88 @@
 use crate::net::{MAX_PADS, PadState};
 use std::sync::Arc;
 use tracing::{info, warn};
-use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
+use vigem_client::{Client, DS4Report, DualShock4Wired, TargetId, XButtons, XGamepad, Xbox360Wired};
+
+/// Mando virtual: Xbox 360 mientras queden huecos de XInput (Windows solo deja 4); a partir de
+/// ahí, PS4 (DualShock 4), para llegar a 8 jugadores. (Los PS4 virtuales no tienen vibración.)
+enum Target {
+    X(Xbox360Wired<Arc<Client>>),
+    D(DualShock4Wired<Arc<Client>>),
+}
+
+impl Target {
+    fn update(&mut self, g: &XGamepad) -> Result<(), vigem_client::Error> {
+        match self {
+            Target::X(t) => t.update(g),
+            Target::D(t) => t.update(&ds4_report(g)),
+        }
+    }
+    fn unplug(&mut self) -> Result<(), vigem_client::Error> {
+        match self {
+            Target::X(t) => t.unplug(),
+            Target::D(t) => t.unplug(),
+        }
+    }
+    fn kind(&self) -> &'static str {
+        match self {
+            Target::X(_) => "Xbox 360",
+            Target::D(_) => "PS4",
+        }
+    }
+}
+
+/// Mandos PS4 virtuales enchufados ahora (todas las sesiones): la sala avisa de que el juego
+/// puede no verlos (muchos solo admiten 4 mandos).
+pub static DS4_LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        if matches!(self, Target::D(_)) {
+            DS4_LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// Huecos de XInput ocupados ahora mismo (mandos de verdad y virtuales de todas las sesiones).
+fn xinput_used() -> usize {
+    use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+    (0..4u32).filter(|&i| unsafe { XInputGetState(i, &mut XINPUT_STATE::default()) } == 0).count()
+}
+
+/// Estado de un mando Xbox (XInput) traducido al informe de un DualShock 4.
+fn ds4_report(g: &XGamepad) -> DS4Report {
+    let b = g.buttons.raw;
+    let has = |m: u16| b & m != 0;
+    let (up, down, left, right) = (has(0x0001), has(0x0002), has(0x0004), has(0x0008));
+    // cruceta: 0 = arriba, en el sentido de las agujas del reloj; 8 = suelta
+    let hat: u16 = match (up, right, down, left) {
+        (true, false, false, false) => 0,
+        (true, true, false, false) => 1,
+        (false, true, false, false) => 2,
+        (false, true, true, false) => 3,
+        (false, false, true, false) => 4,
+        (false, false, true, true) => 5,
+        (false, false, false, true) => 6,
+        (true, false, false, true) => 7,
+        _ => 8,
+    };
+    let mut buttons = hat;
+    for (x, d) in [(0x4000u16, 1u16 << 4), (0x1000, 1 << 5), (0x2000, 1 << 6), (0x8000, 1 << 7), (0x0100, 1 << 8), (0x0200, 1 << 9), (0x0020, 1 << 12), (0x0010, 1 << 13), (0x0040, 1 << 14), (0x0080, 1 << 15)] {
+        if has(x) {
+            buttons |= d;
+        }
+    }
+    if g.left_trigger > 30 {
+        buttons |= 1 << 10;
+    }
+    if g.right_trigger > 30 {
+        buttons |= 1 << 11;
+    }
+    let ax = |v: i16| ((v as i32 >> 8) + 128).clamp(0, 255) as u8;
+    // (en el DS4 el eje Y crece hacia abajo)
+    let ay = |v: i16| ((-(v as i32 + 1) >> 8) + 128).clamp(0, 255) as u8;
+    DS4Report { thumb_lx: ax(g.thumb_lx), thumb_ly: ay(g.thumb_ly), thumb_rx: ax(g.thumb_rx), thumb_ry: ay(g.thumb_ry), buttons, special: has(0x0400) as u8, trigger_l: g.left_trigger, trigger_r: g.right_trigger }
+}
 use windows::{
     Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
     core::{HSTRING, w},
@@ -22,7 +103,7 @@ const INSTALLER: &str = "ViGEmBus_1.22.0_x64_x86_arm64.exe";
 
 pub struct Pads {
     client: Option<Arc<Client>>,
-    targets: [Option<Xbox360Wired<Arc<Client>>>; MAX_PADS],
+    targets: [Option<Target>; MAX_PADS],
     /// Envíos fallidos seguidos por hueco (al recién creado le cuesta un poco estar listo: no
     /// se recrea por un fallo suelto, o el juego lo vería como un jugador nuevo cada vez).
     fails: [u32; MAX_PADS],
@@ -96,29 +177,49 @@ impl Pads {
         }
         if self.targets[i].is_none() {
             let Some(client) = self.client() else { return };
-            let mut t = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
-            if let Err(e) = t.plugin() {
-                warn!("mandos: no se pudo enchufar el mando {} ({e:?})", i + 1);
-                return;
-            }
-            // (en algunos PCs el driver no confirma que está listo aunque funcione: se deja
-            // enchufado y los primeros envíos que fallen se toleran)
-            if let Err(e) = t.wait_ready() {
-                warn!("mandos: el mando {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
-            }
-            // Vibración: el driver avisa cuando el juego la cambia.
-            match t.request_notification() {
-                Ok(n) => {
-                    let rumble = self.rumble.clone();
-                    n.spawn_thread(move |_, x| rumble([i as u8, x.large_motor, x.small_motor]));
+            let t = if xinput_used() < 4 {
+                let mut t = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
+                if let Err(e) = t.plugin() {
+                    warn!("mandos: no se pudo enchufar el mando {} ({e:?})", i + 1);
+                    return;
                 }
-                Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
-            }
+                // (en algunos PCs el driver no confirma que está listo aunque funcione: se deja
+                // enchufado y los primeros envíos que fallen se toleran)
+                if let Err(e) = t.wait_ready() {
+                    warn!("mandos: el mando {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
+                }
+                // Vibración: el driver avisa cuando el juego la cambia.
+                match t.request_notification() {
+                    Ok(n) => {
+                        let rumble = self.rumble.clone();
+                        n.spawn_thread(move |_, x| rumble([i as u8, x.large_motor, x.small_motor]));
+                    }
+                    Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
+                }
+                VIRTUAL_XI.lock().unwrap()[i] = t.get_user_index().ok();
+                Target::X(t)
+            } else {
+                // XInput lleno (4): del 5.º jugador en adelante, mando PS4 virtual
+                let mut t = DualShock4Wired::new(client, TargetId::DUALSHOCK4_WIRED);
+                if let Err(e) = t.plugin() {
+                    warn!("mandos: no se pudo enchufar el mando PS4 {} ({e:?})", i + 1);
+                    return;
+                }
+                if let Err(e) = t.wait_ready() {
+                    warn!("mandos: el mando PS4 {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
+                }
+                VIRTUAL_XI.lock().unwrap()[i] = None;
+                DS4_LIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Target::D(t)
+            };
             self.created += 1;
-            VIRTUAL_XI.lock().unwrap()[i] = t.get_user_index().ok();
-            let xi = t.get_user_index().map(|u| format!("XInput {}", u + 1)).unwrap_or_else(|e| format!("XInput ? ({e:?})"));
+            let xi = match (&t, VIRTUAL_XI.lock().unwrap()[i]) {
+                (Target::X(_), Some(u)) => format!("XInput {}", u + 1),
+                (Target::X(_), None) => "XInput ?".to_string(),
+                (Target::D(_), _) => "DualShock 4".to_string(),
+            };
             let alive = self.targets.iter().filter(|t| t.is_some()).count() + 1;
-            info!("mando {} conectado en el PC2 (Xbox 360 virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {})", i + 1, self.created);
+            info!("mando {} conectado en el PC2 ({} virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {})", i + 1, t.kind(), self.created);
             self.targets[i] = Some(t);
             self.fails[i] = 0;
         }

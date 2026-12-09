@@ -548,8 +548,19 @@ pub struct RoomRec {
     pub games: Vec<String>,
 }
 
+static ROOM_HIST: std::sync::Mutex<Option<(std::time::Instant, Vec<RoomRec>)>> = std::sync::Mutex::new(None);
+
+/// Historial de partidas (en memoria 3 s: algunas pantallas lo piden en cada fotograma).
 pub fn room_history() -> Vec<RoomRec> {
-    read("partidas.json")
+    let mut c = ROOM_HIST.lock().unwrap();
+    if let Some((t, h)) = c.as_ref() {
+        if t.elapsed() < std::time::Duration::from_secs(3) {
+            return h.clone();
+        }
+    }
+    let h: Vec<RoomRec> = read("partidas.json");
+    *c = Some((std::time::Instant::now(), h.clone()));
+    h
 }
 
 pub fn add_room_history(r: RoomRec) {
@@ -561,6 +572,7 @@ pub fn add_room_history(r: RoomRec) {
         h.drain(..n - 100);
     }
     let _ = write("partidas.json", &h);
+    *ROOM_HIST.lock().unwrap() = None;
 }
 
 /// Una partida mía en otro PC (solo la veo yo, en «Mi perfil › Mis partidas»).
@@ -1323,6 +1335,10 @@ pub fn pc_quality(p: &Profile, id: &str) -> PcQuality {
 
 // ---------------------------------------------------------------- accesos (niveles + excepciones)
 
+fn multi_max_default() -> u8 {
+    8
+}
+
 /// Lo que puede hacer alguien que entra en este PC.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Perms {
@@ -1335,6 +1351,9 @@ pub struct Perms {
     pub locked: bool,
     /// Unirse a una partida en curso.
     pub multi: bool,
+    /// …como mucho en partidas de este número de jugadores (2, 4, 6 u 8).
+    #[serde(default = "multi_max_default")]
+    pub multi_max: u8,
     /// Apagar, reiniciar o suspender este PC.
     pub power: bool,
     /// Portapapeles compartido.
@@ -1370,10 +1389,10 @@ impl Perms {
         week_from(self.schedule, &self.days, self.daily_min)
     }
     fn all() -> Self {
-        Self { enter: true, desktop: true, locked: true, multi: true, power: true, clipboard: true, files: true, ask: false, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new(), week: None }
+        Self { enter: true, desktop: true, locked: true, multi: true, multi_max: 8, power: true, clipboard: true, files: true, ask: false, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new(), week: None }
     }
     fn play_only(ask: bool) -> Self {
-        Self { enter: true, desktop: false, locked: false, multi: true, power: false, clipboard: false, files: false, ask, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new(), week: None }
+        Self { enter: true, desktop: false, locked: false, multi: true, multi_max: 8, power: false, clipboard: false, files: false, ask, schedule: None, days: Vec::new(), daily_min: None, denied: Vec::new(), week: None }
     }
 }
 
@@ -1412,6 +1431,8 @@ pub struct PermsOver {
     pub locked: Option<bool>,
     #[serde(default)]
     pub multi: Option<bool>,
+    #[serde(default)]
+    pub multi_max: Option<u8>,
     #[serde(default)]
     pub power: Option<bool>,
     #[serde(default)]
@@ -1458,7 +1479,7 @@ impl PermsOver {
     }
     /// Cuántas cosas cambia respecto a su nivel.
     pub fn count(&self) -> usize {
-        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some() || self.week.is_some(), self.days.is_some(), self.daily_min.is_some(), self.denied.is_some()]
+        [self.desktop.is_some(), self.locked.is_some(), self.multi.is_some() || self.multi_max.is_some(), self.power.is_some(), self.clipboard.is_some(), self.files.is_some(), self.ask.is_some(), self.schedule.is_some() || self.week.is_some(), self.days.is_some(), self.daily_min.is_some(), self.denied.is_some()]
             .iter()
             .filter(|b| **b)
             .count()
@@ -1482,6 +1503,7 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
         e.desktop = o.desktop.unwrap_or(e.desktop);
         e.locked = o.locked.unwrap_or(e.locked);
         e.multi = o.multi.unwrap_or(e.multi);
+        e.multi_max = o.multi_max.unwrap_or(e.multi_max);
         e.power = o.power.unwrap_or(e.power);
         e.clipboard = o.clipboard.unwrap_or(e.clipboard);
         e.files = o.files.unwrap_or(e.files);

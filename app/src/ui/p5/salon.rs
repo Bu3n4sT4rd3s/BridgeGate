@@ -1,5 +1,6 @@
 //! ZW · Sala sin juego (prototipo `zw_sala.html`, spec-egui §15). Sustituye a «conectado a otro
-//! PC» y a «VER LA SALA»: a la izquierda la sala, el juego y las plazas J1-J4; en medio el chat
+//! PC» y a «VER LA SALA»: a la izquierda la sala, el juego y las plazas J1-J8 (dos columnas de
+//! cuatro, prototipo `zz8_ocho.html`); en medio el chat
 //! (estilo del overlay); a la derecha peticiones, invitar, código y opciones; abajo JUGAR.
 //! Modales oscuros con borde blanco: invitar, ficha de una persona y la votación lateral.
 
@@ -101,6 +102,8 @@ pub struct Data<'a> {
     pub players: Vec<Pl>,
     pub max: u8,
     pub max_spec: u8,
+    /// Mandos PS4 virtuales de más (J5 en adelante): el juego puede no verlos (aviso).
+    pub ps4_extra: u8,
     pub reqs: Vec<Peticion>,
     pub code: Option<CodeView>,
     pub guests_launch: bool,
@@ -525,96 +528,134 @@ impl Salon {
             }
         }
 
-        // ---- plazas J1-J4
+        // ---- plazas J1-J8: dos columnas de cuatro (J1-J4 a la izquierda, J5-J8 a la derecha), todas
+        // iguales; las que pasan del máximo, apagadas («CERRADA»)
         let n_players = d.players.iter().filter(|q| !q.spectator).count();
         heavy_bc(&app, &l, 110.0, 497.0, &tx("JUGADORES", "PLAYERS"), 30.0);
         text(&app, &l, 806.0, 519.0, Align2::RIGHT_CENTER, &format!("{} / {}", n_players, d.max), mono(), 13.0, 4.0, G4);
-        let slots = d.max.clamp(1, 4) as usize;
+        let max = d.max.clamp(1, 8) as usize;
         let mut ficha_click: Option<(u32, Pos2)> = None;
-        for i in 0..slots {
-            let y = 540.0 + i as f32 * 76.0;
-            let r = l.r(106.0, y, 700.0, 66.0);
-            let pl = d.players.iter().find(|q| !q.spectator && q.slot as usize == i + 1);
-            let resp = ui.interact(r, ui.id().with(("zwpl", i)), egui::Sense::click());
+        const SW: f32 = 339.0;
+        const SH: f32 = 58.0;
+        for i in 0..8usize {
+            let (x0, y) = (106.0 + (i / 4) as f32 * (SW + 22.0), 540.0 + (i % 4) as f32 * 66.0);
+            let r = l.r(x0, y, SW, SH);
+            let cy = y + SH / 2.0;
+            let closed = i >= max;
+            let pl = if closed { None } else { d.players.iter().find(|q| !q.spectator && q.slot as usize == i + 1) };
+            let resp = ui.interact(r, ui.id().with(("zwpl", i)), if closed { egui::Sense::hover() } else { egui::Sense::click() });
             hover_own(&resp);
-            let hov = resp.hovered() && self.modal.is_none();
+            let hov = resp.hovered() && self.modal.is_none() && !closed;
             if hov {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            // etiqueta del número (rellena si hay alguien; discontinua si no)
+            let jn = |p: &Painter, ox: f32, filled: bool, a: f32| {
+                let jr = l.r(ox + 12.0, cy - 15.0, 44.0, 30.0);
+                let q = skew_quad(jr, -12.0).to_vec();
+                if filled {
+                    p.add(Shape::convex_polygon(q, B.gamma_multiply(a), Stroke::NONE));
+                } else {
+                    p.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(2.0, G3.gamma_multiply(a)), l.s(4.0), l.s(3.0)));
+                }
+                let g = galley(p, &l, &format!("J{}", i + 1), bc(), 22.0, 0.0, if filled { N } else { G4 }.gamma_multiply(a));
+                p.galley(jr.center() - g.size() / 2.0, g, N);
+            };
             match pl {
                 Some(pl) => {
                     let t_in = *self.pl_in.entry(pl.id).or_insert(now);
-                    let k = if reduce_motion() { 1.0 } else { ease(((t_in.elapsed().as_secs_f32() - i as f32 * 0.12 * (el < 1.0) as i32 as f32) / 0.65).clamp(0.0, 1.0)) };
+                    let k = if reduce_motion() { 1.0 } else { ease(((t_in.elapsed().as_secs_f32() - i as f32 * 0.08 * (el < 1.0) as i32 as f32) / 0.6).clamp(0.0, 1.0)) };
                     if k < 1.0 {
                         ctx.request_repaint();
                     }
                     // entrada: rotateX(80°) → plana (se aplasta en vertical)
                     let sy = 0.17 + 0.83 * k;
-                    let dx = if hov { 6.0 } else { 0.0 };
+                    let dx = if hov { 5.0 } else { 0.0 };
                     let rr = Rect::from_center_size(r.center() + l.v(dx, 0.0), egui::vec2(r.width(), r.height() * sy));
                     let q = skew_quad(rr, -10.0).to_vec();
                     let a = 0.2 + 0.8 * k;
                     if hov {
-                        app.add(Shape::convex_polygon(shift(&q, l.v(8.0, 8.0)), G3.gamma_multiply(a), Stroke::NONE));
+                        app.add(Shape::convex_polygon(shift(&q, l.v(6.0, 6.0)), G3.gamma_multiply(a), Stroke::NONE));
                     }
                     app.add(Shape::convex_polygon(q.clone(), D2.gamma_multiply(a), Stroke::NONE));
                     let oc = if hov || pl.me && !d.admin { B } else { G3 };
                     app.add(Shape::closed_line(q, l.stroke(3.0, oc.gamma_multiply(a))));
                     if k > 0.5 {
-                        let cy = y + 33.0;
-                        let ox = 106.0 + dx;
-                        text(&app, &l, ox + 22.0, cy, Align2::LEFT_CENTER, &format!("J{}", i + 1), bc(), 22.0, 0.0, G4);
-                        avatar(&app, &l, l.p(ox + 103.0, cy), 50.0, &pl.name, pl.avatar.as_ref(), B, N, 30.0);
-                        // insignias a la derecha
+                        let ox = x0 + dx;
+                        jn(&app, ox, true, 1.0);
+                        avatar(&app, &l, l.p(ox + 88.0, cy), 40.0, &pl.name, pl.avatar.as_ref(), B, N, 24.0);
+                        // insignias a la derecha (el mando o el teclado van en la línea de abajo)
                         let mut badges: Vec<(String, bool)> = Vec::new();
                         if pl.admin {
                             badges.push(("ADMIN".into(), true));
                         }
-                        if pl.keyboard {
-                            badges.push((tx("TECLADO", "KEYBOARD"), badges.is_empty()));
-                        } else if !pl.me || !pl.keyboard {
-                            badges.push((tx(&format!("MANDO {}", i + 1), &format!("PAD {}", i + 1)), badges.is_empty()));
-                        }
                         if pl.ready {
                             badges.push((tx("LISTO", "READY"), false));
                         }
-                        let mut bx = ox + 684.0;
+                        let mut bx = ox + SW - 14.0;
                         for (lab, filled) in badges.iter().rev() {
-                            let g = galley(&app, &l, lab, bc(), 14.0, 0.0, N);
-                            let w = g.size().x / l.scale + 14.0;
+                            let g = galley(&app, &l, lab, bc(), 13.0, 0.0, N);
+                            let w = g.size().x / l.scale + 10.0;
                             bx -= w;
-                            let br = l.r(bx, cy - 11.0, w, 22.0);
+                            let br = l.r(bx, cy - 18.0, w, 18.0);
                             if *filled {
                                 app.rect_filled(br, 0.0, B);
                                 app.galley(br.center() - g.size() / 2.0, g, N);
                             } else {
                                 app.rect_stroke(br, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
-                                let g = galley(&app, &l, lab, bc(), 14.0, 0.0, G5);
+                                let g = galley(&app, &l, lab, bc(), 13.0, 0.0, G5);
                                 app.galley(br.center() - g.size() / 2.0, g, G5);
                             }
-                            bx -= 6.0;
+                            bx -= 4.0;
                         }
-                        // nombre y subtítulo hasta las insignias (con nombres largos se metían debajo)
-                        let tc = app.with_clip_rect(Rect::from_min_max(l.p(ox + 140.0, cy - 30.0), l.p(bx - 8.0, cy + 30.0)).intersect(app.clip_rect()));
-                        text(&tc, &l, ox + 143.0, cy - 8.0, Align2::LEFT_CENTER, &pl.name.to_uppercase(), bc(), 24.0, 0.0, B);
-                        text(&tc, &l, ox + 143.0, cy + 15.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 12.0, 2.0, G5);
+                        // nombre (hasta las insignias) y subtítulo (hasta el borde)
+                        let tc = app.with_clip_rect(Rect::from_min_max(l.p(ox + 114.0, cy - 26.0), l.p(bx - 6.0, cy + 2.0)).intersect(app.clip_rect()));
+                        text(&tc, &l, ox + 116.0, cy - 8.0, Align2::LEFT_CENTER, &pl.name.to_uppercase(), bc(), 21.0, 0.0, B);
+                        let sc = app.with_clip_rect(Rect::from_min_max(l.p(ox + 114.0, cy + 2.0), l.p(ox + SW - 16.0, cy + 24.0)).intersect(app.clip_rect()));
+                        text(&sc, &l, ox + 116.0, cy + 12.0, Align2::LEFT_CENTER, &pl.sub.to_uppercase(), mono(), 11.0, 1.5, G5);
                     }
                     if resp.clicked() && self.modal.is_none() {
                         ficha_click = Some((pl.id, l.p(806.0 - 60.0, y - 20.0)));
                     }
                 }
                 None => {
+                    let a = if closed { 0.35 } else { 1.0 };
                     let q = skew_quad(r, -10.0).to_vec();
                     let c = if hov { B } else { G3 };
-                    app.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(3.0, c), l.s(8.0), l.s(6.0)));
-                    let lab = if d.can_invite { tx(&format!("J{} · LIBRE — + INVITAR", i + 1), &format!("P{} · FREE — + INVITE", i + 1)) } else { tx(&format!("J{} · LIBRE", i + 1), &format!("P{} · FREE", i + 1)) };
-                    text(&app, &l, 456.0, y + 33.0, Align2::CENTER_CENTER, &lab, bc(), 22.0, 0.0, if hov { B } else { G4 });
-                    if resp.clicked() && self.modal.is_none() && d.can_invite {
+                    app.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(3.0, c.gamma_multiply(a)), l.s(8.0), l.s(6.0)));
+                    jn(&app, x0, false, a);
+                    let lab = if closed {
+                        tx("CERRADA", "CLOSED")
+                    } else if d.can_invite {
+                        tx("LIBRE · + INVITAR", "FREE · + INVITE")
+                    } else {
+                        tx("LIBRE", "FREE")
+                    };
+                    text(&app, &l, x0 + 70.0, cy, Align2::LEFT_CENTER, &lab, bc(), 18.0, 0.0, if hov { B } else { G4.gamma_multiply(a) });
+                    if resp.clicked() && self.modal.is_none() && d.can_invite && !closed {
                         self.modal = Some(Modal::Invite { spectator: false, tab: 0, sel: Vec::new(), at: now });
                         sfx::play("abrir");
                     }
                 }
             }
+        }
+        // aviso (solo si hay mandos PS4 de más): el juego puede admitir solo 4
+        if d.ps4_extra > 0 {
+            let n = d.ps4_extra;
+            let game = if d.game.is_empty() { tx("EL JUEGO", "THE GAME") } else { d.game.to_uppercase() };
+            let js = if n > 1 { format!("J5-J{}", 4 + n) } else { "J5".to_string() };
+            let msg = if n > 1 {
+                tx(&format!("HAY {n} MANDOS PS4 DE MÁS · {game} SOLO ADMITE 4 · {js} PUEDE QUE NO RESPONDAN"), &format!("{n} EXTRA PS4 CONTROLLERS · {game} ONLY SUPPORTS 4 · {js} MAY NOT RESPOND"))
+            } else {
+                tx(&format!("HAY 1 MANDO PS4 DE MÁS · {game} SOLO ADMITE 4 · J5 PUEDE QUE NO RESPONDA"), &format!("1 EXTRA PS4 CONTROLLER · {game} ONLY SUPPORTS 4 · J5 MAY NOT RESPOND"))
+            };
+            let c = l.p(122.0, 838.0);
+            let rb: Vec<Pos2> = [(0.0, -11.5), (11.5, 0.0), (0.0, 11.5), (-11.5, 0.0)].iter().map(|(dx, dy)| c + l.v(*dx, *dy)).collect();
+            app.add(Shape::convex_polygon(rb, B, Stroke::NONE));
+            let g = galley(&app, &l, "!", bc(), 13.0, 0.0, N);
+            app.galley(c - g.size() / 2.0, g, N);
+            let tc = app.with_clip_rect(l.r(106.0, 820.0, 714.0, 36.0).intersect(app.clip_rect()));
+            text(&tc, &l, 142.0, 838.0, Align2::LEFT_CENTER, &msg, mono(), 12.0, 1.0, B);
         }
         // espectadores
         {
@@ -766,7 +807,7 @@ impl Salon {
                 text(&pp, &l, x0 + 14.0, y + 17.0, Align2::LEFT_CENTER, &lab, bcb(), 17.0, 0.0, B.gamma_multiply(dim));
                 match k {
                     0 | 1 => {
-                        let opts: Vec<u8> = if k == 0 { vec![1, 2, 3, 4] } else { vec![0, 2, 4, 8] };
+                        let opts: Vec<u8> = if k == 0 { (1..=8).collect() } else { vec![0, 2, 4, 8] };
                         let cur = if k == 0 { d.max } else { d.max_spec };
                         let mut xx = x0 + 430.0 - opts.len() as f32 * 30.0;
                         for o in opts {
@@ -1206,7 +1247,7 @@ impl Salon {
             ctx.request_repaint();
         }
         let top = p.clone().with_layer_id(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("zw_voto")));
-        let (w, h) = (400.0 + 44.0, if res.is_some() { 150.0 } else { 196.0 });
+        let (w, h) = (400.0 + 44.0, if res.is_some() { 150.0 } else { 240.0 });
         let x = 60.0 + 1800.0 - 30.0 - w + (1.0 - k) * (w + 490.0);
         let y = self.vote_y;
         let r = l.r(x, y, w, h);
@@ -1238,10 +1279,37 @@ impl Salon {
                 heavy_bc(&top, l, px, y + 38.0, &v.question.to_uppercase(), 40.0);
                 let desc = tx(&format!("La ha pedido {}. Hacen falta {} de {} votos.", v.by, v.needed, v.voters), &format!("Asked by {}. {} of {} votes needed.", v.by, v.needed, v.voters));
                 text(&top, l, px, y + 100.0, Align2::LEFT_CENTER, &desc, mono(), 14.0, 1.0, G5);
-                let bar = l.r(px, y + 120.0, w - 44.0, 6.0);
-                top.rect_filled(bar, 0.0, G3);
-                top.rect_filled(l.r(px, y + 120.0, (w - 44.0) * (v.secs_left as f32 / 30.0).clamp(0.0, 1.0), 6.0), 0.0, B);
-                let by = y + 140.0;
+                // casillas: blanca = sí, rayada = no, vacía = falta; las que sobran (sin jugador), discontinuas
+                let boxes = d.max.max(v.voters).clamp(1, 8) as usize;
+                let gap = 6.0;
+                let bw = (w - 44.0 - gap * (boxes as f32 - 1.0)) / boxes as f32;
+                for k in 0..boxes {
+                    let br = l.r(px + k as f32 * (bw + gap), y + 116.0, bw, 30.0);
+                    let q = skew_quad(br, -12.0).to_vec();
+                    if k < vy as usize {
+                        top.add(Shape::convex_polygon(q, B, Stroke::NONE));
+                    } else if k < (vy + vn) as usize {
+                        // rayas a −45° recortadas a la casilla
+                        let rc = top.with_clip_rect(br.expand(l.s(4.0)).intersect(top.clip_rect()));
+                        let mut xx = -30.0;
+                        while xx < bw + 30.0 {
+                            let a0 = l.p(px + k as f32 * (bw + gap) + xx, y + 146.0);
+                            rc.line_segment([a0, a0 + l.v(30.0, -30.0)], l.stroke(2.0, Color32::from_white_alpha(40)));
+                            xx += 7.0;
+                        }
+                        top.add(Shape::closed_line(q, l.stroke(2.0, G5)));
+                    } else if k < v.voters as usize {
+                        top.add(Shape::closed_line(q, l.stroke(2.0, G3)));
+                    } else {
+                        top.add(Shape::dashed_line(&[q[0], q[1], q[2], q[3], q[0]], l.stroke(2.0, G3.gamma_multiply(0.5)), l.s(4.0), l.s(3.0)));
+                    }
+                }
+                let mut lx = px;
+                for lab in [tx("BLANCO · SÍ", "WHITE · YES"), tx("RAYADO · NO", "STRIPED · NO"), tx("VACÍO · FALTA", "EMPTY · PENDING")] {
+                    let r = text(&top, l, lx, y + 160.0, Align2::LEFT_CENTER, &lab, mono(), 11.0, 2.0, G4);
+                    lx = l.inv(r.right_center()).x + 16.0;
+                }
+                let by = y + 182.0;
                 if v.can && mine.is_none() {
                     let mut bx = px;
                     for (yes, lab) in [(true, tx("SÍ", "YES")), (false, "NO".to_string())] {

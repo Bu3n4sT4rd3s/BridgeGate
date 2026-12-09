@@ -245,30 +245,31 @@ impl App {
             return Vec::new();
         }
         let me = crate::account::my_name().is_some_and(|m| m.eq_ignore_ascii_case(user));
-        let (frame, accent, photo) = if me {
+        // (la foto solo se lee si hace falta calcular sus colores: antes se leía del disco en cada fotograma)
+        let (frame, accent, photo, rev): (u64, Color32, Option<std::sync::Arc<Vec<u8>>>, u64) = if me {
             let a = self.prof.card.accent;
-            (self.prof.card.frame as u64, Color32::from_rgb(a[0], a[1], a[2]), profile::avatar())
+            (self.prof.card.frame as u64, Color32::from_rgb(a[0], a[1], a[2]), None, self.banner_rev as u64)
         } else {
             let Some(pp) = crate::account::public_profile(user) else { return Vec::new() };
-            (pp.json["frame"].as_u64().unwrap_or(0), accent_of(&pp.json), pp.avatar.clone())
+            (pp.json["frame"].as_u64().unwrap_or(0), accent_of(&pp.json), pp.avatar.clone(), pp.version)
         };
         match frame {
             2 => Vec::new(),
             3 => vec![Color32::from_gray(235), Color32::from_gray(150)],
             1 => vec![accent, accent.gamma_multiply(0.6)],
             _ => {
-                let key = format!("marco:{}:{}", user.to_lowercase(), photo.as_ref().map(|p| p.len()).unwrap_or(0));
-                let pal = self.palette_of(key, photo);
+                let key = format!("marco:{}:{rev}:{}", user.to_lowercase(), photo.as_ref().map(|p| p.len()).unwrap_or(0));
+                let pal = self.palette_of(key, || if me { profile::avatar() } else { photo.map(|p| p.to_vec()) });
                 if pal.is_empty() { vec![accent, accent.gamma_multiply(0.6)] } else { pal.iter().map(|p| Color32::from_rgb(p[0], p[1], p[2])).collect() }
             }
         }
     }
 
-    pub(super) fn palette_of(&mut self, key: String, bytes: Option<Vec<u8>>) -> Vec<[u8; 3]> {
+    pub(super) fn palette_of(&mut self, key: String, bytes: impl FnOnce() -> Option<Vec<u8>>) -> Vec<[u8; 3]> {
         if let Some(p) = self.palettes.get(&key) {
             return p.clone();
         }
-        let p = bytes.map(|b| profile::palette(&b)).unwrap_or_default();
+        let p = bytes().map(|b| profile::palette(&b)).unwrap_or_default();
         self.palettes.insert(key, p.clone());
         p
     }
@@ -625,9 +626,10 @@ impl App {
         let playing = backend::game_status();
         let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
         let json: serde_json::Value = serde_json::from_str(&profile::public_json(&self.prof, &me, &playing)).unwrap_or_default();
-        let avatar = profile::avatar().and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));
-        let banner = profile::banner().and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
-        let palette = self.palette_of(format!("mi_foto:{}", self.banner_rev), profile::avatar());
+        let (my_a, my_b) = self.my_images();
+        let avatar = my_a.and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));
+        let banner = my_b.and_then(|b| self.bytes_tex(&ctx, format!("mi_banner:{}", self.banner_rev), &b));
+        let palette = self.palette_of(format!("mi_foto:{}", self.banner_rev), profile::avatar);
         card_ui(ui, &CardData { name: self.prof.name.clone(), json, avatar, banner, palette });
         xp_ui(ui, "", true);
         help(ui, tx!("Así te ve cualquiera con quien coincidas en Bridge;Gate (amigos, gente de tus partidas).", "That's how anyone you meet on Bridge;Gate sees you (friends, people in your games)."));
@@ -655,7 +657,7 @@ impl App {
                     self.open_crop(d, true);
                 }
             }
-            if profile::banner().is_some() && ui.button(tx!("Quitar fondo", "Remove banner")).clicked() {
+            if self.my_images().1.is_some() && ui.button(tx!("Quitar fondo", "Remove banner")).clicked() {
                 profile::clear_banner();
                 self.banner_rev += 1;
                 self.profile_edited();
@@ -675,7 +677,7 @@ impl App {
             if ui.selectable_label(mine, tx!("De un color", "One color")).clicked() {
                 self.prof.card.frame = 1;
             }
-            if mine || profile::avatar().is_none() {
+            if mine || self.my_images().0.is_none() {
                 let mut c = Color32::from_rgb(self.prof.card.accent[0], self.prof.card.accent[1], self.prof.card.accent[2]);
                 if ui.color_edit_button_srgba(&mut c).changed() {
                     self.prof.card.accent = [c.r(), c.g(), c.b()];
@@ -807,7 +809,7 @@ impl App {
             Some(p) => {
                 let a = p.avatar.clone().and_then(|b| self.bytes_tex(&ctx, format!("perfil:{user}:a:{}", p.version), &b));
                 let b = p.banner.clone().and_then(|b| self.bytes_tex(&ctx, format!("perfil:{user}:b:{}", p.version), &b));
-                let pal = self.palette_of(format!("perfil:{user}:{}", p.version), p.avatar.clone());
+                let pal = self.palette_of(format!("perfil:{user}:{}", p.version), || p.avatar.as_ref().map(|a| a.to_vec()));
                 (p.json.clone(), a, b, pal)
             }
             None => {

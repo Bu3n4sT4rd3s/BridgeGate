@@ -23,7 +23,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tracing::{info, warn};
 
@@ -386,6 +386,7 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
     if disabled() || STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    BG_RUNNING.store(true, Ordering::SeqCst);
     let _ = std::thread::Builder::new().name("actualizaciones".into()).spawn(move || {
         let mut waited = Duration::ZERO;
         loop {
@@ -405,6 +406,11 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
             let Some(m) = available() else { continue };
             // (si al abrir dijo que no a esta versión, no se le cierra la ventana para ponerla)
             if m.build == DECLINED.load(Ordering::Relaxed) {
+                continue;
+            }
+            // Con la ventana abierta y a la vista, primero se avisa («HAY VERSIÓN NUEVA») y se
+            // espera; escondida junto al reloj (o el agente del servicio), se actualiza sin más.
+            if std::env::var_os("PUENTE_AGENTE").is_none() && ui_visible() && !wait_offer(&m, &idle) {
                 continue;
             }
             println!("\n  Hay una versión nueva de Bridge;Gate (compilación {}). Actualizando…", m.build);
@@ -429,6 +435,126 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
             }
         }
     });
+}
+
+// ---------- Aviso «HAY VERSIÓN NUEVA» (ventana abierta) ----------
+
+/// Versión nueva ofrecida en la ventana (aviso pequeño abajo a la derecha).
+#[derive(Clone)]
+pub struct Offer {
+    pub build: u32,
+    /// Desde cuándo se ofrece (a los [`OFFER_WAIT`] sin respuesta se instala).
+    pub since: Instant,
+    /// Notas de las versiones nuevas (vacío si no se pudieron bajar).
+    pub notes: Vec<crate::notas::Version>,
+    /// «LUEGO»: escondido hasta que se cierre la ventana o pase 1 h.
+    pub later: Option<Instant>,
+}
+
+/// Tiempo sin respuesta tras el que se instala sola.
+pub const OFFER_WAIT: Duration = Duration::from_secs(5 * 60);
+/// Tras «LUEGO», se vuelve a ofrecer pasado este rato.
+const OFFER_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+static OFFER: std::sync::Mutex<Option<Offer>> = std::sync::Mutex::new(None);
+/// «ACTUALIZAR YA» pulsado.
+static OFFER_NOW: AtomicBool = AtomicBool::new(false);
+/// Se están leyendo sus notas (no se instala sola mientras tanto).
+pub static OFFER_VIEWING: AtomicBool = AtomicBool::new(false);
+/// Último fotograma de la ventana a la vista (lo pone la interfaz).
+static UI_BEAT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+/// ¿Corre el hilo de las actualizaciones? (si no —muestras—, los botones solo quitan el aviso)
+static BG_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// La ventana está abierta y a la vista (llamar en cada fotograma).
+pub fn ui_beat() {
+    *UI_BEAT.lock().unwrap() = Some(Instant::now());
+}
+
+fn ui_visible() -> bool {
+    UI_BEAT.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(5))
+}
+
+/// (compilación, desde cuándo, ¿«LUEGO»?) de la versión ofrecida.
+pub fn offer_state() -> Option<(u32, Instant, bool)> {
+    OFFER.lock().unwrap().as_ref().map(|o| (o.build, o.since, o.later.is_some()))
+}
+
+/// Las notas de la versión ofrecida.
+pub fn offer_notes() -> Vec<crate::notas::Version> {
+    OFFER.lock().unwrap().as_ref().map(|o| o.notes.clone()).unwrap_or_default()
+}
+
+/// Muestra: ofrecer una versión sin hilo de actualizaciones detrás.
+pub fn offer_sample(build: u32, notes: Vec<crate::notas::Version>) {
+    *OFFER.lock().unwrap() = Some(Offer { build, since: Instant::now(), notes, later: None });
+}
+
+/// «ACTUALIZAR YA».
+pub fn offer_now() {
+    if BG_RUNNING.load(Ordering::SeqCst) {
+        OFFER_NOW.store(true, Ordering::SeqCst);
+    } else {
+        *OFFER.lock().unwrap() = None;
+    }
+}
+
+/// «LUEGO»: al cerrar la ventana (o esconderla junto al reloj), o se vuelve a ofrecer en 1 h.
+pub fn offer_later() {
+    if let Some(o) = OFFER.lock().unwrap().as_mut() {
+        o.later = Some(Instant::now());
+    }
+}
+
+/// Notas de las versiones entre esta y `build`, del servidor (las de la nueva no están aquí).
+fn fetch_notes(build: u32) -> Vec<crate::notas::Version> {
+    let mut b = Vec::new();
+    match get_file("notas.json", &mut b, 64 * 1024) {
+        Ok(_) => crate::notas::between_in(&crate::notas::parse(&b), BUILD, build),
+        Err(e) => {
+            info!("actualizaciones: sin notas de la versión nueva ({e:#})");
+            Vec::new()
+        }
+    }
+}
+
+/// Ofrece `m` en la ventana y espera. true = instalar ya (pulsado, 5 min sin respuesta, o la
+/// ventana se ha cerrado o escondido); nunca durante una partida.
+fn wait_offer(m: &Manifest, idle: &impl Fn() -> bool) -> bool {
+    let notes = fetch_notes(m.build);
+    info!("actualizaciones: se ofrece la compilación {} en la ventana ({} versiones con notas)", m.build, notes.len());
+    OFFER_NOW.store(false, Ordering::SeqCst);
+    *OFFER.lock().unwrap() = Some(Offer { build: m.build, since: Instant::now(), notes, later: None });
+    let go = loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = OFFER_NOW.swap(false, Ordering::SeqCst);
+        let mut g = OFFER.lock().unwrap();
+        let Some(o) = g.as_mut() else { break false };
+        if !idle() {
+            // (en partida no se enseña; al acabar vuelven a contar los 5 min)
+            o.since = Instant::now();
+            continue;
+        }
+        if now || !ui_visible() {
+            break true;
+        }
+        if let Some(t) = o.later {
+            if t.elapsed() >= OFFER_AGAIN {
+                o.later = None;
+                o.since = Instant::now();
+            }
+            continue;
+        }
+        if OFFER_VIEWING.load(Ordering::Relaxed) {
+            o.since = Instant::now();
+            continue;
+        }
+        if o.since.elapsed() >= OFFER_WAIT {
+            break true;
+        }
+    };
+    *OFFER.lock().unwrap() = None;
+    go
 }
 
 // ---------- Firma (solo la usa GitHub al compilar) ----------

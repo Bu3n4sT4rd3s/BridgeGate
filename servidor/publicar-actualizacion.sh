@@ -15,6 +15,10 @@ if [ "${CUR:-0}" -lt "$NUM" ]; then
   gh release download "upd-$NUM" -R "$REPO" -D "$TMP" 2>/dev/null || exit 0
   [ -f "$TMP/ultima.txt" ] && [ -f "$TMP/puente-$NUM.zip" ] || exit 0
   mv "$TMP/puente-$NUM.zip" "$DIR/"
+  # notas de versión (opcional: las compilaciones antiguas no las traen)
+  if [ -f "$TMP/notas.json" ]; then
+    mv "$TMP/notas.json" "$DIR/notas.json.tmp" && mv "$DIR/notas.json.tmp" "$DIR/notas.json" || true
+  fi
   mv "$TMP/ultima.txt" "$DIR/ultima.txt.tmp" && mv "$DIR/ultima.txt.tmp" "$DIR/ultima.txt"
   find "$DIR" -maxdepth 1 -type f -exec chmod 644 {} +
   # Conservar solo los 3 últimos paquetes

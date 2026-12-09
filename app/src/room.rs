@@ -174,6 +174,9 @@ pub struct RoomView {
     pub closed: bool,
     #[serde(default)]
     pub pads_locked: bool,
+    /// Mandos PS4 virtuales enchufados (del J5 en adelante): el juego puede no verlos.
+    #[serde(default)]
+    pub ps4_extra: u8,
     pub guests_launch: bool,
     #[serde(default)]
     pub others_invite: bool,
@@ -467,6 +470,11 @@ impl Room {
         }
     }
 
+    /// Jugadores con plaza (sin espectadores).
+    pub fn player_count(&self) -> usize {
+        self.slots.len()
+    }
+
     /// «Ana · PORTATIL, Luis · PC-LUIS»
     pub fn labels(&self) -> String {
         self.members.iter().map(|m| m.label()).collect::<Vec<_>>().join(", ")
@@ -695,6 +703,7 @@ impl Room {
             max,
             closed: self.closed,
             pads_locked: self.pads_locked,
+            ps4_extra: 0,
             guests_launch,
             others_invite,
             max_spectators,
