@@ -233,7 +233,8 @@ impl Modal {
         self.dirty = true;
     }
 
-    fn rebuild(&mut self) {
+    /// `meas(texto, ancho)`: alto en px de diseño del texto partido en líneas a ese ancho.
+    fn rebuild(&mut self, meas: &dyn Fn(&str, f32) -> f32) {
         self.dirty = false;
         let mut counts = [0usize; 4];
         for v in self.vers() {
@@ -257,12 +258,13 @@ impl Modal {
                 if idx.is_empty() {
                     continue;
                 }
-                let open = filt.is_some() || self.open.contains(&v.build);
-                let vis = if !open { 0 } else if idx.len() > 5 && !self.more.contains(&v.build) { 5 } else { idx.len() };
+                // (todo abierto y sin «VER MÁS»: el usuario quiere el listado entero de entrada)
+                let open = true;
+                let vis = idx.len();
                 rows.push(Row { y, h: 36.0, kind: Kind::VHead { v: vi, n: idx.len(), open } });
                 y += 42.0;
                 for &i in idx.iter().take(vis) {
-                    let h = 12.0 + et_h(tipo_idx(&v.items[i].0)).max(22.0);
+                    let h = line_h(meas, &v.items[i].0, &v.items[i].1, false);
                     rows.push(Row { y, h, kind: Kind::Line { v: vi, i, ver: false, d } });
                     d += 1;
                     y += h;
@@ -286,7 +288,7 @@ impl Modal {
                 for (vi, v) in vers.iter().enumerate() {
                     for (i, (tt, _)) in v.items.iter().enumerate() {
                         if tipo_idx(tt) == t {
-                            let h = 12.0 + et_h(t).max(22.0);
+                            let h = line_h(meas, tt, &v.items[i].1, true);
                             rows.push(Row { y, h, kind: Kind::Line { v: vi, i, ver: true, d } });
                             d += 1;
                             y += h;
@@ -326,7 +328,9 @@ impl Modal {
         let app = ui.painter_at(screen).with_clip_rect(app_rect(&l));
         let mut close = false;
         if self.dirty {
-            self.rebuild();
+            let lm = l;
+            let pm = app.clone();
+            self.rebuild(&|t, w| galley_wrap(&pm, &lm, t, w).size().y / lm.scale);
         }
         // entrada (.55 s): de −4° 60 px más abajo y al 94 % a −0,8°
         let el = self.enter.elapsed().as_secs_f32();
@@ -366,7 +370,9 @@ impl Modal {
             }
         }
         if self.dirty {
-            self.rebuild();
+            let lm = l;
+            let pm = app.clone();
+            self.rebuild(&|t, w| galley_wrap(&pm, &lm, t, w).size().y / lm.scale);
         }
         if (self.target - self.scroll).abs() > 0.5 {
             self.scroll += (self.target - self.scroll) * 0.3;
@@ -453,8 +459,8 @@ impl Modal {
                         right = a.left() - 14.0 - dx;
                     }
                     let x0 = er.right() + 14.0;
-                    let g = galley(&pl, &l, s, inter(), 19.0, 0.0, B);
-                    let g = if g.size().x / l.scale > right - x0 { galley(&pl, &l, &elide(&pl, &l, s, right - x0), inter(), 19.0, 0.0, B) } else { g };
+                    // (las largas siguen en la línea de abajo, sin «…»)
+                    let g = galley_wrap(&pl, &l, s, right - x0);
                     tf.galley(&pl, x0, cy, Align2::LEFT_CENTER, g, B);
                 }
                 Kind::Mas { n, expand, .. } => {
@@ -533,14 +539,14 @@ impl Modal {
         for (i, s) in title.iter().enumerate() {
             tf.text(&p, 28.0, 30.0 + 20.24 + 40.48 * i as f32, Align2::LEFT_CENTER, s, bc(), 44.0, 0.0, N);
         }
-        tf.text(&p, 28.0, 241.0, Align2::LEFT_CENTER, &tx("DE LA VERSIÓN", "FROM VERSION"), mono(), 16.0, 3.0, N);
-        let (va, vb) = if self.full { (self.hist.last().map_or(self.from, |v| v.build), self.hist.first().map_or(self.to, |v| v.build)) } else { (self.from, self.to) };
+        // (solo la versión en la que estás, sin «de la X a la Y»)
+        tf.text(&p, 28.0, 241.0, Align2::LEFT_CENTER, &tx("ESTÁS EN LA VERSIÓN", "YOU ARE ON VERSION"), mono(), 16.0, 3.0, N);
         let cy = 296.0;
-        let a = tf.text(&p, 24.0, cy, Align2::LEFT_CENTER, &va.to_string(), bc(), 56.0, 0.0, N);
-        let a = tf.text(&p, a.right() + 8.0, cy, Align2::LEFT_CENTER, "→", bc(), 40.0, 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 0x88));
-        let g = galley(&p, &l, &vb.to_string(), bc(), 56.0, 0.0, B);
+        // (compilación local = 0: la de la muestra)
+        let cur = if crate::update::BUILD == 0 { if self.offer { self.from } else { self.to } } else { crate::update::BUILD };
+        let g = galley(&p, &l, &cur.to_string(), bc(), 56.0, 0.0, B);
         let w = g.size().x / l.scale;
-        let nr = Rect::from_min_size(pos2(a.right() + 8.0, cy - 33.6), vec2(w + 24.0, 67.2));
+        let nr = Rect::from_min_size(pos2(24.0, cy - 33.6), vec2(w + 24.0, 67.2));
         tf.fill(&p, nr, -12.0, N);
         tf.galley(&p, nr.center().x, cy, Align2::CENTER_CENTER, g, B);
         {
@@ -666,18 +672,22 @@ impl Modal {
     }
 }
 
-/// Recorta `s` con «…» para que quepa en `w` px de diseño.
-fn elide(p: &Painter, l: &Lienzo, s: &str, w: f32) -> String {
-    let mut v: Vec<char> = s.chars().collect();
-    while v.len() > 1 {
-        v.pop();
-        let t: String = v.iter().collect::<String>() + "…";
-        if galley(p, l, &t, inter(), 19.0, 0.0, B).size().x / l.scale <= w {
-            return t;
-        }
-    }
-    s.to_string()
+/// Texto de una línea de notas (Inter 19) partido en líneas a `w` px de diseño.
+fn galley_wrap(p: &Painter, l: &Lienzo, s: &str, w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(s, 0.0, egui::TextFormat { font_id: l.font(inter(), 19.0), color: B, ..Default::default() });
+    job.wrap.max_width = l.s(w.max(50.0));
+    p.layout_job(job)
 }
+
+/// Alto de una fila de notas: la etiqueta o el texto (si ocupa varias líneas), con margen.
+fn line_h(meas: &dyn Fn(&str, f32) -> f32, tipo: &str, s: &str, ver: bool) -> f32 {
+    let t = tipo_idx(tipo);
+    let ew = if t == 1 || t == 3 { 122.0 } else { 118.0 };
+    let w = LW - 10.0 - (14.0 + ew + 14.0) - if ver { 60.0 } else { 0.0 };
+    12.0 + et_h(t).max(22.0).max(meas(s, w))
+}
+
 
 // ------------------------------------------------------------------ B · aviso pequeño
 struct Toast {

@@ -3596,6 +3596,7 @@ impl eframe::App for App {
         // (medición: CPU del fotograma anterior —lógica + teselado—, para la prueba total)
         if let Some(c) = frame.info().cpu_usage {
             crate::ui::prueba_total::cpu_sample(c * 1000.0);
+            perf_log(&format!("{:?}{}", self.screen, if self.p5_avisos { "+avisos" } else { "" }), c * 1000.0);
         }
         let ctx = ui.ctx().clone();
         // Mando en todo Puente (las teclas se meten en raw_input_hook); sin sesión lo lee el hilo del menú.
@@ -6602,4 +6603,30 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     ui.painter().circle_filled(Pos2::new(x, rect.center().y), 9.0, Color32::WHITE);
     r
+}
+
+/// Registro de rendimiento: cada 20 s, fotogramas por segundo reales y CPU por fotograma de la
+/// pantalla en la que se está (para ver en el PC del usuario qué pantalla va lenta).
+fn perf_log(screen: &str, cpu_ms: f32) {
+    struct P {
+        screen: String,
+        t0: std::time::Instant,
+        frames: u32,
+        cpu: f32,
+        worst: f32,
+    }
+    static S: std::sync::Mutex<Option<P>> = std::sync::Mutex::new(None);
+    let mut g = S.lock().unwrap();
+    let p = g.get_or_insert_with(|| P { screen: screen.to_string(), t0: std::time::Instant::now(), frames: 0, cpu: 0.0, worst: 0.0 });
+    let el = p.t0.elapsed().as_secs_f32();
+    if p.screen != screen || el >= 20.0 {
+        // (solo si se ha estado un rato y repintando: con la ventana quieta egui no pinta)
+        if el >= 3.0 && p.frames >= 30 {
+            tracing::info!("rendimiento: {} · {:.0} fps · CPU {:.1} ms/fotograma (peor {:.0} ms) · {} fotogramas en {:.0} s", p.screen, p.frames as f32 / el, p.cpu / p.frames as f32, p.worst, p.frames, el);
+        }
+        *p = P { screen: screen.to_string(), t0: std::time::Instant::now(), frames: 0, cpu: 0.0, worst: 0.0 };
+    }
+    p.frames += 1;
+    p.cpu += cpu_ms;
+    p.worst = p.worst.max(cpu_ms);
 }

@@ -1,5 +1,27 @@
 [
   {
+    "build": 437,
+    "fecha": "09.12",
+    "items": [
+      [
+        "arreglo",
+        "Bug arreglado relacionado con mover la ventana con las notas de versión abiertas"
+      ],
+      [
+        "nuevo",
+        "Notas de versión completas, sin «ver más» y sin cortar el texto"
+      ],
+      [
+        "rendimiento",
+        "Optimización de los GIF de perfil en la memoria de la gráfica"
+      ],
+      [
+        "rendimiento",
+        "Registro de rendimiento por pantalla para diagnóstico"
+      ]
+    ]
+  },
+  {
     "build": 436,
     "fecha": "09.12",
     "items": [
