@@ -1,21 +1,82 @@
 [
-  {"build": 435, "fecha": "09.12", "items": [
-    ["nuevo", "Implementación de hasta 8 jugadores por sesión"],
-    ["nuevo", "Notas de versión en el aviso de actualización"],
-    ["rendimiento", "Optimización del perfil y de las listas de personas (menos CPU y memoria)"],
-    ["arreglo", "Bug arreglado relacionado con las fotos de perfil en Accesos"],
-    ["seguridad", "Funciones de seguridad agregadas sobre el servicio de Windows"],
-    ["seguridad", "Protección de los datos guardados para el servicio"],
-    ["seguridad", "Firma de actualizaciones reforzada"],
-    ["seguridad", "Privacidad reforzada en el envío de registros"],
-    ["seguridad", "Restricciones de acceso en el modo vigía"]
-  ]},
-  {"build": 434, "fecha": "08.12", "items": [
-    ["seguridad", "Control de acceso reforzado al conectarse a un PC"],
-    ["seguridad", "Validación de permisos en las votaciones de juego"],
-    ["seguridad", "Funciones de seguridad agregadas sobre la recepción de archivos"],
-    ["nuevo", "Primera vez más directa al crear la cuenta"],
-    ["nuevo", "Logo con su color original en todo el programa"],
-    ["arreglo", "Ajustes en la medalla especial"]
-  ]}
+  {
+    "build": 435,
+    "fecha": "09.12",
+    "items": [
+      [
+        "nuevo",
+        "Implementación de hasta 8 jugadores por sesión"
+      ],
+      [
+        "nuevo",
+        "Notas de versión en el aviso de actualización"
+      ],
+      [
+        "nuevo",
+        "Implementación de banners de perfil en Accesos"
+      ],
+      [
+        "nuevo",
+        "Rediseño de los jugadores en el menú de partida"
+      ],
+      [
+        "rendimiento",
+        "Optimización del perfil y de las listas de personas (menos CPU y memoria)"
+      ],
+      [
+        "arreglo",
+        "Bug arreglado relacionado con las fotos de perfil en Accesos"
+      ],
+      [
+        "seguridad",
+        "Funciones de seguridad agregadas sobre el servicio de Windows"
+      ],
+      [
+        "seguridad",
+        "Protección de los datos guardados para el servicio"
+      ],
+      [
+        "seguridad",
+        "Firma de actualizaciones reforzada"
+      ],
+      [
+        "seguridad",
+        "Privacidad reforzada en el envío de registros"
+      ],
+      [
+        "seguridad",
+        "Restricciones de acceso en el modo vigía"
+      ]
+    ]
+  },
+  {
+    "build": 434,
+    "fecha": "08.12",
+    "items": [
+      [
+        "seguridad",
+        "Control de acceso reforzado al conectarse a un PC"
+      ],
+      [
+        "seguridad",
+        "Validación de permisos en las votaciones de juego"
+      ],
+      [
+        "seguridad",
+        "Funciones de seguridad agregadas sobre la recepción de archivos"
+      ],
+      [
+        "nuevo",
+        "Primera vez más directa al crear la cuenta"
+      ],
+      [
+        "nuevo",
+        "Logo con su color original en todo el programa"
+      ],
+      [
+        "arreglo",
+        "Ajustes en la medalla especial"
+      ]
+    ]
+  }
 ]
