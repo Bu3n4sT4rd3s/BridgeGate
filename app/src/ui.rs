@@ -5129,8 +5129,27 @@ mod backend {
         pub fn disconnect(&self) {}
     }
 
+    /// Mac/Linux no comparten pantalla, pero sí se registran en el servidor: la cuenta, los amigos y
+    /// los avisos van por esa conexión (sin ella la app se quedaba en «Conectando con el servidor…»).
     pub fn start_host(_a: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> anyhow::Result<Host> {
-        anyhow::bail!("solo funciona en Windows")
+        use crate::connect::{HostCtx, ServerInfo};
+        let store = crate::store::Store::open()?;
+        let identity = store.identity()?;
+        let host_id = identity.host_id()?;
+        let ctx = std::sync::Arc::new(HostCtx {
+            store,
+            identity,
+            server: ServerInfo::default(),
+            guard: Mutex::new(crate::auth::Guard::default()),
+            pairing: Mutex::new(None),
+            approver: Box::new(|_: &str, _: &str| false),
+            on_connected: Box::new(|_| {}),
+            can_connect: Box::new(|_: &str| Some(tx!("este equipo no comparte su pantalla", "this computer doesn't share its screen").to_string())),
+            should_serve: Box::new(|| true),
+            force_relay: false,
+        });
+        std::thread::Builder::new().name("servidor".into()).spawn(move || crate::connect::run_host(ctx))?;
+        Ok(Host { host_id })
     }
     pub fn local_games() -> Vec<Game> {
         Vec::new()
