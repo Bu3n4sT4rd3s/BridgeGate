@@ -324,12 +324,16 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
         }
         let _ = windows::Win32::System::Console::SetConsoleCtrlHandler(Some(on_close), true);
     }
-    let monitors = capture::monitors()?;
-    anyhow::ensure!(!monitors.is_empty(), "no hay ningún monitor activo que capturar");
+    // (con el monitor apagado o suspendido Windows no da ninguna pantalla: antes aquí se cerraba y el
+    // PC salía como apagado; ahora se sigue en línea y la pantalla se despierta al conectarse alguien)
+    let monitors = capture::monitors().unwrap_or_default();
+    if monitors.is_empty() {
+        warn!("ahora no hay ningún monitor activo (¿apagado o suspendido?): sigo en línea y lo despierto al conectarse alguien");
+    }
     for (i, m) in monitors.iter().enumerate() {
         info!("monitor {}: {} {}x{} (conectado a {})", i + 1, m.name, m.width, m.height, m.gpu);
     }
-    anyhow::ensure!(monitor < monitors.len(), "el monitor {} no existe", monitor);
+    anyhow::ensure!(monitors.is_empty() || monitor < monitors.len(), "el monitor {} no existe", monitor);
     drop(monitors);
 
     let store = Store::open()?;
@@ -2399,12 +2403,13 @@ fn stream(
     let max_kbps = hello.bitrate_kbps.clamp(500, 150_000);
     let base_out = (hello.width.clamp(320, 7680) & !1, hello.height.clamp(240, 4320) & !1);
 
-    let mut mons = capture::monitors()?;
+    let mut mons = monitors_awake();
     // Pantalla virtual (por defecto): resolución y Hz exactos del PC1, como pantalla principal.
     let gpu_name = mons.get(monitor).or(mons.first()).map(|m| m.gpu.clone()).unwrap_or_default();
     let mut vdisp: Option<VirtualDisplay> = None;
     let mut game_only = shared.game_only.load(Ordering::SeqCst);
-    if !game_only && shared.view_virtual.load(Ordering::SeqCst) == 1 {
+    // (sin ninguna pantalla aunque se haya intentado despertar: la virtual, para no fallar)
+    if (!game_only && shared.view_virtual.load(Ordering::SeqCst) == 1) || (mons.is_empty() && vdisplay::present()) {
         vdisp = start_virtual(base_out, fps, &gpu_name, &mut mons);
     }
     // Si no: se sigue al juego (monitor de la ventana activa; si no, el elegido al arrancar).
@@ -3077,4 +3082,26 @@ fn ds4_live() -> u8 {
     return win::pads_host::DS4_LIVE.load(Ordering::SeqCst).min(255) as u8;
     #[cfg(not(windows))]
     0
+}
+
+/// Pantallas para capturar; si no hay ninguna (monitor apagado o suspendido), lo despierta y
+/// espera hasta 8 s a que Windows lo vuelva a dar.
+fn monitors_awake() -> Vec<capture::Monitor> {
+    let m = capture::monitors().unwrap_or_default();
+    if !m.is_empty() {
+        return m;
+    }
+    info!("no hay ningún monitor activo: despierto la pantalla");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(8) {
+        win::desktop::wake_display();
+        std::thread::sleep(Duration::from_millis(400));
+        let m = capture::monitors().unwrap_or_default();
+        if !m.is_empty() {
+            info!("pantalla despierta en {} ms", t.elapsed().as_millis());
+            return m;
+        }
+    }
+    warn!("la pantalla no se despierta en 8 s");
+    Vec::new()
 }

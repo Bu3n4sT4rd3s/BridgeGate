@@ -105,6 +105,19 @@ pub fn agent_running() -> bool {
     }
 }
 
+/// Despierta la pantalla (monitor apagado o suspendido): con el monitor dormido Windows no da
+/// ninguna salida que capturar. Mueve el ratón un píxel ida y vuelta y pide pantalla encendida.
+pub fn wake_display() {
+    use windows::Win32::System::Power::{ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    attach_input_desktop();
+    let mv = |dx: i32, dy: i32| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: MOUSEEVENTF_MOVE, time: 0, dwExtraInfo: 0 } } };
+    unsafe {
+        let _ = SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+        let _ = SendInput(&[mv(1, 1), mv(-1, -1)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 /// En el agente: escribe el PIN / contraseña en la pantalla de bloqueo (quita la cortina con un
 /// clic, escribe y pulsa Intro). Se llama desde un hilo propio, sin ventanas.
 pub fn type_unlock(secret: &str, retry: bool) {
