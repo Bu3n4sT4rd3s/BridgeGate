@@ -1689,15 +1689,25 @@ pub fn stats_json(me: &str) -> serde_json::Value {
     }
     let mut top: Vec<(String, usize)> = partners.into_iter().collect();
     top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    serde_json::json!({ "hours": secs / 3600, "games": games, "sessions": h.len(), "partners": top.into_iter().take(3).map(|t| t.0).collect::<Vec<_>>() })
+    // sesiones: cada juego que se abre en una sesión, en mi PC (anfitrión, también solo) o
+    // uniéndome a la de otro; horas con Bridge;Gate: lo que han durado esas sesiones
+    let plays = play_history();
+    let sessions: usize = h.iter().map(|r| r.games.len()).sum::<usize>() + plays.iter().map(|r| r.games.len()).sum::<usize>();
+    let bg_secs: u64 = h.iter().filter(|r| !r.games.is_empty()).map(|r| r.end.saturating_sub(r.start)).sum::<u64>() + plays.iter().filter(|r| !r.games.is_empty()).map(|r| r.end.saturating_sub(r.start)).sum::<u64>();
+    // juegos: los de mi biblioteca (instalados + de mis cuentas), si la interfaz ya los ha contado
+    let lib = LIBRARY_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+    serde_json::json!({ "hours": secs / 3600, "games": if lib > 0 { lib } else { games }, "sessions": sessions, "bg_hours": bg_secs / 3600, "partners": top.into_iter().take(3).map(|t| t.0).collect::<Vec<_>>() })
 }
+
+/// Juegos de mi biblioteca (instalados + de mis cuentas); lo pone la interfaz.
+pub static LIBRARY_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Mi perfil público (JSON para el servidor): sin lo que el usuario ha decidido ocultar.
 pub fn public_json(p: &Profile, me: &str, playing: &str) -> String {
     let hidden = |k: &str| p.card.hide.iter().any(|h| h == k);
     let mut stats = stats_json(me);
     if let Some(o) = stats.as_object_mut() {
-        o.retain(|k, _| !hidden(k));
+        o.retain(|k, _| !hidden(if k == "bg_hours" { "hours" } else { k }));
     }
     serde_json::json!({
         "name": p.name,

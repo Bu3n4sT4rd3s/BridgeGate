@@ -719,8 +719,8 @@ impl App {
         help(ui, tx!("Si lo quitas, nadie verá a qué juegas (tampoco tus amigos en su lista).", "If you turn it off, nobody sees what you play (not even friends in their list)."));
         for (k, t) in [
             ("hours", tx!("Horas jugadas", "Hours played")),
-            ("games", tx!("Cuántos juegos he jugado", "How many games I've played")),
-            ("sessions", tx!("Partidas compartidas", "Shared sessions")),
+            ("games", tx!("Mis juegos", "My games")),
+            ("sessions", tx!("Sesiones", "Sessions")),
             ("partners", tx!("Con quién juego más", "Who I play with most")),
             ("fav_game", tx!("Mi juego favorito", "My favorite game")),
         ] {

@@ -145,6 +145,8 @@ struct App {
     p5_acc_games: Option<usize>,
     p5_amigos: Option<Box<p5::amigos::Amigos>>,
     p5_perfil: Option<Box<p5::perfil::Perfil>>,
+    /// Datos de mi perfil ya calculados (cuándo, favoritos elegidos, datos).
+    p5_own_cache: Option<Box<(std::time::Instant, [String; 3], perfil_p5::OwnCache)>>,
     p5_atlas: Option<p5::medalla::Atlas>,
     /// Clips de la sesión terminada (contados una vez).
     p5_end_clips: Option<u32>,
@@ -719,6 +721,7 @@ impl App {
             p5_acc_games: None,
             p5_amigos: None,
             p5_perfil: None,
+            p5_own_cache: None,
             p5_atlas: None,
             p5_end_clips: None,
             p5_psub: 0,

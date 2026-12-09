@@ -922,8 +922,9 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     let chip_sfx = chip(ui, p, l, right, cy, if h.sfx_on { "SFX ON" } else { "SFX OFF" }, false, "hud_sfx");
     out.sfx = chip_sfx.1;
     right = chip_sfx.0 - 20.0;
-    if h.notices > 0 {
-        let c = chip(ui, p, l, right, cy, &if en() { format!("NOTICES · {} [V]", h.notices) } else { format!("AVISOS · {} [V]", h.notices) }, true, "hud_avs");
+    // (siempre a la vista, también con 0: relleno si hay sin leer, solo borde si no)
+    {
+        let c = chip(ui, p, l, right, cy, &if en() { format!("NOTICES · {} [V]", h.notices) } else { format!("AVISOS · {} [V]", h.notices) }, h.notices > 0, "hud_avs");
         out.notices = c.1;
         if c.1 {
             HUD_NOTICES_CLICK.store(true, std::sync::atomic::Ordering::Relaxed);
