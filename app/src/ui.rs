@@ -2496,7 +2496,9 @@ impl App {
         }
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut h);
+        // (solo el tamaño y el principio: hacer el hash entero en cada fotograma pesaba)
+        bytes.len().hash(&mut h);
+        bytes[..bytes.len().min(4096)].hash(&mut h);
         self.bytes_tex(ctx, format!("foto:{}:{:x}", user.to_lowercase(), h.finish()), &bytes)
     }
 
@@ -2507,10 +2509,10 @@ impl App {
         }
         let bytes = if crate::account::my_name().is_some_and(|me| me.eq_ignore_ascii_case(user)) {
             // (leerlo del disco en cada fotograma pesa: como mucho cada 5 s)
-            static MINE: std::sync::Mutex<Option<(std::time::Instant, Option<Vec<u8>>)>> = std::sync::Mutex::new(None);
+            static MINE: std::sync::Mutex<Option<(std::time::Instant, Option<Arc<Vec<u8>>>)>> = std::sync::Mutex::new(None);
             let mut m = MINE.lock().unwrap();
             if m.as_ref().is_none_or(|(t, _)| t.elapsed() > std::time::Duration::from_secs(5)) {
-                *m = Some((std::time::Instant::now(), profile::banner()));
+                *m = Some((std::time::Instant::now(), profile::banner().map(Arc::new)));
             }
             m.as_ref().and_then(|(_, b)| b.clone())?
         } else {
@@ -3578,6 +3580,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // (medición: CPU del fotograma anterior —lógica + teselado—, para la prueba total)
+        if let Some(c) = frame.info().cpu_usage {
+            crate::ui::prueba_total::cpu_sample(c * 1000.0);
+        }
         let ctx = ui.ctx().clone();
         // Mando en todo Puente (las teclas se meten en raw_input_hook); sin sesión lo lee el hilo del menú.
         crate::pads::spawn_menu();

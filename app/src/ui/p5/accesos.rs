@@ -25,6 +25,7 @@ pub struct Person {
     pub name: String,
     pub kind: String,
     pub badge: String,
+    pub avatar: Option<egui::TextureId>,
 }
 
 pub struct Data {
@@ -284,8 +285,13 @@ impl Accesos {
             let fg = if sel { N } else { B };
             let c = l.p(px + 40.0, y + 35.0);
             app.circle(c, l.s(26.0), if sel { N } else { B }, l.stroke(2.0, if sel { B } else { N }));
-            let ini: String = pe.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            text(&app, &l, px + 40.0, y + 36.0, Align2::CENTER_CENTER, &ini, inter(), 22.0, 0.0, if sel { B } else { N });
+            match pe.avatar {
+                Some(tex) => super::circle_image(&app, c, l.s(24.0), tex),
+                None => {
+                    let ini: String = pe.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    text(&app, &l, px + 40.0, y + 36.0, Align2::CENTER_CENTER, &ini, inter(), 22.0, 0.0, if sel { B } else { N });
+                }
+            }
             text(&app, &l, px + 80.0, y + 26.0, Align2::LEFT_CENTER, &pe.name.to_uppercase(), bc(), 24.0, 0.0, fg);
             text(&app, &l, px + 80.0, y + 50.0, Align2::LEFT_CENTER, &pe.kind.to_uppercase(), mono(), 12.0, 2.0, if sel { G3 } else { G4 });
             if !pe.badge.is_empty() {

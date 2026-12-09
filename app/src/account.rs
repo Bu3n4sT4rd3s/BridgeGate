@@ -272,7 +272,7 @@ pub fn on_resp(resp: AccResp) {
             let mut g = PROFILES.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);
             if let Some(e) = m.get_mut(&user.to_lowercase()) {
-                let img = B64.decode(b64).ok();
+                let img = B64.decode(b64).ok().map(std::sync::Arc::new);
                 match kind.as_str() {
                     "avatar" => e.avatar = img,
                     "frame" => e.frame = img,
@@ -343,10 +343,11 @@ pub fn tickets(max_age: Duration) -> Option<Vec<serde_json::Value>> {
 #[derive(Clone)]
 pub struct PublicProfile {
     pub json: serde_json::Value,
-    pub avatar: Option<Vec<u8>>,
-    pub banner: Option<Vec<u8>>,
+    // (compartidas: el perfil se pide en cada fotograma y copiar un GIF de 1 MB cada vez pesa)
+    pub avatar: Option<std::sync::Arc<Vec<u8>>>,
+    pub banner: Option<std::sync::Arc<Vec<u8>>>,
     /// Marco propio (PNG con transparencia).
-    pub frame: Option<Vec<u8>>,
+    pub frame: Option<std::sync::Arc<Vec<u8>>>,
     pub at: Instant,
     /// Sube con cada cambio (para refrescar las imágenes).
     pub version: u64,

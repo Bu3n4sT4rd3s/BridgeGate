@@ -1694,3 +1694,19 @@ pub fn plat_logo(ctx: &egui::Context, p: &Painter, r: Rect, name: &str, inv: boo
     let (u, v) = (i as f32 / 9.0, if inv { 0.5 } else { 0.0 });
     p.image(t.id(), r, Rect::from_min_max(pos2(u, v), pos2(u + 1.0 / 9.0, v + 0.5)), Color32::WHITE);
 }
+
+/// Imagen recortada en círculo (fotos de perfil).
+pub fn circle_image(p: &Painter, c: Pos2, radius: f32, tex: egui::TextureId) {
+    let mut m = egui::Mesh::with_texture(tex);
+    let n = 40u32;
+    m.vertices.push(egui::epaint::Vertex { pos: c, uv: pos2(0.5, 0.5), color: Color32::WHITE });
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let d = vec2(a.cos(), a.sin());
+        m.vertices.push(egui::epaint::Vertex { pos: c + d * radius, uv: pos2(0.5 + d.x / 2.0, 0.5 + d.y / 2.0), color: Color32::WHITE });
+    }
+    for i in 0..n {
+        m.add_triangle(0, 1 + i, 2 + i);
+    }
+    p.add(Shape::mesh(m));
+}
