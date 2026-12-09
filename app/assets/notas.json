@@ -10,6 +10,10 @@
       [
         "arreglo",
         "Bug arreglado relacionado con mover la ventana con el aviso de actualización abierto"
+      ],
+      [
+        "arreglo",
+        "Bug arreglado relacionado con el PC que salía apagado con el monitor suspendido"
       ]
     ]
   },
