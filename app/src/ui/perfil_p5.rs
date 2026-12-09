@@ -230,8 +230,9 @@ impl App {
                 let sessions = list.iter().take(200).map(|(start, d, pc, games, players)| {
                     let place = if pc.is_empty() { t("En este PC", "On this PC") } else { t(&format!("En «{pc}»"), &format!("On «{pc}»")) };
                     let what = if games.is_empty() { place } else { format!("{place} · {}", games.join(", ")) };
-                    [profile::ago(*start), what, profile::duration_text((*d).max(60)), if players.is_empty() { t("solo", "alone") } else { players.join(", ") }]
+                    p5::sesiones::Fila { start: *start, what, dur: profile::duration_text((*d).max(60)), who: if players.is_empty() { t("solo", "alone") } else { players.join(", ") } }
                 }).collect::<Vec<_>>();
+                let sessions = p5::sesiones::muestra().unwrap_or(sessions);
                 self.p5_own_cache = Some(Box::new((std::time::Instant::now(), slots.clone(), OwnCache { fav_src, stats, week: w, activity, partners: pp, sessions })));
             }
             let c = self.p5_own_cache.take().unwrap();
@@ -926,5 +927,5 @@ pub(super) struct OwnCache {
     week: Vec<f32>,
     activity: Vec<(String, String)>,
     partners: Vec<String>,
-    sessions: Vec<[String; 4]>,
+    sessions: Vec<p5::sesiones::Fila>,
 }

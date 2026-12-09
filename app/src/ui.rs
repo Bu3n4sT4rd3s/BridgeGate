@@ -4300,6 +4300,12 @@ mod backend {
             let label = if room.members.len() > 1 { room.labels() } else { first.label() };
             Some((first.peer_key.clone(), label))
         }
+        /// Quién está jugando (su usuario) y desde cuándo (segundos Unix), para Compartir.
+        pub fn playing_since(&self) -> Option<(String, u64)> {
+            let room = self.0.active.lock().unwrap();
+            let first = room.first()?;
+            Some((first.user.clone(), room.started))
+        }
         /// La partida: (id, clave del PC1, «usuario · PC», admin, teclado, pide el teclado)
         pub fn members(&self) -> Vec<RoomMember> {
             self.0
@@ -5083,6 +5089,9 @@ mod backend {
 
     impl Host {
         pub fn playing(&self) -> Option<(String, String)> {
+            None
+        }
+        pub fn playing_since(&self) -> Option<(String, u64)> {
             None
         }
         pub fn room_view(&self) -> Option<crate::room::RoomView> {

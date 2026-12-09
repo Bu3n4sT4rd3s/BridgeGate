@@ -51,7 +51,7 @@ pub struct Data<'a> {
     pub blocked: bool,
     pub wake: Vec<(String, String)>,
     /// Mis partidas (cuándo, dónde y a qué, cuánto, con quién).
-    pub sessions: Vec<[String; 4]>,
+    pub sessions: Vec<super::sesiones::Fila>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,7 +83,7 @@ pub struct Perfil {
     pub form: Form,
     /// Hueco de favorito que hay que elegir al abrir la edición.
     pub edit_focus: Option<usize>,
-    sessions: Option<(Anim, usize)>,
+    sessions: Option<(Anim, super::sesiones::Lista)>,
     confirm: Option<&'static str>,
     logo: Option<egui::TextureHandle>,
     pub user: String,
@@ -183,7 +183,7 @@ impl Perfil {
                 sfx::play("abrir");
             }
             if d.mine && k(Key::H) > 0 {
-                self.sessions = Some((Anim::new(0.25), 0));
+                self.sessions = Some((Anim::new(0.25), Default::default()));
                 sfx::play("abrir");
             }
             if k(Key::I) > 0 {
@@ -389,7 +389,7 @@ impl Perfil {
                 self.edit_at = Anim::new(0.3);
             }
             if btn(ui, tx("MIS SESIONES", "MY SESSIONS"), false, "ses") && free {
-                self.sessions = Some((Anim::new(0.25), 0));
+                self.sessions = Some((Anim::new(0.25), Default::default()));
             }
             if d.notices > 0 && btn(ui, tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false, "avisos") && free {
                 act = Some(Action::Notices);
@@ -688,46 +688,16 @@ impl Perfil {
                 }
             });
         }
-        // ---- mis partidas
-        if let Some((a, scroll)) = self.sessions {
-            let fresh = a.start.elapsed().as_secs_f32() < 0.05;
-            let r = l.r(360.0, 170.0, 1200.0, 740.0);
-            let mut close = false;
-            let mut sc = scroll;
-            egui::Area::new(egui::Id::new("pf_ses")).order(egui::Order::Foreground).fixed_pos(screen.min).show(&ctx, |ui| {
-                ui.set_min_size(screen.size());
-                let fg = ui.painter().clone();
-                dialog_box(&fg, &l, screen, r, &a);
-                a.tick(&ctx);
-                let o = l.inv(r.min);
-                text(&fg, &l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("MIS SESIONES", "MY SESSIONS"), bc(), 40.0, 0.0, N);
-                text(&fg, &l, o.x + 40.0, o.y + 90.0, Align2::LEFT_CENTER, &tx("Solo lo ves tú: se guarda en este PC y no sale en tu perfil público.", "Only you see this: it's kept on this PC and isn't on your public profile."), inter(), 17.0, 0.0, G3);
-                let st = scroll_steps(&ctx, "pf_ses");
-                let n = d.sessions.len();
-                let kd = ctx.input(|i| i.key_pressed(Key::ArrowDown)) as i32 - ctx.input(|i| i.key_pressed(Key::ArrowUp)) as i32;
-                sc = (sc as i32 + st + kd).clamp(0, n.saturating_sub(12) as i32) as usize;
-                if n == 0 {
-                    text(&fg, &l, o.x + 40.0, o.y + 160.0, Align2::LEFT_CENTER, &tx("Aún no hay partidas.", "No sessions yet."), inter(), 20.0, 0.0, G3);
-                }
-                let cols = [0.0, 190.0, 760.0, 890.0];
-                for (j, h) in [tx("CUÁNDO", "WHEN"), tx("DÓNDE Y A QUÉ", "WHERE AND WHAT"), tx("CUÁNTO", "HOW LONG"), tx("CON QUIÉN", "WITH WHOM")].iter().enumerate() {
-                    text(&fg, &l, o.x + 40.0 + cols[j], o.y + 130.0, Align2::LEFT_CENTER, h, mono(), 12.0, 3.0, G4);
-                }
-                for (i, row) in d.sessions.iter().skip(sc).take(12).enumerate() {
-                    let y = o.y + 168.0 + i as f32 * 40.0;
-                    fg.line_segment([l.p(o.x + 40.0, y - 20.0), l.p(o.x + 1160.0, y - 20.0)], l.stroke(1.0, G5));
-                    for (j, v) in row.iter().enumerate() {
-                        let w = if j + 1 < 4 { cols[j + 1] - cols[j] - 16.0 } else { 270.0 };
-                        let clip = fg.with_clip_rect(l.r(o.x + 40.0 + cols[j], y - 18.0, w, 36.0));
-                        text(&clip, &l, o.x + 40.0 + cols[j], y, Align2::LEFT_CENTER, v, if j == 1 { inter() } else { mono() }, if j == 1 { 17.0 } else { 14.0 }, 0.0, N);
-                    }
-                }
-                let (rc, _) = button_light(ui, &fg, &l, o.x + 40.0, o.y + 680.0, &tx("CERRAR [ESC]", "CLOSE [ESC]"), true, 22.0, "pf_ses_x");
-                if rc.clicked() || (!fresh && ctx.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::H))) {
-                    close = true;
-                }
-            });
-            self.sessions = if close { None } else { Some((a, sc)) };
+        // ---- mis partidas (lista común de sesiones, zz14)
+        if let Some((a, mut lista)) = self.sessions {
+            let txt = super::sesiones::Textos {
+                title: tx("MIS SESIONES", "MY SESSIONS"),
+                note: tx("Solo lo ves tú: se guarda en este PC y no sale en tu perfil público.", "Only you see this: it's kept on this PC and isn't on your public profile."),
+                heads: [tx("CUÁNDO", "WHEN"), tx("DÓNDE Y A QUÉ", "WHERE AND WHAT"), tx("CUÁNTO", "HOW LONG"), tx("CON QUIÉN", "WITH WHOM")],
+                empty: tx("Aún no hay partidas.", "No sessions yet."),
+            };
+            let close = super::sesiones::dialog(&ctx, &l, screen, &a, &mut lista, &d.sessions, &txt, "pf_ses");
+            self.sessions = if close { None } else { Some((a, lista)) };
         }
         if !self.enter.done() {
             ctx.request_repaint();
