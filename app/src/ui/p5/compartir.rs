@@ -131,6 +131,84 @@ pub struct Compartir {
     crear_hover: bool,
 }
 
+/// «PASE DE SALA» (zz17 D): 450×290 girado −2°, borde troquelado, código de barras y sello.
+fn pase(p: &Painter, l: &Lienzo, x: f32, y: f32, d: &Data) {
+    use super::geom::{fill, Af};
+    let (w, h) = (450.0, 290.0);
+    let m = Af { a: l.scale, b: 0.0, c: 0.0, d: l.scale, e: l.origin.x, f: l.origin.y }.then(Af::translate(x + w / 2.0, y + h / 2.0)).then(Af::rotate(-2.0)).then(Af::translate(-w / 2.0, -h / 2.0));
+    let q = |x0: f32, y0: f32, x1: f32, y1: f32| vec![m.t(x0, y0), m.t(x1, y0), m.t(x1, y1), m.t(x0, y1)];
+    let rot = |px: f32, py: f32, g: std::sync::Arc<egui::Galley>, c: Color32| {
+        p.add(egui::epaint::TextShape::new(m.t(px, py), g, c).with_angle(m.b.atan2(m.a)));
+    };
+    // sombra, cuerpo, borde y tira troquelada (medios círculos recortados cada 20 px)
+    fill(p, &q(10.0, 10.0, w + 10.0, h + 24.0), G3);
+    fill(p, &q(0.0, 0.0, w, h + 14.0), N);
+    super::geom::line(p, &q(1.5, 1.5, w - 1.5, h - 1.5), true, l.stroke(3.0, B));
+    let mut cx = 10.0;
+    while cx < w {
+        let c: Vec<Pos2> = super::geom::circle(cx, h + 14.0, 7.0, 16).into_iter().map(|v| m.t(v.x, v.y)).collect();
+        fill(p, &c, D1);
+        cx += 20.0;
+    }
+    // textos
+    rot(30.0, 24.0, galley(p, l, &tx("PASE DE SALA", "ROOM PASS"), mono(), 12.0, 5.0, G4), G4);
+    let gn = galley(p, l, &d.pc.to_uppercase(), bc(), 56.0, 0.0, B);
+    let nh = gn.size().y / l.scale;
+    rot(30.0, 24.0 + 16.0 + 6.0, gn, B);
+    let (_, mo, dd, hh, mi) = chrono_now();
+    let mes = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"];
+    let mes_en = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+    let mi_ = (mo as usize).clamp(1, 12) - 1;
+    let mut entran = tx("TUS PCS", "YOUR PCS");
+    if d.who.0 {
+        entran += &tx(" · AMIGOS", " · FRIENDS");
+    }
+    if d.who.1 {
+        entran += &tx(" · CÓDIGO", " · CODE");
+    }
+    let rows = [
+        (tx("ANFITRIÓN", "HOST"), tx("TÚ", "YOU")),
+        (tx("PLAZAS", "SLOTS"), d.max.to_string()),
+        (tx("ENTRAN", "WHO"), entran),
+        (tx("FECHA", "DATE"), format!("{dd:02} {} · {hh:02}:{mi:02}", if en() { mes_en[mi_] } else { mes[mi_] })),
+    ];
+    let lw = rows.iter().map(|(k, _)| galley(p, l, k, mono(), 13.0, 2.0, G4).size().x / l.scale).fold(0.0, f32::max);
+    let mut ry = 24.0 + 16.0 + 6.0 + nh + 18.0;
+    for (k, v) in rows {
+        rot(30.0, ry, galley(p, l, &k, mono(), 13.0, 2.0, G4), G4);
+        // (los valores no pasan por debajo del código de barras: si no caben, siguen en otra línea)
+        let vx = 30.0 + lw + 18.0;
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = l.s(w - 26.0 - 70.0 - 14.0 - vx);
+        job.append(&v, 0.0, egui::text::TextFormat { font_id: l.font(mono(), 13.0), color: B, extra_letter_spacing: l.s(2.0), ..Default::default() });
+        let gv = p.layout_job(job);
+        let vh = (gv.size().y / l.scale).max(17.0);
+        rot(vx, ry, gv, B);
+        ry += vh + 6.0;
+    }
+    // código de barras (decorativo): anchos 3,1,4 con huecos 2,4,2 → periodo 16
+    let (bx0, by0) = (w - 26.0 - 70.0, 24.0);
+    let mut bx = 0.0;
+    let mut i = 0;
+    while bx < 70.0 {
+        let (bw, gap) = [(3.0, 2.0), (1.0, 4.0), (4.0, 2.0)][i % 3];
+        let bw: f32 = f32::min(bw, 70.0 - bx);
+        fill(p, &q(bx0 + bx, by0, bx0 + bx + bw, by0 + 150.0), B);
+        bx += bw + gap;
+        i += 1;
+    }
+    let num = d.pc.bytes().fold(7u32, |a, c| a.wrapping_mul(31).wrapping_add(c as u32)) % 10000;
+    let gnum = galley(p, l, &format!("Nº {num:04}"), mono(), 13.0, 3.0, G4);
+    rot(w - 26.0 - gnum.size().x / l.scale, 184.0, gnum, G4);
+    // sello abajo a la derecha (−8° más)
+    let st = if d.sharing { tx("LISTO", "READY") } else { tx("CERRADO", "CLOSED") };
+    let gs = galley(p, l, &st, bc(), 26.0, 0.0, B);
+    let (sw, sh) = (gs.size().x / l.scale + 24.0, gs.size().y / l.scale + 4.0);
+    let sm = m.then(Af::translate(w - 20.0 - sw / 2.0, h - 20.0 - sh / 2.0)).then(Af::rotate(-8.0)).then(Af::translate(-sw / 2.0, -sh / 2.0));
+    super::geom::line(p, &[sm.t(0.0, 0.0), sm.t(sw, 0.0), sm.t(sw, sh), sm.t(0.0, sh)], true, l.stroke(3.0, B));
+    p.add(egui::epaint::TextShape::new(sm.t(12.0, 2.0), gs, B).with_angle(sm.b.atan2(sm.a)));
+}
+
 fn tx(es: &str, en_: &str) -> String {
     if en() { en_.to_string() } else { es.to_string() }
 }
@@ -618,8 +696,9 @@ impl Compartir {
         // columna de la sala
         app.line_segment([l.p(1260.0, 392.0), l.p(1260.0, 832.0)], l.stroke(2.0, G3));
         let rx = 1294.0;
-        let dh = wrapped(app, l, rx, 396.0, 450.0, &tx("Abre una sala: invitas a amigos, compartís chat y mandos, y elegís el juego juntos.", "Open a room: invite friends, share chat and controllers, and pick the game together."), inter(), 19.0, 0.0, 28.5, G5);
-        let by = 396.0 + dh + 30.0;
+        // pase de sala (zz17 D): billete girado con los datos de la sala que se crearía
+        pase(app, l, rx, 392.0, d);
+        let by = 710.0;
         let br = l.r(rx, by, 450.0, 117.0);
         let rc = ui.interact(br, ui.scope_id().with("comp_crear"), egui::Sense::click());
         hover_own(&rc);
@@ -644,30 +723,6 @@ impl Compartir {
         self.crear_hover = rc.hovered();
         if rc.clicked() {
             *create = true;
-        }
-        // tres cajas: chat y voz, mandos, juego
-        let iy = by + 117.0 + 30.0;
-        let iw = (450.0 - 20.0) / 3.0;
-        let infos = [
-            (tx("CHAT Y VOZ", "CHAT & VOICE"), tx("SE ELIGE EN LA SALA", "CHOSEN IN THE ROOM")),
-            (tx("MANDOS", "CONTROLLERS"), tx("CADA UNO EL SUYO", "EVERYONE THEIR OWN")),
-            (tx("JUEGO", "GAME"), tx("LO VOTÁIS", "YOU VOTE ON IT")),
-        ];
-        let subs: Vec<_> = infos
-            .iter()
-            .map(|(_, s)| {
-                let mut job = egui::text::LayoutJob::default();
-                job.wrap.max_width = l.s(iw - 28.0);
-                job.append(s, 0.0, egui::text::TextFormat { font_id: l.font(mono(), 12.0), color: G4, extra_letter_spacing: l.s(2.0), line_height: Some(l.s(18.0)), ..Default::default() });
-                app.layout_job(job)
-            })
-            .collect();
-        let ih = 10.0 + 26.0 + subs.iter().map(|g| g.size().y / l.scale).fold(0.0, f32::max) + 12.0;
-        for (i, ((t1, _), g)) in infos.iter().zip(subs).enumerate() {
-            let bx = rx + i as f32 * (iw + 10.0);
-            app.rect_stroke(l.r(bx, iy, iw, ih), 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
-            text(app, l, bx + 14.0, iy + 12.0 + 12.0, Align2::LEFT_CENTER, t1, bcb(), 20.0, 0.0, B);
-            app.galley(l.p(bx + 14.0, iy + 12.0 + 26.0), g, G4);
         }
 
         // ================= LAS ÚLTIMAS VECES
