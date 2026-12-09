@@ -399,9 +399,13 @@ impl App {
             Some(o) if o.count() > 0 => format!("{} EXC.", o.count()),
             _ => String::new(),
         };
-        let mut people: Vec<Person> = friends.iter().map(|f| Person { name: f.clone(), kind: t("amigo", "friend"), badge: badge(f) }).collect();
+        let mut people: Vec<Person> = friends.iter().map(|f| Person { name: f.clone(), kind: t("amigo", "friend"), badge: badge(f), avatar: None }).collect();
         for u in self.prof.access_ex.keys().filter(|u| !friends.contains(u)) {
-            people.push(Person { name: u.clone(), kind: t("con código", "with a code"), badge: badge(u) });
+            people.push(Person { name: u.clone(), kind: t("con código", "with a code"), badge: badge(u), avatar: None });
+        }
+        // (las fotos de perfil: antes solo salía la inicial)
+        for p in people.iter_mut() {
+            p.avatar = self.user_avatar_tex(&ctx, &p.name).map(|t| t.id());
         }
         let lvl = |p: &Perms| if p.desktop { t("TODO", "ALL") } else { t("SOLO JUGAR", "PLAY ONLY") };
         let summary = t(

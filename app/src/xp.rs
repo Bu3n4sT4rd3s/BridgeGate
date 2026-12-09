@@ -223,7 +223,7 @@ pub fn open_url(url: &str) {
 // ------------------------------------------------------------------ respuestas
 
 struct Cache {
-    data: HashMap<String, (serde_json::Value, Instant)>,
+    data: HashMap<String, (std::sync::Arc<serde_json::Value>, Instant)>,
     asked: HashMap<String, Instant>,
 }
 
@@ -237,14 +237,15 @@ fn with<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
 
 pub fn on_xp(user: String, json: String, news: Vec<String>) {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-    with(|c| c.data.insert(user.to_lowercase(), (v, Instant::now())));
+    with(|c| c.data.insert(user.to_lowercase(), (std::sync::Arc::new(v), Instant::now())));
     if !news.is_empty() {
         NEWS.lock().unwrap().extend(news);
     }
 }
 
-/// XP, nivel y medallas de un usuario («» = yo); la pide si no la hay o es vieja.
-pub fn get(user: &str) -> Option<serde_json::Value> {
+/// XP, nivel y medallas de un usuario («» = yo); la pide si no la hay o es vieja. (Compartida, sin
+/// copiar: con cientos de juegos copiarla en cada fotograma hundía los FPS del Perfil.)
+pub fn get(user: &str) -> Option<std::sync::Arc<serde_json::Value>> {
     let key = if user.is_empty() { crate::account::my_name()?.to_lowercase() } else { user.to_lowercase() };
     with(|c| {
         let cur = c.data.get(&key).cloned();

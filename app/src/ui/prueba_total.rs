@@ -289,10 +289,27 @@ impl App {
             "recortes": p5::text_check_list(),
             "ms": ms,
             "ms_peor": peor,
+            "cpu_ms": cpu_avg(),
         });
         let tmp = p.dir.join("estado.tmp");
         if std::fs::write(&tmp, j.to_string()).is_ok() {
             let _ = std::fs::rename(&tmp, p.dir.join("estado.json"));
         }
     }
+}
+
+static CPU: std::sync::Mutex<std::collections::VecDeque<f32>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// CPU por fotograma (lógica + teselado), últimos 120.
+pub fn cpu_sample(ms: f32) {
+    let mut q = CPU.lock().unwrap();
+    q.push_back(ms);
+    while q.len() > 120 {
+        q.pop_front();
+    }
+}
+
+fn cpu_avg() -> f32 {
+    let q = CPU.lock().unwrap();
+    if q.is_empty() { 0.0 } else { q.iter().sum::<f32>() / q.len() as f32 }
 }

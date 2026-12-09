@@ -91,8 +91,8 @@ fn hhmm(ts: u64) -> String {
 /// (muestra) la ventana del marco se abre una sola vez.
 static MUESTRA_MARCO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(super) fn xp_of(user: &str) -> Option<serde_json::Value> {
-    crate::xp::get(user).or_else(|| muestra().then(sample_xp))
+pub(super) fn xp_of(user: &str) -> Option<std::sync::Arc<serde_json::Value>> {
+    crate::xp::get(user).or_else(|| muestra().then(|| std::sync::Arc::new(sample_xp())))
 }
 
 impl App {
@@ -509,7 +509,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let tab = self.p5_ranking.as_ref().map(|r| r.tab).unwrap_or(0);
         let kind = ["@global", "@semanal", "@amigos"][tab];
-        let r = crate::xp::get(kind).or_else(|| muestra().then(|| sample_rank(tab)));
+        let r = crate::xp::get(kind).or_else(|| muestra().then(|| std::sync::Arc::new(sample_rank(tab))));
         let seen = profile::rank_seen(kind);
         let rows: Option<Vec<p5::ranking::RRow>> = r.map(|r| r["rows"].as_array().cloned().unwrap_or_default().iter().take(110).map(|row| p5::ranking::RRow {
             trend: if muestra() && seen.is_empty() { [0, 0, 0, 1, -1, 1, 0, -1, 1, 0, -1][(row["pos"].as_u64().unwrap_or(0) as usize) % 11] } else { seen.get(row["user"].as_str().unwrap_or("")).map(|old| (*old as i64 - row["pos"].as_u64().unwrap_or(0) as i64).signum() as i8).unwrap_or(0) },
