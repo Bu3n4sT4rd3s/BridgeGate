@@ -309,6 +309,11 @@ impl Store {
         let (Ok(id), Ok(clients)) = (self.identity(), self.clients()) else { return };
         EXPORTING.with(|e| e.set(true));
         let svc = Store { dir: service_dir() };
+        // (para que el servicio abra el Puente del usuario, no su propia copia de Archivos de programa)
+        #[cfg(windows)]
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::write(service_dir().join("usuario_exe.txt"), exe.display().to_string());
+        }
         let r = svc.write("identidad.bin", &id).and_then(|_| svc.write("pc1_autorizados.bin", &clients));
         EXPORTING.with(|e| e.set(false));
         if let Err(e) = r {

@@ -519,6 +519,22 @@ pub fn upload_logs_background(signing: SigningKey) {
     }
     let _ = std::thread::Builder::new().name("logs".into()).spawn(move || {
         let Some(dir) = exe_dir() else { return };
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let headers = |name: &str, data: &[u8]| {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+            let sig = signing.sign(&puente_proto::log_upload_message(ts, name, data));
+            [("X-Puente-Clave", b64.encode(signing.verifying_key().to_bytes())), ("X-Puente-Firma", b64.encode(sig.to_bytes())), ("X-Puente-Hora", ts.to_string())]
+        };
+        // Primero se pregunta (sin mandar nada): solo los PCs autorizados suben sus registros.
+        let probe = puente_proto::LOG_NAMES[0];
+        loop {
+            match http_post(&format!("/v1/registro/{probe}"), &headers(probe, &[]), &[]) {
+                Ok(204) => break,
+                Ok(_) => return, // no autorizado (o servidor viejo): no se sube nada
+                Err(_) => std::thread::sleep(Duration::from_secs(300)),
+            }
+        }
         let mut seen: std::collections::HashMap<&str, (u64, std::time::SystemTime)> = Default::default();
         loop {
             std::thread::sleep(Duration::from_secs(20));
@@ -536,12 +552,10 @@ pub fn upload_logs_background(signing: SigningKey) {
                 if data.len() > 1_000_000 {
                     data.drain(..data.len() - 1_000_000);
                 }
-                let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-                let sig = signing.sign(&puente_proto::log_upload_message(ts, name, &data));
-                use base64::Engine;
-                let b64 = base64::engine::general_purpose::STANDARD;
-                let hdrs = [("X-Puente-Clave", b64.encode(signing.verifying_key().to_bytes())), ("X-Puente-Firma", b64.encode(sig.to_bytes())), ("X-Puente-Hora", ts.to_string())];
-                match http_post(&format!("/v1/registro/{name}"), &hdrs, &data) {
+                if data.is_empty() {
+                    continue;
+                }
+                match http_post(&format!("/v1/registro/{name}"), &headers(name, &data), &data) {
                     Ok(204) => {
                         seen.insert(name, stamp);
                     }

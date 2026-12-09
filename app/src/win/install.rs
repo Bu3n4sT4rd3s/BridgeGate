@@ -195,7 +195,7 @@ pub fn uninstall() -> Result<()> {
 pub fn uninstall_admin() {
     super::autostart::set(false);
     if crate::store::service_enabled() {
-        super::service::set_installed(false);
+        super::service::set_installed(false, None);
     }
     let dir = install_dir().display().to_string();
     let _ = Command::new("powershell")

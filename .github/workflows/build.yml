@@ -149,22 +149,16 @@ jobs:
           name: autoprueba
           path: autoprueba
           retention-days: 3
-      # Actualización automática: paquete firmado (la clave solo vive en los secretos de GitHub).
-      # El servidor lo recoge (servidor/publicar-actualizacion.sh) y Puente lo instala solo.
-      - name: Firmar actualización
+      # Actualización automática: aquí solo se empaqueta. La firma la pone el trabajo «firmar» en
+      # un Ubuntu de GitHub: la clave de firma nunca pasa por este PC (el runner es un PC de juego).
+      # El servidor (servidor/publicar-actualizacion.sh) espera a tener zip + ultima.txt.
+      - name: Empaquetar actualización
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
-        env:
-          PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
         run: |
-          if (-not $env:PUENTE_CLAVE_FIRMA) { Write-Host "::warning::sin PUENTE_CLAVE_FIRMA: no se publica actualización"; exit 0 }
           New-Item -ItemType Directory -Force dist\upd | Out-Null
           $zip = "dist\upd\puente-${{ github.run_number }}.zip"
           Compress-Archive -Path dist\puente\* -DestinationPath $zip
-          # (puente.exe es un programa de ventanas: Start-Process -Wait para esperar a que termine)
-          $p = Start-Process -FilePath .\dist\puente\puente.exe -ArgumentList "--firmar-actualizacion", $zip, "${{ github.run_number }}" -PassThru -Wait -NoNewWindow
-          if ($p.ExitCode -ne 0) { exit 1 }
-          Get-Content dist\upd\ultima.txt
       # La actualización va a una Release (no cuenta para el espacio de paquetes de GitHub, que se
       # llenaba y bloqueaba las publicaciones). El servidor la recoge con publicar-actualizacion.sh.
       # Prueba automática del overlay (prueba_overlay.rs) en este portátil (gráfica de verdad), solo si
@@ -205,22 +199,23 @@ jobs:
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           GH_TOKEN: ${{ github.token }}
+          PRUEBA_TOTAL: ${{ inputs.prueba_total }}
         run: |
           $base = "C:\Users\Public\puente-prueba-total"
           Remove-Item $base, prueba-total.zip -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           Copy-Item dist\puente\* "$base\bin\" -Recurse
           Set-Content "$base\bin\no-actualizar.txt" "prueba"
-          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--prueba-total", "$base\salida", "${{ inputs.prueba_total }}" -PassThru -NoNewWindow
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--prueba-total", "$base\salida", "$env:PRUEBA_TOTAL" -PassThru -NoNewWindow
           if (-not $p.WaitForExit(3300000)) { $p.Kill(); Write-Host "::warning::la prueba total no acaba en 55 min" }
           Get-Content "$base\salida\informe.md" -Tail 5 -ErrorAction SilentlyContinue
           Copy-Item "$base\bin\*.log" "$base\salida\" -ErrorAction SilentlyContinue
           Remove-Item "$base\salida\appdata", "$base\salida\localappdata" -Recurse -Force -ErrorAction SilentlyContinue
           Compress-Archive -Path "$base\salida\*" -DestinationPath prueba-total.zip -Force
-          gh release create "prueba-total-${{ github.run_number }}" prueba-total.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba total ${{ github.run_number }}" --notes "Partes: ${{ inputs.prueba_total }}" --draft
+          gh release create "prueba-total-${{ github.run_number }}" prueba-total.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba total ${{ github.run_number }}" --notes "Partes: $env:PRUEBA_TOTAL" --draft
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba total tiene fallos (código $($p.ExitCode))" }
       - name: Publicar actualización (Release)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/*.zip') != ''
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -231,7 +226,7 @@ jobs:
       # y puente-windows.zip).
       # (no es lo que usan las actualizaciones automáticas: si falla, no pasa nada)
       - name: Descarga fija (Latest)
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/ultima.txt') != ''
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/*.zip') != ''
         continue-on-error: true
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         env:
@@ -263,6 +258,41 @@ jobs:
           name: juego-prueba-${{ github.sha }}
           path: target/release/juego-prueba.exe
           retention-days: 2
+
+  # Firma de la actualización en un Ubuntu de GitHub (gratis: el repo es público). Baja el zip de
+  # la Release borrador upd-N, lo firma con ed25519 (mismo formato que `puente --firmar-actualizacion`)
+  # y sube ultima.txt. La clave solo existe en este trabajo.
+  firmar:
+    name: firmar la actualización
+    needs: windows
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Firmar y subir ultima.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
+          N: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$PUENTE_CLAVE_FIRMA" ]; then echo "::warning::sin PUENTE_CLAVE_FIRMA: no se publica actualización"; exit 0; fi
+          gh release download "upd-$N" --repo "$REPO" --pattern "puente-$N.zip" --dir upd
+          pip install --quiet cryptography
+          python3 - <<'PY'
+          import hashlib, json, os
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          n = int(os.environ["N"])
+          data = open(f"upd/puente-{n}.zip", "rb").read()
+          key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ["PUENTE_CLAVE_FIRMA"].strip()))
+          # (el mismo JSON que serde: build, sha256, size, sin espacios)
+          m = json.dumps({"build": n, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}, separators=(",", ":"))
+          open("upd/ultima.txt", "w").write(m + "\n" + key.sign(m.encode()).hex() + "\n")
+          print(m)
+          PY
+          gh release upload "upd-$N" upd/ultima.txt --repo "$REPO" --clobber
 
   # Prueba automática del overlay (prueba_overlay.rs) en un Windows de GitHub sin gráfica (OpenGL
   # por software): abre y cierra el overlay sobre el juego de prueba, fotografía la pantalla y
