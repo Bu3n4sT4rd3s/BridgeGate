@@ -925,12 +925,22 @@ impl Rejilla {
 
     /// Esquina de arriba a la izquierda de la plaza `i` (0 = J1).
     fn pos(&self, cx: f32, i: usize) -> (f32, f32) {
-        (cx + 1.0 + (i % 2) as f32 * (Self::W + 22.0), 236.0 + (i / 2) as f32 * (self.h + 8.0))
+        (cx + 1.0 + (i % 2) as f32 * (Self::W + 22.0), self.top() + (i / 2) as f32 * (self.h + 8.0))
     }
 
-    /// Dónde acaba la rejilla (abajo).
+    /// Alto fijo de la zona de jugadores (el de 4 filas): con menos filas, la rejilla va
+    /// centrada en ella y el chat no cambia de sitio ni de tamaño.
+    const ZONA: f32 = 4.0 * 54.0 + 3.0 * 8.0;
+
+    /// Dónde empieza la rejilla (centrada en la zona).
+    fn top(&self) -> f32 {
+        let used = self.rows as f32 * self.h + (self.rows as f32 - 1.0) * 8.0;
+        236.0 + ((Self::ZONA - used) / 2.0).max(0.0)
+    }
+
+    /// Dónde acaba la zona de jugadores (abajo; igual con cualquier número de plazas).
     fn end(&self) -> f32 {
-        236.0 + self.rows as f32 * self.h + (self.rows as f32 - 1.0) * 8.0
+        236.0 + Self::ZONA
     }
 }
 
