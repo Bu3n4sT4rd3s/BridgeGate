@@ -250,12 +250,40 @@ fn install_windows(m: &Manifest) -> Result<()> {
     Ok(())
 }
 
-/// Puente.app que contiene este programa (…/Puente.app/Contents/MacOS/puente).
+/// Nombre de la app en el Mac (antes «Puente.app»; el zip de actualización la sigue trayendo con
+/// el nombre viejo para que los Mac antiguos sepan instalarla, y se renombra al instalarla).
+#[cfg(target_os = "macos")]
+const MAC_APP: &str = "Bridge;Gate.app";
+
+/// La app que contiene este programa (…/Bridge;Gate.app/Contents/MacOS/puente).
 #[cfg(target_os = "macos")]
 fn app_bundle() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = std::env::current_exe().ok()?;
+    // (si se ha renombrado Puente.app → Bridge;Gate.app con el programa abierto, la ruta vieja ya no existe)
+    let exe = exe.canonicalize().ok().or_else(|| {
+        let s = exe.to_string_lossy().replace("/Puente.app/", &format!("/{MAC_APP}/"));
+        PathBuf::from(s).canonicalize().ok()
+    })?;
     let app = exe.parent()?.parent()?.parent()?.to_path_buf();
     app.extension().is_some_and(|e| e == "app").then_some(app)
+}
+
+/// Mac: si la app aún se llama «Puente.app», pasa a llamarse «Bridge;Gate.app» (al arrancar).
+#[cfg(target_os = "macos")]
+fn rename_mac_app() {
+    let Some(app) = app_bundle() else { return };
+    if app.file_name().is_none_or(|n| n != "Puente.app") {
+        return;
+    }
+    let Some(parent) = app.parent() else { return };
+    let target = parent.join(MAC_APP);
+    if target.exists() {
+        return;
+    }
+    match std::fs::rename(&app, &target) {
+        Ok(()) => info!("la app pasa a llamarse {}", target.display()),
+        Err(e) => warn!("no se pudo renombrar {} → {MAC_APP}: {e}", app.display()),
+    }
 }
 
 /// Mac: el zip trae Puente.app entera; se extrae al lado y se cambia por la actual (la que está
@@ -300,6 +328,9 @@ fn install_mac(m: &Manifest) -> Result<()> {
     let old = parent.join("Puente.app.old");
     let _ = std::fs::remove_dir_all(&old);
     std::fs::rename(&app, &old).with_context(|| format!("no se puede sustituir {}", app.display()))?;
+    // (la nueva, ya con el nombre Bridge;Gate; si ese nombre lo ocupa otra cosa, el de antes)
+    let dest = parent.join(MAC_APP);
+    let app = if !dest.exists() { dest } else { app };
     if let Err(e) = std::fs::rename(&new_app, &app) {
         let _ = std::fs::rename(&old, &app); // (dejarlo como estaba)
         bail!("no se pudo poner la versión nueva: {e}");
@@ -311,6 +342,8 @@ fn install_mac(m: &Manifest) -> Result<()> {
 
 /// Borra los `.old` de una actualización anterior (los que ya no estén en uso).
 pub fn cleanup() {
+    #[cfg(target_os = "macos")]
+    rename_mac_app();
     #[cfg(target_os = "macos")]
     if let Some(old) = app_bundle().and_then(|a| a.parent().map(|p| p.join("Puente.app.old"))) {
         let _ = std::fs::remove_dir_all(old);
