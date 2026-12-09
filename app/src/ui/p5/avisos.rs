@@ -25,6 +25,8 @@ pub struct Data {
 pub enum Action {
     Back,
     MarkAll,
+    /// Ver las notas de versión.
+    Notes,
     Button(String, String),
 }
 
@@ -103,6 +105,9 @@ impl Avisos {
             if k(Key::M) > 0 {
                 act = Some(Action::MarkAll);
             }
+            if k(Key::N) > 0 {
+                act = Some(Action::Notes);
+            }
             if k(Key::Escape) + k(Key::Backspace) > 0 {
                 act = Some(Action::Back);
             }
@@ -146,6 +151,14 @@ impl Avisos {
         let (rm, _) = button(ui, &app, &l, 1560.0 + off, 206.0, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), false, 18.0, "av_m");
         if rm.clicked() && input {
             act = Some(Action::MarkAll);
+        }
+        // notas de versión (arriba a la derecha, sobre «marcar todo»)
+        let lab_n = tx("VER ACTUALIZACIONES [N]", "SEE UPDATES [N]");
+        let wn = galley(&app, &l, &lab_n, bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
+        let wm = galley(&app, &l, &tx("MARCAR TODO COMO LEÍDO [M]", "MARK ALL AS READ [M]"), bc(), 18.0, 0.0, B).size().x / l.scale + 52.0;
+        let (rn, _) = button(ui, &app, &l, 1560.0 + off + wm - wn, 120.0, &lab_n, false, 18.0, "av_n");
+        if rn.clicked() && input {
+            act = Some(Action::Notes);
         }
         // pestañas
         let names = [tx("TODOS", "ALL"), tx("PETICIONES", "REQUESTS"), tx("PARTIDA", "GAME"), tx("SISTEMA", "SYSTEM")];
@@ -269,7 +282,7 @@ impl Avisos {
             text(&clip, &l, x0 + 28.0, y + 74.0, Align2::LEFT_CENTER, body, inter(), 17.0, 0.0, G5.gamma_multiply(a));
             ctx.request_repaint();
         }
-        text(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · ESC CLOSE"), mono(), 12.0, 4.0, G4);
+        text(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · N UPDATES · ESC CLOSE"), mono(), 12.0, 4.0, G4);
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && input {
             act = Some(Action::Back);
         }
