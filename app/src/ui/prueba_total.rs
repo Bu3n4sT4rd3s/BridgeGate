@@ -158,9 +158,19 @@ impl App {
             "ir" => self.prueba_total_ir(ctx, arg(1), arg(2)),
             "tecla" => {
                 if let Some(k) = key_of(arg(1)) {
-                    let mods = if parts.contains(&"ctrl") { egui::Modifiers::CTRL } else { egui::Modifiers::NONE };
+                    let mut mods = if parts.contains(&"ctrl") { egui::Modifiers::CTRL } else { egui::Modifiers::NONE };
+                    // («cmd»: Cmd en Mac, Ctrl en lo demás, como lo da egui-winit)
+                    if parts.contains(&"cmd") {
+                        mods = mods | egui::Modifiers::COMMAND;
+                    }
+                    if parts.contains(&"shift") {
+                        mods = mods | egui::Modifiers::SHIFT;
+                    }
                     events.push(vec![egui::Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: mods }]);
-                    events.push(vec![egui::Event::Key { key: k, physical_key: Some(k), pressed: false, repeat: false, modifiers: mods }]);
+                    // («sinsoltar»: sin el evento de soltar, como pasa en macOS con Cmd pulsado)
+                    if !parts.contains(&"sinsoltar") {
+                        events.push(vec![egui::Event::Key { key: k, physical_key: Some(k), pressed: false, repeat: false, modifiers: mods }]);
+                    }
                 } else {
                     self.ptotal.as_mut().unwrap().nota = format!("tecla desconocida «{}»", arg(1));
                 }

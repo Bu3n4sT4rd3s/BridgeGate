@@ -437,6 +437,9 @@ impl Primera {
                     resp.request_focus();
                 }
             }
+            // (el campo va antes que el ojo: lo que se registra después queda encima y se lleva el clic;
+            // antes era al revés y el ojo no hacía nada)
+            let field_click = ui.interact(fr, ui.id().with(("prim_f", i)), egui::Sense::click()).clicked();
             // ojo: ver la contraseña
             let eye_r = l.r(1116.0, cy - 16.0, 32.0, 30.0);
             let eye_click = *pw && {
@@ -447,7 +450,7 @@ impl Primera {
             if eye_click {
                 self.show_pw = !self.show_pw;
                 self.field = i;
-            } else if ui.interact(fr, ui.id().with(("prim_f", i)), egui::Sense::click()).clicked() {
+            } else if field_click {
                 self.field = i;
             }
             if create && i == 2 && !self.err.is_empty() {

@@ -515,6 +515,16 @@ impl App {
             p5::set_hud_placa(false);
             return;
         }
+        // Cliente portátil (Mac/Linux): el menú está encima del juego en esta misma ventana; la placa
+        // vuelve al juego (Cmd/Ctrl+Mayús+O lo hace también, en portatil::ui_hook).
+        if crate::portatil::menu_open() {
+            p5::set_hud_placa(true);
+            if p5::hud_placa_clicked() {
+                p5::sfx::play("abrir");
+                crate::portatil::back_to_game();
+            }
+            return;
+        }
         let local = self.host.as_ref().is_some_and(|h| h.local_id().is_some());
         let playing = matches!(self.conn, Conn::Playing);
         if !muestra && (self.p5_ov_local.is_none() || !(playing || local)) {

@@ -4522,9 +4522,11 @@ mod backend {
     }
 
     pub fn focus_video() {
+        crate::portatil::back_to_game();
         crate::client::focus_video()
     }
     pub fn focus_video_now() {
+        crate::portatil::back_to_game();
         crate::client::focus_video_now()
     }
     pub fn set_pc_quality_own(on: bool) {
@@ -5242,8 +5244,13 @@ mod backend {
         false
     }
     pub fn set_video_fullscreen(_on: bool) {}
-    pub fn focus_video() {}
-    pub fn focus_video_now() {}
+    // (el cliente portátil pinta el juego en la ventana de Puente: volver al juego = quitar el menú)
+    pub fn focus_video() {
+        crate::portatil::back_to_game();
+    }
+    pub fn focus_video_now() {
+        crate::portatil::back_to_game();
+    }
     pub fn set_pc_quality_own(_on: bool) {}
     pub fn pc_quality_own() -> bool {
         false
