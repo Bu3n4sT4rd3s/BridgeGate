@@ -5,6 +5,7 @@
 //! juego y el menú de Puente.
 
 pub mod audio;
+mod carga;
 mod portapapeles;
 mod sesion;
 pub mod teclas;
@@ -240,6 +241,10 @@ struct Vista {
     /// Movimiento del ratón con decimales (egui da puntos, no píxeles).
     frac: (f32, f32),
     was_showing: bool,
+    /// La O del atajo del menú ya ha contado y no se ha visto soltar (ni soltar Cmd/Ctrl o Mayús).
+    o_held: bool,
+    /// Desde cuándo se enseña la pantalla de carga (aún sin imagen del otro PC).
+    load_t0: Option<std::time::Instant>,
 }
 
 static VISTA: Mutex<Option<Vista>> = Mutex::new(None);
@@ -253,6 +258,14 @@ fn push(ev: InputEvent) {
 pub fn ui_hook(ui: &mut egui::Ui) -> bool {
     let ctx = ui.ctx().clone();
     let _ = CTX.set(ctx.clone());
+    // muestra para las capturas: una sesión «abierta» sin red (pantalla de carga y menú encima)
+    if std::env::var_os("PUENTE_PORTATIL_MUESTRA").is_some() {
+        static HECHO: std::sync::Once = std::sync::Once::new();
+        HECHO.call_once(|| {
+            ACTIVE.store(true, Ordering::SeqCst);
+            VIDEO_WANTED.store(true, Ordering::SeqCst);
+        });
+    }
     // distribución de teclado (al empezar y cada ~5 s; en el hilo principal)
     #[cfg(target_os = "macos")]
     if ctx.cumulative_frame_nr() % 300 == 0 {
@@ -274,9 +287,28 @@ pub fn ui_hook(ui: &mut egui::Ui) -> bool {
     let mut guard = VISTA.lock().unwrap();
     let v = guard.get_or_insert_with(Vista::default);
     // Atajo del menú (Cmd/Ctrl+Mayús+O), también desde el menú para volver al juego.
-    let toggle = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::O, pressed: true, repeat: false, modifiers, .. } if modifiers.command && modifiers.shift)));
+    // (no se usa el `repeat` de egui: si se pierde el «soltar» de la O —en macOS con Cmd pulsado
+    // puede pasar—, egui marca todas las pulsaciones siguientes como repetición y el atajo dejaba de
+    // funcionar estando en el menú; la repetición se descarta aquí: cuenta una vez hasta ver soltar
+    // la O o soltar Cmd/Ctrl o Mayús)
+    let (o_press, o_release, mods, focused) = ctx.input(|i| {
+        let is_o = |key: &egui::Key, phys: &Option<egui::Key>| *key == egui::Key::O || *phys == Some(egui::Key::O);
+        let press = i.events.iter().any(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if is_o(key, physical_key) && (modifiers.command || modifiers.mac_cmd) && modifiers.shift));
+        let release = i.events.iter().any(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: false, .. } if is_o(key, physical_key)));
+        (press, release, i.modifiers, i.focused)
+    });
+    let toggle = o_press && !v.o_held;
+    v.o_held = (v.o_held || toggle) && !o_release && (mods.command || mods.mac_cmd) && mods.shift && focused;
     if toggle && active() && VIDEO_WANTED.load(Ordering::SeqCst) {
-        MENU.store(!MENU.load(Ordering::SeqCst), Ordering::SeqCst);
+        let m = !MENU.load(Ordering::SeqCst);
+        MENU.store(m, Ordering::SeqCst);
+        info!("cliente portátil: {}", if m { "menú de Puente encima del juego" } else { "de vuelta al juego" });
+    } else if toggle && MENU.load(Ordering::SeqCst) {
+        MENU.store(false, Ordering::SeqCst);
+    }
+    // (sin juego que enseñar, el menú no se queda «pedido»: al abrir otro juego se ve el juego)
+    if !VIDEO_WANTED.load(Ordering::SeqCst) {
+        MENU.store(false, Ordering::SeqCst);
     }
     let show = active() && VIDEO_WANTED.load(Ordering::SeqCst) && !MENU.load(Ordering::SeqCst);
     if !show {
@@ -287,6 +319,7 @@ pub fn ui_hook(ui: &mut egui::Ui) -> bool {
         if !active() {
             v.tex = None;
         }
+        v.load_t0 = None;
         return false;
     }
     v.was_showing = true;
@@ -303,13 +336,16 @@ pub fn ui_hook(ui: &mut egui::Ui) -> bool {
         let full = ui.max_rect();
         let resp = ui.allocate_rect(full, egui::Sense::click());
         if let Some(t) = &v.tex {
+            v.load_t0 = None;
             let [tw, th] = t.size();
             let k = (full.width() / tw as f32).min(full.height() / th as f32);
             video_rect = egui::Rect::from_center_size(full.center(), egui::vec2(tw as f32 * k, th as f32 * k));
             ui.painter().image(t.id(), video_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
         } else {
-            let msg = STATE.lock().unwrap().error.clone().unwrap_or_else(|| "Esperando la imagen del otro PC…".into());
-            ui.painter().text(full.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(18.0), egui::Color32::LIGHT_GRAY);
+            // pantalla de carga (la misma que la ventana de vídeo de Windows) hasta la primera imagen
+            let t0 = *v.load_t0.get_or_insert_with(std::time::Instant::now);
+            let sub = STATE.lock().unwrap().error.clone().map(|e| e.to_uppercase()).unwrap_or_else(|| if crate::ui::p5::en() { "WAITING FOR THE HOST'S PICTURE…".into() } else { "ESPERANDO LA IMAGEN DEL ANFITRIÓN…".into() });
+            carga::pintar(ui.painter(), full, t0.elapsed().as_secs_f32(), &sub);
         }
         let menu_key = if cfg!(target_os = "macos") { "Cmd+Mayús+O" } else { "Ctrl+Mayús+O" };
         if !v.captured {
@@ -330,6 +366,19 @@ pub fn ui_hook(ui: &mut egui::Ui) -> bool {
     forward_input(v, &ctx, video_rect);
     ctx.request_repaint();
     true
+}
+
+/// El menú de Puente está encima del juego (Cmd/Ctrl+Mayús+O): el juego sigue abierto detrás.
+pub fn menu_open() -> bool {
+    active() && VIDEO_WANTED.load(Ordering::SeqCst) && MENU.load(Ordering::SeqCst)
+}
+
+/// Volver al juego desde el menú de Puente (placa «VOLVER A LA PARTIDA», «Volver al juego»…).
+pub fn back_to_game() {
+    if MENU.swap(false, Ordering::SeqCst) {
+        info!("cliente portátil: de vuelta al juego");
+        repaint();
+    }
 }
 
 /// Suelta el ratón y todo lo pulsado.

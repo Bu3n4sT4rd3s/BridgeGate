@@ -1,5 +1,27 @@
 [
   {
+    "build": 445,
+    "fecha": "10.12",
+    "items": [
+      [
+        "arreglo",
+        "Primera vez: el ojo para ver la contraseña ya funciona"
+      ],
+      [
+        "arreglo",
+        "Mac: Cmd+Mayús+O vuelve al juego desde el menú, y hay placa «Volver a la partida»"
+      ],
+      [
+        "nuevo",
+        "Mac: pantalla de carga mientras llega la imagen del otro PC"
+      ],
+      [
+        "arreglo",
+        "XP: un juego de Steam que aparece con horas antiguas ya no suma XP ni horas"
+      ]
+    ]
+  },
+  {
     "build": 443,
     "fecha": "09.12",
     "items": [

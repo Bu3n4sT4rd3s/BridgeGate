@@ -968,7 +968,7 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
         let ga = text(p, l, x + 22.0, cy, egui::Align2::LEFT_CENTER, "◀", bcb(), 20.0, 0.0, N.gamma_multiply(a));
         let gx = l.inv(ga.right_top()).x + 10.0;
         let gl = text(p, l, gx, cy, egui::Align2::LEFT_CENTER, if en() { "BACK TO THE GAME" } else { "VOLVER A LA PARTIDA" }, bcb(), 20.0, 0.0, N);
-        text(p, l, l.inv(gl.right_top()).x + 16.0, cy + 1.0, egui::Align2::LEFT_CENTER, if en() { "CTRL + SHIFT + O" } else { "CTRL + MAYÚS + O" }, mono(), 11.0, 2.0, G3);
+        text(p, l, l.inv(gl.right_top()).x + 16.0, cy + 1.0, egui::Align2::LEFT_CENTER, match (cfg!(target_os = "macos"), en()) { (true, true) => "CMD + SHIFT + O", (true, false) => "CMD + MAYÚS + O", (false, true) => "CTRL + SHIFT + O", _ => "CTRL + MAYÚS + O" }, mono(), 11.0, 2.0, G3);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
