@@ -166,7 +166,7 @@ fn all_games(p: &Prog) -> BTreeMap<String, u64> {
     };
     if let Some(s) = &p.steam {
         for g in s.games.values() {
-            put(&g.name, g.mins * 60);
+            put(&g.name, g.counted() * 60);
         }
     }
     for g in p.games.values() {

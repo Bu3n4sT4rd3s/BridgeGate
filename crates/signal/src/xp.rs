@@ -99,6 +99,17 @@ pub struct SteamGame {
     pub ach: BTreeSet<String>,
     #[serde(default)]
     pub total: u64,
+    /// Minutos que ya tenía al aparecer más tarde (horas del PC de un juego que antes no contaba,
+    /// p. ej. al vincular otro PC que lo tiene instalado): ni dan XP ni cuentan como horas.
+    #[serde(default)]
+    pub base: u64,
+}
+
+impl SteamGame {
+    /// Minutos que cuentan (sin los de antes de aparecer).
+    pub fn counted(&self) -> u64 {
+        self.mins.saturating_sub(self.base)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -844,8 +855,13 @@ pub fn stores(p: &Prog) -> BTreeMap<String, u64> {
     m
 }
 
+#[cfg(test)]
+pub fn steam_mins_pub(p: &Prog) -> u64 {
+    steam_mins(p)
+}
+
 fn steam_mins(p: &Prog) -> u64 {
-    p.steam.as_ref().map(|s| s.games.values().map(|g| g.mins).sum()).unwrap_or(0)
+    p.steam.as_ref().map(|s| s.games.values().map(|g| g.counted()).sum()).unwrap_or(0)
 }
 
 /// Horas totales: Steam (si está) + lo jugado fuera de Steam + partidas de Puente.
@@ -860,7 +876,7 @@ fn total_hours(p: &Prog) -> u64 {
 }
 
 fn max_game_hours(p: &Prog) -> u64 {
-    let steam = p.steam.as_ref().and_then(|s| s.games.values().map(|g| g.mins).max()).unwrap_or(0) / 60;
+    let steam = p.steam.as_ref().and_then(|s| s.games.values().map(|g| g.counted()).max()).unwrap_or(0) / 60;
     let epic = p.epic.as_ref().and_then(|e| e.games.values().map(|g| g.mins).max()).unwrap_or(0) / 60;
     steam.max(epic).max(c(p, "max_juego_secs") / 3600)
 }
@@ -1008,7 +1024,7 @@ pub fn view(user: &str, p: &mut Prog, acc: &AccData, mine: bool) -> serde_json::
         // juegos de las cuentas conectadas (para enseñar en la biblioteca los no instalados)
         let mut owned: Vec<serde_json::Value> = Vec::new();
         if let Some(st) = &p.steam {
-            owned.extend(st.games.iter().map(|(id, g)| serde_json::json!(["Steam", id, g.name, g.mins])));
+            owned.extend(st.games.iter().map(|(id, g)| serde_json::json!(["Steam", id, g.name, g.counted()])));
         }
         if let Some(e) = &p.epic {
             owned.extend(e.games.iter().map(|(id, g)| serde_json::json!(["Epic", id, g.name, g.mins])));

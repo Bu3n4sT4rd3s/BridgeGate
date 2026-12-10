@@ -159,6 +159,9 @@ fn steam_fetch(steam_id: &str, old: &Prog) -> Result<Vec<SteamNew>, String> {
     Ok(out)
 }
 
+/// Más minutos que esto en un juego que aparece de repente = horas antiguas (ver `steam_commit`).
+const NEW_GAME_MAX_MINS: u64 = 180;
+
 fn steam_commit(p: &mut Prog, fetched: Vec<SteamNew>) {
     let first = p.steam.as_ref().is_none_or(|s| s.last_sync == 0);
     let Some(mut st) = p.steam.take() else { return };
@@ -169,8 +172,16 @@ fn steam_commit(p: &mut Prog, fetched: Vec<SteamNew>) {
     }
     let (mut new_mins, mut new_ach, mut ach_xp, mut perfect) = (0u64, 0u64, 0u64, 0u64);
     for f in fetched {
+        let is_new = !st.games.contains_key(&f.appid);
         let g = st.games.entry(f.appid.clone()).or_default();
         g.name = f.name;
+        // (un juego que aparece después de la primera vez con muchas horas ya hechas no es juego
+        // nuevo: son horas antiguas del PC que antes no contaban —p. ej. al vincular otro PC que lo
+        // tiene instalado—; esas no dan XP. Entre una sincronización y otra no da tiempo a jugar 3 h)
+        if is_new && !first && f.mins > NEW_GAME_MAX_MINS {
+            g.base = f.mins;
+            g.mins = f.mins;
+        }
         new_mins += f.mins.saturating_sub(g.mins);
         g.mins = f.mins;
         if let Some((got, total)) = f.ach {
@@ -385,6 +396,15 @@ mod tests {
         let f = vec![SteamNew { appid: "10".into(), name: "CS".into(), mins: 600, ach: None, pct: BTreeMap::new() }];
         steam_commit(&mut p, f);
         assert_eq!(p.xp, 355);
+        // aparece un juego con 1000 h ya hechas (otro PC lo tiene instalado): no da XP ni horas;
+        // uno nuevo de verdad (1 h) sí; y lo que juegue después en el viejo, también
+        let g = |id: &str, mins| SteamNew { appid: id.into(), name: id.into(), mins, ach: None, pct: BTreeMap::new() };
+        steam_commit(&mut p, vec![g("10", 600), g("20", 60_000), g("30", 60)]);
+        assert_eq!(p.xp, 355 + 5);
+        assert_eq!(p.steam.as_ref().unwrap().games["20"].counted(), 0);
+        steam_commit(&mut p, vec![g("10", 600), g("20", 60_120), g("30", 60)]);
+        assert_eq!(p.xp, 355 + 5 + 10);
+        assert_eq!(xp::steam_mins_pub(&p), 600 + 120 + 60);
     }
 }
 
