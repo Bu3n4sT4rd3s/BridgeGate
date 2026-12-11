@@ -48,6 +48,10 @@ fn medida(p: &Painter, l: &Lienzo, row: &Row) -> (f32, bool) {
                 (120.0, false)
             }
         }
+        Row::Note { help, .. } if !help.is_empty() => {
+            let g = p.layout(help.clone(), l.font(inter(), 22.0), B, l.s(X1 - X0));
+            ((g.size().y / l.scale + 90.0).max(120.0), false)
+        }
         Row::Meters(v) => (40.0 + 40.0 * v.len() as f32, false),
         Row::Readout(v) => (40.0 + 40.0 * v.len() as f32, false),
         _ => (120.0, false),
@@ -162,7 +166,7 @@ pub fn lista(ui: &mut egui::Ui, l: &Lienzo, id: &str, rows: &mut [Row], input: b
         }
         let visible = y >= TOP - 1.0 && y + h <= TOP + ALTO + 1.0;
         let sel = st.sel == i && crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed) != crate::textos::MODO_TACTIL;
-        let cy = y + if abajo { 60.0 } else { h / 2.0 };
+        let cy = y + if abajo || matches!(rows[i], Row::Note { .. }) { 60.0 } else { h / 2.0 };
         // título y ayuda a la izquierda
         let (title, help) = rows[i].texts();
         let (title, help) = (title.to_string(), sin_teclas(help));
@@ -170,8 +174,14 @@ pub fn lista(ui: &mut egui::Ui, l: &Lienzo, id: &str, rows: &mut [Row], input: b
             let ty = if help.is_empty() { cy } else { cy - 18.0 };
             text(&clip, l, X0, ty, Align2::LEFT_CENTER, &title, bcb(), 40.0, 0.0, B);
             if !help.is_empty() {
-                let hc = clip.with_clip_rect(l.r(X0, cy, 760.0, 60.0).intersect(clip.clip_rect()));
-                text(&hc, l, X0, cy + 22.0, Align2::LEFT_CENTER, &help, inter(), 22.0, 0.0, G5);
+                if matches!(rows[i], Row::Note { .. }) {
+                    // (una nota no tiene control: su ayuda ocupa todo el ancho, en varias líneas)
+                    let g = clip.layout(help.clone(), l.font(inter(), 22.0), G5, l.s(X1 - X0));
+                    clip.galley(l.p(X0, cy + 6.0), g, G5);
+                } else {
+                    let hc = clip.with_clip_rect(l.r(X0, cy, 760.0, 60.0).intersect(clip.clip_rect()));
+                    text(&hc, l, X0, cy + 22.0, Align2::LEFT_CENTER, &help, inter(), 22.0, 0.0, G5);
+                }
             }
             if i + 1 < n_rows && !matches!(rows[i + 1], Row::Group(_)) {
                 clip.rect_filled(l.r(X0, y + h - 2.0, X1 - X0, 2.0), 0.0, D2);
