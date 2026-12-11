@@ -1,16 +1,16 @@
-//! Bridge;Gate para PS Vita — V0: la interfaz egui de la app (estilo P5) sobre vitaGL, con
+//! Bridge;Gate para PS Vita — V0: la interfaz egui de la app (estilo P5) sobre SDL3/GXM, con
 //! botones y táctil. Ver investigacion/vita.md.
 
 mod p5;
 mod pantalla;
 #[cfg(target_os = "vita")]
-mod gl;
+mod sdl;
 #[cfg(target_os = "vita")]
 mod input;
 
 use std::time::Instant;
 
-/// Montón de newlib para la app (el resto queda para vitaGL/GXM).
+/// Montón de newlib para la app (el resto queda para GXM).
 #[cfg(target_os = "vita")]
 #[unsafe(no_mangle)]
 pub static _newlib_heap_size_user: u32 = 192 * 1024 * 1024;
@@ -33,11 +33,10 @@ fn main() {
         let _ = std::fs::write("ux0:data/puente/panic.txt", format!("{info}\n"));
         eprintln!("{info}");
     }));
-    gl::init();
+    let mut painter = sdl::Painter::new().unwrap_or_else(|e| panic!("{e}"));
     input::init();
     let ctx = egui::Context::default();
     pantalla::estilo(&ctx);
-    let mut painter = gl::Painter::default();
     let mut st = pantalla::Estado::new();
     let mut inp = input::Input::default();
     let t0 = Instant::now();
@@ -46,11 +45,10 @@ fn main() {
         let t = t0.elapsed().as_secs_f64();
         let mut events = Vec::new();
         inp.poll(t, &mut events);
-        let out = ctx.run_pass(raw_input(t, events, gl::W as f32, gl::H as f32), |ctx| pantalla::ui(ctx, &mut st));
+        let out = ctx.run_pass(raw_input(t, events, sdl::W as f32, sdl::H as f32), |ctx| pantalla::ui(ctx, &mut st));
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
         painter.paint(&out.textures_delta, prims, out.pixels_per_point);
         st.set_ms(f0.elapsed().as_secs_f32() * 1000.0);
-        gl::swap();
     }
 }
 
