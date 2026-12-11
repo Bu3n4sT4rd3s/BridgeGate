@@ -77,12 +77,9 @@ cap 07d-sala-partida
 toca() { adb shell input tap $(( 128 + $1 * 947 / 1000 )) $(( 28 + $2 * 947 / 1000 )); sleep "${3:-2}"; }
 toca 1526 292 2.5   # la ficha de ANA (J1)
 cap 07e-sala-ficha
-# (si no se abrió con el dedo, con Intro sobre la elegida)
-key ENTER 2
-cap 07e-sala-ficha-intro
-toca 1471 432 1.2   # HACERLE ADMIN (peligrosa): primer toque, se arma
+toca 1871 308 1.2   # HACERLE ADMIN (peligrosa): primer toque, se arma
 cap 07e-sala-ficha-armada
-toca 1730 678 2     # CERRAR (abajo de la ficha)
+toca 1734 680 2     # CERRAR (abajo de la ficha)
 toca 330 420 2.5    # OPCIONES (las de la sala, aún las del PC en grande)
 cap 07e-sala-opciones
 toca 300 1000 1.5   # fuera: se cierran
