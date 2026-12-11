@@ -1,0 +1,33 @@
+[package]
+name = "puente-vita"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Personal"
+description = "Bridge;Gate para PS Vita (cliente)"
+
+# Espacio de trabajo propio: no forma parte del de la raíz (se compila con nightly para
+# armv7-sony-vita-newlibeabihf con cargo-vita; ver investigacion/vita.md).
+[workspace]
+
+[dependencies]
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+# shim para poder incluir tal cual los módulos de app/src/ui/p5 (usan `use eframe::egui;`)
+eframe = { path = "eframe-shim" }
+rand = { path = "rand-shim" }
+
+[target.'cfg(target_os = "vita")'.dependencies]
+vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceDisplay_stub", "SceGxm_stub", "SceSysmodule_stub", "SceAppMgr_stub", "SceCommonDialog_stub", "SceIme_stub", "SceKernelDmacMgr_stub", "SceShaccCg_stub", "ScePower_stub", "SceKernelThreadMgr_stub", "SceLibKernel_stub"] }
+
+[package.metadata.vita]
+title_id = "BRGT00001"
+title_name = "Bridge;Gate"
+assets = "static"
+
+[profile.release]
+panic = "unwind"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1

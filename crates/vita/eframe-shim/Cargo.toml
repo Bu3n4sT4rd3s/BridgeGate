@@ -1,0 +1,9 @@
+[package]
+name = "eframe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Solo reexporta egui: deja compilar en la Vita los módulos P5 de la app (`use eframe::egui;`)."
+
+[dependencies]
+egui = { version = "0.37", default-features = false }
