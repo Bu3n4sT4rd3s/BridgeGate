@@ -85,6 +85,10 @@ pub struct Data<'a> {
     /// (Android) el micro de la voz encendido (botón MICRO del chat).
     #[cfg(target_os = "android")]
     pub micro: bool,
+    /// (Android) la votación en marcha para su franja (spec-android §5): quién la propone, qué se
+    /// vota, votos a favor, votos que hacen falta y segundos que quedan.
+    #[cfg(target_os = "android")]
+    pub vote_meta: Option<(String, String, u8, u8, u8)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

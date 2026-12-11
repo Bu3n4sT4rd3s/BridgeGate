@@ -241,16 +241,24 @@ fn modo_de_prueba() {
 
 /// Solo para la prueba del emulador: `adb shell setprop debug.puente.sala muestra` llena la sala de
 /// la partida con una muestra (jugadores, espectador, chat y juegos) para ver la sala del móvil
-/// (spec-android §4) entera; el PC de pruebas no tiene sala. Sin la propiedad, nada.
+/// (spec-android §4) entera; el PC de pruebas no tiene sala. `voto`, `votado` y `peticion` añaden
+/// a la muestra una votación (sin votar o ya votada) o una petición (spec §5). Sin la propiedad, nada.
 pub fn muestra_sala() -> bool {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    !muestra_variante().is_empty()
+}
+
+/// La variante de la sala de muestra («muestra», «voto», «votado», «peticion») o "" sin ella.
+pub fn muestra_variante() -> &'static str {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
     static ULTIMA: AtomicU64 = AtomicU64::new(0);
-    static SI: AtomicBool = AtomicBool::new(false);
+    static V: AtomicU8 = AtomicU8::new(0);
+    const NOMBRES: [&str; 5] = ["", "muestra", "voto", "votado", "peticion"];
     let ahora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     if ULTIMA.swap(ahora, Relaxed) != ahora {
         let mut buf = [0u8; 92];
         let n = unsafe { libc::__system_property_get(c"debug.puente.sala".as_ptr(), buf.as_mut_ptr() as *mut libc::c_char) };
-        SI.store(&buf[..n.max(0) as usize] == b"muestra", Relaxed);
+        let v = std::str::from_utf8(&buf[..n.max(0) as usize]).unwrap_or("");
+        V.store(NOMBRES.iter().position(|x| !x.is_empty() && *x == v).unwrap_or(0) as u8, Relaxed);
     }
-    SI.load(Relaxed)
+    NOMBRES[V.load(Relaxed) as usize]
 }

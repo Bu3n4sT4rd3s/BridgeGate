@@ -40,7 +40,7 @@ impl Row {
         }
     }
 
-    fn interactive(&self) -> bool {
+    pub fn interactive(&self) -> bool {
         !matches!(self, Row::Group(_) | Row::Info { .. } | Row::Meters(_) | Row::Readout(_))
     }
     fn height(&self) -> f32 {
