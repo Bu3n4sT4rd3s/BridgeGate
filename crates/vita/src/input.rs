@@ -83,8 +83,12 @@ impl Input {
         let btns = [
             (sce::SCE_CTRL_CROSS as u32, Key::Enter, Modifiers::NONE),
             (sce::SCE_CTRL_CIRCLE as u32, Key::Escape, Modifiers::NONE),
-            (sce::SCE_CTRL_RTRIGGER as u32, Key::Tab, Modifiers::NONE),
-            (sce::SCE_CTRL_LTRIGGER as u32, Key::Tab, Modifiers::SHIFT),
+            // (como el mando en el PC: LB/RB = Q/E, las pestañas de todas las pantallas P5)
+            (sce::SCE_CTRL_RTRIGGER as u32, Key::E, Modifiers::NONE),
+            (sce::SCE_CTRL_LTRIGGER as u32, Key::Q, Modifiers::NONE),
+            // △ = avisos (V en el PC) · □ = siguiente botón
+            (sce::SCE_CTRL_TRIANGLE as u32, Key::V, Modifiers::NONE),
+            (sce::SCE_CTRL_SQUARE as u32, Key::Tab, Modifiers::NONE),
         ];
         for (mask, key, m) in btns {
             let now = b & mask != 0;
@@ -120,7 +124,7 @@ fn key_ev(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> Event 
 
 /// El mando de la Vita como un mando de Xbox (XInput) para el otro PC. L2/R2 = táctil trasera
 /// (mitad izquierda / derecha). Sin L3/R3 de momento.
-pub fn pad(inp: &Input) -> crate::net::PadState {
+pub fn pad(inp: &Input, rear: bool) -> crate::net::PadState {
     let (b, lx, ly, rx, ry) = inp.raw;
     let m = |mask: u32, x: u16| if b & mask != 0 { x } else { 0 };
     let buttons = m(sce::SCE_CTRL_UP as u32, 0x0001)
@@ -135,6 +139,8 @@ pub fn pad(inp: &Input) -> crate::net::PadState {
         | m(sce::SCE_CTRL_CIRCLE as u32, 0x2000)
         | m(sce::SCE_CTRL_SQUARE as u32, 0x4000)
         | m(sce::SCE_CTRL_TRIANGLE as u32, 0x8000);
+    // (START + SELECT juntos abren la sala: no llegan al juego)
+    let buttons = if buttons & 0x0030 == 0x0030 { buttons & !0x0030 } else { buttons };
     // 0..255 (centro 128) → -32768..32767, con zona muerta pequeña; el eje Y de XInput va hacia arriba
     let ax = |v: u8, inv: bool| -> i16 {
         let c = v as i32 - 128;
@@ -146,8 +152,8 @@ pub fn pad(inp: &Input) -> crate::net::PadState {
         slot: 0,
         connected: true,
         buttons,
-        lt: if inp.trasera.0 { 255 } else { 0 },
-        rt: if inp.trasera.1 { 255 } else { 0 },
+        lt: if rear && inp.trasera.0 { 255 } else { 0 },
+        rt: if rear && inp.trasera.1 { 255 } else { 0 },
         lx: ax(lx, false),
         ly: ax(ly, true),
         rx: ax(rx, false),

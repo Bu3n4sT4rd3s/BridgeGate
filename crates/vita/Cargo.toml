@@ -46,7 +46,7 @@ cpal = { package = "cpal-vita", path = "cpal-shim" }
 tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceVideodec_stub", "SceSysmodule_stub", "SceSysmem_stub"] }
+vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceVideodec_stub", "SceSysmodule_stub", "SceSysmem_stub", "SceAudio_stub", "SceAudioIn_stub"] }
 
 [package.metadata.vita]
 title_id = "BRGT00001"
