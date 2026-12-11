@@ -15,11 +15,13 @@ $BT/aapt2 link -o apk/base.apk --manifest apk/AndroidManifest.xml -I $PLAT/andro
   --min-sdk-version 28 --target-sdk-version 34 apk/res-c/res.zip
 (cd apk && zip -q -r base.apk lib)
 $BT/zipalign -f -p 4 apk/base.apk apk/alineado.apk
+{ set +x; } 2>/dev/null  # (la contraseña de la clave no sale en el registro ni en la orden)
 KS=${ANDROID_KEYSTORE:-apk/depuracion.keystore}
 PASS=${ANDROID_KEYSTORE_PASS:-android}
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$PASS" -alias puente \
   -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=BridgeGate"
-$BT/apksigner sign --ks "$KS" --ks-pass pass:"$PASS" --ks-key-alias puente --out apk/puente-android.apk apk/alineado.apk
+export PASS
+$BT/apksigner sign --ks "$KS" --ks-pass env:PASS --ks-key-alias puente --out apk/puente-android.apk apk/alineado.apk
 rm -f apk/base.apk apk/alineado.apk
-$BT/apksigner verify --print-certs apk/puente-android.apk | grep -E "Signer #1 certificate DN|SHA-256" || true
+$BT/apksigner verify --print-certs apk/puente-android.apk | grep -E "certificate DN|SHA-256 digest" || true
 ls -la apk/puente-android.apk
