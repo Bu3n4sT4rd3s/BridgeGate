@@ -79,7 +79,15 @@ pub fn tls_stream(addr: &str, cert_sha256: &str, timeout: Duration) -> Result<St
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Pinned { sha256: hex32(cert_sha256)?, provider }))
         .with_no_client_auth();
-    let tcp = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)).context("no se puede contactar con el servidor")?;
+    let tcp = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5));
+    // (Vita3K en Windows devuelve EAGAIN en vez de EINPROGRESS al conectar sin bloquear:
+    // en la Vita, si pasa, se conecta de la forma normal)
+    #[cfg(target_os = "vita")]
+    let tcp = match tcp {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => TcpStream::connect(sock_addr),
+        r => r,
+    };
+    let tcp = tcp.context("no se puede contactar con el servidor")?;
     tcp.set_nodelay(true)?;
     tcp.set_read_timeout(Some(timeout))?;
     let name = ServerName::IpAddress(sock_addr.ip().into());

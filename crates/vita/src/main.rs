@@ -14,6 +14,8 @@ mod audio;
 mod input;
 #[cfg(target_os = "vita")]
 mod sdl;
+#[cfg(target_os = "vita")]
+mod prueba;
 #[cfg(not(target_os = "vita"))]
 mod anfitrion;
 
@@ -180,10 +182,13 @@ fn main() {
     let mut ss_antes = false;
     let mut ss_t: Option<Instant> = None;
     let mut intro_pendiente = 0u8;
+    let mut prueba_ord = prueba::Prueba::default();
     loop {
         let t = t0.elapsed().as_secs_f64();
         let mut events = Vec::new();
-        inp.poll(t, &mut events);
+        let (sim, captura) = prueba_ord.tick();
+        painter.captura = captura;
+        inp.poll(t, &mut events, &sim);
         let jugando = matches!(app.pantalla, app::Pantalla::Jugando);
         // START + SELECT abre o cierra la sala de la partida (como Ctrl+Mayús+O en el PC)
         let ss = sdl_vita_start_select(inp.raw.0);
