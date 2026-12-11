@@ -211,7 +211,10 @@ impl Entrada {
                 let down = matches!(e.action(), KeyAction::Down);
                 let up = matches!(e.action(), KeyAction::Up);
                 let repeat = e.repeat_count() > 0;
-                let b = bit(kc);
+                // (las flechas de un teclado también son KEYCODE_DPAD_*: solo cuentan como cruceta del
+                // mando si vienen de un mando; si no, el mando táctil se ocultaría con un teclado)
+                let cruceta = matches!(kc, Keycode::DpadUp | Keycode::DpadDown | Keycode::DpadLeft | Keycode::DpadRight | Keycode::DpadCenter);
+                let b = if cruceta && !es_mando(e.source()) { 0 } else { bit(kc) };
                 // (teclado físico: un dispositivo real, no el teclado en pantalla)
                 let fisico = e.device_id() > 0 && matches!(e.source(), Source::Keyboard) && !matches!(kc, Keycode::Back);
                 modo(if es_mando(e.source()) || b != 0 { crate::textos::MODO_MANDO } else if fisico { crate::textos::MODO_TECLADO } else { 255 });

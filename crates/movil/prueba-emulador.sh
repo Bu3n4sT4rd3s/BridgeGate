@@ -57,8 +57,8 @@ done | tee $O/mando-tactil-resultado.txt
 adb shell input tap 1200 38; sleep 3
 cap 07b-sesion
 key BACK 2
-# botones del mando: A, X, cruceta, LB/RB (el PC de pruebas los registra)
-for k in BUTTON_A BUTTON_X DPAD_UP DPAD_DOWN BUTTON_L1 BUTTON_R1; do key $k 0.6; done
+# botones de un mando físico: A, X, LB/RB (el PC de pruebas los registra; la cruceta ya va en el táctil)
+for k in BUTTON_A BUTTON_X BUTTON_L1 BUTTON_R1; do key $k 0.6; done
 sleep 4
 cap 08-video2
 # toque (la sala de la partida se abre con Atrás)

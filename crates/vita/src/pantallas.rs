@@ -526,7 +526,7 @@ impl App {
                 add("", Row::Group(t("IMAGEN", "PICTURE")));
                 add("", Row::Info { title: t("Resolución", "Resolution"), value: "960×544 · H.264".into() });
                 add("fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: t("60 va más suave pero gasta más batería y Wi-Fi.", "60 is smoother but uses more battery and Wi-Fi."), opts: vec!["30 FPS".into(), "60 FPS".into()], cur: if c.fps >= 60 { 1 } else { 0 } });
-                add("mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical."), opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
+                add("mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: if cfg!(target_os = "android") { t("Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less.") } else { t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical.") }, opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
                 add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: t("Arriba a la izquierda durante la partida.", "Top left during the game."), on: c.stats });
                 #[cfg(not(target_os = "android"))]
                 {
@@ -537,10 +537,10 @@ impl App {
                 #[cfg(target_os = "android")]
                 {
                     add("", Row::Group(t("MANDOS", "CONTROLLERS")));
-                    add("mis_controles", Row::Button { title: t("Mis controles", "My controls"), help: t("Coloca el mando táctil: mover, tamaño, opacidad y disposición. Se oculta solo con un mando conectado.", "Lay out the touch controller: move, size, opacity and layout. It hides itself with a controller connected."), label: t("EDITAR", "EDIT") });
+                    add("mis_controles", Row::Button { title: t("Mis controles", "My controls"), help: t("El mando táctil: posición, tamaño, opacidad y disposición.", "The touch controller: position, size, opacity and layout."), label: t("EDITAR", "EDIT") });
                 }
                 add("", Row::Group(t("VOZ", "VOICE")));
-                add("voz", Row::Switch { title: t("Micrófono en la voz de la partida al entrar", "Microphone in game voice on join"), help: t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT)."), on: c.voice_default });
+                add("voz", Row::Switch { title: t("Micrófono en la voz de la partida al entrar", "Microphone in game voice on join"), help: if cfg!(target_os = "android") { t("Se puede cambiar en la sala (pestaña SESIÓN).", "You can change it in the room (SESSION tab).") } else { t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT).") }, on: c.voice_default });
             }
             3 => {
                 add("", Row::Note { title: t("La Vita no comparte su pantalla", "The Vita doesn't share its screen"), help: t("Desde la Vita juegas en tus PCs; nadie puede jugar en la Vita desde otro equipo.", "From the Vita you play on your PCs; nobody can play on the Vita from another device.") });
