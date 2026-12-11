@@ -110,6 +110,8 @@ enum Gesto {
 
 struct Editor {
     sel: usize,
+    /// Abierto desde Ajustes → Mandos (sin partida): fondo gris neutro en vez del juego.
+    neutro: bool,
     gesto: Option<(i32, Gesto)>,
     copia: CfgJuego,
 }
@@ -209,7 +211,17 @@ impl MandoTactil {
     /// Entrar en el modo de edición (desde la sala: «MIS CONTROLES»).
     pub fn editar(&mut self) {
         self.toques.clear();
-        self.editor = Some(Editor { sel: 4, gesto: None, copia: self.cfg.clone() });
+        self.editor = Some(Editor { sel: 4, neutro: false, gesto: None, copia: self.cfg.clone() });
+    }
+
+    /// Editar desde Ajustes → Mandos: la disposición general (sin juego) sobre un fondo gris neutro.
+    pub fn editar_neutro(&mut self, usuario: &str) {
+        self.usar_juego(usuario, "");
+        self.editar();
+        if let Some(e) = &mut self.editor {
+            e.neutro = true;
+            e.copia = self.cfg.clone();
+        }
     }
 
     fn usar_juego(&mut self, usuario: &str, juego: &str) {
@@ -242,7 +254,8 @@ impl MandoTactil {
 
     /// Un fotograma. `toques` = dedos en la pantalla (id, posición en puntos).
     pub fn frame(&mut self, ctx: &egui::Context, screen: Rect, toques: &[(i32, Pos2)], usuario: &str, juego: &str, hay_mando: bool) -> Salida {
-        self.usar_juego(usuario, juego);
+        let neutro = self.editor.as_ref().is_some_and(|e| e.neutro);
+        self.usar_juego(usuario, if neutro { "" } else { juego });
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("mando_tactil")));
         let lz = Lz::new(screen);
         if hay_mando && !self.con_mando {
@@ -381,8 +394,12 @@ impl MandoTactil {
 
     fn frame_editor(&mut self, p: &Painter, lz: &Lz, toques: &[(i32, Pos2)]) -> Salida {
         let screen = Rect::from_min_size(lz.origin, vec2(lz.w, 1080.0 * lz.s));
-        // el juego al 45 % y una cuadrícula cada 60 px
-        p.rect_filled(screen, 0.0, Color32::from_black_alpha(140));
+        // el juego al 45 % (o, desde Ajustes, un fondo gris neutro) y una cuadrícula cada 60 px
+        if self.editor.as_ref().is_some_and(|e| e.neutro) {
+            p.rect_filled(p.clip_rect(), 0.0, Color32::from_gray(0x4A));
+        } else {
+            p.rect_filled(screen, 0.0, Color32::from_black_alpha(140));
+        }
         let gs = Stroke::new(1.0, alpha(G3, 0.8));
         let mut x = 0.0;
         while x < lz.w {
@@ -482,9 +499,15 @@ impl MandoTactil {
             }
         }
         // panel
-        p.rect_filled(panel.translate(vec2(14.0, 14.0) * lz.s), 0.0, G3);
-        p.rect_filled(panel, 0.0, N);
-        p.rect_stroke(panel, 0.0, Stroke::new(5.0 * lz.s, B), egui::StrokeKind::Inside);
+        // (girado −1°: el marco, la sombra y el fondo; el contenido va recto para que se lea igual)
+        let girar = |r: Rect| -> Vec<Pos2> {
+            let (sn, cs) = (-1.0f32).to_radians().sin_cos();
+            let c = panel.center();
+            [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().map(|q| { let d = *q - c; c + vec2(d.x * cs - d.y * sn, d.x * sn + d.y * cs) }).collect()
+        };
+        p.add(Shape::convex_polygon(girar(panel.translate(vec2(14.0, 14.0) * lz.s)), G3, Stroke::NONE));
+        p.add(Shape::convex_polygon(girar(panel), N, Stroke::NONE));
+        p.add(Shape::closed_line(girar(panel.shrink(2.5 * lz.s)), Stroke::new(5.0 * lz.s, B)));
         let s = lz.s;
         let t = |pos: Pos2, a: Align2, txt: &str, fam: egui::FontFamily, px: f32, c: Color32| {
             p.text(pos, a, txt, FontId::new(px * s, fam), c);
@@ -579,11 +602,31 @@ fn pintar(p: &Painter, c: &Control, r: Rect, s: f32, op: f32, on: bool, knob: Op
             let cr = egui::CornerRadius { nw: 0, ne: 0, sw: (18.0 * s) as u8, se: (18.0 * s) as u8 };
             p.rect_filled(r.translate(sh), cr, sombra);
             p.rect(r, cr, relleno, borde, egui::StrokeKind::Inside);
-            p.text(r.center() + vec2(18.0 * s, 0.0), Align2::CENTER_CENTER, "SESIÓN", FontId::new(30.0 * s, p5::bc()), txt);
-            // (logo: el rombo de bridge;gate en pequeño)
-            let lc = pos2(r.left() + 44.0 * s, r.center().y);
-            let q = 14.0 * s;
-            p.add(Shape::convex_polygon(vec![lc + vec2(0.0, -q), lc + vec2(q, 0.0), lc + vec2(0.0, q), lc + vec2(-q, 0.0)], Color32::TRANSPARENT, Stroke::new(3.0 * s, txt)));
+            // logo del HUD (gris, brillo 1,4) de 34 px + «SESIÓN» BC 30, centrados (spec-android)
+            let g = p.layout_no_wrap("SESIÓN".to_string(), FontId::new(30.0 * s, p5::bc()), txt);
+            let (lw, gap) = (34.0 * s, 10.0 * s);
+            let x0 = r.center().x - (lw + gap + g.size().x) / 2.0;
+            let lr = Rect::from_min_size(pos2(x0, r.center().y - lw / 2.0), vec2(lw, lw));
+            p.image(logo_gris(p.ctx()).id(), lr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), alpha(if on { N } else { Color32::WHITE }, op));
+            p.galley(pos2(lr.right() + gap, r.center().y - g.size().y / 2.0), g, txt);
         }
     }
+}
+
+/// El logo del HUD en gris claro (grayscale + brillo 1,4, como el prototipo), cargado una vez.
+fn logo_gris(ctx: &egui::Context) -> egui::TextureHandle {
+    static LOGO: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        let i = image::load_from_memory(include_bytes!("../../../app/assets/p5/logo.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+        let mut px = i.as_raw().clone();
+        for c in px.chunks_exact_mut(4) {
+            let y = (0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32) * 1.4;
+            let y = y.min(255.0) as u8;
+            c[0] = y;
+            c[1] = y;
+            c[2] = y;
+        }
+        ctx.load_texture("movil_logo_gris", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &px), p5::TEX)
+    })
+    .clone()
 }

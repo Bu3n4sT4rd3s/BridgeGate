@@ -62,6 +62,39 @@ pub const MODO_TACTIL: u8 = 0;
 pub const MODO_MANDO: u8 = 1;
 pub const MODO_TECLADO: u8 = 2;
 
+/// Lo que dice «Vita» en las pantallas de la Vita (compartidas): en Android, el móvil. En todos los
+/// modos (también con teclado físico) y antes que las teclas. De lo más largo a lo más corto.
+#[cfg(target_os = "android")]
+const FRASES_DISPOSITIVO: &[(&str, &str)] = &[
+    ("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos."),
+    ("The Vita's Wi-Fi is 2.4 GHz: 8 is typical.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less."),
+    ("De momento se instalan a mano (VPK nuevo con VitaShell).", "De momento se instalan a mano (APK nuevo)."),
+    ("For now they're installed by hand (new VPK with VitaShell).", "For now they're installed by hand (new APK)."),
+    ("Cualquiera con esta Vita podría usarla.", "Cualquiera con este móvil podría usarlo."),
+    ("Anyone with this Vita could use it.", "Anyone with this phone could use it."),
+    ("960×544 · H.264", "1280×720 · H.264 / HEVC"),
+    ("en línea · PS Vita", "en línea · Android"),
+    ("online · PS Vita", "online · Android"),
+    ("PS VITA", "ESTE MÓVIL"),
+    ("DE LA VITA", "DEL MÓVIL"),
+    ("de la Vita", "del móvil"),
+    ("EN LA VITA", "EN EL MÓVIL"),
+    ("en la Vita", "en el móvil"),
+    ("ESTA VITA", "ESTE MÓVIL"),
+    ("esta Vita", "este móvil"),
+    ("Esta Vita", "Este móvil"),
+    ("LA VITA", "EL MÓVIL"),
+    ("La Vita", "El móvil"),
+    ("la Vita", "el móvil"),
+    ("THE VITA'S", "THE PHONE'S"),
+    ("THE VITA", "THE PHONE"),
+    ("The Vita", "The phone"),
+    ("the Vita", "the phone"),
+    ("THIS VITA", "THIS PHONE"),
+    ("This Vita", "This phone"),
+    ("this Vita", "this phone"),
+];
+
 #[cfg(target_os = "android")]
 const FRASES_MANDO: &[(&str, &str)] = &[
     ("JUEGAS CON LA VITA", "JUEGAS CON EL MÓVIL"),
@@ -156,9 +189,6 @@ pub fn adaptar(s: &str) -> Cow<'_, str> {
     {
         use std::sync::atomic::Ordering::Relaxed;
         let modo = MODO.load(Relaxed);
-        if modo == MODO_TECLADO {
-            return Cow::Borrowed(s);
-        }
         if CACHE_MODO.swap(modo, Relaxed) != modo {
             *g = None;
         }
@@ -188,13 +218,23 @@ pub fn adaptar(s: &str) -> Cow<'_, str> {
 fn cambiar(s: &str) -> Option<String> {
     #[cfg(target_os = "android")]
     {
-        let tactil = MODO.load(std::sync::atomic::Ordering::Relaxed) == MODO_TACTIL;
-        let (enteros, frases, palabras): (&[(&str, &str)], &[(&str, &str)], &[(&str, &str)]) =
-            if tactil { (&[], FRASES_TACTIL, &[]) } else { (ENTEROS_MANDO, FRASES_MANDO, PALABRAS_MANDO) };
+        let modo = MODO.load(std::sync::atomic::Ordering::Relaxed);
+        let tactil = modo == MODO_TACTIL;
+        // (con teclado físico, las teclas del PC tal cual; solo cambia «la Vita» por el móvil)
+        let (enteros, frases, palabras): (&[(&str, &str)], &[(&str, &str)], &[(&str, &str)]) = match modo {
+            MODO_TACTIL => (&[], FRASES_TACTIL, &[]),
+            MODO_MANDO => (ENTEROS_MANDO, FRASES_MANDO, PALABRAS_MANDO),
+            _ => (&[], &[], &[]),
+        };
         if let Some((_, b)) = enteros.iter().find(|(a, _)| *a == s) {
             return Some(b.to_string());
         }
         let mut t = s.to_string();
+        for (a, b) in FRASES_DISPOSITIVO {
+            if t.contains(a) {
+                t = t.replace(a, b);
+            }
+        }
         for (a, b) in frases {
             if t.contains(a) {
                 t = t.replace(a, b);

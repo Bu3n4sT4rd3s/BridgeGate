@@ -59,6 +59,8 @@ fn android_main(aapp: AndroidApp) {
     let mut mando = MandoTactil::new();
     let mut usuario = String::new();
     let mut t_usuario = Instant::now() - Duration::from_secs(10);
+    // atajo tocado (botones de crate::atajos): llega a la pantalla como la tecla, en el fotograma siguiente
+    let mut atajo_pendiente: Option<egui::Key> = None;
 
     while !salir {
         let jugando = matches!(app.pantalla, app::Pantalla::Jugando);
@@ -116,6 +118,11 @@ fn android_main(aapp: AndroidApp) {
         ent.ppp = p.h as f32 / ALTO_LOGICO;
         ent.tick(t, jugando);
         let mut events = std::mem::take(&mut ent.eventos);
+        if let Some(key) = atajo_pendiente.take() {
+            for pressed in [true, false] {
+                events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+        }
         if std::mem::take(&mut ent.sala) && jugando {
             app.sala_alternar(&ctx);
             events.clear();
@@ -124,7 +131,11 @@ fn android_main(aapp: AndroidApp) {
         if std::mem::take(&mut app.editar_mando) {
             mando.editar();
         }
-        let mando_activo = jugando && app.sala.is_none() && (mando.editando() || !ent.hay_mando);
+        // «MIS CONTROLES» de Ajustes → Mandos = el editor sobre un fondo neutro, sin partida
+        if std::mem::take(&mut app.editar_mando_ajustes) {
+            mando.editar_neutro(&usuario);
+        }
+        let mando_activo = (jugando && app.sala.is_none() && (mando.editando() || !ent.hay_mando)) || (!jugando && mando.editando());
         if jugando && app.sala.is_none() {
             if ent.hay_mando {
                 *app.pad.lock().unwrap() = ent.pad();
@@ -133,6 +144,10 @@ fn android_main(aapp: AndroidApp) {
             events.retain(|e| !matches!(e, egui::Event::Key { .. }));
         } else if jugando {
             *app.pad.lock().unwrap() = net::PadState { slot: 0, connected: true, ..Default::default() };
+        }
+        if !jugando && mando.editando() {
+            // (editor desde Ajustes: las teclas no mueven la pantalla de debajo)
+            events.retain(|e| !matches!(e, egui::Event::Key { .. }));
         }
         if mando_activo {
             // (los dedos son del mando táctil, no de la interfaz)
@@ -163,8 +178,14 @@ fn android_main(aapp: AndroidApp) {
         let mut salida = None;
         let dedos = ent.dedos.clone();
         let hay_mando = ent.hay_mando;
+        let botones_atajos = !mando_activo && !(jugando && app.sala.is_none()) && !quiere;
         let mut out = ctx.run_ui(input, |ui| {
             app.ui(ui);
+            if botones_atajos {
+                atajo_pendiente = crate::atajos::frame(ui.ctx(), ui.ctx().content_rect());
+            } else {
+                crate::atajos::olvidar();
+            }
             if mando_activo {
                 salida = Some(mando.frame(ui.ctx(), ui.ctx().content_rect(), &dedos, &usuario, &juego, hay_mando));
             }
