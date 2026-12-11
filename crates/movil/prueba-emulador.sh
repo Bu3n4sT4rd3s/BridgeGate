@@ -70,13 +70,20 @@ done
 adb shell setprop debug.puente.modo tactil; sleep 1.5; adb shell setprop debug.puente.modo nada; sleep 1.2
 # la sala del móvil (spec-android §4): PARTIDA, la ficha de un jugador (Intro sobre el elegido),
 # y JUEGOS (E = pestaña siguiente)
+# (el PC de pruebas no tiene sala: una de muestra con jugadores, espectador, chat y juegos; los
+# toques van al lienzo de 2400×1080, que en el emulador queda en x = 128 + 0,947·X, y = 28 + 0,947·Y)
+adb shell setprop debug.puente.sala muestra; sleep 2.5
 cap 07d-sala-partida
-key ENTER 2.5
+toca() { adb shell input tap $(( 128 + $1 * 947 / 1000 )) $(( 28 + $2 * 947 / 1000 )); sleep "${3:-2}"; }
+toca 1526 292 2.5   # la ficha de ANA (J1)
 cap 07e-sala-ficha
-key ESCAPE 2
-key E 2.5
+toca 1471 432 1.2   # HACERLE ADMIN (peligrosa): primer toque, se arma
+cap 07e-sala-ficha-armada
+toca 1730 678 2     # CERRAR (abajo de la ficha)
+toca 998 328 2.5    # pestaña JUEGOS
 cap 07f-sala-juegos
-key Q 2
+toca 998 202 2      # pestaña PARTIDA
+adb shell setprop debug.puente.sala nada; sleep 1.2
 key BACK 2
 # botones de un mando físico: A, X, LB/RB (el PC de pruebas los registra; la cruceta ya va en el táctil)
 for k in BUTTON_A BUTTON_X BUTTON_L1 BUTTON_R1; do key $k 0.6; done
