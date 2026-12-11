@@ -64,6 +64,10 @@ pub const MODO_TECLADO: u8 = 2;
 
 #[cfg(target_os = "android")]
 const FRASES_MANDO: &[(&str, &str)] = &[
+    ("JUEGAS CON LA VITA", "JUEGAS CON EL MÓVIL"),
+    ("PLAYING ON THE VITA", "PLAYING ON THE PHONE"),
+    ("LA VITA NO COMPARTE SU PANTALLA", "EL MÓVIL NO COMPARTE SU PANTALLA"),
+    ("THE VITA DOESN'T SHARE ITS SCREEN", "THE PHONE DOESN'T SHARE ITS SCREEN"),
     ("ESTE PC QUEDARÁ A SU CARGO", "ESTE MÓVIL QUEDARÁ A SU CARGO"),
     ("THIS PC WILL BELONG TO IT", "THIS PHONE WILL BELONG TO IT"),
     ("CTRL + MAYÚS + O", "SELECT + START"),
@@ -97,6 +101,10 @@ const ENTEROS_MANDO: &[(&str, &str)] = &[("Q", "LB"), ("E", "RB"), ("[Q]", "[LB]
 const PALABRAS_MANDO: &[(&str, &str)] = &[("ENTER", "A"), ("INTRO", "A"), ("Enter", "A"), ("Intro", "A"), ("ESC", "B"), ("Esc", "B"), ("TAB", "X"), ("Tab", "X")];
 #[cfg(target_os = "android")]
 const FRASES_TACTIL: &[(&str, &str)] = &[
+    ("JUEGAS CON LA VITA", "JUEGAS CON EL MÓVIL"),
+    ("PLAYING ON THE VITA", "PLAYING ON THE PHONE"),
+    ("LA VITA NO COMPARTE SU PANTALLA", "EL MÓVIL NO COMPARTE SU PANTALLA"),
+    ("THE VITA DOESN'T SHARE ITS SCREEN", "THE PHONE DOESN'T SHARE ITS SCREEN"),
     ("ESTE PC QUEDARÁ A SU CARGO", "ESTE MÓVIL QUEDARÁ A SU CARGO"),
     ("THIS PC WILL BELONG TO IT", "THIS PHONE WILL BELONG TO IT"),
     ("CTRL + MAYÚS + O", "SESIÓN"),
