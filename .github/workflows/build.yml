@@ -2,8 +2,8 @@ name: build
 
 on:
   push:
-    # la rama vita (cliente de PS Vita) tiene su propio flujo (vita.yml): no gasta el PC2 ni números de compilación
-    branches-ignore: [vita]
+    # las ramas vita y android (clientes de PS Vita y Android) tienen su propio flujo (vita.yml, android.yml): no gastan el PC2 ni números de compilación
+    branches-ignore: [vita, android]
   workflow_dispatch:
     inputs:
       autoprueba:
