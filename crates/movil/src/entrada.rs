@@ -89,6 +89,12 @@ fn tecla_menu(k: Keycode) -> Option<Key> {
     })
 }
 
+fn modo(m: u8) {
+    if m != 255 {
+        crate::textos::MODO.store(m, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn es_mando(s: Source) -> bool {
     let v: u32 = s.into();
     v & 0x0000_0401 == 0x0000_0401 || v & 0x0100_0010 == 0x0100_0010
@@ -100,6 +106,7 @@ impl Entrada {
         match ev {
             InputEvent::MotionEvent(m) => {
                 let src = m.source();
+                modo(if es_mando(src) && !matches!(src, Source::Touchscreen) { crate::textos::MODO_MANDO } else if matches!(src, Source::Touchscreen) { crate::textos::MODO_TACTIL } else { 255 });
                 if es_mando(src) && !matches!(src, Source::Touchscreen) {
                     let p = m.pointer_at_index(0);
                     let v = |a: Axis| p.axis_value(a);
@@ -205,6 +212,9 @@ impl Entrada {
                 let up = matches!(e.action(), KeyAction::Up);
                 let repeat = e.repeat_count() > 0;
                 let b = bit(kc);
+                // (teclado físico: un dispositivo real, no el teclado en pantalla)
+                let fisico = e.device_id() > 0 && matches!(e.source(), Source::Keyboard) && !matches!(kc, Keycode::Back);
+                modo(if es_mando(e.source()) || b != 0 { crate::textos::MODO_MANDO } else if fisico { crate::textos::MODO_TECLADO } else { 255 });
                 let del_mando = es_mando(e.source()) || b != 0 || matches!(kc, Keycode::ButtonL2 | Keycode::ButtonR2 | Keycode::ButtonMode);
                 if del_mando && (b != 0 || matches!(kc, Keycode::ButtonL2 | Keycode::ButtonR2 | Keycode::ButtonMode)) {
                     self.hay_mando = true;

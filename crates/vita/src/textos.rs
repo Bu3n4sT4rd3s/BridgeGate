@@ -52,13 +52,105 @@ const PALABRAS: &[(&str, &str)] = &[
     ("Tab", "□"),
 ];
 
+// --- Android: según lo último que se ha usado (spec-android §3) ---
+// - teclado físico: los textos del PC tal cual (con sus letras);
+// - mando: el símbolo del botón del mando (A B X Y, LB RB, SELECT/START);
+// - táctil: sin letras de teclas (los atajos se tocan).
+#[cfg(target_os = "android")]
+pub static MODO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MODO_TACTIL);
+pub const MODO_TACTIL: u8 = 0;
+pub const MODO_MANDO: u8 = 1;
+pub const MODO_TECLADO: u8 = 2;
+
+#[cfg(target_os = "android")]
+const FRASES_MANDO: &[(&str, &str)] = &[
+    ("CTRL + MAYÚS + O", "SELECT + START"),
+    ("CTRL + SHIFT + O", "SELECT + START"),
+    ("Ctrl+Mayús+O", "SELECT+START"),
+    ("Ctrl+Shift+O", "SELECT+START"),
+    ("ESTE PC AÚN NO TIENE CUENTA", "ESTE MÓVIL AÚN NO TIENE CUENTA"),
+    ("THIS PC HAS NO ACCOUNT YET", "THIS PHONE HAS NO ACCOUNT YET"),
+    ("Este PC aún no tiene cuenta", "Este móvil aún no tiene cuenta"),
+    ("Pulsa N", "Pulsa SELECT"),
+    ("pulsa N", "pulsa SELECT"),
+    ("Press N", "Press SELECT"),
+    ("press N", "press SELECT"),
+    ("N ACTUALIZACIONES", "SELECT ACTUALIZACIONES"),
+    ("N UPDATES", "SELECT UPDATES"),
+    ("Q · E", "LB · RB"),
+    ("Q E ", "LB RB "),
+    ("CLIC EN UNA PERSONA", "TOCA UNA PERSONA"),
+    ("CLICK A PERSON", "TAP A PERSON"),
+    ("[V]", "[Y]"),
+    ("[<]", "[B]"),
+    ("[>]", "[A]"),
+    ("[N]", "[SELECT]"),
+    ("[ESC]", "[B]"),
+    ("[ENTER]", "[A]"),
+    ("[TAB]", "[X]"),
+];
+#[cfg(target_os = "android")]
+const ENTEROS_MANDO: &[(&str, &str)] = &[("Q", "LB"), ("E", "RB"), ("[Q]", "[LB]"), ("[E]", "[RB]")];
+#[cfg(target_os = "android")]
+const PALABRAS_MANDO: &[(&str, &str)] = &[("ENTER", "A"), ("INTRO", "A"), ("Enter", "A"), ("Intro", "A"), ("ESC", "B"), ("Esc", "B"), ("TAB", "X"), ("Tab", "X")];
+#[cfg(target_os = "android")]
+const FRASES_TACTIL: &[(&str, &str)] = &[
+    ("CTRL + MAYÚS + O", "SESIÓN"),
+    ("CTRL + SHIFT + O", "SESSION"),
+    ("Ctrl+Mayús+O", "SESIÓN"),
+    ("Ctrl+Shift+O", "SESSION"),
+    ("ESTE PC AÚN NO TIENE CUENTA", "ESTE MÓVIL AÚN NO TIENE CUENTA"),
+    ("THIS PC HAS NO ACCOUNT YET", "THIS PHONE HAS NO ACCOUNT YET"),
+    ("Este PC aún no tiene cuenta", "Este móvil aún no tiene cuenta"),
+    ("CLIC EN UNA PERSONA", "TOCA UNA PERSONA"),
+    ("CLICK A PERSON", "TAP A PERSON"),
+];
+
+/// Quita las etiquetas de teclas «[X]» (hasta 6 caracteres sin espacios) con el espacio de delante.
+#[cfg(target_os = "android")]
+fn sin_teclas(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        match rest[i..].find(']') {
+            Some(j) if j <= 8 && !rest[i + 1..i + j].contains(' ') && j > 1 => {
+                let antes = rest[..i].trim_end_matches(' ');
+                out.push_str(antes);
+                rest = &rest[i + j + 1..];
+                if antes.is_empty() {
+                    rest = rest.trim_start_matches(' ');
+                }
+            }
+            _ => {
+                out.push_str(&rest[..i + 1]);
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 static CACHE: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
+#[cfg(target_os = "android")]
+static CACHE_MODO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 
 pub fn adaptar(s: &str) -> Cow<'_, str> {
     if s.is_empty() || s.is_ascii() && !s.bytes().any(|b| b.is_ascii_uppercase()) {
         return Cow::Borrowed(s);
     }
     let mut g = CACHE.lock().unwrap();
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        let modo = MODO.load(Relaxed);
+        if modo == MODO_TECLADO {
+            return Cow::Borrowed(s);
+        }
+        if CACHE_MODO.swap(modo, Relaxed) != modo {
+            *g = None;
+        }
+    }
     let m = g.get_or_insert_with(HashMap::new);
     if let Some(r) = m.get(s) {
         return match r {
@@ -82,6 +174,31 @@ pub fn adaptar(s: &str) -> Cow<'_, str> {
 }
 
 fn cambiar(s: &str) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        let tactil = MODO.load(std::sync::atomic::Ordering::Relaxed) == MODO_TACTIL;
+        let (enteros, frases, palabras): (&[(&str, &str)], &[(&str, &str)], &[(&str, &str)]) =
+            if tactil { (&[], FRASES_TACTIL, &[]) } else { (ENTEROS_MANDO, FRASES_MANDO, PALABRAS_MANDO) };
+        if let Some((_, b)) = enteros.iter().find(|(a, _)| *a == s) {
+            return Some(b.to_string());
+        }
+        let mut t = s.to_string();
+        for (a, b) in frases {
+            if t.contains(a) {
+                t = t.replace(a, b);
+            }
+        }
+        for (a, b) in palabras {
+            if t.contains(a) {
+                t = palabra(&t, a, b);
+            }
+        }
+        if tactil {
+            t = sin_teclas(&t);
+        }
+        return (t != s).then_some(t);
+    }
+    #[allow(unreachable_code)]
     if let Some((_, b)) = ENTEROS.iter().find(|(a, _)| *a == s) {
         return Some(b.to_string());
     }

@@ -314,8 +314,8 @@ impl Lienzo {
 pub const TEX: egui::TextureOptions = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
 
 pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Arc<egui::Galley> {
-    // (en la Vita, las teclas del PC se cambian por sus botones)
-    #[cfg(target_os = "vita")]
+    // (en la Vita y en Android, las teclas del PC se cambian por sus botones)
+    #[cfg(any(target_os = "vita", target_os = "android"))]
     let text = &*crate::textos::adaptar(text);
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
