@@ -83,7 +83,7 @@ impl Input {
         unsafe { sce::sceTouchPeek(sce::SCE_TOUCH_PORT_FRONT as _, &mut td, 1) };
         if td.reportNum > 0 {
             let r = td.report[0];
-            let p = pos2(r.x as f32 * super::gl::W as f32 / TOUCH_W, r.y as f32 * super::gl::H as f32 / TOUCH_H);
+            let p = pos2(r.x as f32 * super::sdl::W as f32 / TOUCH_W, r.y as f32 * super::sdl::H as f32 / TOUCH_H);
             ev.push(Event::PointerMoved(p));
             if !self.touching {
                 ev.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });

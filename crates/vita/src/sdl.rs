@@ -1,0 +1,205 @@
+//! Pintor de egui sobre el renderizador GXM de SDL3 (shaders precompilados: no necesita
+//! libshacccg.suprx, al contrario que vitaGL). `SDL_RenderGeometryRaw` con los vértices de
+//! epaint tal cual (pos y uv); los colores se pasan sin premultiplicar porque el renderizador
+//! de la Vita solo mezcla en modo normal (SRC_ALPHA, 1-SRC_ALPHA), y las texturas igual.
+#![allow(non_camel_case_types)]
+
+use egui::epaint::{ClippedPrimitive, ImageData, Primitive, TextureId, Vertex};
+use egui::{TextureFilter, TexturesDelta};
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char, c_void};
+
+pub const W: i32 = 960;
+pub const H: i32 = 544;
+
+#[repr(C)]
+struct SDL_Window(u8);
+#[repr(C)]
+struct SDL_Renderer(u8);
+#[repr(C)]
+struct SDL_Texture(u8);
+#[repr(C)]
+struct SDL_Rect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SDL_FColor {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
+
+const SDL_INIT_VIDEO: u32 = 0x20;
+const SDL_PIXELFORMAT_ABGR8888: u32 = 0x1676_2004; // bytes R,G,B,A en memoria
+const SDL_TEXTUREACCESS_STATIC: i32 = 0;
+const SDL_BLENDMODE_BLEND: u32 = 1;
+const SDL_SCALEMODE_NEAREST: i32 = 0;
+const SDL_SCALEMODE_LINEAR: i32 = 1;
+
+unsafe extern "C" {
+    fn SDL_SetMainReady();
+    fn SDL_Init(flags: u32) -> bool;
+    fn SDL_GetError() -> *const c_char;
+    fn SDL_CreateWindow(title: *const c_char, w: i32, h: i32, flags: u64) -> *mut SDL_Window;
+    fn SDL_CreateRenderer(window: *mut SDL_Window, name: *const c_char) -> *mut SDL_Renderer;
+    fn SDL_SetRenderVSync(r: *mut SDL_Renderer, vsync: i32) -> bool;
+    fn SDL_PumpEvents();
+    fn SDL_SetRenderDrawColor(r: *mut SDL_Renderer, red: u8, g: u8, b: u8, a: u8) -> bool;
+    fn SDL_RenderClear(r: *mut SDL_Renderer) -> bool;
+    fn SDL_RenderPresent(r: *mut SDL_Renderer) -> bool;
+    fn SDL_SetRenderClipRect(r: *mut SDL_Renderer, rect: *const SDL_Rect) -> bool;
+    fn SDL_CreateTexture(r: *mut SDL_Renderer, format: u32, access: i32, w: i32, h: i32) -> *mut SDL_Texture;
+    fn SDL_UpdateTexture(t: *mut SDL_Texture, rect: *const SDL_Rect, pixels: *const c_void, pitch: i32) -> bool;
+    fn SDL_SetTextureBlendMode(t: *mut SDL_Texture, mode: u32) -> bool;
+    fn SDL_SetTextureScaleMode(t: *mut SDL_Texture, mode: i32) -> bool;
+    fn SDL_DestroyTexture(t: *mut SDL_Texture);
+    fn SDL_RenderGeometryRaw(
+        r: *mut SDL_Renderer,
+        t: *mut SDL_Texture,
+        xy: *const f32,
+        xy_stride: i32,
+        color: *const SDL_FColor,
+        color_stride: i32,
+        uv: *const f32,
+        uv_stride: i32,
+        num_vertices: i32,
+        indices: *const c_void,
+        num_indices: i32,
+        size_indices: i32,
+    ) -> bool;
+}
+
+fn err() -> String {
+    unsafe { CStr::from_ptr(SDL_GetError()).to_string_lossy().into_owned() }
+}
+
+pub struct Painter {
+    ren: *mut SDL_Renderer,
+    textures: HashMap<TextureId, *mut SDL_Texture>,
+    colors: Vec<SDL_FColor>,
+    xy: Vec<f32>,
+    px: Vec<u8>,
+}
+
+impl Painter {
+    /// Abre la ventana (pantalla completa en la Vita) y el renderizador GXM con sincronía vertical.
+    pub fn new() -> Result<Self, String> {
+        unsafe {
+            SDL_SetMainReady();
+            if !SDL_Init(SDL_INIT_VIDEO) {
+                return Err(format!("SDL_Init: {}", err()));
+            }
+            let win = SDL_CreateWindow(c"Bridge;Gate".as_ptr(), W, H, 0);
+            if win.is_null() {
+                return Err(format!("SDL_CreateWindow: {}", err()));
+            }
+            let ren = SDL_CreateRenderer(win, std::ptr::null());
+            if ren.is_null() {
+                return Err(format!("SDL_CreateRenderer: {}", err()));
+            }
+            SDL_SetRenderVSync(ren, 1);
+            Ok(Self { ren, textures: HashMap::new(), colors: Vec::new(), xy: Vec::new(), px: Vec::new() })
+        }
+    }
+
+    pub fn paint(&mut self, delta: &TexturesDelta, prims: Vec<ClippedPrimitive>, ppp: f32) {
+        unsafe { SDL_PumpEvents() };
+        for (id, ds) in &delta.set {
+            for d in ds.iter() {
+                self.set_texture(*id, d);
+            }
+        }
+        unsafe {
+            SDL_SetRenderClipRect(self.ren, std::ptr::null());
+            SDL_SetRenderDrawColor(self.ren, 0x0B, 0x0B, 0x0C, 0xFF);
+            SDL_RenderClear(self.ren);
+        }
+        for cp in prims {
+            let Primitive::Mesh(mesh) = cp.primitive else { continue };
+            let Some(&tex) = self.textures.get(&mesh.texture_id) else { continue };
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            let c = cp.clip_rect;
+            let x0 = (c.min.x * ppp).floor().clamp(0.0, W as f32) as i32;
+            let y0 = (c.min.y * ppp).floor().clamp(0.0, H as f32) as i32;
+            let x1 = (c.max.x * ppp).ceil().clamp(0.0, W as f32) as i32;
+            let y1 = (c.max.y * ppp).ceil().clamp(0.0, H as f32) as i32;
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            self.colors.clear();
+            self.colors.extend(mesh.vertices.iter().map(|v| {
+                let [r, g, b, a] = v.color.to_srgba_unmultiplied();
+                SDL_FColor { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 }
+            }));
+            let stride = std::mem::size_of::<Vertex>() as i32;
+            let base = mesh.vertices.as_ptr() as *const u8;
+            let (xy, xy_stride) = if ppp == 1.0 {
+                (base as *const f32, stride)
+            } else {
+                self.xy.clear();
+                self.xy.extend(mesh.vertices.iter().flat_map(|v| [v.pos.x * ppp, v.pos.y * ppp]));
+                (self.xy.as_ptr(), 8)
+            };
+            unsafe {
+                SDL_SetRenderClipRect(self.ren, &SDL_Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+                SDL_RenderGeometryRaw(
+                    self.ren,
+                    tex,
+                    xy,
+                    xy_stride,
+                    self.colors.as_ptr(),
+                    std::mem::size_of::<SDL_FColor>() as i32,
+                    base.add(8) as *const f32,
+                    stride,
+                    mesh.vertices.len() as i32,
+                    mesh.indices.as_ptr() as *const c_void,
+                    mesh.indices.len() as i32,
+                    4,
+                );
+            }
+        }
+        unsafe { SDL_RenderPresent(self.ren) };
+        for id in &delta.free {
+            if let Some(tex) = self.textures.remove(id) {
+                unsafe { SDL_DestroyTexture(tex) };
+            }
+        }
+    }
+
+    fn set_texture(&mut self, id: TextureId, d: &egui::epaint::ImageDelta) {
+        let ImageData::Color(img) = &d.image;
+        let [w, h] = img.size;
+        self.px.clear();
+        self.px.extend(img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()));
+        let px = self.px.as_ptr() as *const c_void;
+        let mode = if d.options.magnification == TextureFilter::Nearest { SDL_SCALEMODE_NEAREST } else { SDL_SCALEMODE_LINEAR };
+        unsafe {
+            match (d.pos, self.textures.get(&id)) {
+                (Some([x, y]), Some(&tex)) => {
+                    SDL_UpdateTexture(tex, &SDL_Rect { x: x as i32, y: y as i32, w: w as i32, h: h as i32 }, px, (w * 4) as i32);
+                }
+                (_, existing) => {
+                    if let Some(&old) = existing {
+                        SDL_DestroyTexture(old);
+                    }
+                    let tex = SDL_CreateTexture(self.ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w as i32, h as i32);
+                    if tex.is_null() {
+                        eprintln!("SDL_CreateTexture {w}x{h}: {}", err());
+                        return;
+                    }
+                    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+                    SDL_SetTextureScaleMode(tex, mode);
+                    SDL_UpdateTexture(tex, std::ptr::null(), px, (w * 4) as i32);
+                    self.textures.insert(id, tex);
+                }
+            }
+        }
+    }
+}

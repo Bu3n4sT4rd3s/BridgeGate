@@ -16,7 +16,7 @@ eframe = { path = "eframe-shim" }
 rand = { path = "rand-shim" }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceDisplay_stub", "SceGxm_stub", "SceSysmodule_stub", "SceAppMgr_stub", "SceCommonDialog_stub", "SceIme_stub", "SceKernelDmacMgr_stub", "SceShaccCg_stub", "ScePower_stub", "SceKernelThreadMgr_stub", "SceLibKernel_stub"] }
+vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub"] }
 
 [package.metadata.vita]
 title_id = "BRGT00001"
