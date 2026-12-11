@@ -21,4 +21,5 @@ PASS=${ANDROID_KEYSTORE_PASS:-android}
   -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=BridgeGate"
 $BT/apksigner sign --ks "$KS" --ks-pass pass:"$PASS" --ks-key-alias puente --out apk/puente-android.apk apk/alineado.apk
 rm -f apk/base.apk apk/alineado.apk
+$BT/apksigner verify --print-certs apk/puente-android.apk | grep -E "Signer #1 certificate DN|SHA-256" || true
 ls -la apk/puente-android.apk

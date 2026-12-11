@@ -26,11 +26,23 @@ jobs:
         working-directory: crates/movil
         env:
           PUENTE_BUILD: ${{ github.run_number }}
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
+          # clave fija de firma (secretos); sin ellos, la de depuración
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/puente.p12"
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/puente.p12" ANDROID_KEYSTORE_PASS="$KS_PASS"
+            echo "firma: clave fija"
+          else
+            echo "firma: clave de depuración (faltan los secretos)"
+          fi
+          unset KS_B64
           rustup target add aarch64-linux-android x86_64-linux-android
           export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME
           ./compilar.sh build arm64-v8a x86_64
           ./apk.sh
+          rm -f "$RUNNER_TEMP/puente.p12"
       - uses: actions/upload-artifact@v4
         with:
           name: puente-android-apk
