@@ -323,7 +323,28 @@ impl App {
         let ctx = ui.ctx().clone();
         let ini = self.inicio.get_or_insert_with(|| Box::new(p5::inicio::Inicio::new(&ctx, &labels)));
         let input = input && self.avisos.is_none();
+        #[cfg(not(target_os = "android"))]
         let act = ini.ui(ui, &data, input);
+        // (Android: el Inicio del móvil, con sus atajos BUSCAR · CHAT · MICRO)
+        #[cfg(target_os = "android")]
+        let act = {
+            let a = ini.ui_movil(ui, &data, input);
+            match p5::inicio::movil::atajo() {
+                Some(p5::inicio::movil::Atajo::Buscar) => {
+                    self.ir(Pantalla::Biblioteca);
+                    p5::focus_field(ui.ctx(), "bib_buscar");
+                }
+                Some(p5::inicio::movil::Atajo::Chat) => self.ir(Pantalla::Amigos),
+                Some(p5::inicio::movil::Atajo::Micro) => {
+                    let mut c = crate::cfg::get();
+                    c.voice_default = !c.voice_default;
+                    self.aviso = Some((if c.voice_default { tx("MICRO ACTIVADO EN LAS PARTIDAS", "MIC ON IN GAMES") } else { tx("MICRO DESACTIVADO EN LAS PARTIDAS", "MIC OFF IN GAMES") }, Instant::now()));
+                    crate::cfg::set(c);
+                }
+                None => {}
+            }
+            a
+        };
         if self.avisos.is_some() {
             self.avisos_ui(ui);
         }

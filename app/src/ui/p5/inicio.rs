@@ -7,6 +7,11 @@ use super::*;
 use eframe::egui;
 use egui::{Align2, Key};
 
+// El Inicio del móvil (Android: crates/movil, spec-android §2) usa las letras, la cinta y los iconos de aquí.
+#[cfg(target_os = "android")]
+#[path = "../../../../crates/movil/src/inicio_movil.rs"]
+pub mod movil;
+
 /// Lo que enseña el Inicio (lo rellena la app con los datos reales).
 pub struct Data {
     /// (OPCIÓN, título de la vista previa, descripción)
