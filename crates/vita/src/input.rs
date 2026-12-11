@@ -33,9 +33,14 @@ const STICK_LEFT: u32 = 1 << 30;
 const STICK_RIGHT: u32 = 1 << 31;
 
 impl Input {
-    pub fn poll(&mut self, t: f64, ev: &mut Vec<Event>) {
+    pub fn poll(&mut self, t: f64, ev: &mut Vec<Event>, sim: &crate::prueba::Simulado) {
         let mut d: sce::SceCtrlData = unsafe { std::mem::zeroed() };
         unsafe { sce::sceCtrlPeekBufferPositive(0, &mut d, 1) };
+        d.buttons |= sim.botones;
+        if let Some((x, y)) = sim.stick {
+            d.lx = x;
+            d.ly = y;
+        }
         self.raw = (d.buttons as u32, d.lx, d.ly, d.rx, d.ry);
         let mut tb: sce::SceTouchData = unsafe { std::mem::zeroed() };
         unsafe { sce::sceTouchPeek(sce::SCE_TOUCH_PORT_BACK as _, &mut tb, 1) };
@@ -46,6 +51,11 @@ impl Input {
             } else {
                 self.trasera.1 = true;
             }
+        }
+        match sim.trasero {
+            Some(true) => self.trasera.0 = true,
+            Some(false) => self.trasera.1 = true,
+            None => {}
         }
         let mut b = d.buttons as u32;
         // stick izquierdo como cruceta (zona muerta amplia)
@@ -101,9 +111,15 @@ impl Input {
 
         let mut td: sce::SceTouchData = unsafe { std::mem::zeroed() };
         unsafe { sce::sceTouchPeek(sce::SCE_TOUCH_PORT_FRONT as _, &mut td, 1) };
-        if td.reportNum > 0 {
+        let toque = if let Some((x, y)) = sim.toque {
+            Some(pos2(x, y))
+        } else if td.reportNum > 0 {
             let r = td.report[0];
-            let p = pos2(r.x as f32 * super::sdl::W as f32 / TOUCH_W, r.y as f32 * super::sdl::H as f32 / TOUCH_H);
+            Some(pos2(r.x as f32 * super::sdl::W as f32 / TOUCH_W, r.y as f32 * super::sdl::H as f32 / TOUCH_H))
+        } else {
+            None
+        };
+        if let Some(p) = toque {
             ev.push(Event::PointerMoved(p));
             if !self.touching {
                 ev.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });

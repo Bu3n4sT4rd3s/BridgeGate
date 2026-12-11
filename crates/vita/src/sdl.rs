@@ -19,6 +19,8 @@ struct SDL_Renderer(u8);
 #[repr(C)]
 struct SDL_Texture(u8);
 #[repr(C)]
+struct SDL_Surface(u8);
+#[repr(C)]
 struct SDL_Rect {
     x: i32,
     y: i32,
@@ -73,6 +75,9 @@ unsafe extern "C" {
     fn SDL_SetRenderDrawColor(r: *mut SDL_Renderer, red: u8, g: u8, b: u8, a: u8) -> bool;
     fn SDL_RenderClear(r: *mut SDL_Renderer) -> bool;
     fn SDL_RenderPresent(r: *mut SDL_Renderer) -> bool;
+    fn SDL_RenderReadPixels(r: *mut SDL_Renderer, rect: *const SDL_Rect) -> *mut SDL_Surface;
+    fn SDL_SaveBMP(s: *mut SDL_Surface, file: *const c_char) -> bool;
+    fn SDL_DestroySurface(s: *mut SDL_Surface);
     fn SDL_SetRenderClipRect(r: *mut SDL_Renderer, rect: *const SDL_Rect) -> bool;
     fn SDL_CreateTexture(r: *mut SDL_Renderer, format: u32, access: i32, w: i32, h: i32) -> *mut SDL_Texture;
     fn SDL_UpdateYUVTexture(t: *mut SDL_Texture, rect: *const SDL_Rect, y: *const u8, yp: i32, u: *const u8, up: i32, v: *const u8, vp: i32) -> bool;
@@ -109,6 +114,8 @@ pub struct Painter {
     colors: Vec<SDL_FColor>,
     xy: Vec<f32>,
     px: Vec<u8>,
+    /// Pruebas: guardar este fotograma en ux0:data/puente/capturas/<nombre>.bmp (ver prueba.rs).
+    pub captura: Option<String>,
 }
 
 impl Painter {
@@ -128,7 +135,7 @@ impl Painter {
                 return Err(format!("SDL_CreateRenderer: {}", err()));
             }
             SDL_SetRenderVSync(ren, 1);
-            Ok(Self { win, ren, video: None, textures: HashMap::new(), colors: Vec::new(), xy: Vec::new(), px: Vec::new() })
+            Ok(Self { win, ren, video: None, textures: HashMap::new(), colors: Vec::new(), xy: Vec::new(), px: Vec::new(), captura: None })
         }
     }
 
@@ -271,11 +278,30 @@ impl Painter {
                 );
             }
         }
+        if let Some(n) = self.captura.take() {
+            self.guardar_captura(&n);
+        }
         unsafe { SDL_RenderPresent(self.ren) };
         for id in &delta.free {
             if let Some(tex) = self.textures.remove(id) {
                 unsafe { SDL_DestroyTexture(tex) };
             }
+        }
+    }
+
+    fn guardar_captura(&mut self, nombre: &str) {
+        let _ = std::fs::create_dir_all("ux0:data/puente/capturas");
+        let ruta = format!("ux0:data/puente/capturas/{nombre}.bmp");
+        let Ok(c) = std::ffi::CString::new(ruta.clone()) else { return };
+        unsafe {
+            let s = SDL_RenderReadPixels(self.ren, std::ptr::null());
+            if s.is_null() {
+                tracing::warn!("captura {nombre}: {}", err());
+                return;
+            }
+            let ok = SDL_SaveBMP(s, c.as_ptr());
+            SDL_DestroySurface(s);
+            tracing::info!("captura {ruta}: {}", if ok { "ok".to_string() } else { err() });
         }
     }
 
