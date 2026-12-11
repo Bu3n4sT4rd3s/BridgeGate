@@ -9,6 +9,9 @@
 use super::*;
 use egui::{Align2, Key};
 
+#[path = "lista.rs"]
+pub mod lista;
+
 pub const W: f32 = 2400.0;
 pub const H: f32 = 1080.0;
 const D1: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
@@ -19,17 +22,6 @@ const RAYA: Color32 = Color32::from_rgb(0x1D, 0x1D, 0x20);
 pub fn lienzo(screen: Rect) -> Lienzo {
     let scale = (screen.width() / W).min(screen.height() / H);
     Lienzo { origin: screen.center() - vec2(W, H) * scale / 2.0, scale }
-}
-
-/// Lienzo para las pestañas que aún son formularios del PC (IMAGEN Y SONIDO, PC, BRIDGE;GATE):
-/// su zona del PC (x 964, y 216, 900 de ancho) cae en la zona de contenido del móvil (x 1260,
-/// y 212, 1080 de ancho), 1,2 veces más grande (filas más altas para el dedo).
-/// Devuelve el lienzo, x, y, ancho y alto en unidades del formulario.
-pub fn lienzo_formulario(screen: Rect) -> (Lienzo, f32, f32, f32, f32) {
-    let m = lienzo(screen);
-    let s = m.scale * 1.2;
-    let origin = m.p(1260.0, 212.0) - vec2(964.0, 216.0) * s;
-    (Lienzo { origin, scale: s }, 964.0, 216.0, 1080.0 / 1.2, (1050.0 - 212.0) / 1.2)
 }
 
 /// Título de una pestaña de formulario (como «PARTIDA» y «JUEGOS»).
@@ -193,6 +185,45 @@ fn mem<T: Clone + Send + Sync + 'static + Default>(ctx: &egui::Context, k: &str)
 }
 fn set_mem<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, k: &str, v: T) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(("sala_m_mem", k)), v));
+}
+
+/// Un trozo del lienzo girado unos grados alrededor de su centro (la tarjeta de OPCIONES DE LA SALA
+/// y la franja de la votación van a −1°): puntos, cuadriláteros inclinados y textos girados.
+struct Giro<'a> {
+    l: &'a Lienzo,
+    c: Pos2,
+    a: f32,
+}
+
+impl Giro<'_> {
+    fn p(&self, x: f32, y: f32) -> Pos2 {
+        let (s, c) = self.a.sin_cos();
+        let (dx, dy) = (x - self.c.x, y - self.c.y);
+        self.l.p(self.c.x + dx * c - dy * s, self.c.y + dx * s + dy * c)
+    }
+    /// Rectángulo (del lienzo) inclinado `skew` grados y girado.
+    fn quad(&self, r: Rect, skew: f32) -> [Pos2; 4] {
+        let k = r.height() * skew.to_radians().tan().abs() / 2.0;
+        let (k1, k2) = if skew < 0.0 { (k, -k) } else { (-k, k) };
+        [self.p(r.left() + k1, r.top()), self.p(r.right() + k1, r.top()), self.p(r.right() + k2, r.bottom()), self.p(r.left() + k2, r.bottom())]
+    }
+    /// Zona para tocar (la caja que lo contiene).
+    fn caja(&self, r: Rect) -> Rect {
+        Rect::from_points(&self.quad(r, 0.0))
+    }
+    fn texto(&self, p: &Painter, x: f32, y: f32, anchor: Align2, s: &str, fam: egui::FontFamily, px: f32, spacing: f32, col: Color32) {
+        let g = galley(p, self.l, s, fam, px, spacing, col);
+        let sz = g.size() / self.l.scale;
+        let x0 = x - sz.x * anchor.x().to_factor();
+        let y0 = y - sz.y * anchor.y().to_factor();
+        p.add(egui::epaint::TextShape::new(self.p(x0, y0), g, col).with_angle(self.a));
+    }
+    /// Texto partido en líneas de `ancho` (de arriba abajo, centrado en `y`).
+    fn parrafo(&self, p: &Painter, x: f32, y: f32, ancho: f32, s: &str, fam: egui::FontFamily, px: f32, col: Color32) {
+        let g = p.layout(s.to_string(), self.l.font(fam, px), col, self.l.s(ancho));
+        let h = g.size().y / self.l.scale;
+        p.add(egui::epaint::TextShape::new(self.p(x, y - h / 2.0), g, col).with_angle(self.a));
+    }
 }
 
 impl Sala {
@@ -388,7 +419,9 @@ impl Sala {
         let ch = if rows <= 2 { 160.0 } else { ((336.0 - (rows as f32 - 1.0) * 16.0) / rows as f32).max(100.0) };
         let kk = (ch / 160.0).max(0.62);
         let cw = (1080.0 - 16.0) / 2.0;
-        let y0 = 212.0;
+        // (con una petición o una votación, su franja va arriba y las fichas bajan 200: spec §5)
+        let franja = !d.reqs.is_empty() || d.vote.is_some();
+        let y0 = if franja { 412.0 } else { 212.0 };
         let mut hint_done = false;
         for n in 1..=seats {
             let i = (n - 1) as usize;
@@ -483,86 +516,57 @@ impl Sala {
                 }
             }
         }
-        // espectadores
-        let mut y = y0 + rows as f32 * (ch + 16.0) + 0.0;
-        let specs: Vec<(usize, &Player)> = d.players.iter().enumerate().filter(|(_, pl)| pl.spectator).collect();
-        let et = text(p, l, cx, y + 36.0, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 22.0, 5.0, G5);
-        let mut sx = l.inv(et.right_center()).x + 30.0;
-        for (pi, pl) in &specs {
-            let on = order.get(self.sel) == Some(pi);
-            let label = format!("{}{}{}", pl.name.to_uppercase(), if pl.queued > 0 { format!(" · {} {}", tx("COLA", "QUEUE"), pl.queued) } else { tx(" · SOLO MIRA", " · WATCHING") }, if pl.me { tx(" (TÚ)", " (YOU)") } else { String::new() });
-            let g = galley(p, l, &label, bcb(), 30.0, 0.0, if on { N } else { B });
-            let w = g.size().x / l.scale + 40.0 + 56.0;
-            if sx + w > 2340.0 {
-                break;
-            }
-            let r = l.r(sx, y, w, 72.0);
-            let q = skew_quad(r, -10.0);
-            if on {
-                geom::fill(p, &q, B);
-            }
-            geom::line(p, &q, true, l.stroke(3.0, G5));
-            avatar(p, l, pos2(sx + 20.0 + 22.0, y + 36.0), 44.0, &pl.name, pl.avatar.as_ref(), G5);
-            p.galley(l.p(sx + 20.0 + 44.0 + 12.0, y + 36.0) - vec2(0.0, g.size().y / 2.0), g, N);
-            if ui.interact(r, ui.id().with(("sala_m_sp", *pi)), egui::Sense::click()).clicked() && input && self.ficha.is_none() {
-                self.sel = order.iter().position(|o| o == pi).unwrap_or(0);
-                self.ficha = Some((pl.id, 0, None));
-                *tocado = true;
-            }
-            sx += w + 18.0;
-        }
-        y += 72.0 + 20.0;
-        // peticiones / votación: barra blanca con SÍ y NO (96 px)
-        let banner = if let Some(r) = d.reqs.first() {
-            Some((r.text.clone(), Some((r.yes.clone(), r.no.clone()))))
+        // franja de la petición o la votación (encima de las fichas; sin chat ni espectadores)
+        if franja {
+            self.franja_movil(ui, p, l, d, input, act);
         } else {
-            d.vote.as_ref().map(|(t, can, mine)| {
-                let t = match mine {
-                    Some(true) => format!("{t} · {}", tx("HAS VOTADO SÍ", "YOU VOTED YES")),
-                    Some(false) => format!("{t} · {}", tx("HAS VOTADO NO", "YOU VOTED NO")),
-                    None => t.clone(),
-                };
-                (t, can.then(|| (RoomCmd::Cast { yes: true }, RoomCmd::Cast { yes: false })))
-            })
-        };
-        if let Some((t, cmds)) = banner {
-            let r = l.r(cx, y, 1080.0, 96.0);
-            p.rect_filled(r, 0.0, B);
-            let clip = p.with_clip_rect(l.r(cx, y, if cmds.is_some() { 700.0 } else { 1060.0 }, 96.0));
-            text(&clip, l, cx + 24.0, y + 48.0, Align2::LEFT_CENTER, &t.to_uppercase(), bcb(), 32.0, 0.0, N);
-            if let Some((yes, no)) = cmds {
-                for (j, (lab, c)) in [(tx("SÍ", "YES"), yes), (tx("NO", "NO"), no)].into_iter().enumerate() {
-                    let br = Rect::from_min_size(pos2(cx + 740.0 + j as f32 * 170.0, y + 8.0), vec2(150.0, 80.0));
-                    let q = skew_quad(l.r(br.left(), br.top(), br.width(), br.height()), -10.0);
-                    geom::fill(p, &q, if j == 0 { N } else { B });
-                    geom::line(p, &q, true, l.stroke(4.0, N));
-                    text(p, l, br.center().x, br.center().y, Align2::CENTER_CENTER, &lab, bcb(), 36.0, 0.0, if j == 0 { B } else { N });
-                    if ui.interact(l.r(br.left(), br.top(), br.width(), br.height()), ui.id().with(("sala_m_voto", j)), egui::Sense::click()).clicked() && input {
-                        *act = Some(Action::Room(c));
-                    }
+            // espectadores
+            let mut y = y0 + rows as f32 * (ch + 16.0);
+            let specs: Vec<(usize, &Player)> = d.players.iter().enumerate().filter(|(_, pl)| pl.spectator).collect();
+            let et = text(p, l, cx, y + 36.0, Align2::LEFT_CENTER, &format!("{} {} / {}", tx("ESPECTADORES", "SPECTATORS"), specs.len(), d.max_spec), mono(), 22.0, 5.0, G5);
+            let mut sx = l.inv(et.right_center()).x + 30.0;
+            for (pi, pl) in &specs {
+                let on = order.get(self.sel) == Some(pi);
+                let label = format!("{}{}{}", pl.name.to_uppercase(), if pl.queued > 0 { format!(" · {} {}", tx("COLA", "QUEUE"), pl.queued) } else { tx(" · SOLO MIRA", " · WATCHING") }, if pl.me { tx(" (TÚ)", " (YOU)") } else { String::new() });
+                let g = galley(p, l, &label, bcb(), 30.0, 0.0, if on { N } else { B });
+                let w = g.size().x / l.scale + 40.0 + 56.0;
+                if sx + w > 2340.0 {
+                    break;
                 }
+                let r = l.r(sx, y, w, 72.0);
+                let q = skew_quad(r, -10.0);
+                if on {
+                    geom::fill(p, &q, B);
+                }
+                geom::line(p, &q, true, l.stroke(3.0, G5));
+                avatar(p, l, pos2(sx + 20.0 + 22.0, y + 36.0), 44.0, &pl.name, pl.avatar.as_ref(), G5);
+                p.galley(l.p(sx + 20.0 + 44.0 + 12.0, y + 36.0) - vec2(0.0, g.size().y / 2.0), g, N);
+                if ui.interact(r, ui.id().with(("sala_m_sp", *pi)), egui::Sense::click()).clicked() && input && self.ficha.is_none() {
+                    self.sel = order.iter().position(|o| o == pi).unwrap_or(0);
+                    self.ficha = Some((pl.id, 0, None));
+                    *tocado = true;
+                }
+                sx += w + 18.0;
             }
-            y += 96.0 + 16.0;
-        } else if let Some(lv) = &d.last_vote {
-            text(p, l, cx, y + 16.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("VOTACIÓN", "VOTE"), lv.to_uppercase()), mono(), 20.0, 3.0, G5);
-            y += 40.0;
+            y += 72.0 + 20.0;
+            if let Some(lv) = &d.last_vote {
+                text(p, l, cx, y + 16.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("VOTACIÓN", "VOTE"), lv.to_uppercase()), mono(), 20.0, 3.0, G5);
+                y += 40.0;
+            }
+            // chat: caja de 300 (menos si no cabe) con la fila de escribir de 96 px
+            let ch_h = (1046.0 - y).clamp(220.0, 300.0);
+            self.chat_movil(ui, p, l, d, cx, y, ch_h, input, act);
         }
-        // chat: caja de 300 (menos si no cabe) con la fila de escribir de 96 px
-        let ch_h = (1046.0 - y).clamp(220.0, 300.0);
-        self.chat_movil(ui, p, l, d, cx, y, ch_h, input, act);
         // ficha de un jugador (encima de todo)
         if self.ficha.is_some() {
             self.ficha_movil(ui, p, l, d, input, act);
             *tocado = true;
         }
-        // opciones de la sala (admin): las del PC, más grandes (aún sin diseño de móvil)
+        // opciones de la sala (admin): la tarjeta del móvil (spec §5)
         if self.options.is_some() {
-            let s = l.scale * 1.45;
-            let lk = Lienzo { origin: l.p(1210.0, 140.0) - vec2(1024.0, 220.0) * s, scale: s };
             let vista0: bool = mem(&ctx, "opc_vista");
-            self.opciones(ui, p, &lk, 964.0, d, input && vista0, act);
+            let r = self.opciones_movil(ui, p, l, d, input && vista0, act);
             // (tocar fuera, cerrar)
-            let r = lk.r(1024.0, 220.0, 760.0, 470.0);
             let vista: bool = mem(&ctx, "opc_vista");
             set_mem(&ctx, "opc_vista", true);
             if input && vista && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q))) {
@@ -570,6 +574,179 @@ impl Sala {
             }
             *tocado = true;
         }
+    }
+
+    /// Franja blanca de la petición o la votación (spec-android §5; `zz21 ?v=voto|votado|peticion`):
+    /// 1120×160 en (1240,196), girada −1°, con su etiqueta, el texto, la barra de votos y SÍ/NO
+    /// (190×104); después de votar, «HAS VOTADO SÍ · CAMBIAR».
+    fn franja_movil(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &mut Data, input: bool, act: &mut Option<Action>) {
+        let r = Rect::from_min_size(pos2(1240.0, 196.0), vec2(1120.0, 160.0));
+        let gi = Giro { l, c: r.center(), a: (-1.0f32).to_radians() };
+        // (etiqueta, texto, subtítulo, votos (a favor, hacen falta), SÍ/NO, mi voto)
+        type Botones = Option<(RoomCmd, RoomCmd)>;
+        let (tag, titulo, sub, barra, cmds, mio): (String, String, String, Option<(u8, u8)>, Botones, Option<bool>) = if let Some(rq) = d.reqs.first() {
+            let mas = d.reqs.len() - 1;
+            let sub = if mas > 0 { format!("+{mas} {}", if mas == 1 { tx("PETICIÓN MÁS", "MORE REQUEST") } else { tx("PETICIONES MÁS", "MORE REQUESTS") }) } else { String::new() };
+            (tx("PETICIÓN", "REQUEST"), rq.text.clone(), sub, None, Some((rq.yes.clone(), rq.no.clone())), None)
+        } else if let Some((t, can, mine)) = &d.vote {
+            let (tag, titulo, sub, barra) = match &d.vote_meta {
+                Some((by, que, yes, need, secs)) => (
+                    format!("{} · {}:{:02}", tx("VOTACIÓN", "VOTE"), secs / 60, secs % 60),
+                    if by.is_empty() { que.clone() } else { format!("{by} {} {que}", tx("propone", "proposes")) },
+                    format!("{yes} {} {need} {} · {}", tx("DE", "OF"), tx("VOTOS", "VOTES"), tx("HACE FALTA LA MAYORÍA", "MAJORITY NEEDED")),
+                    Some((*yes, *need)),
+                ),
+                None => (tx("VOTACIÓN", "VOTE"), t.clone(), String::new(), None),
+            };
+            (tag, titulo, sub, barra, can.then(|| (RoomCmd::Cast { yes: true }, RoomCmd::Cast { yes: false })), *mine)
+        } else {
+            return;
+        };
+        // sombra 12 negra y la franja
+        geom::fill(p, &gi.quad(r.translate(vec2(12.0, 12.0)), 0.0), Color32::BLACK);
+        geom::fill(p, &gi.quad(r, 0.0), B);
+        // etiqueta arriba a la izquierda (sobre el borde)
+        let gt = galley(p, l, &tag.to_uppercase(), bcb(), 24.0, 0.0, B);
+        let tw = gt.size().x / l.scale + 32.0;
+        geom::fill(p, &gi.quad(Rect::from_min_size(pos2(1262.0, 178.0), vec2(tw, 36.0)), -10.0), N);
+        gi.texto(p, 1262.0 + tw / 2.0, 196.0, Align2::CENTER_CENTER, &tag.to_uppercase(), bcb(), 24.0, 0.0, B);
+        // texto, subtítulo y barra de votos
+        let ancho_txt = if cmds.is_some() || mio.is_some() { 640.0 } else { 1060.0 };
+        {
+            let clip = p.with_clip_rect(gi.caja(Rect::from_min_size(pos2(1262.0, 220.0), vec2(ancho_txt + 8.0, 70.0))));
+            let s = titulo.to_uppercase();
+            let g = galley(p, l, &s, inter(), 34.0, -34.0 * 0.07, N);
+            let px = if g.size().x / l.scale > ancho_txt { 34.0 * ancho_txt / (g.size().x / l.scale) } else { 34.0 };
+            // (la «Arial 900» del prototipo: el mismo trazo grueso de `heavy`, varias pasadas)
+            let g = galley(p, l, &s, inter(), px, -px * 0.07, N);
+            let pos = gi.p(1270.0, 258.0 - g.size().y / l.scale / 2.0);
+            let paso = vec2(gi.a.cos(), gi.a.sin()) * l.s(0.45);
+            for k in 0..=4 {
+                clip.add(egui::epaint::TextShape::new(pos + paso * k as f32, g.clone(), N).with_angle(gi.a));
+            }
+        }
+        if !sub.is_empty() {
+            gi.texto(p, 1270.0, 296.0, Align2::LEFT_CENTER, &sub, mono(), 20.0, 4.0, Color32::from_rgb(0x55, 0x55, 0x5A));
+        }
+        if let Some((yes, need)) = barra {
+            let w = 640.0;
+            geom::fill(p, &gi.quad(Rect::from_min_size(pos2(1270.0, 314.0), vec2(w, 8.0)), 0.0), Color32::from_rgb(0xCC, 0xCC, 0xC6));
+            let f = (yes as f32 / need.max(1) as f32).clamp(0.0, 1.0);
+            if f > 0.0 {
+                geom::fill(p, &gi.quad(Rect::from_min_size(pos2(1270.0, 314.0), vec2(w * f, 8.0)), 0.0), N);
+            }
+        }
+        // botones
+        let toca = |rr: Rect, n: usize| input && ui.interact(gi.caja(rr), ui.id().with(("sala_m_franja", n)), egui::Sense::click()).clicked();
+        match (mio, cmds) {
+            (Some(m), Some(_)) => {
+                let s = format!("{} · {}", if m { tx("HAS VOTADO SÍ", "YOU VOTED YES") } else { tx("HAS VOTADO NO", "YOU VOTED NO") }, tx("CAMBIAR", "CHANGE"));
+                let rr = Rect::from_min_size(pos2(1930.0, 218.0), vec2(400.0, 116.0));
+                let q = gi.quad(rr, -10.0);
+                geom::line(p, &q, true, l.stroke(5.0, N));
+                let g = galley(p, l, &s, bcb(), 40.0, 0.0, N);
+                let px = if g.size().x / l.scale > 360.0 { 40.0 * 360.0 / (g.size().x / l.scale) } else { 40.0 };
+                gi.texto(p, rr.center().x, rr.center().y, Align2::CENTER_CENTER, &s, bcb(), px, 0.0, N);
+                if toca(rr, 2) {
+                    *act = Some(Action::Room(RoomCmd::Cast { yes: !m }));
+                    sfx::play("confirmar");
+                }
+            }
+            (_, Some((yes, no))) => {
+                for (j, (lab, c)) in [(tx("SÍ", "YES"), yes), (tx("NO", "NO"), no)].into_iter().enumerate() {
+                    let rr = Rect::from_min_size(pos2(1930.0 + j as f32 * 210.0, 224.0), vec2(190.0, 104.0));
+                    let q = gi.quad(rr, -10.0);
+                    if j == 0 {
+                        geom::fill(p, &q, N);
+                    } else {
+                        geom::line(p, &q, true, l.stroke(5.0, N));
+                    }
+                    gi.texto(p, rr.center().x, rr.center().y, Align2::CENTER_CENTER, &lab, bcb(), 52.0, 0.0, if j == 0 { B } else { N });
+                    if toca(rr, j) {
+                        *act = Some(Action::Room(c));
+                        sfx::play("confirmar");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// OPCIONES DE LA SALA en el móvil (spec-android §5; `zz21 ?v=opciones`): tarjeta de 1100 en
+    /// (1180,70) girada −1°, las 4 opciones en casillas de 2×2 (110 px), JUGADORES MÁX. y
+    /// ESPECTADORES MÁX. en opciones de 96 px a todo el ancho y CERRAR (100 px).
+    fn opciones_movil(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &mut Data, input: bool, act: &mut Option<Action>) -> Rect {
+        let screen = Rect::from_min_size(l.origin, vec2(W, H) * l.scale);
+        p.rect_filled(screen, 0.0, Color32::from_black_alpha(170));
+        let card = Rect::from_min_size(pos2(1180.0, 70.0), vec2(1100.0, 900.0));
+        let gi = Giro { l, c: card.center(), a: (-1.0f32).to_radians() };
+        geom::fill(p, &gi.quad(card.translate(vec2(16.0, 16.0)), 0.0), G3);
+        geom::fill(p, &gi.quad(card, 0.0), N);
+        geom::line(p, &gi.quad(card, 0.0), true, l.stroke(5.0, B));
+        let x0 = card.left() + 40.0;
+        let w = card.width() - 80.0;
+        gi.texto(p, x0, 150.0, Align2::LEFT_CENTER, &tx("OPCIONES DE LA SALA", "ROOM OPTIONS"), bcb(), 60.0, 0.0, B);
+        gi.texto(p, x0, 200.0, Align2::LEFT_CENTER, &tx("SOLO ADMIN · SE APLICA AL MOMENTO", "ADMIN ONLY · APPLIES AT ONCE"), mono(), 20.0, 5.0, G5);
+        let toca = |rr: Rect, id: (&str, usize)| input && ui.interact(gi.caja(rr), ui.id().with(("sala_m_opc", id)), egui::Sense::click()).clicked();
+        // 4 casillas
+        let switches: [(String, bool, RoomCmd); 4] = [
+            (tx("Bloquear los mandos de los demás", "Lock the others' controllers"), d.pads_locked, RoomCmd::LockPads { on: !d.pads_locked }),
+            (tx("Cerrar la partida (no entra nadie más)", "Close the game (nobody else joins)"), d.closed, RoomCmd::Close { closed: !d.closed }),
+            (tx("Los demás pueden cambiar de juego", "Others can change the game"), d.guests_launch, RoomCmd::GuestsLaunch { on: !d.guests_launch }),
+            (tx("Los demás pueden invitar", "Others can invite"), d.others_invite, RoomCmd::OthersInvite { on: !d.others_invite }),
+        ];
+        let tw = (w - 16.0) / 2.0;
+        for (i, (t, on, c)) in switches.into_iter().enumerate() {
+            let rr = Rect::from_min_size(pos2(x0 + (i % 2) as f32 * (tw + 16.0), 232.0 + (i / 2) as f32 * 126.0), vec2(tw, 110.0));
+            geom::line(p, &gi.quad(rr, 0.0), true, l.stroke(4.0, B));
+            gi.parrafo(p, rr.left() + 22.0, rr.center().y, tw - 22.0 - 150.0, &t, bcb(), 30.0, B);
+            let sr = Rect::from_min_size(pos2(rr.right() - 20.0 - 120.0, rr.center().y - 36.0), vec2(120.0, 72.0));
+            let q = gi.quad(sr, -10.0);
+            geom::fill(p, &q, if on { B } else { N });
+            geom::line(p, &q, true, l.stroke(4.0, B));
+            let k = 48.0;
+            let kr = if on { Rect::from_min_size(pos2(sr.right() - 12.0 - k, sr.top() + 12.0), vec2(k, k)) } else { Rect::from_min_size(pos2(sr.left() + 12.0, sr.top() + 12.0), vec2(k, k)) };
+            geom::fill(p, &gi.quad(kr, -10.0), if on { N } else { G4 });
+            if toca(rr, ("sw", i)) {
+                sfx::play("interruptor");
+                *act = Some(Action::Room(c));
+            }
+        }
+        // JUGADORES MÁX. y ESPECTADORES MÁX.
+        let fila = |p: &Painter, y: f32, title: &str, opts: &[u8], cur: u8, id: &str| -> Option<u8> {
+            gi.texto(p, x0, y, Align2::LEFT_CENTER, title, bcb(), 34.0, 0.0, B);
+            let n = opts.len() as f32;
+            let cw = (w - 12.0 * (n - 1.0)) / n;
+            let mut out = None;
+            for (j, v) in opts.iter().enumerate() {
+                let rr = Rect::from_min_size(pos2(x0 + j as f32 * (cw + 12.0), y + 30.0), vec2(cw, 96.0));
+                let q = gi.quad(rr, -10.0);
+                let on = *v == cur;
+                geom::fill(p, &q, if on { B } else { N });
+                geom::line(p, &q, true, l.stroke(4.0, B));
+                gi.texto(p, rr.center().x, rr.center().y, Align2::CENTER_CENTER, &v.to_string(), bcb(), 36.0, 0.0, if on { N } else { B });
+                if toca(rr, (id, j)) && !on {
+                    sfx::play("interruptor");
+                    out = Some(*v);
+                }
+            }
+            out
+        };
+        if let Some(v) = fila(p, 512.0, &tx("JUGADORES MÁX.", "MAX PLAYERS"), &[1, 2, 3, 4, 5, 6, 7, 8], d.max, "max") {
+            *act = Some(Action::Room(RoomCmd::Max { max: v }));
+        }
+        if let Some(v) = fila(p, 678.0, &tx("ESPECTADORES MÁX.", "MAX SPECTATORS"), &[0, 1, 2, 4, 8, 16], d.max_spec, "spec") {
+            *act = Some(Action::Room(RoomCmd::MaxSpectators { max: v }));
+        }
+        // CERRAR
+        let rr = Rect::from_min_size(pos2(x0, 842.0), vec2(w, 100.0));
+        geom::fill(p, &gi.quad(rr, -4.0), B);
+        gi.texto(p, rr.center().x, rr.center().y, Align2::CENTER_CENTER, &tx("CERRAR", "CLOSE"), bcb(), 44.0, 0.0, N);
+        if toca(rr, ("cerrar", 0)) {
+            self.options = None;
+            sfx::play("cerrar");
+        }
+        gi.caja(card)
     }
 
     #[allow(clippy::too_many_arguments)]

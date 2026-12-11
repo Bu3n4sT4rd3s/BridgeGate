@@ -80,12 +80,24 @@ cap 07e-sala-ficha
 toca 1871 308 1.2   # HACERLE ADMIN (peligrosa): primer toque, se arma
 cap 07e-sala-ficha-armada
 toca 1734 680 2     # CERRAR (abajo de la ficha)
-toca 330 420 2.5    # OPCIONES (las de la sala, aún las del PC en grande)
+toca 330 420 2.5    # OPCIONES DE LA SALA (tarjeta del móvil, spec-android §5)
 cap 07e-sala-opciones
 toca 300 1000 1.5   # fuera: se cierran
 toca 998 328 2.5    # pestaña JUEGOS
 cap 07f-sala-juegos
+# pestañas con la lista genérica (spec §5): IMAGEN Y SONIDO, PC y BRIDGE;GATE
+toca 976 454 2.5    # IMAGEN Y SONIDO
+cap 07g-sala-imagen
+toca 954 580 2.5    # PC
+cap 07g-sala-pc
+toca 932 706 2.5    # BRIDGE;GATE
+cap 07g-sala-bg
 toca 998 202 2      # pestaña PARTIDA
+# la franja de una votación (sin votar y ya votada) y la de una petición (spec §5)
+for v in voto votado peticion; do
+  adb shell setprop debug.puente.sala $v; sleep 2.5
+  cap 07h-sala-$v
+done
 adb shell setprop debug.puente.sala nada; sleep 1.2
 key BACK 2
 # botones de un mando físico: A, X, LB/RB (el PC de pruebas los registra; la cruceta ya va en el táctil)

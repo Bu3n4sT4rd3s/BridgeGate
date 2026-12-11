@@ -716,6 +716,9 @@ impl App {
             }
         }
         let vote = room.as_ref().and_then(|r| r.vote.as_ref().map(|v| (format!("{} · {} {}/{} · {} s", v.text, t("sí", "yes"), v.yes, v.needed, v.secs_left), !r.me().is_some_and(|m| m.spectator), v.mine)));
+        // (Android: la franja de la votación lleva cada dato en su sitio: spec-android §5)
+        #[cfg(target_os = "android")]
+        let vote_meta = room.as_ref().and_then(|r| r.vote.as_ref().map(|v| (v.by.clone(), v.text.clone(), v.yes, v.needed, v.secs_left)));
         let mut sorted = games.clone();
         crate::library::sort_games(&mut sorted, 1);
         let cards: Vec<GameCard> = sorted
@@ -764,6 +767,8 @@ impl App {
             notices: 0,
             #[cfg(target_os = "android")]
             micro: voz.load(std::sync::atomic::Ordering::Relaxed),
+            #[cfg(target_os = "android")]
+            vote_meta,
         };
         let mut ui = root.new_child(egui::UiBuilder::new().max_rect(screen));
         let act = scr.ui(&mut ui, data, input);
@@ -870,13 +875,14 @@ impl App {
             form.tab = tab;
         }
         let title = match tab { 2 => t("IMAGEN Y SONIDO", "PICTURE AND SOUND"), 4 => "BRIDGE;GATE".to_string(), _ => t("ESE PC", "THAT PC") };
-        // (en el móvil, en la zona de contenido de spec-android §4, 1,2 veces más grande)
+        // (en el móvil, la lista genérica de spec-android §5: filas de 120 px que se desplazan con el dedo)
         #[cfg(target_os = "android")]
         let ev = {
-            let (l, x, y, w, h) = p5::sala::movil::lienzo_formulario(screen);
+            let l = p5::sala::movil::lienzo(screen);
             p5::sala::movil::titulo_formulario(&root.painter_at(screen), screen, &title);
-            let mut ui = root.new_child(egui::UiBuilder::new().max_rect(l.r(x - 20.0, y - 10.0, w + 40.0, h + 20.0)));
-            form.ui(&mut ui, &l, x, y, w, h, &mut rows, input)
+            let mut ui = root.new_child(egui::UiBuilder::new().max_rect(screen));
+            let _ = &form;
+            p5::sala::movil::lista::lista(&mut ui, &l, &format!("sala_tab{tab}"), &mut rows, input)
         };
         #[cfg(not(target_os = "android"))]
         let ev = {
@@ -930,9 +936,19 @@ fn rol_aparato() -> String {
 fn sala_de_muestra() -> (Option<crate::room::RoomView>, Vec<(String, String)>, Vec<crate::library::Game>, crate::library::GameStatus) {
     use crate::room::{MemberView, RoomView};
     let m = |id, user: &str, slot, admin, keyboard, spectator| MemberView { id, user: user.into(), device: String::new(), admin, keyboard, spectator, slot, pcs: 1, ..Default::default() };
+    let v = crate::android::muestra_variante();
+    let mut members = vec![m(1, "ANA", 1, false, true, false), m(2, "JUGADOR", 2, true, false, false), m(4, "KAI", 0, false, false, true)];
+    // (spec-android §5: una petición de jugar o una votación en marcha)
+    if v == "peticion" {
+        let mut iris = m(5, "IRIS", 0, false, false, true);
+        iris.wants_play = true;
+        members.push(iris);
+    }
+    let vote = matches!(v, "voto" | "votado").then(|| crate::room::VoteView { text: "echar a Marcos".into(), kind: None, by: "Ana".into(), yes: 2, no: 0, needed: 3, secs_left: 24, mine: (v == "votado").then_some(true) });
     let room = RoomView {
         you: 2,
-        members: vec![m(1, "ANA", 1, false, true, false), m(2, "JUGADOR", 2, true, false, false), m(4, "KAI", 0, false, false, true)],
+        members,
+        vote,
         max: 4,
         max_spectators: 4,
         status: "jugando".into(),
