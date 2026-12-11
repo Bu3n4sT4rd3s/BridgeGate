@@ -210,6 +210,9 @@ impl Sala {
         // (con la ficha o las opciones abiertas, lo de debajo no se toca)
         let libre = self.ficha.is_none() && self.options.is_none();
         if self.ficha.is_none() {
+            if mem::<bool>(&ctx, "ficha_vista") {
+                tracing::info!("sala: la ficha se cerró fuera de la sala del móvil");
+            }
             set_mem(&ctx, "ficha_vista", false);
         }
         if ctx.input(|i| i.pointer.any_click()) {
@@ -342,12 +345,15 @@ impl Sala {
                 act = Some(Action::Tab(i));
             }
         }
+        let antes = self.ficha.is_some();
         match if d.covered { usize::MAX } else { self.tab } {
             0 => self.partida_movil(ui, &p, &l, &mut d, order, input, &mut act, &mut tocado),
             1 => self.juegos_movil(ui, &p, &l, &mut d, input, typing, &mut act, &mut tocado),
             _ => {}
         }
-        // aviso de la sala (arriba a la derecha del contenido)
+        if antes != self.ficha.is_some() {
+            tracing::info!("sala: ficha {} (pestaña {}, tapada {})", if self.ficha.is_some() { "abierta" } else { "cerrada" }, self.tab, d.covered);
+        }
         // (tocar en otro sitio desarma DESCONECTAR y CERRAR JUEGO)
         if ctx.input(|i| i.pointer.any_click()) && !tocado {
             set_mem(&ctx, "disc", false);
@@ -679,10 +685,14 @@ impl Sala {
         let ctx = ui.ctx().clone();
         let Some((id, s, armed)) = self.ficha else { return };
         let Some(pl) = d.players.iter().find(|pl| pl.id == id) else {
+            tracing::info!("sala: la ficha {id} no está entre {:?}", d.players.iter().map(|p| p.id).collect::<Vec<_>>());
             self.ficha = None;
             return;
         };
         let items = Self::ficha_items(&*d, pl);
+        if !mem::<bool>(&ctx, "ficha_vista") {
+            tracing::info!("sala: ficha de {} abierta ({} opciones)", pl.name, items.len());
+        }
         // (el toque que la abre no cuenta para sus botones: VER PERFIL cae justo debajo)
         let input = input && mem::<bool>(&ctx, "ficha_vista");
         set_mem(&ctx, "ficha_vista", true);
