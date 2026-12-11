@@ -75,6 +75,8 @@ mod entrada;
 mod pintor;
 #[cfg(target_os = "android")]
 mod permisos;
+#[cfg(target_os = "android")]
+mod mando_tactil;
 mod registro;
 
 use std::sync::{Arc, Mutex};

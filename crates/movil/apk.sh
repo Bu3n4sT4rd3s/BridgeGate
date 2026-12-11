@@ -2,7 +2,7 @@
 # Empaqueta y firma el APK con lo que dejó compilar.sh en apk/lib/<abi>/libpuente.so.
 # Necesita ANDROID_HOME (build-tools y una plataforma 34+). Firma con ANDROID_KEYSTORE (+ _PASS)
 # si existe; si no, con una clave de depuración nueva (entonces, para actualizar, hay que desinstalar).
-set -e
+set -ex
 cd "$(dirname "$0")"
 SDK=${ANDROID_HOME:-$ANDROID_SDK_ROOT}
 BT=$(ls -d $SDK/build-tools/* | sort -V | tail -1)
