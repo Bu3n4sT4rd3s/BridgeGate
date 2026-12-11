@@ -47,7 +47,7 @@ tap 1965 495   # X
 tap 2105 365   # Y
 tap 280 208    # L1
 tap 2120 208   # R1
-tap 705 700    # cruceta arriba
+tap 795 658    # cruceta arriba (la pantalla deja 128 px a la izquierda: escala 0,947)
 sleep 3
 grep 'mando: botones' /tmp/anfitrion.log | tail -n +$((N0+1)) > $O/mando-tactil.txt
 for b in 1000 2000 4000 8000 0100 0200 0001; do
