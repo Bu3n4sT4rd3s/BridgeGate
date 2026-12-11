@@ -315,8 +315,17 @@ pub const TEX: egui::TextureOptions = egui::TextureOptions { mipmap_mode: Some(e
 
 pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Arc<egui::Galley> {
     // (en la Vita y en Android, las teclas del PC se cambian por sus botones)
+    // (una letra suelta solo es una tecla en las cajitas Mono de las pestañas: en un título recortado,
+    // letra a letra, la «E» de AJUSTES no es la tecla E)
     #[cfg(any(target_os = "vita", target_os = "android"))]
-    let text = &*crate::textos::adaptar(text);
+    let adaptado;
+    #[cfg(any(target_os = "vita", target_os = "android"))]
+    let text = if text.chars().count() <= 1 && fam != mono() {
+        text
+    } else {
+        adaptado = crate::textos::adaptar(text);
+        &*adaptado
+    };
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
     p.layout_job(job)
