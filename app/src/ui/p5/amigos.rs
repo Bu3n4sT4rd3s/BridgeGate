@@ -411,7 +411,10 @@ impl Amigos {
                 }
             }
             Some((m, false)) => {
-                text(&app, &l, 990.0, 156.0, Align2::LEFT_CENTER, m, inter(), 16.0, 0.0, G5);
+                // (hasta la caja de «TU CÓDIGO», en dos líneas como mucho: antes se montaba encima)
+                let max_w = l.inv(tr.left_top()).x - 14.0 - 24.0 - 990.0;
+                let g = galley_wrap(&app, &l, m, inter(), 16.0, 0.0, G5, max_w, 2);
+                app.galley(Align2::LEFT_CENTER.anchor_size(l.p(990.0, 156.0), g.size()).min, g, G5);
             }
             None => {}
         }
@@ -421,14 +424,16 @@ impl Amigos {
                 self.err = None;
             } else {
                 let a = ease((e / 0.25).min(1.0)) * ((5.0 - e) / 0.4).min(1.0);
-                let g = galley(&app, &l, &m.to_uppercase(), bc(), 30.0, 0.5, N);
+                // (los largos, en dos líneas dentro del aviso: antes se salían de la pantalla)
+                let g = galley_wrap(&app, &l, &m.to_uppercase(), bc(), 30.0, 0.5, N, 1500.0, 2);
                 let w = g.size().x / l.scale + 80.0;
+                let hh = (g.size().y / l.scale + 32.0).max(72.0);
                 let (x, y) = (960.0 - w / 2.0, 120.0 - 30.0 * (1.0 - a));
-                let q = skew_quad(l.r(x, y, w, 72.0), -6.0).to_vec();
+                let q = skew_quad(l.r(x, y, w, hh), -6.0).to_vec();
                 app.add(Shape::convex_polygon(q.iter().map(|v| *v + l.v(8.0, 8.0)).collect(), Color32::from_black_alpha((200.0 * a) as u8), Stroke::NONE));
                 app.add(Shape::convex_polygon(q.clone(), B.gamma_multiply(a), Stroke::NONE));
                 app.add(Shape::closed_line(q, l.stroke(3.0, N.gamma_multiply(a))));
-                app.galley(l.p(x + 40.0, y + 36.0) - egui::vec2(0.0, g.size().y / 2.0), g, N.gamma_multiply(a));
+                app.galley(l.p(x + 40.0, y + hh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, N.gamma_multiply(a));
                 ctx.request_repaint();
             }
         }

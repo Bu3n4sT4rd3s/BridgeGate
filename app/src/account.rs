@@ -264,21 +264,30 @@ pub fn on_resp(resp: AccResp) {
             let mut g = PROFILES.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);
             let e = m.entry(user.to_lowercase()).or_insert_with(|| PublicProfile { json: serde_json::Value::Null, avatar: None, banner: None, frame: None, at: Instant::now(), version: 0 });
-            e.json = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+            let v: serde_json::Value = serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
             e.at = Instant::now();
-            e.version += 1;
+            // (la versión solo sube si cambia algo: con ella se rehacen la foto y el fondo —un GIF de
+            // 60 imágenes— y antes subía cada minuto aunque fuera igual, se decodificaba de nuevo y se
+            // quedaban las texturas viejas en la gráfica)
+            if e.json != v {
+                e.json = v;
+                e.version += 1;
+            }
         }
         AccResp::ProfileImage { user, kind, b64 } => {
             let mut g = PROFILES.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);
             if let Some(e) = m.get_mut(&user.to_lowercase()) {
                 let img = B64.decode(b64).ok().map(std::sync::Arc::new);
-                match kind.as_str() {
-                    "avatar" => e.avatar = img,
-                    "frame" => e.frame = img,
-                    _ => e.banner = img,
+                let slot = match kind.as_str() {
+                    "avatar" => &mut e.avatar,
+                    "frame" => &mut e.frame,
+                    _ => &mut e.banner,
+                };
+                if slot.as_deref() != img.as_deref() {
+                    *slot = img;
+                    e.version += 1;
                 }
-                e.version += 1;
             }
         }
         AccResp::Tickets { json } => {

@@ -863,11 +863,12 @@ pub fn steam_cover_id(appid: &str) -> Option<Vec<u8>> {
     if let Ok(d) = std::fs::read(&f) {
         return Some(d);
     }
-    if miss.exists() {
+    if recent_miss(&miss) {
         return None;
     }
     let _ = std::fs::create_dir_all(&dir);
     let agent = agent();
+    NET_FAIL.with(|f| f.set(false));
     for url in [
         format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"),
         format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg"),
@@ -880,7 +881,9 @@ pub fn steam_cover_id(appid: &str) -> Option<Vec<u8>> {
             return Some(d);
         }
     }
-    let _ = std::fs::write(&miss, b"");
+    if !NET_FAIL.with(|f| f.get()) {
+        let _ = std::fs::write(&miss, b"");
+    }
     None
 }
 
@@ -919,20 +922,41 @@ pub fn store_cover_for(name: &str, platform: Option<(&str, &str)>) -> Option<Vec
     if let Ok(d) = std::fs::read(&file) {
         return Some(d);
     }
-    if miss.exists() {
+    if recent_miss(&miss) {
         return None;
     }
+    NET_FAIL.with(|f| f.set(false));
     let found = fetch_store_cover(name, platform);
     let _ = std::fs::create_dir_all(&dir);
     match &found {
         Some(d) => {
             let _ = std::fs::write(&file, d);
         }
-        None => {
+        None if !NET_FAIL.with(|f| f.get()) => {
             let _ = std::fs::write(&miss, b"");
         }
+        None => {}
     }
     found
+}
+
+thread_local! {
+    /// Hubo un fallo de red (o la tienda pidió esperar) en esta búsqueda: no se apunta «no tiene».
+    static NET_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn note_err(e: ureq::Error) -> ureq::Error {
+    let real_answer = matches!(e, ureq::Error::StatusCode(c) if c < 500 && c != 429);
+    if !real_answer {
+        NET_FAIL.with(|f| f.set(true));
+    }
+    e
+}
+
+/// ¿Se buscó hace poco sin encontrarla? (marca «.no» de menos de 3 días; las viejas se vuelven a
+/// buscar: un corte de red o un límite de la tienda no debe dejar un juego sin carátula para siempre)
+fn recent_miss(miss: &std::path::Path) -> bool {
+    std::fs::metadata(miss).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 3 * 86400)
 }
 
 fn norm(s: &str) -> String {
@@ -968,7 +992,7 @@ fn agent() -> ureq::Agent {
 }
 
 fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Option<Vec<u8>> {
-    let mut r = agent.get(url).call().ok()?;
+    let mut r = agent.get(url).call().map_err(note_err).ok()?;
     r.body_mut().with_config().limit(limit).read_to_vec().ok()
 }
 
@@ -1087,7 +1111,7 @@ fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
         #[serde(default)]
         items: Vec<Item>,
     }
-    let mut r = agent.get("https://store.steampowered.com/api/storesearch/").query("term", name).query("l", "english").query("cc", "US").call().ok()?;
+    let mut r = agent.get("https://store.steampowered.com/api/storesearch/").query("term", name).query("l", "english").query("cc", "US").call().map_err(note_err).ok()?;
     let raw = r.body_mut().with_config().limit(1_000_000).read_to_vec().ok()?;
     let resp: Resp = serde_json::from_slice(&raw).ok()?;
     // El primer resultado cuyo nombre se parezca de verdad (si no, mejor sin carátula que otra).
@@ -1113,7 +1137,7 @@ fn get_json(agent: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Option<se
     for (k, v) in query {
         req = req.query(*k, *v);
     }
-    let mut r = req.call().ok()?;
+    let mut r = req.call().map_err(note_err).ok()?;
     let raw = r.body_mut().with_config().limit(2_000_000).read_to_vec().ok()?;
     serde_json::from_slice(&raw).ok()
 }
