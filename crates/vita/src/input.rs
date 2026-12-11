@@ -9,6 +9,10 @@ const TOUCH_H: f32 = 1088.0;
 
 #[derive(Default)]
 pub struct Input {
+    /// Último estado leído (sticks y botones tal cual): de aquí sale el mando para el otro PC.
+    pub raw: (u32, u8, u8, u8, u8),
+    /// Táctil trasera: mitad izquierda / derecha pulsada (= LT / RT).
+    pub trasera: (bool, bool),
     prev: u32,
     touching: bool,
     last: Pos2,
@@ -19,6 +23,7 @@ pub fn init() {
     unsafe {
         sce::sceCtrlSetSamplingMode(sce::SCE_CTRL_MODE_ANALOG as _);
         sce::sceTouchSetSamplingState(sce::SCE_TOUCH_PORT_FRONT as _, sce::SCE_TOUCH_SAMPLING_STATE_START as _);
+        sce::sceTouchSetSamplingState(sce::SCE_TOUCH_PORT_BACK as _, sce::SCE_TOUCH_SAMPLING_STATE_START as _);
     }
 }
 
@@ -31,6 +36,17 @@ impl Input {
     pub fn poll(&mut self, t: f64, ev: &mut Vec<Event>) {
         let mut d: sce::SceCtrlData = unsafe { std::mem::zeroed() };
         unsafe { sce::sceCtrlPeekBufferPositive(0, &mut d, 1) };
+        self.raw = (d.buttons as u32, d.lx, d.ly, d.rx, d.ry);
+        let mut tb: sce::SceTouchData = unsafe { std::mem::zeroed() };
+        unsafe { sce::sceTouchPeek(sce::SCE_TOUCH_PORT_BACK as _, &mut tb, 1) };
+        self.trasera = (false, false);
+        for r in &tb.report[..(tb.reportNum as usize).min(tb.report.len())] {
+            if (r.x as f32) < TOUCH_W / 2.0 {
+                self.trasera.0 = true;
+            } else {
+                self.trasera.1 = true;
+            }
+        }
         let mut b = d.buttons as u32;
         // stick izquierdo como cruceta (zona muerta amplia)
         if d.ly < 50 {
@@ -100,4 +116,41 @@ impl Input {
 
 fn key_ev(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> Event {
     Event::Key { key, physical_key: None, pressed, repeat, modifiers }
+}
+
+/// El mando de la Vita como un mando de Xbox (XInput) para el otro PC. L2/R2 = táctil trasera
+/// (mitad izquierda / derecha). Sin L3/R3 de momento.
+pub fn pad(inp: &Input) -> crate::net::PadState {
+    let (b, lx, ly, rx, ry) = inp.raw;
+    let m = |mask: u32, x: u16| if b & mask != 0 { x } else { 0 };
+    let buttons = m(sce::SCE_CTRL_UP as u32, 0x0001)
+        | m(sce::SCE_CTRL_DOWN as u32, 0x0002)
+        | m(sce::SCE_CTRL_LEFT as u32, 0x0004)
+        | m(sce::SCE_CTRL_RIGHT as u32, 0x0008)
+        | m(sce::SCE_CTRL_START as u32, 0x0010)
+        | m(sce::SCE_CTRL_SELECT as u32, 0x0020)
+        | m(sce::SCE_CTRL_LTRIGGER as u32, 0x0100)
+        | m(sce::SCE_CTRL_RTRIGGER as u32, 0x0200)
+        | m(sce::SCE_CTRL_CROSS as u32, 0x1000)
+        | m(sce::SCE_CTRL_CIRCLE as u32, 0x2000)
+        | m(sce::SCE_CTRL_SQUARE as u32, 0x4000)
+        | m(sce::SCE_CTRL_TRIANGLE as u32, 0x8000);
+    // 0..255 (centro 128) → -32768..32767, con zona muerta pequeña; el eje Y de XInput va hacia arriba
+    let ax = |v: u8, inv: bool| -> i16 {
+        let c = v as i32 - 128;
+        let c = if c.abs() < 10 { 0 } else { c };
+        let c = if inv { -c } else { c };
+        (c * 256).clamp(-32768, 32767) as i16
+    };
+    crate::net::PadState {
+        slot: 0,
+        connected: true,
+        buttons,
+        lt: if inp.trasera.0 { 255 } else { 0 },
+        rt: if inp.trasera.1 { 255 } else { 0 },
+        lx: ax(lx, false),
+        ly: ax(ly, true),
+        rx: ax(rx, false),
+        ry: ax(ry, true),
+    }
 }

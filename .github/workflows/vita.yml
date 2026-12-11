@@ -5,7 +5,7 @@ name: vita
 on:
   push:
     branches: [vita]
-    paths: ["crates/vita/**", "app/src/ui/p5/geom.rs", "app/src/ui/p5/bit.rs", "app/assets/p5/**", ".github/workflows/vita.yml"]
+    paths: ["crates/vita/**", "crates/proto/**", "app/src/*.rs", "app/src/ui/p5/**", "app/assets/**", ".github/workflows/vita.yml"]
   workflow_dispatch:
 
 jobs:
@@ -19,6 +19,7 @@ jobs:
         with:
           path: |
             /usr/local/cargo/registry
+            /usr/local/cargo/git
             crates/vita/target
           key: vita-${{ hashFiles('crates/vita/Cargo.lock') }}
           restore-keys: vita-

@@ -1,0 +1,9 @@
+[package]
+name = "if-addrs-vita"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "get_if_addrs() para la Vita (newlib no tiene getifaddrs): la IP local por la que sale a internet."
+
+[target.'cfg(not(target_os = "vita"))'.dependencies]
+if-addrs = "0.15.0"

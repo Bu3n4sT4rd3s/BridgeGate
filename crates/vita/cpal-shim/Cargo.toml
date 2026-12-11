@@ -1,0 +1,6 @@
+[package]
+name = "cpal-vita"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Lo que usa app/src/ui/p5/sfx.rs de cpal. De momento sin altavoz (el sonido de la Vita llega en la V2)."
