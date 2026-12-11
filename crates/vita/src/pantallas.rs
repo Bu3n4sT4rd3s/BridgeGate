@@ -161,6 +161,11 @@ impl App {
         let mut games: Vec<crate::library::Game> = items.iter().map(|i| crate::library::Game { id: i.id.clone(), name: i.name.clone(), source: i.source.clone(), fav: i.fav, played: i.played, last: 0 }).collect();
         crate::library::sort_games(&mut games, self.sort);
         items.sort_by_key(|i| games.iter().position(|g| g.id == i.id));
+        // carátulas: solo las que se ven (alrededor del elegido)
+        let sel = self.bib.as_ref().map(|b| b.elegido()).unwrap_or(0);
+        for it in items.iter_mut().skip(sel.saturating_sub(2)).take(14) {
+            it.tex = crate::caratulas::textura(&ctx, &it.name);
+        }
         let pc_tabs: Vec<String> = if pcs.is_empty() { Vec::new() } else { std::iter::once("PS VITA".to_string()).chain(pcs.iter().map(|(id, p)| label(id, &p.label))).collect() };
         let total = items.len();
         let msg = if all.is_empty() { t("Aún no hay juegos: conéctate a uno de tus PCs y su biblioteca aparecerá aquí.", "No games yet: connect to one of your PCs and its library will show up here.") } else { self.msg.clone() };
@@ -697,7 +702,12 @@ impl App {
         let vote = room.as_ref().and_then(|r| r.vote.as_ref().map(|v| (format!("{} · {} {}/{} · {} s", v.text, t("sí", "yes"), v.yes, v.needed, v.secs_left), !r.me().is_some_and(|m| m.spectator), v.mine)));
         let mut sorted = games.clone();
         crate::library::sort_games(&mut sorted, 1);
-        let cards: Vec<GameCard> = sorted.iter().take(120).map(|g| GameCard { name: g.name.clone(), tex: None, playing: in_game && g.name == status.name }).collect();
+        let cards: Vec<GameCard> = sorted
+            .iter()
+            .take(120)
+            .enumerate()
+            .map(|(i, g)| GameCard { name: g.name.clone(), tex: if i < 16 { crate::caratulas::textura(&ctx, &g.name) } else { None }, playing: in_game && g.name == status.name })
+            .collect();
         let mut chat_input = std::mem::take(&mut self.chat_input);
         let mut search = std::mem::take(&mut self.search);
         let screen = root.max_rect();

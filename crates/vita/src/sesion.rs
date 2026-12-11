@@ -126,9 +126,12 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     let (vtx, vrx) = mpsc::sync_channel::<VideoMsg>(32);
     // fotogramas esperando a decodificarse (si hay más de uno, solo se copia el último)
     let en_cola = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // el hilo de vídeo pide un fotograma clave si el decodificador falla; y cuenta lo que saca
+    let pide_idr = Arc::new(AtomicBool::new(false));
+    let decodificados = Arc::new(std::sync::atomic::AtomicU32::new(0));
     {
-        let (estado, running, en_cola) = (estado.clone(), running.clone(), en_cola.clone());
-        std::thread::Builder::new().name("video".into()).stack_size(256 * 1024).spawn(move || video_loop(vrx, estado, running, en_cola))?;
+        let (estado, running, en_cola, pide_idr, decodificados) = (estado.clone(), running.clone(), en_cola.clone(), pide_idr.clone(), decodificados.clone());
+        std::thread::Builder::new().name("video".into()).stack_size(256 * 1024).spawn(move || video_loop(vrx, estado, running, en_cola, pide_idr, decodificados))?;
     }
 
     // sonido del otro PC y voces de la partida
@@ -165,6 +168,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     }
 
     let mut lib = crate::library::LibClient::default();
+    let mut caratulas = crate::caratulas::Pedidor::default();
     let peer_name = conn.peer_name.clone();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut buf = vec![0u8; 2048];
@@ -180,6 +184,9 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     let (mut sec_recv, mut sec_lost, mut sec_bytes, mut sec_t) = (0u64, 0u64, 0u64, Instant::now());
     let mut last_rx = Instant::now();
     let mut host_error: Option<String> = None;
+    // diagnóstico de los primeros 30 s: cuánto vídeo llega y cuánto sale del decodificador
+    let (mut dg_t, mut dg_rx, mut dg_key, mut dg_idr) = (Instant::now(), 0u32, 0u32, 0u32);
+    let mut dg_inicio: Option<Instant> = None;
 
     while running.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -192,9 +199,29 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
             send(&mut tx, kind::PING, &net::mono_us().to_le_bytes(), &mut out);
             last_ping = now;
         }
-        if configured.is_some() && reasm.waiting_key() && now - last_idr > Duration::from_millis(250) {
+        // carátulas de la biblioteca de ese PC (de una en una: cada una son ~100 paquetes)
+        if configured.is_some()
+            && let Some(id) = caratulas.siguiente(&lib.games, now)
+        {
+            send(&mut tx, kind::COVER_REQ, id.as_bytes(), &mut out);
+        }
+        let falla = pide_idr.swap(false, Ordering::Relaxed);
+        if configured.is_some() && (reasm.waiting_key() || falla) && now - last_idr > Duration::from_millis(250) {
             send(&mut tx, kind::IDR_REQ, &[], &mut out);
             last_idr = now;
+            dg_idr += 1;
+        }
+        if let Some(t) = dg_inicio
+            && t.elapsed() < Duration::from_secs(30)
+            && dg_t.elapsed() >= Duration::from_secs(1)
+        {
+            info!(
+                "vídeo +{} s: llegan {dg_rx} (clave {dg_key}), decodificados {}, claves pedidas {dg_idr}, esperando clave: {}",
+                t.elapsed().as_secs(),
+                decodificados.swap(0, Ordering::Relaxed),
+                reasm.waiting_key()
+            );
+            (dg_t, dg_rx, dg_key, dg_idr) = (Instant::now(), 0, 0, 0);
         }
         // mando de la Vita: en cada cambio y cada 100 ms (si se pierde uno, el siguiente lo arregla)
         if configured.is_some() {
@@ -229,7 +256,9 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
         // juego (cursor dibujado) y que se vea siempre el vídeo
         if configured.is_some() && now - last_mode > Duration::from_secs(1) {
             send(&mut tx, kind::CURSOR, &[1], &mut out);
-            send(&mut tx, kind::VIEW, &[net::VIEW_DEFAULT, 0, 1, 1], &mut out);
+            // (sin pantalla virtual, como el PC por defecto: con ella el otro PC enseñaba una
+            // pantalla nueva vacía, en negro hasta abrir un juego)
+            send(&mut tx, kind::VIEW, &[net::VIEW_DEFAULT, 0, 0, 1], &mut out);
             last_mode = now;
         }
         while let Ok((k, p)) = mrx.try_recv() {
@@ -295,11 +324,17 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                     }
                     estado.lock().unwrap().config = Some(cfg.clone());
                     configured = Some(cfg);
+                    // pedir ya el fotograma clave (el primero pudo llegar antes que la configuración)
+                    send(&mut tx, kind::IDR_REQ, &[], &mut out);
+                    last_idr = Instant::now();
+                    dg_inicio.get_or_insert_with(Instant::now);
                 }
             }
             kind::VIDEO if configured.is_some() => match reasm.push(payload) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
+                        dg_rx += 1;
+                        dg_key += f.key as u32;
                         if vtx.try_send(VideoMsg::Frame(f.data)).is_ok() {
                             en_cola.fetch_add(1, Ordering::Relaxed);
                         }
@@ -325,6 +360,11 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                 if e.games != lib.games {
                     e.games = lib.games.clone();
                     crate::biblio::guardar(&pc_id, &peer_name, &lib.games);
+                }
+            }
+            kind::COVER => {
+                if let Some(b) = caratulas.asm.push(payload) {
+                    caratulas.recibido(b, &lib.games);
                 }
             }
             kind::GAME_STATUS => {
@@ -382,7 +422,14 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     Ok(())
 }
 
-fn video_loop(rx: mpsc::Receiver<VideoMsg>, estado: Arc<Mutex<Estado>>, running: Arc<AtomicBool>, en_cola: Arc<std::sync::atomic::AtomicUsize>) {
+fn video_loop(
+    rx: mpsc::Receiver<VideoMsg>,
+    estado: Arc<Mutex<Estado>>,
+    running: Arc<AtomicBool>,
+    en_cola: Arc<std::sync::atomic::AtomicUsize>,
+    pide_idr: Arc<AtomicBool>,
+    decodificados: Arc<std::sync::atomic::AtomicU32>,
+) {
     let mut dec: Option<video::Decoder> = None;
     let mut errors = 0u32;
     while running.load(Ordering::Relaxed) {
@@ -412,6 +459,7 @@ fn video_loop(rx: mpsc::Receiver<VideoMsg>, estado: Arc<Mutex<Estado>>, running:
                 let buf = estado.lock().unwrap().libre.take().unwrap_or_default();
                 match d.decode_yuv_en(&data, buf, quedan == 0) {
                     Ok(Some(img)) => {
+                        decodificados.fetch_add(1, Ordering::Relaxed);
                         let mut e = estado.lock().unwrap();
                         // (el que no llegó a enseñarse se reutiliza)
                         if let Some(old) = e.frame.replace(img) {
@@ -422,6 +470,7 @@ fn video_loop(rx: mpsc::Receiver<VideoMsg>, estado: Arc<Mutex<Estado>>, running:
                     Ok(None) => {}
                     Err(e) => {
                         errors += 1;
+                        pide_idr.store(true, Ordering::Relaxed);
                         if errors < 5 {
                             warn!("decodificar: {e:#}");
                         }

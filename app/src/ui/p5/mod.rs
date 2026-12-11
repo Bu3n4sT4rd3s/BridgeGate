@@ -314,6 +314,9 @@ impl Lienzo {
 pub const TEX: egui::TextureOptions = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
 
 pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Arc<egui::Galley> {
+    // (en la Vita, las teclas del PC se cambian por sus botones)
+    #[cfg(target_os = "vita")]
+    let text = &*crate::textos::adaptar(text);
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
     p.layout_job(job)
@@ -1020,7 +1023,7 @@ pub fn chip_quiet(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, l
     let on = hov(&resp);
     let (c1, c2, bg, border) = if on { (N, N, B, B) } else { (G5, G4, N, G4) };
     job.append(label, 0.0, TextFormat { font_id: font.clone(), color: c1, ..Default::default() });
-    job.append(" [V]", 0.0, TextFormat { font_id: font, color: c2, ..Default::default() });
+    job.append(if cfg!(target_os = "vita") { " [△]" } else { " [V]" }, 0.0, TextFormat { font_id: font, color: c2, ..Default::default() });
     let g = p.layout_job(job);
     p.rect_filled(r.translate(l.v(3.0, 3.0)), 0.0, G3);
     p.rect(r, 0.0, bg, l.stroke(2.0, border), egui::StrokeKind::Inside);

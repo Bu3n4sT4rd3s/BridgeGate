@@ -17,6 +17,8 @@ pub struct Input {
     touching: bool,
     last: Pos2,
     next_repeat: [f64; 4],
+    /// SELECT pulsado sin START (al soltarlo = N, «nuevo/añadir» en el PC).
+    select_solo: bool,
 }
 
 pub fn init() {
@@ -106,6 +108,19 @@ impl Input {
             if now != was {
                 ev.push(key_ev(key, now, false, m));
             }
+        }
+        // SELECT solo = N (añadir/nuevo en las pantallas P5); con START es la sala, no N
+        let (sel, start) = (sce::SCE_CTRL_SELECT as u32, sce::SCE_CTRL_START as u32);
+        if b & sel != 0 && self.prev & sel == 0 {
+            self.select_solo = b & start == 0;
+        } else if b & sel != 0 && b & start != 0 {
+            self.select_solo = false;
+        } else if b & sel == 0 && self.prev & sel != 0 {
+            if self.select_solo {
+                ev.push(key_ev(Key::N, true, false, Modifiers::NONE));
+                ev.push(key_ev(Key::N, false, false, Modifiers::NONE));
+            }
+            self.select_solo = false;
         }
         self.prev = b;
 

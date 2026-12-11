@@ -678,18 +678,33 @@ impl Conectar {
         let px = if name.len() > 8 { 54.0 } else { 74.0 };
         let shown = if rm { name.len() + 1 } else { (el / 0.03) as usize };
         let sym: Vec<char> = "#$%&@!?*".chars().collect();
-        let mut job = egui::text::LayoutJob::default();
-        for (i, ch) in name.iter().enumerate() {
-            let (c, col) = if i < shown {
-                (*ch, N)
-            } else if i == shown {
-                (sym[((el * 33.0) as usize + i * 5) % sym.len()], Color32::from_rgb(0x77, 0x77, 0x7F))
-            } else {
-                (*ch, Color32::from_rgb(0x3A, 0x3A, 0x40))
-            };
-            job.append(&c.to_string(), 0.0, egui::text::TextFormat { font_id: l.font(inter(), px), color: col, extra_letter_spacing: l.s(-3.0), ..Default::default() });
+        let build = |px: f32| {
+            let mut job = egui::text::LayoutJob::default();
+            for (i, ch) in name.iter().enumerate() {
+                let (c, col) = if i < shown {
+                    (*ch, N)
+                } else if i == shown {
+                    (sym[((el * 33.0) as usize + i * 5) % sym.len()], Color32::from_rgb(0x77, 0x77, 0x7F))
+                } else {
+                    (*ch, Color32::from_rgb(0x3A, 0x3A, 0x40))
+                };
+                job.append(&c.to_string(), 0.0, egui::text::TextFormat { font_id: l.font(inter(), px), color: col, extra_letter_spacing: l.s(-3.0), ..Default::default() });
+            }
+            cp.layout_job(job)
+        };
+        #[allow(unused_mut)]
+        let mut gt = build(px);
+        // (en la Vita: si el nombre no cabe al lado del ping, más pequeño en vez de cortado)
+        #[cfg(target_os = "vita")]
+        {
+            // (medido con el nombre entero, no con las letras que se están descifrando: así el
+            // tamaño no cambia en cada fotograma)
+            let sitio = l.s(w - if pc.ping.is_some() || pc.state != State::Off { 190.0 } else { 40.0 } - 16.0);
+            let ancho = galley(&cp, l, &pc.label.to_uppercase(), inter(), px, -3.0, N).size().x;
+            if ancho > sitio {
+                gt = build((px * sitio / ancho).max(28.0).floor());
+            }
         }
-        let gt = cp.layout_job(job);
         let ny = if px > 60.0 { y0 + 24.0 } else { y0 + 38.0 };
         let nclip = cp.with_clip_rect(l.r(x0 + 20.0, y0 + 14.0, w - if pc.ping.is_some() || pc.state != State::Off { 190.0 } else { 40.0 }, 96.0).intersect(cp.clip_rect()));
         for b in 0..=5 {
