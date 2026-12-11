@@ -5,7 +5,7 @@
 
 use crate::connect::Connected;
 use crate::net::{self, Config, Crypto, Hello, PadState, Reassembled, Reassembler, kind};
-use crate::video;
+use crate::{audio, video};
 use anyhow::Result;
 use std::sync::{
     Arc, Mutex,
@@ -19,6 +19,8 @@ use tracing::{error, info, warn};
 #[derive(Default)]
 pub struct Estado {
     pub frame: Option<video::Yuv>,
+    /// Búfer de un fotograma ya enseñado, para reutilizarlo (sin reservar 1 MB por fotograma).
+    pub libre: Option<Vec<u8>>,
     pub frames: u64,
     pub config: Option<Config>,
     pub error: Option<String>,
@@ -28,11 +30,32 @@ pub struct Estado {
     pub decoder: &'static str,
     pub kbps: u32,
     pub terminada: bool,
+    /// Quién habla por la voz de la partida (id → último paquete).
+    pub hablando: std::collections::HashMap<u32, Instant>,
+    /// La sala (jugadores, votaciones…), el chat, la biblioteca del otro PC y su juego.
+    pub room: Option<crate::room::RoomView>,
+    pub chat: Vec<(u64, String, String)>,
+    pub games: Vec<crate::library::Game>,
+    pub status: crate::library::GameStatus,
+    pub notice: Option<(String, Instant)>,
+}
+
+/// Lo que la interfaz pide a la sesión.
+pub enum Orden {
+    /// Abrir un juego de la biblioteca del otro PC (por su id).
+    Abrir(String),
+    CerrarJuego,
+    Sala(crate::room::RoomCmd),
+    Chat(String),
 }
 
 pub struct Sesion {
     pub estado: Arc<Mutex<Estado>>,
     pub pad: Arc<Mutex<PadState>>,
+    /// Micrófono de la Vita → al juego del otro PC (MIC) y → a la voz de la partida (VOICE).
+    pub mic: Arc<AtomicBool>,
+    pub voz: Arc<AtomicBool>,
+    pub ordenes: mpsc::Sender<Orden>,
     running: Arc<AtomicBool>,
     pub peer_name: String,
 }
@@ -49,19 +72,19 @@ impl Sesion {
 /// Lo que se pide al otro PC: la pantalla de la Vita, H.264 y un caudal que aguanta su Wi-Fi.
 pub const ANCHO: u32 = 960;
 pub const ALTO: u32 = 544;
-pub const FPS: u32 = 30;
-pub const KBPS: u32 = 8000;
 
-pub fn empezar(conn: Connected) -> Sesion {
+pub fn empezar(conn: Connected, pc_id: String) -> Sesion {
     let estado = Arc::new(Mutex::new(Estado::default()));
     let pad = Arc::new(Mutex::new(PadState { slot: 0, connected: true, ..Default::default() }));
     let running = Arc::new(AtomicBool::new(true));
-    let s = Sesion { estado: estado.clone(), pad: pad.clone(), running: running.clone(), peer_name: conn.peer_name.clone() };
+    let (mic, voz) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (otx, orx) = mpsc::channel();
+    let s = Sesion { estado: estado.clone(), pad: pad.clone(), mic: mic.clone(), voz: voz.clone(), ordenes: otx, running: running.clone(), peer_name: conn.peer_name.clone() };
     std::thread::Builder::new()
         .name("sesion".into())
         .stack_size(256 * 1024)
         .spawn(move || {
-            if let Err(e) = bucle(conn, estado.clone(), pad, running.clone()) {
+            if let Err(e) = bucle(conn, pc_id, estado.clone(), pad, (mic, voz), orx, running.clone()) {
                 error!("sesión: {e:#}");
                 estado.lock().unwrap().error = Some(format!("{e:#}"));
             }
@@ -76,18 +99,18 @@ enum VideoMsg {
     Frame(Vec<u8>),
 }
 
-fn bucle(conn: Connected, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>, running: Arc<AtomicBool>) -> Result<()> {
+fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>, (mic, voz): (Arc<AtomicBool>, Arc<AtomicBool>), ordenes: mpsc::Receiver<Orden>, running: Arc<AtomicBool>) -> Result<()> {
     let hello = Hello {
         version: net::PROTO_VERSION,
         width: ANCHO,
         height: ALTO,
-        fps: FPS,
-        bitrate_kbps: KBPS,
+        fps: crate::cfg::get().fps,
+        bitrate_kbps: crate::cfg::get().mbps * 1000,
         codecs: vec!["h264".into()],
         build: crate::update::BUILD,
         kbd: String::new(),
     };
-    info!("vita: conectado con «{}»; pidiendo {}x{} {} fps {} kbps h264", conn.peer_name, ANCHO, ALTO, FPS, KBPS);
+    info!("vita: conectado con «{}»; pidiendo {}x{} {} fps {} kbps h264", conn.peer_name, ANCHO, ALTO, hello.fps, hello.bitrate_kbps);
     let random: [u8; 32] = rand::random();
     let keys = net::session_keys(&conn.stream_secret, &random);
     let sock = conn.transport.clone();
@@ -101,11 +124,48 @@ fn bucle(conn: Connected, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>,
 
     // decodificar en su hilo: la red nunca espera al vídeo
     let (vtx, vrx) = mpsc::sync_channel::<VideoMsg>(32);
+    // fotogramas esperando a decodificarse (si hay más de uno, solo se copia el último)
+    let en_cola = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     {
-        let (estado, running) = (estado.clone(), running.clone());
-        std::thread::Builder::new().name("video".into()).stack_size(256 * 1024).spawn(move || video_loop(vrx, estado, running))?;
+        let (estado, running, en_cola) = (estado.clone(), running.clone(), en_cola.clone());
+        std::thread::Builder::new().name("video".into()).stack_size(256 * 1024).spawn(move || video_loop(vrx, estado, running, en_cola))?;
     }
 
+    // sonido del otro PC y voces de la partida
+    let player = audio::Player::spawn(audio::Port::Main);
+    let mut voices: std::collections::HashMap<u32, audio::Player> = std::collections::HashMap::new();
+    // micrófono → (tipo, paquete) → este hilo lo cifra y lo envía
+    let (mtx, mrx) = mpsc::sync_channel::<(u8, Vec<u8>)>(64);
+    {
+        let running = running.clone();
+        std::thread::Builder::new()
+            .name("micro".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let any = || mic.load(Ordering::Relaxed) || voz.load(Ordering::Relaxed);
+                while running.load(Ordering::Relaxed) {
+                    if !any() {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    audio::mic_loop(
+                        || !any() || !running.load(Ordering::Relaxed),
+                        |p| {
+                            for (on, k) in [(&mic, kind::MIC), (&voz, kind::VOICE)] {
+                                if on.load(Ordering::Relaxed) {
+                                    let _ = mtx.try_send((k, p.to_vec()));
+                                }
+                            }
+                        },
+                    );
+                    // (si el micrófono falla, no reintentar en bucle)
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            })?;
+    }
+
+    let mut lib = crate::library::LibClient::default();
+    let peer_name = conn.peer_name.clone();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut buf = vec![0u8; 2048];
     let mut configured: Option<Config> = None;
@@ -172,6 +232,24 @@ fn bucle(conn: Connected, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>,
             send(&mut tx, kind::VIEW, &[net::VIEW_DEFAULT, 0, 1, 1], &mut out);
             last_mode = now;
         }
+        while let Ok((k, p)) = mrx.try_recv() {
+            send(&mut tx, k, &p, &mut out);
+        }
+        // biblioteca del otro PC (hasta tenerla) y órdenes de la interfaz
+        if configured.is_some() && lib.wants_library(now) {
+            send(&mut tx, kind::LIBRARY_REQ, &[], &mut out);
+        }
+        while configured.is_some() && let Ok(o) = ordenes.try_recv() {
+            match o {
+                Orden::Abrir(id) => lib.command(crate::library::Cmd::LaunchId(id), now),
+                Orden::CerrarJuego => lib.command(crate::library::Cmd::Close, now),
+                Orden::Sala(rc) => send(&mut tx, kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out),
+                Orden::Chat(t) => send(&mut tx, kind::CHAT, t.as_bytes(), &mut out),
+            }
+        }
+        if configured.is_some() && let Some(p) = lib.pending_packet(now) {
+            send(&mut tx, kind::GAME, &p, &mut out);
+        }
         if now - last_rx > Duration::from_secs(10) {
             warn!("sin noticias del otro PC en 10 s: conexión perdida");
             estado.lock().unwrap().error = Some("se perdió la conexión".into());
@@ -222,7 +300,9 @@ fn bucle(conn: Connected, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>,
             kind::VIDEO if configured.is_some() => match reasm.push(payload) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
-                        let _ = vtx.try_send(VideoMsg::Frame(f.data));
+                        if vtx.try_send(VideoMsg::Frame(f.data)).is_ok() {
+                            en_cola.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
                 Reassembled::Loss => {
@@ -237,6 +317,43 @@ fn bucle(conn: Connected, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>,
             kind::PONG if payload.len() >= 16 => {
                 let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 estado.lock().unwrap().rtt_us = net::mono_us().saturating_sub(t_cli);
+            }
+            kind::AUDIO => player.push(payload),
+            kind::LIBRARY => {
+                lib.on_library(payload);
+                let mut e = estado.lock().unwrap();
+                if e.games != lib.games {
+                    e.games = lib.games.clone();
+                    crate::biblio::guardar(&pc_id, &peer_name, &lib.games);
+                }
+            }
+            kind::GAME_STATUS => {
+                lib.on_status(payload);
+                estado.lock().unwrap().status = lib.status.clone();
+            }
+            kind::ROOM => {
+                if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
+                    estado.lock().unwrap().room = Some(v);
+                }
+            }
+            kind::CHAT => {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
+                    let seq = v["seq"].as_u64().unwrap_or(0);
+                    let mut e = estado.lock().unwrap();
+                    if !e.chat.iter().any(|(n, _, _)| *n == seq) {
+                        e.chat.push((seq, v["from"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()));
+                        e.chat.sort_by_key(|c| c.0);
+                        if e.chat.len() > 100 {
+                            e.chat.remove(0);
+                        }
+                    }
+                }
+            }
+            kind::NOTICE => estado.lock().unwrap().notice = Some((String::from_utf8_lossy(payload).into_owned(), Instant::now())),
+            kind::VOICE if payload.len() > 4 => {
+                let from = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                estado.lock().unwrap().hablando.insert(from, Instant::now());
+                voices.entry(from).or_insert_with(|| audio::Player::spawn(audio::Port::Voice)).push(&payload[4..]);
             }
             kind::ERROR => {
                 let msg = String::from_utf8_lossy(payload).into_owned();
@@ -265,7 +382,7 @@ fn bucle(conn: Connected, estado: Arc<Mutex<Estado>>, pad: Arc<Mutex<PadState>>,
     Ok(())
 }
 
-fn video_loop(rx: mpsc::Receiver<VideoMsg>, estado: Arc<Mutex<Estado>>, running: Arc<AtomicBool>) {
+fn video_loop(rx: mpsc::Receiver<VideoMsg>, estado: Arc<Mutex<Estado>>, running: Arc<AtomicBool>, en_cola: Arc<std::sync::atomic::AtomicUsize>) {
     let mut dec: Option<video::Decoder> = None;
     let mut errors = 0u32;
     while running.load(Ordering::Relaxed) {
@@ -290,11 +407,16 @@ fn video_loop(rx: mpsc::Receiver<VideoMsg>, estado: Arc<Mutex<Estado>>, running:
                 }
             }
             VideoMsg::Frame(data) => {
+                let quedan = en_cola.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
                 let Some(d) = dec.as_mut() else { continue };
-                match d.decode_yuv(&data) {
+                let buf = estado.lock().unwrap().libre.take().unwrap_or_default();
+                match d.decode_yuv_en(&data, buf, quedan == 0) {
                     Ok(Some(img)) => {
                         let mut e = estado.lock().unwrap();
-                        e.frame = Some(img);
+                        // (el que no llegó a enseñarse se reutiliza)
+                        if let Some(old) = e.frame.replace(img) {
+                            e.libre = Some(old.data);
+                        }
                         e.frames += 1;
                     }
                     Ok(None) => {}

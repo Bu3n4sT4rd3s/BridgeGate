@@ -100,6 +100,34 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// Juegos de la biblioteca de prueba.
+fn biblioteca_prueba() -> Vec<crate::library::Game> {
+    ["Juego de prueba A", "Juego de prueba B", "Juego de prueba C", "Carreras de prueba"]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| crate::library::Game { id: format!("prueba{i}"), name: n.to_string(), source: if i % 2 == 0 { "Steam".into() } else { "Epic".into() }, played: 3600 * (10 - i as u64), ..Default::default() })
+        .collect()
+}
+
+/// Paquetes de un Ogg (Opus): las páginas juntan segmentos; un segmento < 255 cierra el paquete.
+fn ogg_packets(d: &[u8]) -> Vec<Vec<u8>> {
+    let (mut out, mut cur, mut i) = (Vec::new(), Vec::new(), 0usize);
+    while i + 27 <= d.len() && &d[i..i + 4] == b"OggS" {
+        let n = d[i + 26] as usize;
+        let segs = &d[i + 27..i + 27 + n];
+        let mut p = i + 27 + n;
+        for &s in segs {
+            cur.extend_from_slice(&d[p..p + s as usize]);
+            p += s as usize;
+            if s < 255 {
+                out.push(std::mem::take(&mut cur));
+            }
+        }
+        i = p;
+    }
+    out
+}
+
 fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -> Result<()> {
     let t = c.transport.clone();
     let mut buf = vec![0u8; 2048];
@@ -136,6 +164,16 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
     }
     let cfg = Config { codec: "h264".into(), encoder: "prueba".into(), width: w, height: h, fps, bitrate_kbps: hello.bitrate_kbps, version: net::PROTO_VERSION };
     let cfg_json = serde_json::to_vec(&cfg)?;
+    // sonido de prueba (PUENTE_AUDIO = Ogg Opus de 10 ms por paquete), en bucle
+    let audio: Vec<Vec<u8>> = std::env::var("PUENTE_AUDIO").ok().and_then(|p| std::fs::read(p).ok()).map(|d| ogg_packets(&d).into_iter().skip(2).collect()).unwrap_or_default();
+    if !audio.is_empty() {
+        println!("sonido: {} paquetes Opus", audio.len());
+    }
+    let (mut a_i, mut a_seq, mut a_prev, mut a_next, mut a_buf) = (0usize, 0u32, Vec::new(), Instant::now(), Vec::new());
+    let (mut mic_n, mut voz_n) = (0u32, 0u32);
+    let mut lib_sent = Instant::now() - Duration::from_secs(5);
+    let mut status_json = serde_json::to_vec(&crate::library::GameStatus::default())?;
+    let mut last_req = 0u32;
     let mut send = |tx: &mut Crypto, k: u8, p: &[u8], out: &mut Vec<u8>| {
         tx.seal(k, p, out);
         t.send(out);
@@ -174,7 +212,23 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
                 next = Instant::now();
             }
         }
+        while !audio.is_empty() && Instant::now() >= a_next {
+            let p = &audio[a_i];
+            crate::audio::packetize(a_seq, p, &a_prev, &mut a_buf);
+            send(&mut tx, kind::AUDIO, &a_buf, &mut out);
+            a_prev = p.clone();
+            a_seq = a_seq.wrapping_add(1);
+            a_i = (a_i + 1) % audio.len();
+            a_next += Duration::from_millis(10);
+            if Instant::now() > a_next + Duration::from_millis(100) {
+                a_next = Instant::now();
+            }
+        }
         if t_stats.elapsed() > Duration::from_secs(5) {
+            if mic_n + voz_n > 0 {
+                println!("micrófono: {mic_n} paquetes al juego, {voz_n} a la voz (5 s)");
+                (mic_n, voz_n) = (0, 0);
+            }
             println!("enviados {n_frames} fotogramas en 5 s");
             n_frames = 0;
             t_stats = Instant::now();
@@ -193,6 +247,29 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
                 send(&mut tx, kind::PONG, &p, &mut out);
             }
             kind::IDR_REQ => want_idr = true,
+            kind::MIC => mic_n += 1,
+            kind::VOICE => voz_n += 1,
+            // biblioteca de prueba (para la pantalla Biblioteca de la Vita)
+            kind::LIBRARY_REQ if lib_sent.elapsed() > Duration::from_millis(500) => {
+                for p in crate::library::split(&biblioteca_prueba(), 1) {
+                    send(&mut tx, kind::LIBRARY, &p, &mut out);
+                }
+                lib_sent = Instant::now();
+            }
+            kind::GAME if payload.len() >= 5 => {
+                let req = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                let id = String::from_utf8_lossy(&payload[5..]).into_owned();
+                if req != last_req {
+                    println!("orden de juego: acción {} «{id}»", payload[4]);
+                    last_req = req;
+                }
+                let name = biblioteca_prueba().into_iter().find(|g| g.id == id).map(|g| g.name).unwrap_or_default();
+                let st = crate::library::GameStatus { state: if payload[4] == crate::library::action::LAUNCH { "jugando".into() } else { "cerrado".into() }, name, ..Default::default() };
+                status_json = serde_json::to_vec(&st)?;
+                let mut p = req.to_le_bytes().to_vec();
+                p.extend_from_slice(&status_json);
+                send(&mut tx, kind::GAME_STATUS, &p, &mut out);
+            }
             kind::PAD => {
                 if let Some(p) = PadState::decode(payload) {
                     if pad_prev.is_none_or(|q| q.buttons != p.buttons || q.lt != p.lt || q.rt != p.rt || (q.lx / 8192, q.ly / 8192) != (p.lx / 8192, p.ly / 8192)) {

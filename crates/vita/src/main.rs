@@ -3,9 +3,13 @@
 //! vídeo H.264 por hardware (sceAvcdec) y el mando de la Vita. Ver investigacion/vita.md.
 
 mod app;
+mod actualizar;
+mod biblio;
+mod cfg;
 mod sesion;
 mod ui;
 pub mod video;
+mod audio;
 #[cfg(target_os = "vita")]
 mod input;
 #[cfg(target_os = "vita")]
@@ -25,6 +29,9 @@ mod connect;
 mod controls;
 #[path = "../../../app/src/ice.rs"]
 mod ice;
+#[path = "../../../app/src/library.rs"]
+#[allow(dead_code)]
+mod library;
 #[path = "../../../app/src/net.rs"]
 mod net;
 #[path = "../../../app/src/notas.rs"]
@@ -43,7 +50,7 @@ mod stun;
 mod turn;
 // Lo que esos módulos piden de otras partes de la app que en la Vita no existen o son mínimas.
 mod shims;
-use shims::{encendido, library, pads, portatil, profile, update, win, xp};
+use shims::{encendido, pads, portatil, profile, update, win, xp};
 #[allow(unused_imports)]
 use win as _win;
 
@@ -67,6 +74,7 @@ fn raw_input(t: f64, events: Vec<egui::Event>, w: f32, h: f32) -> egui::RawInput
 }
 
 fn estilo(ctx: &egui::Context) {
+    cfg::apply(&cfg::get());
     let mut fonts = egui::FontDefinitions::default();
     ui::p5::add_fonts(&mut fonts);
     ctx.set_fonts(fonts);
@@ -169,27 +177,38 @@ fn main() {
     let t0 = Instant::now();
     // (el teclado en pantalla se abre una vez por campo enfocado; ✕ lo vuelve a abrir)
     let mut campo: Option<egui::Id> = None;
-    let mut salir_t: Option<Instant> = None;
+    let mut ss_antes = false;
+    let mut ss_t: Option<Instant> = None;
     let mut intro_pendiente = 0u8;
     loop {
         let t = t0.elapsed().as_secs_f64();
         let mut events = Vec::new();
         inp.poll(t, &mut events);
         let jugando = matches!(app.pantalla, app::Pantalla::Jugando);
-        if jugando {
-            // el mando entero va al otro PC; START + SELECT (1 s) sale de la partida
-            *app.pad.lock().unwrap() = input::pad(&inp);
+        // START + SELECT abre o cierra la sala de la partida (como Ctrl+Mayús+O en el PC)
+        let ss = sdl_vita_start_select(inp.raw.0);
+        if jugando && ss && !ss_antes {
+            app.sala_alternar(&ctx);
             events.clear();
-            let ss = sdl_vita_start_select(inp.raw.0);
-            match (ss, salir_t) {
-                (true, None) => salir_t = Some(Instant::now()),
-                (true, Some(s)) if s.elapsed().as_millis() > 800 => {
-                    app.salir_partida();
-                    salir_t = None;
+        }
+        ss_antes = ss;
+        if jugando && app.sala.is_none() {
+            // el mando entero va al otro PC (START o SELECT solos, tras 120 ms: si no, al pulsar
+            // los dos para abrir la sala, el primero llegaría al juego un instante)
+            let mut p = input::pad(&inp, cfg::get().rear_triggers);
+            if p.buttons & 0x0030 != 0 {
+                let since = *ss_t.get_or_insert_with(Instant::now);
+                if since.elapsed().as_millis() < 120 {
+                    p.buttons &= !0x0030;
                 }
-                (false, _) => salir_t = None,
-                _ => {}
+            } else {
+                ss_t = None;
             }
+            *app.pad.lock().unwrap() = p;
+            events.clear();
+        } else if jugando {
+            // (con la sala abierta, el mando mueve la sala y el otro PC no recibe nada)
+            *app.pad.lock().unwrap() = net::PadState { slot: 0, connected: true, ..Default::default() };
         }
         // teclado de la Vita
         let escribiendo = ctx.egui_wants_keyboard_input();
@@ -239,6 +258,7 @@ fn main() {
         }
         if let Some(img) = app.video_nuevo() {
             painter.set_video(&img);
+            app.video_devolver(img);
         }
         let out = ctx.run_ui(raw_input(t, events, sdl::W as f32, sdl::H as f32), |ui| app.ui(ui));
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);

@@ -64,6 +64,9 @@ impl Decoder {
     pub fn decode_yuv(&mut self, _data: &[u8]) -> Result<Option<Yuv>> {
         Ok(None)
     }
+    pub fn decode_yuv_en(&mut self, _data: &[u8], _buf: Vec<u8>, _want: bool) -> Result<Option<Yuv>> {
+        Ok(None)
+    }
 }
 
 #[cfg(target_os = "vita")]
@@ -178,6 +181,12 @@ mod vita {
 
         /// Una unidad de acceso (fotograma completo en Annex B). Devuelve la imagen si sale una.
         pub fn decode_yuv(&mut self, data: &[u8]) -> Result<Option<Yuv>> {
+            self.decode_yuv_en(data, Vec::new(), true)
+        }
+
+        /// Como `decode_yuv`, reutilizando `buf` (sin reservar 1 MB por fotograma). Con `want`
+        /// = false solo decodifica (hay fotogramas más nuevos esperando: no se copia este).
+        pub fn decode_yuv_en(&mut self, data: &[u8], buf: Vec<u8>, want: bool) -> Result<Option<Yuv>> {
             if self.w == 0 {
                 // tamaño: del SPS del primer fotograma clave (si no se sabe, 960×544)
                 let (w, h) = sps_size(data).unwrap_or((960, 544));
@@ -210,7 +219,7 @@ mod vita {
             if r < 0 {
                 bail!("sceAvcdecDecode ({} bytes): 0x{:08x}", data.len(), r as u32);
             }
-            if arr.numOfOutput != 1 {
+            if arr.numOfOutput != 1 || !want {
                 return Ok(None);
             }
             let size = pitch as usize * fh as usize * 3 / 2;
@@ -218,7 +227,10 @@ mod vita {
                 bail!("salida demasiado grande");
             }
             let src = unsafe { std::slice::from_raw_parts(self.out, size) };
-            Ok(Some(Yuv { w: self.w as usize, h: self.h as usize, pitch: pitch as usize, hp: fh as usize, data: src.to_vec() }))
+            let mut v = buf;
+            v.clear();
+            v.extend_from_slice(src);
+            Ok(Some(Yuv { w: self.w as usize, h: self.h as usize, pitch: pitch as usize, hp: fh as usize, data: v }))
         }
     }
 

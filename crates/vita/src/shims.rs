@@ -24,8 +24,66 @@ pub mod profile {
 }
 
 pub mod xp {
-    pub fn funcion(_name: &str) {}
-    pub fn on_xp(_user: String, _json: String, _news: Vec<String>) {}
+    //! XP, nivel y medallas (como app/src/xp.rs): los da el servidor; aquí solo se guardan.
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct Cache {
+        data: HashMap<String, (Arc<serde_json::Value>, Instant)>,
+        asked: HashMap<String, Instant>,
+        news: Vec<String>,
+    }
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+    fn with<T>(f: impl FnOnce(&mut Cache) -> T) -> T {
+        f(CACHE.lock().unwrap().get_or_insert_with(Cache::default))
+    }
+
+    pub fn funcion(name: &str) {
+        let _ = name;
+    }
+    pub fn on_xp(user: String, json: String, news: Vec<String>) {
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+        with(|c| {
+            c.data.insert(user.to_lowercase(), (Arc::new(v), Instant::now()));
+            c.news.extend(news);
+        });
+    }
+    /// XP de un usuario («» = yo); la pide al servidor si no la hay o es vieja.
+    pub fn get(user: &str) -> Option<Arc<serde_json::Value>> {
+        let key = if user.is_empty() { crate::account::my_name()?.to_lowercase() } else { user.to_lowercase() };
+        with(|c| {
+            let cur = c.data.get(&key).cloned();
+            let old = cur.as_ref().is_none_or(|(_, t)| t.elapsed() > Duration::from_secs(60));
+            if old && crate::account::online() && c.asked.get(&key).is_none_or(|t| t.elapsed() > Duration::from_secs(15)) {
+                c.asked.insert(key.clone(), Instant::now());
+                crate::account::send(puente_proto::AccReq::GetXp { user: if user.is_empty() { String::new() } else { key.clone() } });
+            }
+            cur.map(|c| c.0)
+        })
+    }
+    /// Novedades de XP (subidas de nivel, medallas, tareas) aún por cerrar, en texto.
+    pub fn take_news_peek() -> Vec<String> {
+        with(|c| c.news.clone()).iter().filter_map(|n| take_one(n)).collect()
+    }
+    pub fn dismiss_news(text: &str) {
+        let keep: Vec<String> = with(|c| c.news.clone()).into_iter().filter(|n| {
+            let shown = take_one(n);
+            shown.as_deref() != Some(text)
+        }).collect();
+        with(|c| c.news = keep);
+    }
+    fn take_one(n: &str) -> Option<String> {
+        let mut it = n.split(':');
+        match (it.next(), it.next(), it.next()) {
+            (Some("nivel"), Some(l), _) => Some(format!("¡Nivel {l}!")),
+            (Some("rango"), Some(r), Some(name)) => Some(format!("¡Nuevo rango {r}: {name}!")),
+            (Some("tarea"), Some(_), _) => Some(format!("Tarea hecha: {}", &n[6..])),
+            (Some("medalla"), Some(id), _) => Some(format!("Medalla: {id}")),
+            _ => None,
+        }
+    }
     /// Diferencia con UTC (s). La Vita no da la zona horaria por std: de momento, UTC.
     pub fn utc_offset() -> i64 {
         0
@@ -40,12 +98,6 @@ pub mod encendido {
     pub fn mark_woken() {}
 }
 
-
-pub mod library {
-    /// Juego de la biblioteca (la Vita no exporta biblioteca propia).
-    #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-    pub struct Game {}
-}
 
 pub mod update {
     use std::sync::atomic::AtomicBool;

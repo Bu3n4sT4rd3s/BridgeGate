@@ -31,3 +31,17 @@ que se usa la versión `ubuntu-latest.zip` dentro de Arch (glibc y Qt recientes)
 El teclado en pantalla de Vita3K no recibe texto de xdotool: para la prueba, la app lee lo que
 «se escribe» de `ux0:data/puente/prueba-teclado.txt` (una línea por campo); en una Vita real ese
 archivo no existe y sale el teclado de la Vita.
+
+## V2: sonido, resto de pantallas y sala
+
+1. Sonido de prueba (no está en git):
+   `ffmpeg -f lavfi -i "sine=frequency=440:duration=3,aformat=channel_layouts=stereo" -ar 48000 -c:a libopus -b:a 64k -frame_duration 10 -application lowdelay prueba-vita3k/anfitrion/prueba.ogg`
+2. PC de pruebas como en la V1, con `-e PUENTE_AUDIO=/src/crates/vita/prueba-vita3k/anfitrion/prueba.ogg`
+   (manda ese Opus en bucle; responde a la biblioteca con 4 juegos de prueba y registra los
+   paquetes de micrófono y las órdenes de juego que llegan). Cuenta nueva (p. ej. `zzpruebavita2`)
+   y carpeta nueva si la anterior ya caducó.
+3. Instalar el VPK (como en V1) y `... vita3k-arch sh -c ./v2.sh` → capturas `V/v2-*.png`:
+   Inicio, Biblioteca, Amigos, Perfil, Medallas, Ajustes, Avisos, vídeo, sala (START + SELECT =
+   Intro + Mayús derecha en Vita3K), pestaña JUEGOS, abrir un juego, IMAGEN Y SONIDO (voz),
+   desconectar y la Biblioteca ya con los juegos del PC de pruebas. En el Inicio se toca la
+   opción (la pantalla recuerda la última elegida).

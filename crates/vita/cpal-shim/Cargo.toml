@@ -4,3 +4,6 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 description = "Lo que usa app/src/ui/p5/sfx.rs de cpal. De momento sin altavoz (el sonido de la Vita llega en la V2)."
+
+[target.'cfg(target_os = "vita")'.dependencies]
+vitasdk-sys = { version = "0.3.3", features = ["SceAudio_stub"] }
