@@ -165,6 +165,14 @@ pub struct Room {
 /// Cuánto se guarda el hueco a quien se desconecta.
 pub const RESERVE_SECS: u64 = 180;
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
 /// Lo que ve cada PC1 de la sala.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct RoomView {
@@ -172,33 +180,33 @@ pub struct RoomView {
     pub members: Vec<MemberView>,
     pub max: u8,
     pub closed: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub pads_locked: bool,
     /// Mandos PS4 virtuales enchufados (del J5 en adelante): el juego puede no verlos.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub ps4_extra: u8,
     pub guests_launch: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub others_invite: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub max_spectators: u8,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vote: Option<VoteView>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_vote: Option<String>,
     /// La última votación: (¿aprobada?, qué).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_vote_kind: Option<(bool, VoteKind)>,
     /// Estado: "esperando", "menu" (mandos bloqueados) o "jugando".
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub game: String,
     /// Juego escogido por el admin en la sala (aún sin abrir).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub picked: String,
     /// Huecos guardados: (hueco, nombre, segundos que quedan).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved: Vec<(u8, String, u16)>,
 }
 
@@ -209,33 +217,33 @@ pub struct MemberView {
     pub device: String,
     pub admin: bool,
     pub keyboard: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub wants_keyboard: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub pcs: u8,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub spectator: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub muted: bool,
     /// Hueco J1-J8 (0 = espectador).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub slot: u8,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub wants_play: bool,
     /// En la cola de espera (posición desde 1; 0 = no).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub queued: u8,
     /// Ha dicho «estoy listo».
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub ready: bool,
     /// Entró con invitación o código (no es amigo del dueño).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub guest: bool,
     /// Es el dueño del PC, jugando delante (no se le puede echar).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub owner: bool,
     /// Entre los de su mismo usuario, el n.º (1 = el primero): «USUARIO (2)», «(3)»…
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub nth: u8,
 }
 
@@ -1025,6 +1033,42 @@ mod tests {
             kick: Default::default(),
             ask: tx,
         })
+    }
+
+    /// La 448 se cerraba al entrar el 4.º jugador: el estado de la sala no cabía en un paquete.
+    #[test]
+    fn sala_grande_cabe_o_va_troceada() {
+        let mut r = Room::default();
+        r.max = 8;
+        let me = member(&mut r, LOCAL_KEY);
+        for i in 0..3 {
+            member(&mut r, &format!("amigo-con-un-nombre-largo-{i}"));
+        }
+        // 4 jugadores normales: en un solo paquete (lo entiende también un PC1 de la 448)
+        let v4 = serde_json::to_vec(&r.view(me, 8, true, true, 4)).unwrap();
+        assert!(v4.len() <= crate::net::MAX_PAYLOAD, "4 jugadores: {} bytes", v4.len());
+        // 8 jugadores con nombres de 40 letras: troceado, y se recompone igual
+        for i in 0..4 {
+            member(&mut r, &format!("{i}{}", "x".repeat(39)));
+        }
+        let v8 = r.view(me, 8, true, true, 16);
+        let j = serde_json::to_vec(&v8).unwrap();
+        let parts = crate::library::split_blob("sala", &j);
+        assert!(parts.iter().all(|p| p.len() <= crate::net::MAX_PAYLOAD));
+        let mut asm = crate::library::BlobAssembler::default();
+        let mut out = None;
+        for p in &parts {
+            if let Some(crate::library::Blob::Done(_, d)) = asm.push(p) {
+                out = Some(d);
+            }
+        }
+        let back: RoomView = serde_json::from_slice(&out.unwrap()).unwrap();
+        assert_eq!(back, v8);
+        // y un paquete demasiado grande ya no cierra el programa: no se envía
+        let mut c = crate::net::Crypto::new(&[7; 32], crate::net::Dir::HostToClient);
+        let mut buf = Vec::new();
+        assert_eq!(c.seal(crate::net::kind::ROOM, &vec![b'x'; crate::net::MAX_PAYLOAD + 1], &mut buf), 0);
+        assert!(buf.is_empty());
     }
 
     #[test]

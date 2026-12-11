@@ -244,6 +244,9 @@ impl Transport {
     }
 
     pub fn send_on(&self, path: Path, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
         match path {
             Path::Direct(a) => {
                 let _ = self.sock.send_to(data, to_sock_addr(&self.sock, a));
