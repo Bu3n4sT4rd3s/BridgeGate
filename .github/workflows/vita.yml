@@ -1,0 +1,34 @@
+name: vita
+
+# Cliente de PS Vita (crates/vita): compila el VPK en un runner de GitHub (no en los PCs).
+# No publica nada: el VPK queda como artefacto.
+on:
+  push:
+    branches: [vita]
+    paths: ["crates/vita/**", "app/src/ui/p5/geom.rs", "app/src/ui/p5/bit.rs", "app/assets/p5/**", ".github/workflows/vita.yml"]
+  workflow_dispatch:
+
+jobs:
+  vpk:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs:latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/cargo/registry
+            crates/vita/target
+          key: vita-${{ hashFiles('crates/vita/Cargo.lock') }}
+          restore-keys: vita-
+      - name: Compilar el VPK
+        working-directory: crates/vita
+        run: |
+          cargo run --release   # prueba sin pantalla de la interfaz (en el propio runner)
+          cargo vita build vpk -- --release
+          ls -la target/armv7-sony-vita-newlibeabihf/release/*.vpk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: puente-vita-vpk
+          path: crates/vita/target/armv7-sony-vita-newlibeabihf/release/puente-vita.vpk

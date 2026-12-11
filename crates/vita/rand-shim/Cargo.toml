@@ -1,0 +1,6 @@
+[package]
+name = "rand"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Solo `rand::random::<f32>()` (lo que usan los módulos P5 de la app), sin getrandom."
