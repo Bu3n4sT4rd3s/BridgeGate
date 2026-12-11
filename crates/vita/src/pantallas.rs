@@ -677,6 +677,9 @@ impl App {
             ];
             (e.room.clone(), e.chat.iter().rev().take(30).rev().map(|(_, f, x)| (f.clone(), x.clone())).collect::<Vec<_>>(), e.games.clone(), e.status.clone(), e.notice.clone().map(|n| n.0), stats, s.peer_name.clone(), s.mic.clone(), s.voz.clone(), s.ordenes.clone())
         };
+        // (prueba del emulador: una sala de muestra; ver `android::muestra_sala`)
+        #[cfg(target_os = "android")]
+        let (room, chat, games, status) = if crate::android::muestra_sala() { sala_de_muestra() } else { (room, chat, games, status) };
         let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
         let (players, admin, me_label, role) = match &room {
             Some(r) => {
@@ -919,4 +922,32 @@ fn rol_aparato() -> String {
     }
     #[allow(unreachable_code)]
     t("JUEGAS CON LA VITA", "PLAYING ON THE VITA")
+}
+
+/// Sala de muestra para la prueba del emulador (como `PUENTE_P5_SALA` del PC): 4 plazas con tú de
+/// admin, otra persona con el teclado, alguien reconectando y un espectador; chat y juegos.
+#[cfg(target_os = "android")]
+fn sala_de_muestra() -> (Option<crate::room::RoomView>, Vec<(String, String)>, Vec<crate::library::Game>, crate::library::GameStatus) {
+    use crate::room::{MemberView, RoomView};
+    let m = |id, user: &str, slot, admin, keyboard, spectator| MemberView { id, user: user.into(), device: String::new(), admin, keyboard, spectator, slot, pcs: 1, ..Default::default() };
+    let room = RoomView {
+        you: 2,
+        members: vec![m(1, "ANA", 1, false, true, false), m(2, "JUGADOR", 2, true, false, false), m(4, "KAI", 0, false, false, true)],
+        max: 4,
+        max_spectators: 4,
+        status: "jugando".into(),
+        game: "Iron Tide".into(),
+        reserved: vec![(3, "MARCOS".into(), 105)],
+        ..Default::default()
+    };
+    let chat = vec![("KAI".to_string(), "suerte".to_string()), ("MARCOS".into(), "se me ha ido el wifi".into()), ("ANA".into(), "te esperamos".into()), (String::new(), "Marcos se ha desconectado · su plaza se guarda 2:00".into())];
+    let games = ["Iron Tide", "Neon Rally", "Pixel Fort", "Deep Hollow", "Sky Raiders", "Glass City", "River Run", "Stormline", "Moth King", "Half Drift", "North Wire", "Void Harbor"]
+        .iter()
+        .enumerate()
+        .map(|(i, n)| crate::library::Game { id: format!("custom:{i}"), name: n.to_string(), source: "Steam".into(), ..Default::default() })
+        .collect();
+    let mut st = crate::library::GameStatus::default();
+    st.state = "jugando".into();
+    st.name = "Iron Tide".into();
+    (Some(room), chat, games, st)
 }

@@ -207,6 +207,8 @@ impl Sala {
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.45).clamp(0.0, 1.0)) };
         let mut tocado = false;
+        // (con la ficha o las opciones abiertas, lo de debajo no se toca)
+        let libre = self.ficha.is_none() && self.options.is_none();
         // ---- fondo: el juego detrás, tapado (el prototipo es opaco)
         p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 246));
         // columna izquierda con su diagonal (#izq: 900 de ancho, abajo al 78 %) y la línea blanca
@@ -249,7 +251,7 @@ impl Sala {
         for (label, ic, est, key, n) in &acciones {
             let r = Rect::from_min_size(pos2(lx, y), vec2(470.0, 104.0));
             let resp = boton(ui, &p, &l, r, -10.0, label, 38.0, Some(*ic), *est, Some(key), false, ("acc", *n));
-            if resp.clicked() && input {
+            if resp.clicked() && input && libre {
                 tocado = *n == 2;
                 match n {
                     0 => {
@@ -294,7 +296,7 @@ impl Sala {
             let x0 = lx - 10.0 + 270.0 - (gw + 34.0 + 22.0) / 2.0;
             geom::fill(&p, &[l.p(x0, 940.0), l.p(x0 + 34.0, 962.0), l.p(x0, 984.0)], N);
             p.galley(l.p(x0 + 56.0, 962.0) - vec2(0.0, g.size().y / 2.0), g, N);
-            if ui.interact(r, ui.id().with("sala_m_volver"), egui::Sense::click()).clicked() && input {
+            if ui.interact(r, ui.id().with("sala_m_volver"), egui::Sense::click()).clicked() && input && libre {
                 act = Some(Action::Close);
             }
         }
@@ -323,7 +325,7 @@ impl Sala {
             } else {
                 p.galley(l.p(x + 30.0, y + 52.0) - vec2(0.0, g.size().y / 2.0), g, N);
             }
-            if ui.interact(r, ui.id().with(("sala_m_tab", i)), egui::Sense::click()).clicked() && input && i != self.tab {
+            if ui.interact(r, ui.id().with(("sala_m_tab", i)), egui::Sense::click()).clicked() && input && libre && i != self.tab {
                 self.tab = i;
                 self.ficha = None;
                 self.options = None;

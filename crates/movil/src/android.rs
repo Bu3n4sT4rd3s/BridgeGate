@@ -238,3 +238,19 @@ fn modo_de_prueba() {
         crate::textos::MODO.store(f, Relaxed);
     }
 }
+
+/// Solo para la prueba del emulador: `adb shell setprop debug.puente.sala muestra` llena la sala de
+/// la partida con una muestra (jugadores, espectador, chat y juegos) para ver la sala del móvil
+/// (spec-android §4) entera; el PC de pruebas no tiene sala. Sin la propiedad, nada.
+pub fn muestra_sala() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    static ULTIMA: AtomicU64 = AtomicU64::new(0);
+    static SI: AtomicBool = AtomicBool::new(false);
+    let ahora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if ULTIMA.swap(ahora, Relaxed) != ahora {
+        let mut buf = [0u8; 92];
+        let n = unsafe { libc::__system_property_get(c"debug.puente.sala".as_ptr(), buf.as_mut_ptr() as *mut libc::c_char) };
+        SI.store(&buf[..n.max(0) as usize] == b"muestra", Relaxed);
+    }
+    SI.load(Relaxed)
+}
