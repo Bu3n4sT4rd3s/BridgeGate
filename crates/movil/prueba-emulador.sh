@@ -36,6 +36,27 @@ key ENTER 5
 cap 06-conectar
 key ENTER 25
 cap 07-video
+# mando táctil (sin mando físico todavía): mantener cada control medio segundo con el dedo; el PC
+# de pruebas tiene que recibir cada botón (spec-android §1)
+tap() { adb shell input swipe $1 $2 $1 $2 ${3:-500}; sleep 0.7; }
+N0=$(grep -c 'mando: botones' /tmp/anfitrion.log 2>/dev/null || echo 0)
+cap 07a-mando-tactil
+tap 2105 625   # A
+tap 2245 495   # B
+tap 1965 495   # X
+tap 2105 365   # Y
+tap 280 208    # L1
+tap 2120 208   # R1
+tap 705 700    # cruceta arriba
+sleep 3
+grep 'mando: botones' /tmp/anfitrion.log | tail -n +$((N0+1)) > $O/mando-tactil.txt
+for b in 1000 2000 4000 8000 0100 0200 0001; do
+  if grep -q "botones $b" $O/mando-tactil.txt; then echo "táctil $b OK"; else echo "táctil $b FALTA"; fi
+done | tee $O/mando-tactil-resultado.txt
+# pestaña SESIÓN (arriba en el centro) = la sala
+adb shell input tap 1200 38; sleep 3
+cap 07b-sesion
+key BACK 2
 # botones del mando: A, X, cruceta, LB/RB (el PC de pruebas los registra)
 for k in BUTTON_A BUTTON_X DPAD_UP DPAD_DOWN BUTTON_L1 BUTTON_R1; do key $k 0.6; done
 sleep 4
@@ -45,6 +66,25 @@ key BACK 3
 cap 09-sala
 key BACK 2
 cap 10-cerrada
+# otra vez desde el Inicio (ya vinculado): Biblioteca con sus atajos como botones (opción A)
+adb shell am force-stop $PKG; sleep 2
+adb shell am start -W -n $PKG/android.app.NativeActivity; sleep 20
+cap 11-inicio
+key ENTER 4
+cap 12-biblioteca
+key BACK 3
+# Ajustes (6.ª opción) → pestaña Jugar → Mandos → MIS CONTROLES (editor sobre fondo neutro)
+for i in 1 2 3 4 5; do key DPAD_DOWN 0.5; done
+key ENTER 4
+cap 13-ajustes
+key E 2
+cap 14-ajustes-jugar
+for i in 1 2 3; do key DPAD_DOWN 0.6; done
+cap 15-mis-controles
+key ENTER 3
+cap 16-editor-neutro
+adb shell input tap 1288 732; sleep 2
+cap 17-guardado
 adb logcat -d -s puente:V > $O/logcat-puente.txt
 adb logcat -d | grep -iE 'puente|FATAL|AndroidRuntime|libc|DEBUG|crash' | tail -400 > $O/logcat.txt
 adb exec-out run-as $PKG cat files/puente.log > $O/puente.log 2>/dev/null

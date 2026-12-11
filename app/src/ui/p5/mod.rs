@@ -329,6 +329,8 @@ pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spa
 pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &str, px: f32, color: Color32) -> Rect {
     let g = galley(p, l, s, inter(), px, -px * 0.07, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());
+    #[cfg(target_os = "android")]
+    crate::atajos::nota_texto(s, r);
     let n = (px / 10.0).round().max(2.0) as i32;
     for k in 0..=n {
         p.galley(r.min + l.v(0.45 * k as f32, 0.0), g.clone(), color);
@@ -339,6 +341,8 @@ pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &
 pub fn text(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Rect {
     let g = galley(p, l, text, fam, px, spacing, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());
+    #[cfg(target_os = "android")]
+    crate::atajos::nota_texto(text, r);
     // (solo lo que se ve a medias en horizontal: lo que queda fuera del todo no se ve, y lo cortado por
     // arriba o abajo suele ser una lista con desplazamiento)
     let clip = p.clip_rect();
@@ -409,6 +413,8 @@ pub fn text_k(p: &Painter, l: &Lienzo, x: f32, y: f32, align: egui::Align2, s: &
     let g = galley(p, l, s, fam, px, spacing, color);
     let size = g.size() * k;
     let r = align.anchor_size(l.p(x, y), size);
+    #[cfg(target_os = "android")]
+    crate::atajos::nota_texto(s, r);
     text_rot_scaled(p, r.center(), g, 0.0, color, k);
     r
 }
@@ -997,6 +1003,8 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
 pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: &str, filled: bool, id: &str) -> (f32, bool) {
     let w = galley(p, l, label, bc(), 20.0, 0.0, B).size().x / l.scale + 24.0;
     let r = l.r(right - w, cy - 16.0, w, 32.0);
+    #[cfg(target_os = "android")]
+    crate::atajos::nota_texto(label, r);
     let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
     hover_own(&resp);
     let (fg, bg) = if filled != hov(&resp) { (N, B) } else { (B, N) };
@@ -1023,7 +1031,7 @@ pub fn chip_quiet(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, l
     let on = hov(&resp);
     let (c1, c2, bg, border) = if on { (N, N, B, B) } else { (G5, G4, N, G4) };
     job.append(label, 0.0, TextFormat { font_id: font.clone(), color: c1, ..Default::default() });
-    job.append(if cfg!(target_os = "vita") { " [△]" } else { " [V]" }, 0.0, TextFormat { font_id: font, color: c2, ..Default::default() });
+    job.append(chip_quiet_key(), 0.0, TextFormat { font_id: font, color: c2, ..Default::default() });
     let g = p.layout_job(job);
     p.rect_filled(r.translate(l.v(3.0, 3.0)), 0.0, G3);
     p.rect(r, 0.0, bg, l.stroke(2.0, border), egui::StrokeKind::Inside);
@@ -1032,6 +1040,23 @@ pub fn chip_quiet(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, l
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (right - w, resp.clicked())
+}
+
+/// La tecla de AVISOS en el chip apagado: [V] en el PC, [△] en la Vita; en Android según lo último
+/// usado (táctil: nada, el chip se toca; mando: [Y]; teclado: [V]).
+fn chip_quiet_key() -> &'static str {
+    #[cfg(target_os = "android")]
+    {
+        match crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::textos::MODO_TACTIL => "",
+            crate::textos::MODO_MANDO => " [Y]",
+            _ => " [V]",
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if cfg!(target_os = "vita") { " [△]" } else { " [V]" }
+    }
 }
 
 fn tx_en(es: &str, en_: &str) -> String {
@@ -1239,6 +1264,9 @@ pub fn progress(p: &Painter, r: Rect, frac: f32, on_white: bool) {
 const SHOW_KEYS_HELP: bool = false;
 
 pub fn keys_help(p: &Painter, l: &Lienzo, keys: &[(&str, &str)]) {
+    // (Android: estos atajos salen como botones con su nombre; ver crates/movil/src/atajos.rs)
+    #[cfg(target_os = "android")]
+    crate::atajos::nota_lista(keys);
     // (el usuario las quitó: «no sirven para nada»; se deja la función por si vuelven)
     if !SHOW_KEYS_HELP {
         return;

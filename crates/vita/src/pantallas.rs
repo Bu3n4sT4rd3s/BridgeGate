@@ -528,8 +528,17 @@ impl App {
                 add("fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: t("60 va más suave pero gasta más batería y Wi-Fi.", "60 is smoother but uses more battery and Wi-Fi."), opts: vec!["30 FPS".into(), "60 FPS".into()], cur: if c.fps >= 60 { 1 } else { 0 } });
                 add("mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical."), opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
                 add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: t("Arriba a la izquierda durante la partida.", "Top left during the game."), on: c.stats });
-                add("", Row::Group(t("CONTROLES", "CONTROLS")));
-                add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: t("Mitad izquierda = L2, mitad derecha = R2.", "Left half = L2, right half = R2."), on: c.rear_triggers });
+                #[cfg(not(target_os = "android"))]
+                {
+                    add("", Row::Group(t("CONTROLES", "CONTROLS")));
+                    add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: t("Mitad izquierda = L2, mitad derecha = R2.", "Left half = L2, right half = R2."), on: c.rear_triggers });
+                }
+                // (Android, spec-android: «MIS CONTROLES» también aquí, en Mandos)
+                #[cfg(target_os = "android")]
+                {
+                    add("", Row::Group(t("MANDOS", "CONTROLLERS")));
+                    add("mis_controles", Row::Button { title: t("Mis controles", "My controls"), help: t("Coloca el mando táctil: mover, tamaño, opacidad y disposición. Se oculta solo con un mando conectado.", "Lay out the touch controller: move, size, opacity and layout. It hides itself with a controller connected."), label: t("EDITAR", "EDIT") });
+                }
                 add("", Row::Group(t("VOZ", "VOICE")));
                 add("voz", Row::Switch { title: t("Micrófono en la voz de la partida al entrar", "Microphone in game voice on join"), help: t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT)."), on: c.voice_default });
             }
@@ -590,6 +599,10 @@ impl App {
                     save = true;
                 }
                 (_, "sfx_test") if e == Ev::Pressed => p5::sfx::test(),
+                (_, "mis_controles") if e == Ev::Pressed => {
+                    self.editar_mando_ajustes = true;
+                    p5::sfx::play("confirmar");
+                }
                 (Row::Switch { on, .. }, "sfx_not") => {
                     c.sfx_notices = *on;
                     save = true;

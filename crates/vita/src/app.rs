@@ -73,6 +73,8 @@ pub struct App {
     pub(crate) sala_disc: bool,
     /// (Android) «MIS CONTROLES» en la sala: editar el mando táctil.
     pub editar_mando: bool,
+    /// Android: «MIS CONTROLES» desde Ajustes → Mandos (editor sobre fondo neutro, sin partida).
+    pub editar_mando_ajustes: bool,
     pub(crate) dlg: p5::dialogos::State,
     /// Juego a abrir en cuanto se conecte (desde la Biblioteca): (PC, id del juego).
     pub(crate) abrir_al_conectar: Option<(String, String)>,
@@ -127,6 +129,7 @@ impl App {
             chat_input: String::new(),
             sala_disc: false,
             editar_mando: false,
+            editar_mando_ajustes: false,
             dlg: Default::default(),
             abrir_al_conectar: None,
             pc_sesion: String::new(),
