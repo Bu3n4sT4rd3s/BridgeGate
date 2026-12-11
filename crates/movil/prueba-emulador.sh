@@ -68,6 +68,15 @@ for m in tactil mando teclado; do
   cap 07c-sala-$m
 done
 adb shell setprop debug.puente.modo tactil; sleep 1.5; adb shell setprop debug.puente.modo nada; sleep 1.2
+# la sala del móvil (spec-android §4): PARTIDA, la ficha de un jugador (Intro sobre el elegido),
+# y JUEGOS (E = pestaña siguiente)
+cap 07d-sala-partida
+key ENTER 2.5
+cap 07e-sala-ficha
+key ESCAPE 2
+key E 2.5
+cap 07f-sala-juegos
+key Q 2
 key BACK 2
 # botones de un mando físico: A, X, LB/RB (el PC de pruebas los registra; la cruceta ya va en el táctil)
 for k in BUTTON_A BUTTON_X BUTTON_L1 BUTTON_R1; do key $k 0.6; done

@@ -8,6 +8,11 @@ use crate::room::RoomCmd;
 use eframe::egui;
 use egui::{Align2, Key};
 
+// La sala del móvil (Android: crates/movil, spec-android §4) usa el estado y los datos de aquí.
+#[cfg(target_os = "android")]
+#[path = "../../../../crates/movil/src/sala_movil.rs"]
+pub mod movil;
+
 pub struct Player {
     pub id: u32,
     pub name: String,
@@ -77,6 +82,9 @@ pub struct Data<'a> {
     pub search: &'a mut String,
     pub in_game: bool,
     pub notices: usize,
+    /// (Android) el micro de la voz encendido (botón MICRO del chat).
+    #[cfg(target_os = "android")]
+    pub micro: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +99,9 @@ pub enum Action {
     Launch(String),
     Controls,
     CloseGame,
+    /// (Android) encender o apagar el micro de la voz.
+    #[cfg(target_os = "android")]
+    Micro,
 }
 
 pub const TABS: [(&str, &str); 6] = [("PARTIDA", "GAME"), ("JUEGOS", "GAMES"), ("IMAGEN Y SONIDO", "PICTURE AND SOUND"), ("PC", "PC"), ("BRIDGE;GATE", "BRIDGE;GATE"), ("DESCONECTAR", "DISCONNECT")];
@@ -175,6 +186,7 @@ impl Sala {
         self.enter = Anim::new(0.45);
     }
 
+    #[cfg_attr(target_os = "android", allow(unreachable_code, unused_mut))]
     pub fn ui(&mut self, ui: &mut egui::Ui, mut d: Data, input: bool) -> Option<Action> {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
@@ -320,6 +332,9 @@ impl Sala {
         if input && ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && i.key_pressed(Key::T)) {
             focus_field(&ctx, "sala_chat");
         }
+        // (en el móvil, la sala de spec-android §4; el teclado y el mando, como aquí arriba)
+        #[cfg(target_os = "android")]
+        return self.ui_movil(ui, d, &order, input, typing, act);
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.45).clamp(0.0, 1.0)) };
         // ---- fondo: el juego (lo pinta quien llama) con velo; mitad derecha opaca
@@ -779,6 +794,13 @@ impl Sala {
         }
         // opciones de la sala (admin)
         if self.options.is_some() {
+            self.opciones(ui, p, l, cx, d, input, act);
+        }
+    }
+
+    /// Opciones de la sala (admin): interruptores y número de plazas.
+    #[allow(clippy::too_many_arguments)]
+    fn opciones(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, input: bool, act: &mut Option<Action>) {
             let r = l.r(cx + 60.0, 220.0, 760.0, 470.0);
             p.rect_filled(screen_of(l), 0.0, Color32::from_black_alpha(150));
             p.add(Shape::convex_polygon(skew_quad(r.translate(l.v(12.0, 12.0)), -2.0).to_vec(), G3, Stroke::NONE));
@@ -822,7 +844,6 @@ impl Sala {
             if let Some(v) = chips(p, ui, o.y + 380.0, &tx("Espectadores máx.", "Max spectators"), &[0, 1, 2, 4, 8, 16], d.max_spec, "sala_spec") {
                 *act = Some(Action::Room(RoomCmd::MaxSpectators { max: v }));
             }
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
