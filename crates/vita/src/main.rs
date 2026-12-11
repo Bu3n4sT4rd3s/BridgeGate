@@ -9,6 +9,9 @@ mod cfg;
 mod sesion;
 mod ui;
 pub mod video;
+mod sps;
+mod caratulas;
+pub mod textos;
 mod audio;
 #[cfg(target_os = "vita")]
 mod input;

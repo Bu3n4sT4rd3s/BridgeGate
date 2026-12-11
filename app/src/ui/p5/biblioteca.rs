@@ -70,6 +70,14 @@ pub struct Biblioteca {
     last_id: Option<String>,
 }
 
+impl Biblioteca {
+    /// Juego elegido (la Vita carga solo las carátulas que se ven, alrededor de este).
+    #[cfg_attr(not(target_os = "vita"), allow(dead_code))]
+    pub fn elegido(&self) -> usize {
+        self.sel
+    }
+}
+
 fn tx(es: &str, en_: &str) -> String {
     if en() { en_.to_string() } else { es.to_string() }
 }

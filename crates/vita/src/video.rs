@@ -98,6 +98,7 @@ mod vita {
         w: u32,
         h: u32,
         created: bool,
+        sps_avisado: bool,
     }
 
     unsafe impl Send for Decoder {}
@@ -171,7 +172,7 @@ mod vita {
                     return Err(e);
                 }
             };
-            Ok(Self { hardware: true, ctrl, dec_block, out_block, out, out_size, es: Vec::with_capacity(256 * 1024), w: 0, h: 0, created: true })
+            Ok(Self { hardware: true, ctrl, dec_block, out_block, out, out_size, es: Vec::with_capacity(256 * 1024), w: 0, h: 0, created: true, sps_avisado: false })
         }
 
         /// Una unidad de acceso (fotograma completo en Annex B), en RGBA (convertida en CPU).
@@ -195,6 +196,14 @@ mod vita {
                 }
                 (self.w, self.h) = (w, h);
             }
+            // SPS sin `bitstream_restriction` (h264_mf): si no, el decodificador retiene fotogramas
+            // y el vídeo sale en negro varios segundos (ver sps.rs)
+            let arreglado = crate::sps::arreglar(data);
+            if arreglado.is_some() && !self.sps_avisado {
+                self.sps_avisado = true;
+                tracing::info!("vídeo: SPS sin restricción de reordenación; arreglado para no retener fotogramas");
+            }
+            let data = arreglado.as_deref().unwrap_or(data);
             // (el decodificador lee unos bytes de más: relleno a cero)
             self.es.clear();
             self.es.extend_from_slice(data);
