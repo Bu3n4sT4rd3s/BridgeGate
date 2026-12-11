@@ -45,3 +45,20 @@ archivo no existe y sale el teclado de la Vita.
    Intro + Mayús derecha en Vita3K), pestaña JUEGOS, abrir un juego, IMAGEN Y SONIDO (voz),
    desconectar y la Biblioteca ya con los juegos del PC de pruebas. En el Inicio se toca la
    opción (la pantalla recuerda la última elegida).
+
+## Windows (Vita3K con GPU real, aunque la sesión esté bloqueada)
+
+Con la sesión de Windows bloqueada no se puede capturar la ventana del juego ni mandarle teclas,
+así que la app tiene un modo de pruebas por archivo (`src/prueba.rs`): si existe
+`ux0:data/puente/prueba-ordenes.txt` lo lee, lo borra y ejecuta sus órdenes (`boton x`,
+`boton start+select 300`, `toque 480 300`, `trasero izq`, `stick 0 128`, `espera 1000`,
+`captura nombre` → `ux0:data/puente/capturas/nombre.bmp`). En una Vita real no existe.
+
+Scripts en `windows/` (PowerShell, se ejecutan en el PC desde una carpeta con el VPK en `vpk\`):
+- `instalar.ps1`: descarga Vita3K (`%USERPROFILE%\Vita3K-puente`), instala el firmware
+  (`PSVUPDAT.PUP`, `PSP2UPDAT.PUP` junto al script) y el VPK. Si el firmware principal falla a la
+  primera (se cierra en 4 s), repetir `--firmware`.
+- `ronda.ps1 [-instalar 1] [-espera s] [-teclado archivo]`: (re)instala, arranca Bridge;Gate si no
+  está abierto, copia `o.txt` como órdenes, espera y convierte las capturas a PNG en `fotos\`.
+En `config.yml` de Vita3K: `backend-renderer: OpenGL` y `disable-surface-sync: false` (si no, las
+capturas salen negras).
