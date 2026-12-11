@@ -1007,8 +1007,10 @@ impl Salon {
             let off = 16.0 * (1.0 - k);
             // (los avisos de Bridge;Gate van como línea del sistema, sin foto)
             if from.is_empty() || from == "Bridge;Gate" {
-                yb -= 20.0;
-                let g = galley(&clip, l, &format!("— {} —", msgs[0].to_uppercase()), mono(), 13.0, 3.0, G4.gamma_multiply(k));
+                // (las largas —«INVITACIÓN ENVIADA A …» con varios nombres— en varias líneas dentro del
+                // chat: antes salían en una sola, cortadas por los lados)
+                let g = galley_wrap(&clip, l, &format!("— {} —", msgs[0].to_uppercase()), mono(), 13.0, 3.0, G4.gamma_multiply(k), w - 48.0, 3);
+                yb -= 4.0 + g.size().y / l.scale;
                 clip.galley(l.p(cx + w / 2.0, yb + off) - egui::vec2(g.size().x / 2.0, 0.0), g, G4);
                 yb -= 16.0;
             } else {

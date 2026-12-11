@@ -201,23 +201,39 @@ impl App {
     pub(super) fn bytes_tex(&mut self, ctx: &egui::Context, key: String, bytes: &[u8]) -> Option<egui::TextureHandle> {
         if profile::is_gif(bytes) {
             if !self.anims.contains_key(&key) {
-                // (en la memoria de la gráfica: a lo sumo 60 imágenes y 960 px de ancho; antes eran hasta
-                // 120 a tamaño completo, cientos de MB, y en gráficas integradas se hundían los FPS)
-                let raw = profile::gif_frames(bytes, 120);
-                let step = raw.len().div_ceil(60).max(1);
-                let mut merged: Vec<(image::RgbaImage, u32)> = Vec::new();
-                for (i, (img, ms)) in raw.into_iter().enumerate() {
-                    if i % step == 0 {
-                        merged.push((img, ms));
-                    } else if let Some(last) = merged.last_mut() {
-                        last.1 += ms;
-                    }
+                // (decodificar un GIF de 1 MB —hasta 120 imágenes— tarda: en otro hilo, para que la
+                // pantalla no se quede congelada mientras; aquí solo se suben las imágenes ya hechas.
+                // En la memoria de la gráfica: a lo sumo 60 imágenes y 960 px de ancho)
+                let job = self.anim_jobs.entry(key.clone()).or_insert_with(|| {
+                    let slot: std::sync::Arc<std::sync::Mutex<Option<Vec<(image::RgbaImage, u32)>>>> = Default::default();
+                    let (out, data, ctx) = (slot.clone(), bytes.to_vec(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let raw = profile::gif_frames(&data, 120);
+                        let step = raw.len().div_ceil(60).max(1);
+                        let mut merged: Vec<(image::RgbaImage, u32)> = Vec::new();
+                        for (i, (img, ms)) in raw.into_iter().enumerate() {
+                            if i % step == 0 {
+                                merged.push((fit_width(img, 960), ms));
+                            } else if let Some(last) = merged.last_mut() {
+                                last.1 += ms;
+                            }
+                        }
+                        *out.lock().unwrap() = Some(merged);
+                        ctx.request_repaint();
+                    });
+                    slot
+                });
+                let done = job.lock().unwrap().take();
+                let merged = done?;
+                self.anim_jobs.remove(&key);
+                // (las de una versión anterior de la misma imagen ya no se verán: fuera de la gráfica)
+                if let Some(base) = key.rsplit_once(':').map(|(b, _)| format!("{b}:")) {
+                    self.anims.retain(|k, _| !k.starts_with(&base));
                 }
                 let frames: Vec<(egui::TextureHandle, u32)> = merged
                     .into_iter()
                     .enumerate()
                     .map(|(i, (img, ms))| {
-                        let img = fit_width(img, 960);
                         let size = [img.width() as usize, img.height() as usize];
                         (ctx.load_texture(format!("{key}#{i}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), SMOOTH), ms)
                     })
