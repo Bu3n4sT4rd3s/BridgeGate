@@ -80,6 +80,9 @@ cap 07e-sala-ficha
 toca 1471 432 1.2   # HACERLE ADMIN (peligrosa): primer toque, se arma
 cap 07e-sala-ficha-armada
 toca 1730 678 2     # CERRAR (abajo de la ficha)
+toca 330 420 2.5    # OPCIONES (las de la sala, aún las del PC en grande)
+cap 07e-sala-opciones
+toca 300 1000 1.5   # fuera: se cierran
 toca 998 328 2.5    # pestaña JUEGOS
 cap 07f-sala-juegos
 toca 998 202 2      # pestaña PARTIDA

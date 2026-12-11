@@ -209,6 +209,12 @@ impl Sala {
         let mut tocado = false;
         // (con la ficha o las opciones abiertas, lo de debajo no se toca)
         let libre = self.ficha.is_none() && self.options.is_none();
+        if self.ficha.is_none() {
+            set_mem(&ctx, "ficha_vista", false);
+        }
+        if self.options.is_none() {
+            set_mem(&ctx, "opc_vista", false);
+        }
         // ---- fondo: el juego detrás, tapado (el prototipo es opaco)
         p.rect_filled(screen, 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 246));
         // columna izquierda con su diagonal (#izq: 900 de ancho, abajo al 78 %) y la línea blanca
@@ -553,10 +559,13 @@ impl Sala {
         if self.options.is_some() {
             let s = l.scale * 1.45;
             let lk = Lienzo { origin: l.p(1210.0, 140.0) - vec2(1024.0, 220.0) * s, scale: s };
-            self.opciones(ui, p, &lk, 964.0, d, input, act);
+            let vista0: bool = mem(&ctx, "opc_vista");
+            self.opciones(ui, p, &lk, 964.0, d, input && vista0, act);
             // (tocar fuera, cerrar)
             let r = lk.r(1024.0, 220.0, 760.0, 470.0);
-            if input && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q))) {
+            let vista: bool = mem(&ctx, "opc_vista");
+            set_mem(&ctx, "opc_vista", true);
+            if input && vista && ctx.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q))) {
                 self.options = None;
             }
             *tocado = true;
@@ -667,6 +676,9 @@ impl Sala {
             return;
         };
         let items = Self::ficha_items(&*d, pl);
+        // (el toque que la abre no cuenta para sus botones: VER PERFIL cae justo debajo)
+        let input = input && mem::<bool>(&ctx, "ficha_vista");
+        set_mem(&ctx, "ficha_vista", true);
         let (x0, y0, w) = (1180.0, 80.0, 1100.0);
         let rows = items.len().div_ceil(2);
         let iy = y0 + 34.0 + 120.0 + 26.0;
