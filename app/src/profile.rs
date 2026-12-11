@@ -1530,9 +1530,48 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
     Some(e)
 }
 
+/// Permisos de alguien que entra con una invitación de la partida en curso: basta la invitación
+/// (aunque su nivel no tenga «entrar» o «unirse»), pero solo para jugar en esa partida: sin
+/// escritorio, sin PC bloqueado, sin apagar, sin portapapeles ni archivos y sin horario (quien
+/// invita está en la partida). Se respetan los bloqueos explícitos y los juegos denegados.
+pub fn invited(p: &Profile, level: Level, user: &str) -> Option<Perms> {
+    let base = match level {
+        Level::Mine => &p.access.mine,
+        Level::Friend => &p.access.friends,
+        Level::Guest => &p.access.guests,
+    };
+    let ex = p.access_ex.get(user);
+    if ex.is_some_and(|o| o.blocked) {
+        return None;
+    }
+    let mut e = Perms::play_only(false);
+    e.denied = ex.and_then(|o| o.denied.clone()).unwrap_or_else(|| base.denied.clone());
+    Some(e)
+}
+
 #[cfg(test)]
 mod tests_accesos {
     use super::*;
+
+    #[test]
+    fn invitacion_basta_solo_para_jugar() {
+        let mut p = Profile::default();
+        // el dueño cierra amigos y códigos del todo, y a «ana» además le da escritorio
+        p.access.friends.enter = false;
+        p.access.guests.enter = false;
+        p.access.friends.denied = vec!["Juego X".into()];
+        p.access_ex.insert("ana".into(), PermsOver { desktop: Some(true), files: Some(true), ..Default::default() });
+        assert!(effective(&p, Level::Friend, "ana").is_none());
+        let a = invited(&p, Level::Friend, "ana").unwrap();
+        assert!(a.enter && a.multi && a.multi_max == 8 && !a.ask);
+        assert!(!a.desktop && !a.locked && !a.power && !a.clipboard && !a.files);
+        assert!(a.week.is_none() && a.schedule.is_none() && a.days.is_empty() && a.daily_min.is_none());
+        assert_eq!(a.denied, vec!["Juego X".to_string()]);
+        assert!(invited(&p, Level::Guest, "desconocido").is_some());
+        // bloqueado explícitamente: ni con invitación
+        p.access_ex.insert("pepe".into(), PermsOver { blocked: true, ..Default::default() });
+        assert!(invited(&p, Level::Friend, "pepe").is_none());
+    }
 
     #[test]
     fn niveles_con_excepciones() {

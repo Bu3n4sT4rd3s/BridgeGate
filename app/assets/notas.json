@@ -1,5 +1,19 @@
 [
   {
+    "build": 447,
+    "fecha": "11.12",
+    "items": [
+      [
+        "arreglo",
+        "Sala: con una invitación de la partida ya se entra, aunque ese PC no te haya dado permisos (solo para jugar: sin escritorio, archivos ni portapapeles)"
+      ],
+      [
+        "arreglo",
+        "Sala: con el PC bloqueado, invitar avisa de que hay que desbloquearlo primero (antes los invitados veían «no tienes permiso»)"
+      ]
+    ]
+  },
+  {
     "build": 445,
     "fecha": "10.12",
     "items": [
