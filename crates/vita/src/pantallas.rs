@@ -697,10 +697,10 @@ impl App {
                     frame: Vec::new(),
                 }).collect();
                 let me = r.me();
-                let role = me.map(|m| if m.spectator { t("ESPECTADOR · SOLO MIRAS", "SPECTATOR · WATCHING") } else { format!("J{} · {}", m.slot.max(1), t("JUEGAS CON LA VITA", "PLAYING ON THE VITA")) }).unwrap_or_default();
+                let role = me.map(|m| if m.spectator { t("ESPECTADOR · SOLO MIRAS", "SPECTATOR · WATCHING") } else { format!("J{} · {}", m.slot.max(1), rol_aparato()) }).unwrap_or_default();
                 (players, r.i_am_admin(), me.map(|m| m.label()).unwrap_or_default(), role)
             }
-            None => (Vec::new(), false, String::new(), t("JUEGAS CON LA VITA", "PLAYING ON THE VITA")),
+            None => (Vec::new(), false, String::new(), rol_aparato()),
         };
         let mut reqs: Vec<Req> = Vec::new();
         if let (Some(r), true) = (&room, admin) {
@@ -759,6 +759,8 @@ impl App {
             search: &mut search,
             in_game,
             notices: 0,
+            #[cfg(target_os = "android")]
+            micro: voz.load(std::sync::atomic::Ordering::Relaxed),
         };
         let mut ui = root.new_child(egui::UiBuilder::new().max_rect(screen));
         let act = scr.ui(&mut ui, data, input);
@@ -793,7 +795,19 @@ impl App {
                 }
                 self.sala_form = None;
             }
+            // (en el móvil DESCONECTAR ya pide dos toques: spec-android §4)
+            #[cfg(target_os = "android")]
+            Some(Action::Disconnect) => {
+                self.sala = None;
+                self.salir_partida();
+            }
+            #[cfg(not(target_os = "android"))]
             Some(Action::Disconnect) => self.sala_disc = true,
+            #[cfg(target_os = "android")]
+            Some(Action::Micro) => {
+                let on = !voz.load(std::sync::atomic::Ordering::Relaxed);
+                voz.store(on, std::sync::atomic::Ordering::Relaxed);
+            }
             Some(Action::Room(c)) => {
                 let _ = ordenes.send(Orden::Sala(c));
             }
@@ -847,17 +861,28 @@ impl App {
             }
         }
         let screen = root.max_rect();
-        let l = p5::Lienzo::fit(screen);
-        let cr = p5::sala::content_rect(&l);
         let form = self.sala_form.get_or_insert_with(|| Box::new(p5::form::Form::new("sala_tab")));
         if form.tab != tab {
             **form = p5::form::Form::new("sala_tab");
             form.tab = tab;
         }
-        let mut ui = root.new_child(egui::UiBuilder::new().max_rect(cr));
         let title = match tab { 2 => t("IMAGEN Y SONIDO", "PICTURE AND SOUND"), 4 => "BRIDGE;GATE".to_string(), _ => t("ESE PC", "THAT PC") };
-        p5::heavy(ui.painter(), &l, 964.0, 172.0, egui::Align2::LEFT_CENTER, &title, 40.0, p5::B);
-        let ev = form.ui(&mut ui, &l, 964.0, 216.0, 850.0, 770.0, &mut rows, input);
+        // (en el móvil, en la zona de contenido de spec-android §4, 1,2 veces más grande)
+        #[cfg(target_os = "android")]
+        let ev = {
+            let (l, x, y, w, h) = p5::sala::movil::lienzo_formulario(screen);
+            p5::sala::movil::titulo_formulario(&root.painter_at(screen), screen, &title);
+            let mut ui = root.new_child(egui::UiBuilder::new().max_rect(l.r(x - 20.0, y - 10.0, w + 40.0, h + 20.0)));
+            form.ui(&mut ui, &l, x, y, w, h, &mut rows, input)
+        };
+        #[cfg(not(target_os = "android"))]
+        let ev = {
+            let l = p5::Lienzo::fit(screen);
+            let cr = p5::sala::content_rect(&l);
+            let mut ui = root.new_child(egui::UiBuilder::new().max_rect(cr));
+            p5::heavy(ui.painter(), &l, 964.0, 172.0, egui::Align2::LEFT_CENTER, &title, 40.0, p5::B);
+            form.ui(&mut ui, &l, 964.0, 216.0, 850.0, 770.0, &mut rows, input)
+        };
         if let Some((i, e)) = ev {
             let mut c = crate::cfg::get();
             match (&rows[i], keys[i]) {
@@ -880,4 +905,18 @@ impl App {
             }
         }
     }
+}
+
+/// Con qué juegas (el papel de la sala): la Vita; en el móvil, el mando táctil, un mando o el teclado.
+fn rol_aparato() -> String {
+    #[cfg(target_os = "android")]
+    {
+        return match crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::textos::MODO_TECLADO => t("JUEGAS CON EL TECLADO", "PLAYING ON THE KEYBOARD"),
+            crate::textos::MODO_MANDO => t("JUEGAS CON EL MANDO", "PLAYING ON THE CONTROLLER"),
+            _ => t("JUEGAS CON EL MANDO TÁCTIL", "PLAYING ON THE TOUCH CONTROLLER"),
+        };
+    }
+    #[allow(unreachable_code)]
+    t("JUEGAS CON LA VITA", "PLAYING ON THE VITA")
 }
