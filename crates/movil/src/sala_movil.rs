@@ -746,10 +746,15 @@ impl Sala {
             }
             geom::line(p, &q, true, l.stroke(if on { 6.0 } else { 4.0 }, B));
             let fg = if arm { N } else { B };
-            txt(p, ix + 30.0, iyy + 52.0, label, bcb(), 38.0, 0.0, fg, Align2::LEFT_CENTER);
-            if *confirm {
-                let hint = if arm { tx("OTRA VEZ PARA CONFIRMAR", "AGAIN TO CONFIRM") } else { tx("TOCA DOS VECES", "TAP TWICE") };
-                txt(p, ix + colw - 24.0, iyy + 52.0, &hint, mono(), 16.0, 2.0, if arm { N } else { G5 }, Align2::RIGHT_CENTER);
+            if arm {
+                // armada: el aviso, más largo, va debajo del texto para no pisarlo
+                txt(p, ix + 30.0, iyy + 40.0, label, bcb(), 38.0, 0.0, fg, Align2::LEFT_CENTER);
+                txt(p, ix + 26.0, iyy + 78.0, &tx("OTRA VEZ PARA CONFIRMAR", "AGAIN TO CONFIRM"), mono(), 16.0, 2.0, N, Align2::LEFT_CENTER);
+            } else {
+                txt(p, ix + 30.0, iyy + 52.0, label, bcb(), 38.0, 0.0, fg, Align2::LEFT_CENTER);
+                if *confirm {
+                    txt(p, ix + colw - 24.0, iyy + 52.0, &tx("TOCA DOS VECES", "TAP TWICE"), mono(), 16.0, 2.0, G5, Align2::RIGHT_CENTER);
+                }
             }
             let resp = ui.interact(l.r(ix, iyy, colw, 104.0), ui.id().with(("sala_m_ficha", i)), egui::Sense::click());
             if resp.clicked() && input {
