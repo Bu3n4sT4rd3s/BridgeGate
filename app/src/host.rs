@@ -481,6 +481,12 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 // devolvía None, que aquí significa «aceptar». Los emparejados del sistema
                 // antiguo conservan sus permisos guardados.
                 let legacy = || Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key);
+                // Invitado de la partida con el PC bloqueado: el agente enseñaría la pantalla
+                // entera (bloqueo/escritorio), no un juego. No se admite; que lo desbloquee antes.
+                if win::desktop::is_agent() && crate::account::guest(key).is_some_and(|g| g.invited) {
+                    info!("invitado rechazado: el PC está bloqueado (el servicio no admite invitados)");
+                    return Some(agent_no_guests().into());
+                }
                 let Some(c) = peer_cfg(key).or_else(legacy) else {
                     info!("conexión rechazada: sin permiso para entrar");
                     return Some("no tienes permiso para entrar en este PC".into());
@@ -539,7 +545,8 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         return Some(format!("en este PC solo puedes jugar en partidas de hasta {} jugadores", c.multi_max));
                     }
                     // quién puede entrar en las salas (Compartir): con código / amigos (mis PCs siempre)
-                    if guest.is_some() && !prof.room_codes {
+                    // (la invitación de la partida no es un código: vale aunque los códigos estén cerrados)
+                    if guest.as_ref().is_some_and(|g| !g.invited) && !prof.room_codes {
                         return Some("en este PC no se entra con código ahora".into());
                     }
                     if guest.is_none() && crate::account::owner(key).is_none() && !prof.room_friends {
@@ -1011,6 +1018,24 @@ static BYE_RECONNECT: AtomicBool = AtomicBool::new(false);
 static VIGIA: AtomicBool = AtomicBool::new(false);
 /// (vigía) alguien sin permiso de escritorio quiso entrar: abrir el Puente del usuario.
 static VIGIA_PIDE: AtomicBool = AtomicBool::new(false);
+/// (agente) Por qué no entra un invitado de la partida: con el PC bloqueado solo se vería la
+/// pantalla de bloqueo; de vigía (Puente cerrado) se está abriendo el del usuario.
+fn agent_no_guests() -> &'static str {
+    if win::service::watch_mode() {
+        "Bridge;Gate se está abriendo en ese PC: pide que te vuelvan a invitar en unos segundos"
+    } else {
+        "ese PC está bloqueado y ahora solo se ve su pantalla de bloqueo: podrás entrar cuando quien te invitó lo desbloquee y te vuelva a invitar"
+    }
+}
+
+/// (agente) Aviso a quien intenta invitar.
+fn agent_no_invite() -> &'static str {
+    if win::service::watch_mode() {
+        "Bridge;Gate se está abriendo en este PC: vuelve a invitar en unos segundos, cuando se reconecte"
+    } else {
+        "este PC está bloqueado: desbloquéalo (escribe la contraseña de Windows) y vuelve a invitar. Con el PC bloqueado no pueden entrar invitados"
+    }
+}
 
 /// ¿Atiende este proceso? El agente, siempre (el servicio decide cuándo existe); el Puente del
 /// usuario cede mientras el PC está bloqueado si el servicio está instalado.
@@ -1270,6 +1295,10 @@ fn peer_cfg(key: &str) -> Option<store::PairedClient> {
     let g = crate::account::guest(key)?;
     let friend = crate::account::info().is_some_and(|i| i.friends.iter().any(|f| f.name == g.user));
     let level = if friend { Level::Friend } else { Level::Guest };
+    // con invitación de la partida basta (solo para jugar en ella), aunque su nivel no entre
+    if g.invited {
+        return crate::profile::invited(&prof, level, &g.user).map(|p| from(g.device, g.user, p));
+    }
     crate::profile::effective(&prof, level, &g.user).map(|p| from(g.device, g.user, p))
 }
 
@@ -2013,6 +2042,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         if let Some((_, reply, _)) = s.asks.remove(&id) {
                             let _ = reply.send(ok);
                         }
+                    }
+                    // (con el PC bloqueado no se admiten invitados: avisar en vez de mandar una invitación inútil)
+                    Ok(crate::room::Applied::Invite(..) | crate::room::Applied::Code(..)) if win::desktop::is_agent() => {
+                        send(&transport, &s.tx, kind::NOTICE, agent_no_invite().as_bytes());
                     }
                     Ok(crate::room::Applied::Invite(to, admin, spectator)) => {
                         if admin || crate::profile::profile_cached().room_others_invite {
