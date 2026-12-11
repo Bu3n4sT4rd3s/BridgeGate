@@ -6,7 +6,7 @@ set -e
 cd "$(dirname "$0")"
 NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-/root/android-sdk/android-ndk-r27d}}
 API=28
-export ANDROID_NDK_HOME=$NDK ANDROID_NDK_ROOT=$NDK LIBOPUS_NO_PKG=1 LIBOPUS_STATIC=1
+export ANDROID_NDK_HOME=$NDK ANDROID_NDK_ROOT=$NDK LIBOPUS_NO_PKG=1 LIBOPUS_STATIC=1 CMAKE_POLICY_VERSION_MINIMUM=3.5
 command -v cmake >/dev/null || export PATH=/root/android-sdk/cmake-3.31.6-linux-x86_64/bin:$PATH
 TC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 what=${1:-build}; shift || true
@@ -21,6 +21,7 @@ for abi in $abis; do
   export CARGO_TARGET_${T}_LINKER=$TC/${t}${API}-clang
   export EGL_NO_PKG_CONFIG=1
   export CC_${t//-/_}=$TC/${t}${API}-clang
+  export CXX_${t//-/_}=$TC/${t}${API}-clang++
   export AR_${t//-/_}=$TC/llvm-ar
   export RANLIB_${t//-/_}=$TC/llvm-ranlib
   if [ "$what" = check ]; then
