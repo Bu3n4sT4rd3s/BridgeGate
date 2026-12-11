@@ -7,7 +7,8 @@
 //! - el resto sale como botones abajo a la derecha (derecha 60, abajo 50, 96 px, borde 4, skewX
 //!   −10°, BC 34), como mucho 4: si hay más, 3 y «MÁS», que abre la lista;
 //! - al tocar uno, la pantalla recibe la tecla como si se hubiera pulsado.
-//! La letra de la tecla solo sale con un teclado físico conectado (`textos::MODO`).
+//! La letra de la tecla solo sale con un teclado físico conectado; con mando, el botón que la hace
+//! (Y = V, SELECT = N), y en táctil nada (`textos::MODO`).
 use crate::ui::p5::{self, B, Lienzo, N};
 use egui::{Color32, Key, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use std::sync::Mutex;
@@ -46,6 +47,12 @@ fn nota(tecla_txt: &str, key: Key, nombre: &str, rect: Option<Rect>) {
 
 /// Un texto de la pantalla (antes de cambiar las teclas) y su caja: anota sus «[X]».
 pub fn nota_texto(s: &str, r: Rect) {
+    // las líneas de ayuda («↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO»): sus atajos de letra
+    for (k, nombre) in crate::textos::atajos_de_linea(s) {
+        if let Some(key) = tecla(k) {
+            nota(k, key, nombre, Some(r));
+        }
+    }
     if !s.contains('[') {
         return;
     }
@@ -62,7 +69,13 @@ pub fn nota_texto(s: &str, r: Rect) {
 /// La lista de teclas de una pantalla (`p5::keys_help`).
 pub fn nota_lista(keys: &[(&str, &str)]) {
     for (k, que) in keys {
-        if let Some(key) = tecla(k) {
+        // (en una lista, Q y E sí son atajos: «E editar» del perfil; en los textos son las pestañas)
+        let key = match *k {
+            "Q" => Some(Key::Q),
+            "E" => Some(Key::E),
+            _ => tecla(k),
+        };
+        if let Some(key) = key {
             nota(k, key, que, None);
         }
     }
@@ -99,7 +112,16 @@ pub fn frame(ctx: &egui::Context, screen: Rect) -> Option<Key> {
         *MAS_ABIERTO.lock().unwrap() = false;
         return None;
     }
-    let teclado = crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed) == crate::textos::MODO_TECLADO;
+    // lo que va en la cajita tras el nombre: con teclado, la tecla; con mando, su botón (si lo tiene);
+    // en táctil, nada (spec-android §3)
+    let modo = crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed);
+    let cajita = |t: &str| -> Option<String> {
+        match modo {
+            crate::textos::MODO_TECLADO => Some(t.to_string()),
+            crate::textos::MODO_MANDO => crate::textos::glifo(t, true).map(str::to_string),
+            _ => None,
+        }
+    };
     let scale = (screen.width() / 2400.0).min(screen.height() / 1080.0);
     let l = Lienzo { origin: screen.center() - vec2(2400.0, 1080.0) * scale / 2.0, scale };
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("atajos_movil")));
@@ -108,7 +130,7 @@ pub fn frame(ctx: &egui::Context, screen: Rect) -> Option<Key> {
     let mas_txt = if p5::en() { "MORE" } else { "MÁS" };
     let ancho = |nombre: &str, tec: Option<&str>| -> f32 {
         let g = p5::galley(&p, &l, nombre, p5::bc(), 34.0, 0.0, B);
-        let tk = tec.filter(|_| teclado).map(|t| p5::galley(&p, &l, t, p5::bc(), 20.0, 0.0, N).size().x / l.scale + 30.0).unwrap_or(0.0);
+        let tk = tec.and_then(|t| cajita(t)).map(|t| p5::galley(&p, &l, &t, p5::bc(), 20.0, 0.0, N).size().x / l.scale + 30.0).unwrap_or(0.0);
         g.size().x / l.scale + 68.0 + tk
     };
     let mut rects: Vec<(Rect, Option<usize>)> = Vec::new(); // (caja, índice en `botones`; None = MÁS)
@@ -141,7 +163,8 @@ pub fn frame(ctx: &egui::Context, screen: Rect) -> Option<Key> {
         for (n, (r, i)) in rects.iter().enumerate() {
             let resp = ui.interact(*r, egui::Id::new(("atajo_movil", n)), egui::Sense::click());
             let pulsado = resp.is_pointer_button_down_on();
-            pintar(&p, &l, *r, i.map(|i| botones[i].nombre.as_str()).unwrap_or(mas_txt), i.map(|i| botones[i].tecla.as_str()).filter(|_| teclado), pulsado || (i.is_none() && abierto));
+            let tk = i.and_then(|i| cajita(&botones[i].tecla));
+            pintar(&p, &l, *r, i.map(|i| botones[i].nombre.as_str()).unwrap_or(mas_txt), tk.as_deref(), pulsado || (i.is_none() && abierto));
             if resp.clicked() {
                 tocado = Some(*i);
             }

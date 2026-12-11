@@ -122,7 +122,8 @@ impl Ajustes {
         let tw = 124.0 + cut_title(&app, &l, 124.0 - 200.0 * (1.0 - t), 232.0, &tx("AJUSTES", "SETTINGS"), 64.0, 41);
         // chips «Q» y «E» a los lados de las pestañas (como en Biblioteca)
         let key = |x: f32, k: &str| -> f32 {
-            let g = galley(&app, &l, k, mono(), 15.0, 0.0, N);
+            let Some(k) = key_cap(k) else { return x };
+            let g = galley(&app, &l, &k, mono(), 15.0, 0.0, N);
             let r = Rect::from_min_size(l.p(x, 186.0) - vec2(0.0, g.size().y / 2.0 + l.s(2.0)), g.size() + l.v(16.0, 4.0));
             app.rect_filled(r, 0.0, G5);
             app.galley(r.min + l.v(8.0, 2.0), g, N);

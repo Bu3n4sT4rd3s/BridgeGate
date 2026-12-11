@@ -179,6 +179,7 @@ fn android_main(aapp: AndroidApp) {
         let dedos = ent.dedos.clone();
         let hay_mando = ent.hay_mando;
         let botones_atajos = !mando_activo && !(jugando && app.sala.is_none()) && !quiere;
+        modo_de_prueba();
         let mut out = ctx.run_ui(input, |ui| {
             app.ui(ui);
             if botones_atajos {
@@ -208,4 +209,32 @@ fn android_main(aapp: AndroidApp) {
         p.paint(&mut out.textures_delta, prims, out.pixels_per_point, con_video);
     }
     tracing::info!("fin");
+}
+
+/// Solo para la prueba del emulador: `adb shell setprop debug.puente.modo tactil|mando|teclado` fija
+/// cómo se enseñan las teclas (el emulador no tiene teclado físico de verdad). Sin la propiedad (lo
+/// normal, también en un móvil), nada. Se mira una vez por segundo.
+fn modo_de_prueba() {
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering::Relaxed};
+    static ULTIMA: AtomicU64 = AtomicU64::new(0);
+    static FORZADO: AtomicU8 = AtomicU8::new(255);
+    let ahora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if ULTIMA.swap(ahora, Relaxed) != ahora {
+        let mut buf = [0u8; 92]; // PROP_VALUE_MAX
+        let n = unsafe { libc::__system_property_get(c"debug.puente.modo".as_ptr(), buf.as_mut_ptr() as *mut libc::c_char) };
+        let v = std::str::from_utf8(&buf[..n.max(0) as usize]).unwrap_or("");
+        FORZADO.store(
+            match v {
+                "tactil" => crate::textos::MODO_TACTIL,
+                "mando" => crate::textos::MODO_MANDO,
+                "teclado" => crate::textos::MODO_TECLADO,
+                _ => 255,
+            },
+            Relaxed,
+        );
+    }
+    let f = FORZADO.load(Relaxed);
+    if f != 255 {
+        crate::textos::MODO.store(f, Relaxed);
+    }
 }

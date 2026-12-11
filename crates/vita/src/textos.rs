@@ -9,6 +9,10 @@ use std::sync::Mutex;
 
 /// Frases enteras (primero) y luego palabras sueltas.
 const FRASES: &[(&str, &str)] = &[
+    // (escribir en el chat de la sala: se toca el campo, no hay Ctrl+Mayús+T)
+    ("CTRL + MAYÚS + T", ""),
+    ("CTRL + SHIFT + T", ""),
+    (" (T)", ""),
     ("CTRL + MAYÚS + O", "START + SELECT"),
     ("CTRL + SHIFT + O", "START + SELECT"),
     ("CMD + MAYÚS + O", "START + SELECT"),
@@ -97,6 +101,9 @@ const FRASES_DISPOSITIVO: &[(&str, &str)] = &[
 
 #[cfg(target_os = "android")]
 const FRASES_MANDO: &[(&str, &str)] = &[
+    ("CTRL + MAYÚS + T", ""),
+    ("CTRL + SHIFT + T", ""),
+    (" (T)", ""),
     ("JUEGAS CON LA VITA", "JUEGAS CON EL MÓVIL"),
     ("PLAYING ON THE VITA", "PLAYING ON THE PHONE"),
     ("LA VITA NO COMPARTE SU PANTALLA", "EL MÓVIL NO COMPARTE SU PANTALLA"),
@@ -132,8 +139,14 @@ const FRASES_MANDO: &[(&str, &str)] = &[
 const ENTEROS_MANDO: &[(&str, &str)] = &[("Q", "LB"), ("E", "RB"), ("[Q]", "[LB]"), ("[E]", "[RB]")];
 #[cfg(target_os = "android")]
 const PALABRAS_MANDO: &[(&str, &str)] = &[("ENTER", "A"), ("INTRO", "A"), ("Enter", "A"), ("Intro", "A"), ("ESC", "B"), ("Esc", "B"), ("TAB", "X"), ("Tab", "X")];
+/// En táctil, las cajitas que solo son una tecla de moverse (las pestañas se tocan) no dicen nada.
+#[cfg(target_os = "android")]
+const ENTEROS_TACTIL: &[(&str, &str)] = &[("Q · E", ""), ("Q", ""), ("E", ""), ("[Q]", ""), ("[E]", "")];
 #[cfg(target_os = "android")]
 const FRASES_TACTIL: &[(&str, &str)] = &[
+    ("CTRL + MAYÚS + T", ""),
+    ("CTRL + SHIFT + T", ""),
+    (" (T)", ""),
     ("JUEGAS CON LA VITA", "JUEGAS CON EL MÓVIL"),
     ("PLAYING ON THE VITA", "PLAYING ON THE PHONE"),
     ("LA VITA NO COMPARTE SU PANTALLA", "EL MÓVIL NO COMPARTE SU PANTALLA"),
@@ -150,6 +163,120 @@ const FRASES_TACTIL: &[(&str, &str)] = &[
     ("CLIC EN UNA PERSONA", "TOCA UNA PERSONA"),
     ("CLICK A PERSON", "TAP A PERSON"),
 ];
+
+/// Cómo se enseña una tecla del PC en este aparato (las cajitas sueltas: «ENTER FICHA», las pestañas
+/// Q · E…): `Some(lo que va en la cajita)` o `None` = sin cajita (el elemento se toca).
+/// - Vita: el botón (✕ ◯ □ △ SELECT L R) o nada si la tecla no tiene botón.
+/// - Android: con teclado, la tecla; con mando, su botón (A B X Y SELECT LB RB) o nada; táctil, nada.
+pub fn tecla_visible(k: &str) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        return match MODO.load(std::sync::atomic::Ordering::Relaxed) {
+            MODO_TECLADO => Some(k.to_string()),
+            MODO_MANDO => glifo(k, true).map(str::to_string),
+            _ => None,
+        };
+    }
+    #[allow(unreachable_code)]
+    glifo(k, false).map(str::to_string)
+}
+
+/// El botón del mando que hace de la tecla `k` (mando de Android = `true`; Vita = `false`).
+/// Las mismas que `entrada.rs` / `input.rs`: A/✕ = Intro, B/◯ = Esc, X/□ = Tab, Y/△ = V,
+/// SELECT = N, LB/L = Q, RB/R = E.
+pub fn glifo(k: &str, android: bool) -> Option<&'static str> {
+    let i = match k {
+        "ENTER" | "INTRO" | "Enter" | "Intro" | "⏎" => 0,
+        "ESC" | "Esc" => 1,
+        "TAB" | "Tab" => 2,
+        "V" => 3,
+        "N" => 4,
+        "Q" => 5,
+        "E" => 6,
+        _ => return None,
+    };
+    Some(if android { ["A", "B", "X", "Y", "SELECT", "LB", "RB"][i] } else { ["✕", "◯", "□", "△", "SELECT", "L", "R"][i] })
+}
+
+/// Teclas de moverse por la interfaz con las que empiezan los trozos de una línea de ayuda.
+const NAV: &[&str] = &["↑↓", "← →", "←→", "ENTER", "INTRO", "ESC", "TAB", "Q E"];
+
+fn tecla_de(seg: &str) -> Option<(&str, &str)> {
+    let seg = seg.trim();
+    for n in NAV {
+        if seg == *n {
+            return Some((n, ""));
+        }
+        if let Some(r) = seg.strip_prefix(n).and_then(|r| r.strip_prefix(' ')) {
+            return Some((n, r));
+        }
+    }
+    None
+}
+
+/// ¿Es una línea de ayuda de teclas? («↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO»): trozos con
+/// « · » y alguno empieza por una tecla de moverse. (Así «A BRIDGE;GATE · …» no es una tecla A.)
+pub fn es_linea_ayuda(s: &str) -> bool {
+    // (o un solo trozo que empieza por una tecla de moverse y un espacio: «ESC CERRAR»)
+    (s.contains(" · ") && s.split(" · ").any(|seg| tecla_de(seg).is_some())) || tecla_de(s).is_some_and(|(_, r)| !r.is_empty() && !s.contains(" · "))
+}
+
+/// Los atajos de letra de una línea de ayuda: («R», «POR DEFECTO»).
+pub fn atajos_de_linea(s: &str) -> Vec<(&str, &str)> {
+    if !es_linea_ayuda(s) {
+        return Vec::new();
+    }
+    s.split(" · ")
+        .filter_map(|seg| {
+            let seg = seg.trim();
+            if tecla_de(seg).is_some() {
+                return None;
+            }
+            let (k, r) = seg.split_once(' ')?;
+            let una = k.len() == 1 && (k.as_bytes()[0].is_ascii_uppercase() || k == "/");
+            (una && !r.trim().is_empty()).then_some((k, r.trim()))
+        })
+        .collect()
+}
+
+/// Una línea de ayuda sin teclado: en táctil se quitan los trozos de teclas (moverse no hace falta y
+/// los atajos de letra salen como botones); con mando, las teclas de moverse pasan a sus botones y
+/// los atajos de letra se quitan (salen como botones), salvo los que tienen botón (V → Y, N → SELECT).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn linea_ayuda(s: &str, modo: u8) -> String {
+    // «ENTER · SUS EXCEPCIONES»: la tecla sola y lo que hace; en táctil sobra entera
+    let segs: Vec<&str> = s.split(" · ").collect();
+    if modo != MODO_MANDO && segs.len() == 2 && tecla_de(segs[0]).is_some_and(|(_, r)| r.is_empty()) {
+        return String::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for seg in s.split(" · ") {
+        let t = seg.trim();
+        if let Some((k, r)) = tecla_de(t) {
+            if modo == MODO_MANDO {
+                let g = match k {
+                    "Q E" => Some("LB RB"),
+                    "↑↓" | "← →" | "←→" => Some(k),
+                    _ => glifo(k, true),
+                };
+                if let Some(g) = g {
+                    out.push(if r.is_empty() { g.to_string() } else { format!("{g} {r}") });
+                }
+            }
+            continue;
+        }
+        if let Some((k, r)) = t.split_once(' ').filter(|(k, _)| k.len() == 1 && (k.as_bytes()[0].is_ascii_uppercase() || *k == "/")) {
+            if modo == MODO_MANDO {
+                if let Some(g) = glifo(k, true) {
+                    out.push(format!("{g} {r}"));
+                }
+            }
+            continue;
+        }
+        out.push(t.to_string());
+    }
+    out.join(" · ")
+}
 
 /// Quita las etiquetas de teclas «[X]» (hasta 6 caracteres sin espacios) con el espacio de delante.
 #[cfg(target_os = "android")]
@@ -222,7 +349,7 @@ fn cambiar(s: &str) -> Option<String> {
         let tactil = modo == MODO_TACTIL;
         // (con teclado físico, las teclas del PC tal cual; solo cambia «la Vita» por el móvil)
         let (enteros, frases, palabras): (&[(&str, &str)], &[(&str, &str)], &[(&str, &str)]) = match modo {
-            MODO_TACTIL => (&[], FRASES_TACTIL, &[]),
+            MODO_TACTIL => (ENTEROS_TACTIL, FRASES_TACTIL, &[]),
             MODO_MANDO => (ENTEROS_MANDO, FRASES_MANDO, PALABRAS_MANDO),
             _ => (&[], &[], &[]),
         };
@@ -234,6 +361,9 @@ fn cambiar(s: &str) -> Option<String> {
             if t.contains(a) {
                 t = t.replace(a, b);
             }
+        }
+        if modo != MODO_TECLADO && es_linea_ayuda(&t) {
+            return Some(linea_ayuda(&t, modo)).filter(|x| x != s);
         }
         for (a, b) in frases {
             if t.contains(a) {
@@ -301,5 +431,37 @@ mod tests {
         assert_eq!(adaptar("+ AÑADIR JUEGO [N]"), "+ AÑADIR JUEGO [SELECT]");
         assert_eq!(adaptar("Q"), "L");
         assert_eq!(adaptar("[<] VOLVER"), "[◯] VOLVER");
+        assert_eq!(adaptar("ESCRIBE UN MENSAJE… (T)"), "ESCRIBE UN MENSAJE…");
+    }
+
+    #[test]
+    fn lineas_de_ayuda() {
+        use super::{atajos_de_linea, es_linea_ayuda, glifo, tecla_visible};
+        assert!(es_linea_ayuda("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO"));
+        assert!(es_linea_ayuda("ESC CERRAR"));
+        assert!(!es_linea_ayuda("A BRIDGE;GATE · ESTE PC AÚN NO TIENE CUENTA"));
+        assert!(!es_linea_ayuda("ESCRITORIO · TABLA"));
+        assert_eq!(atajos_de_linea("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO"), vec![("R", "POR DEFECTO")]);
+        assert_eq!(atajos_de_linea("↑↓ AVISO · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR"), vec![("N", "ACTUALIZACIONES")]);
+        assert!(atajos_de_linea("A BRIDGE;GATE · ESTE PC AÚN NO TIENE CUENTA").is_empty());
+        assert_eq!(glifo("V", true), Some("Y"));
+        assert_eq!(glifo("ENTER", false), Some("✕"));
+        assert_eq!(glifo("D", true), None);
+        // (Vita)
+        assert_eq!(tecla_visible("ENTER").as_deref(), Some("✕"));
+        assert_eq!(tecla_visible("D"), None);
+    }
+
+    #[test]
+    fn lineas_android() {
+        use super::{MODO_MANDO, MODO_TACTIL, linea_ayuda};
+        let l = "↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR";
+        assert_eq!(linea_ayuda(l, MODO_TACTIL), "");
+        assert_eq!(linea_ayuda(l, MODO_MANDO), "↑↓ AVISO · ← → BOTÓN · A · LB RB FILTRO · SELECT ACTUALIZACIONES · B CERRAR");
+        assert_eq!(linea_ayuda("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO", MODO_MANDO), "↑↓ AJUSTE · ← → CAMBIAR · A");
+        assert_eq!(linea_ayuda("ENTER · SUS EXCEPCIONES", MODO_TACTIL), "");
+        assert_eq!(linea_ayuda("ENTER · SUS EXCEPCIONES", MODO_MANDO), "A · SUS EXCEPCIONES");
+        assert_eq!(linea_ayuda("FORMA 1 · ← →", MODO_TACTIL), "FORMA 1");
+        assert_eq!(linea_ayuda("ESC CERRAR", MODO_TACTIL), "");
     }
 }

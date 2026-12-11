@@ -589,11 +589,23 @@ impl Sala {
         let mut hx = cx;
         for h in &hints {
             let (key, rest) = h.split_once(' ').unwrap_or((h, ""));
-            let g = galley(p, l, key, mono(), 12.0, 0.0, N);
-            let kr = l.r(hx, y + 2.0, g.size().x / l.scale + 12.0, 20.0);
-            p.rect_filled(kr, 0.0, B);
-            p.galley(kr.center() - g.size() / 2.0, g, N);
-            let tr = text(p, l, hx + kr.width() / l.scale + 8.0, y + 12.0, Align2::LEFT_CENTER, rest, mono(), 12.0, 3.0, G5);
+            // (en la Vita y Android, el botón de la tecla o nada: sin cajita, el texto se toca; la
+            // ficha, sin tecla, se abre tocando a la persona, así que esa pista sobra)
+            let cap = key_cap(key);
+            if cap.is_none() && key == "ENTER" {
+                continue;
+            }
+            let kr = match &cap {
+                Some(c) => {
+                    let g = galley(p, l, c, mono(), 12.0, 0.0, N);
+                    let kr = l.r(hx, y + 2.0, g.size().x / l.scale + 12.0, 20.0);
+                    p.rect_filled(kr, 0.0, B);
+                    p.galley(kr.center() - g.size() / 2.0, g, N);
+                    kr
+                }
+                None => l.r(hx - 8.0, y + 2.0, 0.0, 20.0),
+            };
+            let tr = text(p, l, hx + kr.width() / l.scale + 8.0, y + 12.0, Align2::LEFT_CENTER, rest, mono(), 12.0, 3.0, if cap.is_some() { G5 } else { B });
             let full = kr.union(tr);
             let resp = ui.interact(full, ui.id().with(("sala_h", h.as_str())), egui::Sense::click());
             if resp.clicked() && input {
@@ -708,7 +720,7 @@ impl Sala {
             .font(l.font(mono(), 15.0))
             .text_color(B)
             .char_limit(300)
-            .hint_text(egui::RichText::new(tx("ESCRIBE UN MENSAJE… (T)", "WRITE A MESSAGE… (T)")).color(G4).font(l.font(mono(), 15.0)))
+            .hint_text(egui::RichText::new(adapt(tx("ESCRIBE UN MENSAJE… (T)", "WRITE A MESSAGE… (T)"))).color(G4).font(l.font(mono(), 15.0)))
             .desired_width(fr.width() - l.s(260.0));
         let resp = ui.put(l.r(cx - 310.0, 978.0, 900.0, 26.0), te);
         if resp.changed() && d.chat_input.chars().count() > before {
