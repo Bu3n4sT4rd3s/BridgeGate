@@ -1,0 +1,282 @@
+//! Entrada de Android → egui y → el mando para el otro PC.
+//! - Pantalla táctil (y ratón): el puntero de egui.
+//! - Mando (Bluetooth/USB): en los menús, como en la Vita y en el PC (cruceta/stick = flechas,
+//!   A = Intro, B = Escape, LB/RB = Q/E, Y = avisos, X = Tab, Select = N); en la partida, el
+//!   mando entero va al otro PC como un mando de Xbox.
+//! - Atrás: Escape en los menús; en la partida abre la sala (como Ctrl+Mayús+O en el PC).
+//! - Teclado (físico o en pantalla): texto y teclas.
+use android_activity::input::{Axis, InputEvent, KeyAction, KeyMapChar, Keycode, MotionAction, Source};
+use android_activity::AndroidApp;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
+
+#[derive(Default)]
+pub struct Entrada {
+    pub eventos: Vec<Event>,
+    /// Píxeles por punto de egui.
+    pub ppp: f32,
+    toque: Option<i32>,
+    ultimo: Pos2,
+    /// Botones del mando (máscara XInput) por teclas, y la cruceta por los ejes HAT.
+    botones: u16,
+    hat: u16,
+    lt_key: bool,
+    rt_key: bool,
+    ejes: [f32; 6],
+    /// El mando se ha usado (aparece como conectado en el otro PC).
+    pub hay_mando: bool,
+    /// Atrás o START+SELECT o el botón central del mando en la partida: abrir/cerrar la sala.
+    pub sala: bool,
+    /// Stick izquierdo como flechas en los menús (con repetición).
+    stick_dir: [bool; 4],
+    stick_rep: [f64; 4],
+}
+
+fn key(k: Key, pressed: bool, repeat: bool) -> Event {
+    Event::Key { key: k, physical_key: None, pressed, repeat, modifiers: Modifiers::NONE }
+}
+
+/// Botón del mando → bit XInput.
+fn bit(k: Keycode) -> u16 {
+    match k {
+        Keycode::DpadUp => 0x0001,
+        Keycode::DpadDown => 0x0002,
+        Keycode::DpadLeft => 0x0004,
+        Keycode::DpadRight => 0x0008,
+        Keycode::ButtonStart => 0x0010,
+        Keycode::ButtonSelect => 0x0020,
+        Keycode::ButtonThumbl => 0x0040,
+        Keycode::ButtonThumbr => 0x0080,
+        Keycode::ButtonL1 => 0x0100,
+        Keycode::ButtonR1 => 0x0200,
+        Keycode::ButtonA => 0x1000,
+        Keycode::ButtonB => 0x2000,
+        Keycode::ButtonX => 0x4000,
+        Keycode::ButtonY => 0x8000,
+        _ => 0,
+    }
+}
+
+/// Tecla (o botón) → la tecla de egui en los menús.
+fn tecla_menu(k: Keycode) -> Option<Key> {
+    Some(match k {
+        Keycode::DpadUp => Key::ArrowUp,
+        Keycode::DpadDown => Key::ArrowDown,
+        Keycode::DpadLeft => Key::ArrowLeft,
+        Keycode::DpadRight => Key::ArrowRight,
+        Keycode::ButtonA | Keycode::DpadCenter | Keycode::Enter | Keycode::NumpadEnter => Key::Enter,
+        Keycode::ButtonB | Keycode::Back | Keycode::Escape => Key::Escape,
+        Keycode::ButtonL1 => Key::Q,
+        Keycode::ButtonR1 => Key::E,
+        Keycode::ButtonY => Key::V,
+        Keycode::ButtonX | Keycode::Tab => Key::Tab,
+        Keycode::ButtonSelect => Key::N,
+        Keycode::Del => Key::Backspace,
+        Keycode::ForwardDel => Key::Delete,
+        Keycode::MoveHome => Key::Home,
+        Keycode::MoveEnd => Key::End,
+        Keycode::Space => Key::Space,
+        _ => {
+            let c: u32 = k.into();
+            let a: u32 = Keycode::A.into();
+            let z: u32 = Keycode::Z.into();
+            if (a..=z).contains(&c) {
+                return Key::from_name(&((b'A' + (c - a) as u8) as char).to_string());
+            }
+            return None;
+        }
+    })
+}
+
+fn es_mando(s: Source) -> bool {
+    let v: u32 = s.into();
+    v & 0x0000_0401 == 0x0000_0401 || v & 0x0100_0010 == 0x0100_0010
+}
+
+impl Entrada {
+    /// Un evento de Android. `jugando`: el mando va al otro PC y no mueve los menús.
+    pub fn evento(&mut self, app: &AndroidApp, ev: &InputEvent, jugando: bool, t: f64) -> bool {
+        match ev {
+            InputEvent::MotionEvent(m) => {
+                let src = m.source();
+                if es_mando(src) && !matches!(src, Source::Touchscreen) {
+                    let p = m.pointer_at_index(0);
+                    let v = |a: Axis| p.axis_value(a);
+                    let lt = v(Axis::Ltrigger).max(v(Axis::Brake));
+                    let rt = v(Axis::Rtrigger).max(v(Axis::Gas));
+                    self.ejes = [v(Axis::X), v(Axis::Y), v(Axis::Z), v(Axis::Rz), lt, rt];
+                    let (hx, hy) = (v(Axis::HatX), v(Axis::HatY));
+                    let mut h = 0;
+                    if hy < -0.5 {
+                        h |= 0x0001;
+                    }
+                    if hy > 0.5 {
+                        h |= 0x0002;
+                    }
+                    if hx < -0.5 {
+                        h |= 0x0004;
+                    }
+                    if hx > 0.5 {
+                        h |= 0x0008;
+                    }
+                    if !jugando {
+                        // cruceta del HAT = flechas
+                        for (i, (b, k)) in [(0x0001u16, Key::ArrowUp), (0x0002, Key::ArrowDown), (0x0004, Key::ArrowLeft), (0x0008, Key::ArrowRight)].into_iter().enumerate() {
+                            let (now, was) = (h & b != 0, self.hat & b != 0);
+                            if now != was {
+                                self.eventos.push(key(k, now, false));
+                                if now {
+                                    self.stick_rep[i] = t + 0.40;
+                                }
+                            }
+                        }
+                    }
+                    self.hat = h;
+                    self.hay_mando = true;
+                    return true;
+                }
+                // táctil o ratón: el puntero de egui (solo el primer dedo)
+                let k = self.ppp.max(0.1);
+                match m.action() {
+                    MotionAction::Down | MotionAction::PointerDown => {
+                        if self.toque.is_none() {
+                            let p = m.pointer_at_index(m.pointer_index());
+                            let pos = pos2(p.x() / k, p.y() / k);
+                            self.toque = Some(p.pointer_id());
+                            self.eventos.push(Event::PointerMoved(pos));
+                            self.eventos.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                            self.ultimo = pos;
+                        }
+                    }
+                    MotionAction::Move => {
+                        if let Some(id) = self.toque {
+                            if let Some(p) = m.pointers().find(|p| p.pointer_id() == id) {
+                                let pos = pos2(p.x() / k, p.y() / k);
+                                self.eventos.push(Event::PointerMoved(pos));
+                                self.ultimo = pos;
+                            }
+                        }
+                    }
+                    MotionAction::Up | MotionAction::PointerUp | MotionAction::Cancel => {
+                        let p = m.pointer_at_index(m.pointer_index());
+                        if self.toque == Some(p.pointer_id()) || matches!(m.action(), MotionAction::Up | MotionAction::Cancel) {
+                            if self.toque.is_some() {
+                                self.eventos.push(Event::PointerButton { pos: self.ultimo, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                                self.eventos.push(Event::PointerGone);
+                            }
+                            self.toque = None;
+                        }
+                    }
+                    MotionAction::HoverMove => {
+                        let p = m.pointer_at_index(0);
+                        self.eventos.push(Event::PointerMoved(pos2(p.x() / k, p.y() / k)));
+                    }
+                    MotionAction::Scroll => {
+                        let p = m.pointer_at_index(0);
+                        let d = egui::vec2(p.axis_value(Axis::Hscroll), p.axis_value(Axis::Vscroll)) * 40.0;
+                        self.eventos.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: d, modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel });
+                    }
+                    _ => {}
+                }
+                true
+            }
+            InputEvent::KeyEvent(e) => {
+                let kc = e.key_code();
+                let down = matches!(e.action(), KeyAction::Down);
+                let up = matches!(e.action(), KeyAction::Up);
+                let repeat = e.repeat_count() > 0;
+                let b = bit(kc);
+                let del_mando = es_mando(e.source()) || b != 0 || matches!(kc, Keycode::ButtonL2 | Keycode::ButtonR2 | Keycode::ButtonMode);
+                if del_mando && (b != 0 || matches!(kc, Keycode::ButtonL2 | Keycode::ButtonR2 | Keycode::ButtonMode)) {
+                    self.hay_mando = true;
+                    if down {
+                        self.botones |= b;
+                    } else if up {
+                        self.botones &= !b;
+                    }
+                    match kc {
+                        Keycode::ButtonL2 => self.lt_key = down,
+                        Keycode::ButtonR2 => self.rt_key = down,
+                        _ => {}
+                    }
+                    let ss = 0x0030;
+                    if jugando {
+                        if down && !repeat && (kc == Keycode::ButtonMode || (self.botones & ss == ss && (kc == Keycode::ButtonStart || kc == Keycode::ButtonSelect))) {
+                            self.sala = true;
+                        }
+                        return true;
+                    }
+                    if kc == Keycode::ButtonMode {
+                        return true;
+                    }
+                }
+                if jugando && kc == Keycode::Back {
+                    if up {
+                        self.sala = true;
+                    }
+                    return true;
+                }
+                if let Some(k) = tecla_menu(kc) {
+                    if down || up {
+                        self.eventos.push(key(k, down, repeat));
+                    }
+                }
+                // texto (teclado físico o en pantalla)
+                if down && !del_mando {
+                    if let Ok(map) = app.device_key_character_map(e.device_id()) {
+                        if let Ok(KeyMapChar::Unicode(c)) = map.get(kc, e.meta_state()) {
+                            if !c.is_control() {
+                                self.eventos.push(Event::Text(c.to_string()));
+                            }
+                        }
+                    }
+                }
+                // (Atrás siempre lo gestiona la app: si no, Android la cerraría)
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Cada fotograma: el stick izquierdo como flechas en los menús.
+    pub fn tick(&mut self, t: f64, jugando: bool) {
+        if jugando {
+            self.stick_dir = [false; 4];
+            return;
+        }
+        let (x, y) = (self.ejes[0], self.ejes[1]);
+        let now = [y < -0.6, y > 0.6, x < -0.6, x > 0.6];
+        for (i, k) in [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].into_iter().enumerate() {
+            if now[i] && !self.stick_dir[i] {
+                self.eventos.push(key(k, true, false));
+                self.stick_rep[i] = t + 0.40;
+            } else if now[i] && t >= self.stick_rep[i] {
+                self.eventos.push(key(k, true, true));
+                self.stick_rep[i] = t + 0.09;
+            } else if !now[i] && self.stick_dir[i] {
+                self.eventos.push(key(k, false, false));
+            }
+        }
+        self.stick_dir = now;
+    }
+
+    /// El mando como un mando de Xbox para el otro PC.
+    pub fn pad(&self) -> crate::net::PadState {
+        let ax = |v: f32, inv: bool| -> i16 {
+            let v = if v.abs() < 0.08 { 0.0 } else { v };
+            let v = if inv { -v } else { v };
+            (v * 32767.0).clamp(-32768.0, 32767.0) as i16
+        };
+        let tr = |v: f32, k: bool| if k { 255 } else { (v.clamp(0.0, 1.0) * 255.0) as u8 };
+        crate::net::PadState {
+            slot: 0,
+            connected: true,
+            buttons: self.botones | self.hat,
+            lt: tr(self.ejes[4], self.lt_key),
+            rt: tr(self.ejes[5], self.rt_key),
+            lx: ax(self.ejes[0], false),
+            ly: ax(self.ejes[1], true),
+            rx: ax(self.ejes[2], false),
+            ry: ax(self.ejes[3], true),
+        }
+    }
+}

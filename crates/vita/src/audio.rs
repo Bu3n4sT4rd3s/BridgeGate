@@ -52,7 +52,7 @@ pub enum Port {
 
 pub use imp::{Player, mic_loop};
 
-#[cfg(not(target_os = "vita"))]
+#[cfg(not(any(target_os = "vita", target_os = "android")))]
 mod imp {
     use super::Port;
     pub struct Player;
@@ -68,6 +68,11 @@ mod imp {
         }
     }
 }
+
+// Android (crates/movil): AAudio + libopus.
+#[cfg(target_os = "android")]
+#[path = "../../movil/src/audio_android.rs"]
+mod imp;
 
 #[cfg(target_os = "vita")]
 mod imp {

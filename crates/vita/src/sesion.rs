@@ -70,8 +70,24 @@ impl Sesion {
 }
 
 /// Lo que se pide al otro PC: la pantalla de la Vita, H.264 y un caudal que aguanta su Wi-Fi.
+/// (en Android, 1280×720: los móviles decodifican más y su Wi-Fi suele ser de 5 GHz)
+#[cfg(not(target_os = "android"))]
 pub const ANCHO: u32 = 960;
+#[cfg(not(target_os = "android"))]
 pub const ALTO: u32 = 544;
+#[cfg(target_os = "android")]
+pub const ANCHO: u32 = 1280;
+#[cfg(target_os = "android")]
+pub const ALTO: u32 = 720;
+
+/// Los códecs que se piden, del mejor al peor: la Vita solo H.264; Android, HEVC si el móvil lo decodifica.
+fn codecs() -> Vec<String> {
+    #[cfg(target_os = "android")]
+    if video::soporta("hevc") {
+        return vec!["hevc".into(), "h264".into()];
+    }
+    vec!["h264".into()]
+}
 
 pub fn empezar(conn: Connected, pc_id: String) -> Sesion {
     let estado = Arc::new(Mutex::new(Estado::default()));
@@ -106,11 +122,11 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
         height: ALTO,
         fps: crate::cfg::get().fps,
         bitrate_kbps: crate::cfg::get().mbps * 1000,
-        codecs: vec!["h264".into()],
+        codecs: codecs(),
         build: crate::update::BUILD,
         kbd: String::new(),
     };
-    info!("vita: conectado con «{}»; pidiendo {}x{} {} fps {} kbps h264", conn.peer_name, ANCHO, ALTO, hello.fps, hello.bitrate_kbps);
+    info!("conectado con «{}»; pidiendo {}x{} {} fps {} kbps {:?}", conn.peer_name, ANCHO, ALTO, hello.fps, hello.bitrate_kbps, hello.codecs);
     let random: [u8; 32] = rand::random();
     let keys = net::session_keys(&conn.stream_secret, &random);
     let sock = conn.transport.clone();

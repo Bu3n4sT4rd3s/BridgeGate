@@ -48,12 +48,12 @@ impl Yuv {
     }
 }
 
-#[cfg(not(target_os = "vita"))]
+#[cfg(not(any(target_os = "vita", target_os = "android")))]
 pub struct Decoder {
     pub hardware: bool,
 }
 
-#[cfg(not(target_os = "vita"))]
+#[cfg(not(any(target_os = "vita", target_os = "android")))]
 impl Decoder {
     pub fn new(_codec: &str) -> Result<Self> {
         bail!("sin decodificador fuera de la Vita")
@@ -71,6 +71,13 @@ impl Decoder {
 
 #[cfg(target_os = "vita")]
 pub use vita::Decoder;
+
+// Android (crates/movil): MediaCodec del sistema.
+#[cfg(target_os = "android")]
+#[path = "../../movil/src/video_android.rs"]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::{Decoder, soporta};
 
 #[cfg(target_os = "vita")]
 mod vita {
