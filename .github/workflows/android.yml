@@ -57,7 +57,8 @@ jobs:
         working-directory: crates/vita
         run: |
           cargo build --release
-          mkdir -p /tmp/anfitrion
+          mkdir -p /tmp/anfitrion prueba-vita3k/anfitrion
+          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -t 4 -c:v libx264 -profile:v main -tune zerolatency -g 30 -bf 0 -x264-params aud=1:repeat-headers=1 -pix_fmt yuv420p -b:v 3M -f h264 prueba-vita3k/anfitrion/prueba.h264
           CUENTA=zzpruebaand${{ github.run_number }}x${{ github.run_attempt }}
           echo "CUENTA=$CUENTA" >> $GITHUB_ENV
           PW=$(head -c 12 /dev/urandom | base64 | tr -dc a-zA-Z0-9)
