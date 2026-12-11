@@ -303,6 +303,26 @@ fn sin_teclas(s: &str) -> String {
     out
 }
 
+/// Quita las etiquetas «[X]» de una letra (o «/») que no tiene botón en el mando (V, N, Q, E sí).
+#[cfg(target_os = "android")]
+fn sin_teclas_sin_boton(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        let k = rest[i + 1..].split(']').next().unwrap_or("");
+        let una = rest[i + 1..].contains(']') && k.len() == 1 && (k.as_bytes()[0].is_ascii_uppercase() || k == "/");
+        if una && glifo(k, true).is_none() {
+            out.push_str(rest[..i].trim_end_matches(' '));
+            rest = &rest[i + 3..];
+        } else {
+            out.push_str(&rest[..i + 1]);
+            rest = &rest[i + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 static CACHE: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
 #[cfg(target_os = "android")]
 static CACHE_MODO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
@@ -362,13 +382,17 @@ fn cambiar(s: &str) -> Option<String> {
                 t = t.replace(a, b);
             }
         }
-        if modo != MODO_TECLADO && es_linea_ayuda(&t) {
-            return Some(linea_ayuda(&t, modo)).filter(|x| x != s);
+        if modo == MODO_MANDO {
+            // («[O]»: las letras sin botón en el mando no se enseñan; los atajos salen como botones)
+            t = sin_teclas_sin_boton(&t);
         }
         for (a, b) in frases {
             if t.contains(a) {
                 t = t.replace(a, b);
             }
+        }
+        if modo != MODO_TECLADO && es_linea_ayuda(&t) {
+            t = linea_ayuda(&t, modo);
         }
         for (a, b) in palabras {
             if t.contains(a) {

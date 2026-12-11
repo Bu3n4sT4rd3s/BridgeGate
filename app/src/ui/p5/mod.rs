@@ -1649,7 +1649,7 @@ pub fn text_field(ui: &mut egui::Ui, l: &Lienzo, x: f32, y: f32, w: f32, label: 
         .frame(egui::Frame::NONE)
         .font(l.font(mono(), 18.0))
         .text_color(B)
-        .hint_text(egui::RichText::new(hint).color(G3).font(l.font(mono(), 18.0)))
+        .hint_text(egui::RichText::new(adapt(hint.to_string())).color(G3).font(l.font(mono(), 18.0)))
         .desired_width(fr.width())
         // (texto centrado en vertical: antes quedaba pegado arriba)
         .vertical_align(egui::Align::Center)
