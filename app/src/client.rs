@@ -889,6 +889,8 @@ fn net_loop(
     let mut quality_check = Instant::now();
     let screen_hz = screen_refresh_hz();
     let mut profile_asm = crate::library::BlobAssembler::default();
+    // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
+    let mut room_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
     let mut clip_asm = crate::library::BlobAssembler::default();
     let mut clip_seq = win::clipboard::seq();
@@ -1273,18 +1275,28 @@ fn net_loop(
                     sh.lock().unwrap().games = lib.games.clone();
                 }
             }
-            kind::ROOM => {
-                if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
+            kind::ROOM | kind::ROOM_PART => {
+                let whole = if k == kind::ROOM_PART {
+                    match room_asm.push(payload) {
+                        Some(crate::library::Blob::Done(_, d)) => Some(d),
+                        _ => None,
+                    }
+                } else {
+                    Some(payload.to_vec())
+                };
+                if let Some(v) = whole.and_then(|d| serde_json::from_slice::<crate::room::RoomView>(&d).ok()) {
                     PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
                     *ROOM_LAST.lock().unwrap() = Some(v.clone());
                     let (full, short) = badge_for(&v);
-                    let mut b = BADGE.lock().unwrap();
-                    if b.0 != full {
-                        *b = (full, short, Some(Instant::now()));
+                    {
+                        let mut b = BADGE.lock().unwrap();
+                        if b.0 != full {
+                            *b = (full, short, Some(Instant::now()));
+                        }
                     }
-                }
-                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
-                    sh.lock().unwrap().room = Some(v);
+                    if let Some(sh) = &shared {
+                        sh.lock().unwrap().room = Some(v);
+                    }
                 }
             }
             kind::ROOM_ASK => {

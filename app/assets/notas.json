@@ -1,5 +1,15 @@
 [
   {
+    "build": 449,
+    "fecha": "12.12",
+    "items": [
+      [
+        "arreglo",
+        "Sesión: ya no se cierra al entrar el 4.º jugador (el estado de la sala no cabía en un paquete; ahora va más compacto y, si hace falta, troceado)"
+      ]
+    ]
+  },
+  {
     "build": 448,
     "fecha": "12.12",
     "items": [

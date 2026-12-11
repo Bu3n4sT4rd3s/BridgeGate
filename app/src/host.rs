@@ -1432,7 +1432,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 };
                 if let Some(v) = view {
                     s.room_sent = version;
-                    send(&transport, &s.tx, kind::ROOM, &serde_json::to_vec(&v).unwrap_or_default());
+                    send_room(&transport, &s.tx, &serde_json::to_vec(&v).unwrap_or_default());
                 }
                 while let Ok(ask) = link.asks.try_recv() {
                     let j = serde_json::json!({ "id": ask.id, "user": ask.user, "device": ask.device }).to_string();
@@ -2284,6 +2284,19 @@ fn send_game_status(transport: &Transport, s: &mut Session, now: bool) {
         p.extend_from_slice(&serde_json::to_vec(&st).unwrap_or_default());
         send(transport, &s.tx, kind::GAME_STATUS, &p);
         s.game_sent = (Instant::now(), st);
+    }
+}
+
+/// El estado de la sala: en un paquete si cabe; si no (4+ jugadores), troceado en ROOM_PART.
+/// (Un PC1 de la 448 o anterior no entiende ROOM_PART: con la sala grande no ve los cambios,
+/// pero antes este paquete cerraba el programa del PC2.)
+fn send_room(t: &Transport, tx: &Mutex<Crypto>, json: &[u8]) {
+    if json.len() <= net::MAX_PAYLOAD {
+        send(t, tx, kind::ROOM, json);
+    } else {
+        for p in crate::library::split_blob("sala", json) {
+            send(t, tx, kind::ROOM_PART, &p);
+        }
     }
 }
 
