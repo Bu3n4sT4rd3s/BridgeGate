@@ -36,7 +36,23 @@ struct SDL_FColor {
 
 const SDL_INIT_VIDEO: u32 = 0x20;
 const SDL_PIXELFORMAT_ABGR8888: u32 = 0x1676_2004; // bytes R,G,B,A en memoria
+const SDL_PIXELFORMAT_IYUV: u32 = 0x5655_5949; // Y, U, V planar 4:2:0
 const SDL_TEXTUREACCESS_STATIC: i32 = 0;
+const SDL_TEXTUREACCESS_STREAMING: i32 = 1;
+const SDL_EVENT_KEY_DOWN: u32 = 0x300;
+const SDL_EVENT_TEXT_INPUT: u32 = 0x303;
+const SDL_SCANCODE_RETURN: u32 = 40;
+
+/// `SDL_Event` (unión de 128 bytes).
+#[repr(C, align(8))]
+struct SdlEvent([u8; 128]);
+
+/// Lo que llega de SDL que no son los botones: el texto del teclado de la Vita (IME).
+pub enum Evento {
+    Texto(String),
+    Intro,
+}
+const SDL_BLENDMODE_NONE: u32 = 0;
 const SDL_BLENDMODE_BLEND: u32 = 1;
 const SDL_SCALEMODE_NEAREST: i32 = 0;
 const SDL_SCALEMODE_LINEAR: i32 = 1;
@@ -49,11 +65,17 @@ unsafe extern "C" {
     fn SDL_CreateRenderer(window: *mut SDL_Window, name: *const c_char) -> *mut SDL_Renderer;
     fn SDL_SetRenderVSync(r: *mut SDL_Renderer, vsync: i32) -> bool;
     fn SDL_PumpEvents();
+    fn SDL_PollEvent(ev: *mut SdlEvent) -> bool;
+    fn SDL_StartTextInput(w: *mut SDL_Window) -> bool;
+    fn SDL_StopTextInput(w: *mut SDL_Window) -> bool;
+    fn SDL_ScreenKeyboardShown(w: *mut SDL_Window) -> bool;
+    fn SDL_RenderTexture(r: *mut SDL_Renderer, t: *mut SDL_Texture, src: *const c_void, dst: *const c_void) -> bool;
     fn SDL_SetRenderDrawColor(r: *mut SDL_Renderer, red: u8, g: u8, b: u8, a: u8) -> bool;
     fn SDL_RenderClear(r: *mut SDL_Renderer) -> bool;
     fn SDL_RenderPresent(r: *mut SDL_Renderer) -> bool;
     fn SDL_SetRenderClipRect(r: *mut SDL_Renderer, rect: *const SDL_Rect) -> bool;
     fn SDL_CreateTexture(r: *mut SDL_Renderer, format: u32, access: i32, w: i32, h: i32) -> *mut SDL_Texture;
+    fn SDL_UpdateYUVTexture(t: *mut SDL_Texture, rect: *const SDL_Rect, y: *const u8, yp: i32, u: *const u8, up: i32, v: *const u8, vp: i32) -> bool;
     fn SDL_UpdateTexture(t: *mut SDL_Texture, rect: *const SDL_Rect, pixels: *const c_void, pitch: i32) -> bool;
     fn SDL_SetTextureBlendMode(t: *mut SDL_Texture, mode: u32) -> bool;
     fn SDL_SetTextureScaleMode(t: *mut SDL_Texture, mode: i32) -> bool;
@@ -79,7 +101,10 @@ fn err() -> String {
 }
 
 pub struct Painter {
+    win: *mut SDL_Window,
     ren: *mut SDL_Renderer,
+    /// Vídeo del otro PC (textura de streaming) y su tamaño.
+    video: Option<(*mut SDL_Texture, usize, usize)>,
     textures: HashMap<TextureId, *mut SDL_Texture>,
     colors: Vec<SDL_FColor>,
     xy: Vec<f32>,
@@ -103,12 +128,90 @@ impl Painter {
                 return Err(format!("SDL_CreateRenderer: {}", err()));
             }
             SDL_SetRenderVSync(ren, 1);
-            Ok(Self { ren, textures: HashMap::new(), colors: Vec::new(), xy: Vec::new(), px: Vec::new() })
+            Ok(Self { win, ren, video: None, textures: HashMap::new(), colors: Vec::new(), xy: Vec::new(), px: Vec::new() })
         }
     }
 
-    pub fn paint(&mut self, delta: &TexturesDelta, prims: Vec<ClippedPrimitive>, ppp: f32) {
-        unsafe { SDL_PumpEvents() };
+    /// Eventos de SDL (el teclado en pantalla de la Vita manda el texto entero al terminar).
+    pub fn eventos(&mut self) -> Vec<Evento> {
+        let mut out = Vec::new();
+        let mut ev = SdlEvent([0; 128]);
+        unsafe {
+            SDL_PumpEvents();
+            while SDL_PollEvent(&mut ev) {
+                let ty = u32::from_ne_bytes(ev.0[0..4].try_into().unwrap());
+                match ty {
+                    SDL_EVENT_TEXT_INPUT => {
+                        // type u32, reserved u32, timestamp u64, windowID u32, text *const char
+                        let off = 20 + if std::mem::size_of::<usize>() == 8 { 4 } else { 0 };
+                        const N: usize = std::mem::size_of::<usize>();
+                        let mut pb = [0u8; N];
+                        pb.copy_from_slice(&ev.0[off..off + N]);
+                        let ptr = usize::from_ne_bytes(pb) as *const c_char;
+                        if !ptr.is_null() {
+                            out.push(Evento::Texto(CStr::from_ptr(ptr).to_string_lossy().into_owned()));
+                        }
+                    }
+                    SDL_EVENT_KEY_DOWN => {
+                        let sc = u32::from_ne_bytes(ev.0[24..28].try_into().unwrap());
+                        if sc == SDL_SCANCODE_RETURN {
+                            out.push(Evento::Intro);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Abre el teclado en pantalla de la Vita.
+    pub fn abrir_teclado(&mut self) {
+        unsafe {
+            SDL_StopTextInput(self.win);
+            SDL_StartTextInput(self.win);
+        }
+    }
+
+    pub fn cerrar_teclado(&mut self) {
+        unsafe { SDL_StopTextInput(self.win) };
+    }
+
+    pub fn teclado_abierto(&self) -> bool {
+        unsafe { SDL_ScreenKeyboardShown(self.win) }
+    }
+
+    /// Sube un fotograma del otro PC (YUV 4:2:0; la GPU convierte el color).
+    pub fn set_video(&mut self, img: &crate::video::Yuv) {
+        unsafe {
+            if self.video.is_some_and(|(_, w, h)| w != img.w || h != img.h) {
+                SDL_DestroyTexture(self.video.take().unwrap().0);
+            }
+            if self.video.is_none() {
+                let t = SDL_CreateTexture(self.ren, SDL_PIXELFORMAT_IYUV, SDL_TEXTUREACCESS_STREAMING, img.w as i32, img.h as i32);
+                if t.is_null() {
+                    eprintln!("SDL_CreateTexture vídeo: {}", err());
+                    return;
+                }
+                SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+                // (opaco: el alfa que deja el decodificador no cuenta)
+                SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
+                self.video = Some((t, img.w, img.h));
+            }
+            let (t, _, _) = self.video.unwrap();
+            let (y, u, v) = img.planes();
+            let p = img.pitch as i32;
+            SDL_UpdateYUVTexture(t, std::ptr::null(), y.as_ptr(), p, u.as_ptr(), p / 2, v.as_ptr(), p / 2);
+        }
+    }
+
+    pub fn soltar_video(&mut self) {
+        if let Some((t, _, _)) = self.video.take() {
+            unsafe { SDL_DestroyTexture(t) };
+        }
+    }
+
+    pub fn paint(&mut self, delta: &TexturesDelta, prims: Vec<ClippedPrimitive>, ppp: f32, con_video: bool) {
         for (id, ds) in &delta.set {
             for d in ds.iter() {
                 self.set_texture(*id, d);
@@ -118,6 +221,9 @@ impl Painter {
             SDL_SetRenderClipRect(self.ren, std::ptr::null());
             SDL_SetRenderDrawColor(self.ren, 0x0B, 0x0B, 0x0C, 0xFF);
             SDL_RenderClear(self.ren);
+            if let (true, Some((t, _, _))) = (con_video, self.video) {
+                SDL_RenderTexture(self.ren, t, std::ptr::null(), std::ptr::null());
+            }
         }
         for cp in prims {
             let Primitive::Mesh(mesh) = cp.primitive else { continue };

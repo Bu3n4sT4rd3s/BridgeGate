@@ -13,10 +13,40 @@ description = "Bridge;Gate para PS Vita (cliente)"
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 # shim para poder incluir tal cual los módulos de app/src/ui/p5 (usan `use eframe::egui;`)
 eframe = { path = "eframe-shim" }
-rand = { path = "rand-shim" }
+rand = "0.10.4"
+# --- red, cuenta y cifrado: los mismos módulos que la app (app/src/*.rs incluidos con #[path]) ---
+puente-proto = { path = "../proto" }
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
+data-encoding = "2.11.1"
+ed25519-dalek = "3.0.0"
+hmac = "0.13.0"
+md-5 = "0.11.0"
+reed-solomon-simd = "3.1.0"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha1 = "0.11.0"
+sha2 = "0.11.1"
+snow = "0.10.0"
+socket2 = "0.6.5"
+spake2 = "0.4.0"
+tracing = "0.1.44"
+tungstenite = "0.30.0"
+# en la Vita, get_if_addrs sin getifaddrs; fuera, el if-addrs de siempre
+if-addrs = { package = "if-addrs-vita", path = "if-addrs-shim" }
+# --- la interfaz P5 de la app tal cual (app/src/ui/p5) ---
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
+cpal = { package = "cpal-vita", path = "cpal-shim" }
+
+[dev-dependencies]
+# (las pruebas de los módulos de la app incluidos)
+tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub"] }
+vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceVideodec_stub", "SceSysmodule_stub", "SceSysmem_stub"] }
 
 [package.metadata.vita]
 title_id = "BRGT00001"
@@ -31,3 +61,7 @@ codegen-units = 1
 
 [profile.dev]
 opt-level = 1
+
+# ring con el ensamblador compilado también para la Vita (rama de vita-rust, misma versión)
+[patch.crates-io]
+ring = { git = "https://github.com/vita-rust/ring", branch = "v0.17.14-vita" }
