@@ -12,8 +12,13 @@ key() { adb shell input keyevent "$1"; sleep "${2:-1}"; }
 adb shell getprop ro.product.cpu.abilist
 adb install -r crates/movil/apk/puente-android.apk || exit 1
 adb logcat -c
+# (el emulador a veces enseña «Pixel Launcher isn't responding» y se come las teclas: sin diálogos)
+adb shell settings put global hide_error_dialogs 1
+cerrar_dialogos() { adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1; }
+cerrar_dialogos
 adb shell am start -W -n $PKG/android.app.NativeActivity
 sleep 25
+cerrar_dialogos; sleep 1
 cap 01-arranque
 # VINCULAR A MI CUENTA (→ e Intro) y escribir la cuenta de pruebas
 key DPAD_RIGHT
@@ -69,6 +74,7 @@ cap 10-cerrada
 # otra vez desde el Inicio (ya vinculado): Biblioteca con sus atajos como botones (opción A)
 adb shell am force-stop $PKG; sleep 2
 adb shell am start -W -n $PKG/android.app.NativeActivity; sleep 20
+cerrar_dialogos; sleep 1
 cap 11-inicio
 key ENTER 4
 cap 12-biblioteca
