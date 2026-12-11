@@ -61,6 +61,13 @@ done | tee $O/mando-tactil-resultado.txt
 # pestaña SESIÓN (arriba en el centro) = la sala
 adb shell input tap 1200 38; sleep 3
 cap 07b-sesion
+# la sala en los tres modos de teclas (spec-android §3): táctil (sin letras), mando (sus botones) y
+# teclado físico (las letras del PC). El emulador no tiene teclado físico: se fija con una propiedad.
+for m in tactil mando teclado; do
+  adb shell setprop debug.puente.modo $m; sleep 2.5
+  cap 07c-sala-$m
+done
+adb shell setprop debug.puente.modo tactil; sleep 1.5; adb shell setprop debug.puente.modo nada; sleep 1.2
 key BACK 2
 # botones de un mando físico: A, X, LB/RB (el PC de pruebas los registra; la cruceta ya va en el táctil)
 for k in BUTTON_A BUTTON_X BUTTON_L1 BUTTON_R1; do key $k 0.6; done
@@ -78,6 +85,11 @@ cerrar_dialogos; sleep 1
 cap 11-inicio
 key ENTER 4
 cap 12-biblioteca
+for m in mando teclado; do
+  adb shell setprop debug.puente.modo $m; sleep 2.5
+  cap 12-biblioteca-$m
+done
+adb shell setprop debug.puente.modo tactil; sleep 1.5; adb shell setprop debug.puente.modo nada; sleep 1.2
 key BACK 3
 # Ajustes (6.ª opción) → pestaña Jugar → Mandos → MIS CONTROLES (editor sobre fondo neutro)
 for i in 1 2 3 4 5; do key DPAD_DOWN 0.5; done

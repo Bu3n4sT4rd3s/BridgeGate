@@ -1051,6 +1051,29 @@ pub fn chip_quiet(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, l
     (right - w, resp.clicked())
 }
 
+/// Lo que va en la cajita de una tecla suelta («ENTER FICHA», las pestañas Q · E…): en el PC, la
+/// tecla; en la Vita y Android, su botón o `None` (sin cajita: el elemento se toca). Ver
+/// `crates/vita/src/textos.rs`.
+pub fn key_cap(k: &str) -> Option<String> {
+    #[cfg(any(target_os = "vita", target_os = "android"))]
+    {
+        return crate::textos::tecla_visible(k);
+    }
+    #[allow(unreachable_code)]
+    Some(k.to_string())
+}
+
+/// Un texto que no pasa por `galley` (la pista de un campo): en la Vita y Android, con las teclas
+/// adaptadas igual que el resto; en el PC, tal cual.
+pub fn adapt(s: String) -> String {
+    #[cfg(any(target_os = "vita", target_os = "android"))]
+    {
+        return crate::textos::adaptar(&s).into_owned();
+    }
+    #[allow(unreachable_code)]
+    s
+}
+
 /// La tecla de AVISOS en el chip apagado: [V] en el PC, [△] en la Vita; en Android según lo último
 /// usado (táctil: nada, el chip se toca; mando: [Y]; teclado: [V]).
 fn chip_quiet_key() -> &'static str {
@@ -1204,7 +1227,9 @@ pub fn tabs(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, labels: &[&s
     let mut clicked = None;
     let h = 38.0;
     let key = |cx: f32, k: &str| -> f32 {
-        let g = galley(p, l, k, mono(), 15.0, 0.0, N);
+        // (sin cajita si en este aparato la tecla no se enseña: en táctil las pestañas se tocan)
+        let Some(k) = key_cap(k) else { return cx };
+        let g = galley(p, l, &k, mono(), 15.0, 0.0, N);
         let r = Rect::from_min_size(l.p(cx, y + h / 2.0) - vec2(0.0, g.size().y / 2.0 + l.s(2.0)), g.size() + l.v(16.0, 4.0));
         p.rect_filled(r, 0.0, G5);
         p.galley(r.min + l.v(8.0, 2.0), g, N);
