@@ -56,6 +56,8 @@ shot 08-avisos
 key c 3
 # CONECTAR y el PC de pruebas
 op 1
+# (la lista recuerda el último PC elegido: se toca la fila del PC de pruebas, la primera)
+tap 652 326 2
 key x 25
 shot 09-video
 # sala de la partida
@@ -83,7 +85,8 @@ shot 15-bridgegate
 key x 3
 shot 16-desconectar
 key x 8
-# Biblioteca con los juegos del PC de pruebas
+# tras desconectar se vuelve a CONECTAR: ○ al Inicio y Biblioteca con los juegos del PC de pruebas
+key c 3
 op 0
 shot 17-biblioteca
 kill $P
