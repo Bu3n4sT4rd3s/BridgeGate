@@ -227,6 +227,13 @@ mod vita {
                 bail!("salida demasiado grande");
             }
             let src = unsafe { std::slice::from_raw_parts(self.out, size) };
+            // (diagnóstico: brillo medio de la imagen cada ~10 s, para ver si llega imagen o negro)
+            static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 300 == 0 {
+                let y = &src[..pitch as usize * self.h as usize];
+                let media = y.iter().step_by(97).map(|&b| b as u64).sum::<u64>() / (y.len() / 97).max(1) as u64;
+                tracing::info!("vídeo: {}x{} brillo medio {media}", self.w, self.h);
+            }
             let mut v = buf;
             v.clear();
             v.extend_from_slice(src);
