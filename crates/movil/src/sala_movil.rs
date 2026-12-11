@@ -212,6 +212,9 @@ impl Sala {
         if self.ficha.is_none() {
             set_mem(&ctx, "ficha_vista", false);
         }
+        if ctx.input(|i| i.pointer.any_click()) {
+            tracing::info!("sala: toque en {:?} (lienzo {:?})", ctx.input(|i| i.pointer.interact_pos()), ctx.input(|i| i.pointer.interact_pos()).map(|q| l.inv(q)));
+        }
         if self.options.is_none() {
             set_mem(&ctx, "opc_vista", false);
         }
@@ -442,7 +445,11 @@ impl Sala {
                         hint_done = true;
                         text(&clip, l, cxx + cw - 18.0, cyy + ch - 24.0, Align2::RIGHT_CENTER, &tx("TOCA = FICHA", "TAP = PROFILE"), mono(), 18.0, 2.0, G4);
                     }
-                    if ui.interact(r, ui.id().with(("sala_m_pl", n)), egui::Sense::click()).clicked() && input && self.ficha.is_none() && self.options.is_none() {
+                    let rc = ui.interact(r, ui.id().with(("sala_m_pl", n)), egui::Sense::click());
+                    if rc.clicked() {
+                        tracing::info!("sala: toque en la ficha J{n} (input {input}, ficha {:?}, opciones {:?})", self.ficha.is_some(), self.options.is_some());
+                    }
+                    if rc.clicked() && input && self.ficha.is_none() && self.options.is_none() {
                         self.sel = order.iter().position(|o| *o == pi).unwrap_or(0);
                         self.ficha = Some((pl.id, 0, None));
                         sfx::play("abrir");
