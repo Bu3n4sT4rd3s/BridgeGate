@@ -58,6 +58,7 @@ jobs:
         run: |
           cargo build --release
           mkdir -p /tmp/anfitrion prueba-vita3k/anfitrion
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
           ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -t 4 -c:v libx264 -profile:v main -tune zerolatency -g 30 -bf 0 -x264-params aud=1:repeat-headers=1 -pix_fmt yuv420p -b:v 3M -f h264 prueba-vita3k/anfitrion/prueba.h264
           CUENTA=zzpruebaand${{ github.run_number }}x${{ github.run_attempt }}
           echo "CUENTA=$CUENTA" >> $GITHUB_ENV
