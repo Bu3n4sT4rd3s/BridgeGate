@@ -1,5 +1,6 @@
 //! Bucle de la app en Android (NativeActivity): ventana, entrada, interfaz P5 y vídeo.
 use crate::entrada::Entrada;
+use crate::mando_tactil::MandoTactil;
 use crate::pintor::Pintor;
 use crate::{app, net};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
@@ -55,6 +56,9 @@ fn android_main(aapp: AndroidApp) {
     let t0 = Instant::now();
     let mut salir = false;
     let mut teclado = false;
+    let mut mando = MandoTactil::new();
+    let mut usuario = String::new();
+    let mut t_usuario = Instant::now() - Duration::from_secs(10);
 
     while !salir {
         let jugando = matches!(app.pantalla, app::Pantalla::Jugando);
@@ -116,13 +120,29 @@ fn android_main(aapp: AndroidApp) {
             app.sala_alternar(&ctx);
             events.clear();
         }
+        // «MIS CONTROLES» de la sala = editar el mando táctil
+        if std::mem::take(&mut app.editar_mando) {
+            mando.editar();
+        }
+        let mando_activo = jugando && app.sala.is_none() && (mando.editando() || !ent.hay_mando);
         if jugando && app.sala.is_none() {
-            *app.pad.lock().unwrap() = if ent.hay_mando { ent.pad() } else { net::PadState { slot: 0, connected: true, ..Default::default() } };
-            // (en la partida, las teclas del mando no mueven la interfaz; el táctil sí, para la sala)
+            if ent.hay_mando {
+                *app.pad.lock().unwrap() = ent.pad();
+            }
+            // (en la partida, las teclas del mando no mueven la interfaz)
             events.retain(|e| !matches!(e, egui::Event::Key { .. }));
         } else if jugando {
             *app.pad.lock().unwrap() = net::PadState { slot: 0, connected: true, ..Default::default() };
         }
+        if mando_activo {
+            // (los dedos son del mando táctil, no de la interfaz)
+            events.retain(|e| !matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::PointerGone | egui::Event::Touch { .. }));
+        }
+        if t_usuario.elapsed() > Duration::from_secs(5) {
+            usuario = crate::account::info().and_then(|i| i.name).unwrap_or_default();
+            t_usuario = Instant::now();
+        }
+        let juego = app.sesion.as_ref().map(|s| s.estado.lock().unwrap().status.name.clone()).unwrap_or_default();
         // teclado en pantalla cuando un campo de texto tiene el foco
         let quiere = ctx.egui_wants_keyboard_input();
         if quiere != teclado {
@@ -140,7 +160,25 @@ fn android_main(aapp: AndroidApp) {
         let (w, h) = (p.w as f32 / ent.ppp, p.h as f32 / ent.ppp);
         let mut input = crate::raw_input(t, events, w, h);
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ent.ppp);
-        let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+        let mut salida = None;
+        let dedos = ent.dedos.clone();
+        let hay_mando = ent.hay_mando;
+        let mut out = ctx.run_ui(input, |ui| {
+            app.ui(ui);
+            if mando_activo {
+                salida = Some(mando.frame(ui.ctx(), ui.ctx().content_rect(), &dedos, &usuario, &juego, hay_mando));
+            }
+        });
+        if let Some(sal) = salida {
+            if let Some(pad) = sal.pad {
+                *app.pad.lock().unwrap() = pad;
+            } else if mando.editando() {
+                *app.pad.lock().unwrap() = net::PadState { slot: 0, connected: true, ..Default::default() };
+            }
+            if sal.sesion {
+                app.sala_alternar(&ctx);
+            }
+        }
         let prims = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
         let con_video = app.jugando_ahora();
         if !jugando {

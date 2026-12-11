@@ -29,6 +29,8 @@ pub struct Entrada {
     /// Stick izquierdo como flechas en los menús (con repetición).
     stick_dir: [bool; 4],
     stick_rep: [f64; 4],
+    /// Todos los dedos en la pantalla (id, posición en puntos): para el mando táctil.
+    pub dedos: Vec<(i32, Pos2)>,
 }
 
 fn key(k: Key, pressed: bool, repeat: bool) -> Event {
@@ -134,8 +136,26 @@ impl Entrada {
                     self.hay_mando = true;
                     return true;
                 }
-                // táctil o ratón: el puntero de egui (solo el primer dedo)
+                // táctil o ratón: el puntero de egui (solo el primer dedo) y todos los dedos
                 let k = self.ppp.max(0.1);
+                match m.action() {
+                    MotionAction::Cancel => self.dedos.clear(),
+                    MotionAction::Up => self.dedos.clear(),
+                    MotionAction::PointerUp => {
+                        let id = m.pointer_at_index(m.pointer_index()).pointer_id();
+                        self.dedos.retain(|d| d.0 != id);
+                    }
+                    MotionAction::Down | MotionAction::PointerDown | MotionAction::Move => {
+                        let ps: Vec<(i32, Pos2)> = m.pointers().map(|p| (p.pointer_id(), pos2(p.x() / k, p.y() / k))).collect();
+                        for (id, pos) in ps {
+                            match self.dedos.iter_mut().find(|d| d.0 == id) {
+                                Some(d) => d.1 = pos,
+                                None => self.dedos.push((id, pos)),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 match m.action() {
                     MotionAction::Down | MotionAction::PointerDown => {
                         if self.toque.is_none() {

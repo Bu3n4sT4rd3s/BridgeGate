@@ -795,6 +795,12 @@ impl App {
             Some(Action::CloseGame) => {
                 let _ = ordenes.send(Orden::CerrarJuego);
             }
+            // (Android: «MIS CONTROLES» = editar el mando táctil)
+            #[cfg(target_os = "android")]
+            Some(Action::Controls) => {
+                self.sala = None;
+                self.editar_mando = true;
+            }
             Some(_) => self.aviso = Some((t("NO DISPONIBLE EN LA VITA", "NOT AVAILABLE ON THE VITA"), Instant::now())),
         }
         ctx.request_repaint();
