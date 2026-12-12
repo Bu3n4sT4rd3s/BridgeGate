@@ -1934,6 +1934,17 @@ pub fn game_window() -> Option<HWND> {
     windows_of(&running_pids()).first().copied()
 }
 
+/// El programa dueño de la ventana del juego (el que suele sonar; también minimizado, p. ej. con
+/// el overlay abierto en pantalla completa exclusiva).
+pub fn game_pid() -> Option<u32> {
+    let h = game_window().or_else(minimized_game_window)?;
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+    }
+    (pid != 0).then_some(pid)
+}
+
 /// La ventana del juego si está minimizada (los juegos en pantalla completa exclusiva se minimizan
 /// al perder el foco, p. ej. al abrir el overlay).
 pub fn minimized_game_window() -> Option<HWND> {
@@ -2024,4 +2035,31 @@ pub fn overlay_rect() -> Option<(i32, i32, i32, i32)> {
         }
         None
     }
+}
+
+/// Juego de Steam abierto ahora con Steam Input sin desactivar: (appid, nombre). Steam Input se
+/// apodera de los mandos virtuales de los invitados y puede esconder alguno o cambiarlos de orden.
+/// (localconfig.vdf, "UseSteamControllerConfig": "0" = desactivado; se lee como mucho cada 30 s)
+pub fn steam_input_game() -> Option<(String, String)> {
+    static CACHE: Mutex<Option<(Instant, String, bool)>> = Mutex::new(None);
+    let (appid, name) = {
+        let st = STATE.lock().unwrap();
+        let r = st.running.as_ref()?;
+        (r.game.id.strip_prefix("steam:")?.to_string(), r.game.name.clone())
+    };
+    let mut c = CACHE.lock().unwrap();
+    if let Some((t, a, on)) = c.as_ref() {
+        if *a == appid && t.elapsed() < Duration::from_secs(30) {
+            return on.then_some((appid, name));
+        }
+    }
+    let on = (|| {
+        let root = PathBuf::from(reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?.replace('/', "\\"));
+        let acc = detected_accounts().0?.0.parse::<u64>().ok()?.checked_sub(76561197960265728)?;
+        let text = std::fs::read_to_string(root.join("userdata").join(acc.to_string()).join("config").join("localconfig.vdf")).ok()?;
+        Some(crate::library::steam_app_values(&text, "UseSteamControllerConfig").get(&appid).is_none_or(|v| v.trim() != "0"))
+    })()
+    .unwrap_or(false);
+    *c = Some((Instant::now(), appid.clone(), on));
+    on.then_some((appid, name))
 }

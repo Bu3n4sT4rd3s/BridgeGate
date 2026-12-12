@@ -116,6 +116,9 @@ impl App {
         if crate::update::blocked() != 0 {
             k.push(format!("updblk:{}", crate::update::blocked()));
         }
+        if let Some((appid, _)) = super::avisos::steam_input_notice() {
+            k.push(format!("steamin:{appid}"));
+        }
         if let Some(t) = &self.ticket_notice {
             k.push(format!("tk:{t}"));
         }

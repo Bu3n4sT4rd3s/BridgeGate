@@ -38,6 +38,7 @@ pub mod kind {
     pub const FEEDBACK: u8 = 11; // cliente → host: informe de red cada ~100 ms
     pub const AUDIO: u8 = 13; // host → cliente: [seq u32][len u16][opus][opus anterior]
     pub const PAD: u8 = 14; // cliente → host: estado de un mando (PadState)
+    pub const RFI_REQ: u8 = 42; // cliente → host: [primer frame perdido u32][intento u8] → seguir sin él (sin keyframe)
     pub const RUMBLE: u8 = 15; // host → cliente: [mando, motor grande, motor pequeño]
     pub const MIC: u8 = 16; // cliente → host: micrófono (mismo formato que AUDIO)
     pub const LIBRARY_REQ: u8 = 17; // cliente → host: pide la biblioteca
@@ -66,6 +67,8 @@ pub mod kind {
     pub const FILE_ACK: u8 = 29; // host → cliente: [id u32][base u32][n u16][mapa de bits] o [id][u32::MAX] = completo
     pub const PROFILE: u8 = 23; // los dos sentidos: perfil (split_blob: id = nombre, datos = foto PNG)
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
+    pub const RELAY: u8 = 43; // los dos sentidos: reenvío de vídeo entre invitados (JSON net::RelayMsg)
+    pub const VIDEO_G: u8 = 44; // host → reenviador → seguidores: vídeo cifrado con la clave del grupo
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 
@@ -267,6 +270,9 @@ pub struct Hello {
     /// Distribución de teclado del PC1 (KLID de Windows, «0000040A»): el PC2 la usa mientras tanto.
     #[serde(default)]
     pub kbd: String,
+    /// Sabe reenviar el vídeo a otros invitados (y recibirlo de ellos).
+    #[serde(default)]
+    pub relay: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -280,6 +286,9 @@ pub struct Config {
     /// Versión del protocolo del host (las versiones antiguas no la mandan → 0).
     #[serde(default)]
     pub version: u32,
+    /// El host sabe recuperar pérdidas sin keyframe (RFI_REQ).
+    #[serde(default)]
+    pub rfi: bool,
 }
 
 /// Estado completo de un mando (formato Xbox/XInput). Se manda entero en cada cambio y cada
@@ -378,6 +387,8 @@ pub fn mono_us() -> u64 {
 /// Tamaño de cada trozo (Reed-Solomon exige un tamaño par e igual para todos).
 pub const SHARD: usize = (MAX_PAYLOAD - FRAG_HEADER) & !1;
 pub const FLAG_KEY: u8 = 1;
+/// Frame que ya no usa los perdidos que pidió el cliente con RFI_REQ: se puede decodificar.
+pub const FLAG_RECOVERY: u8 = 2;
 
 impl FragHeader {
     pub fn write(&self, out: &mut Vec<u8>) {
@@ -424,8 +435,14 @@ impl FragHeader {
 /// `fec_pct` > 0). Con que lleguen tantos trozos cualesquiera como trozos de datos haya, el frame
 /// se reconstruye entero.
 pub fn fragment(frame_id: u32, key: bool, capture_us: u64, encode_us: u32, data: &[u8], fec_pct: u32) -> Vec<Vec<u8>> {
+    fragment_min(frame_id, if key { FLAG_KEY } else { 0 }, capture_us, encode_us, data, fec_pct, 0)
+}
+
+/// Como `fragment`, pero con al menos `min_parity` trozos de paridad (sin pasar de los de datos):
+/// una ráfaga de N pérdidas seguidas se come N trozos del mismo frame, da igual su tamaño.
+pub fn fragment_min(frame_id: u32, flags: u8, capture_us: u64, encode_us: u32, data: &[u8], fec_pct: u32, min_parity: usize) -> Vec<Vec<u8>> {
     let k = data.len().div_ceil(SHARD).max(1);
-    let m = if fec_pct == 0 { 0 } else { (k * fec_pct as usize).div_ceil(100).max(1) };
+    let m = if fec_pct == 0 { 0 } else { (k * fec_pct as usize).div_ceil(100).max(1).max(min_parity.min(k)) };
     assert!(k + m <= u16::MAX as usize, "frame demasiado grande");
     let mut shards: Vec<Vec<u8>> = (0..k)
         .map(|i| {
@@ -451,7 +468,7 @@ pub fn fragment(frame_id: u32, key: bool, capture_us: u64, encode_us: u32, data:
                 index: i as u16,
                 data_shards: k as u16,
                 parity_shards: m as u16,
-                flags: if key { FLAG_KEY } else { 0 },
+                flags,
                 frame_len: data.len() as u32,
                 capture_us,
                 encode_us,
@@ -489,6 +506,7 @@ struct Partial {
     m: usize,
     got: usize,
     key: bool,
+    recovery: bool,
     frame_len: usize,
     capture_us: u64,
     encode_us: u32,
@@ -524,10 +542,25 @@ pub struct Reassembler {
     partial: BTreeMap<u32, Partial>,
     last_done: Option<u32>,
     waiting_key: bool,
+    /// El host sabe recuperar sin keyframe (Config.rfi).
+    pub rfi: bool,
+    /// Primer frame perdido desde que se espera (para RFI_REQ).
+    first_lost: Option<u32>,
+    /// Vale un frame de recuperación posterior a este (el último visto al pedirla).
+    recovery_after: Option<u32>,
     pub ready: VecDeque<Frame>,
     pub frames_lost: u64,
     /// Frames que se salvaron gracias al FEC.
     pub fec_recovered: u64,
+}
+
+impl Reassembler {
+    /// Otra vez desde cero (cambia de dónde llega el vídeo): espera un keyframe.
+    pub fn restart(&mut self) {
+        let rfi = self.rfi;
+        let (lost, fec) = (self.frames_lost, self.fec_recovered);
+        *self = Self { rfi, frames_lost: lost, fec_recovered: fec, ..Default::default() };
+    }
 }
 
 impl Default for Reassembler {
@@ -536,6 +569,9 @@ impl Default for Reassembler {
             partial: BTreeMap::new(),
             last_done: None,
             waiting_key: true, // hasta el primer keyframe no se puede decodificar nada
+            rfi: false,
+            first_lost: None,
+            recovery_after: None,
             ready: VecDeque::new(),
             frames_lost: 0,
             fec_recovered: 0,
@@ -557,6 +593,7 @@ impl Reassembler {
             m,
             got: 0,
             key: h.flags & FLAG_KEY != 0,
+            recovery: h.flags & FLAG_RECOVERY != 0,
             frame_len: h.frame_len as usize,
             capture_us: h.capture_us,
             encode_us: h.encode_us,
@@ -573,7 +610,7 @@ impl Reassembler {
                 let oldest = *self.partial.keys().next().unwrap();
                 self.partial.remove(&oldest);
                 self.frames_lost += 1;
-                self.waiting_key = true;
+                self.mark_lost(oldest);
                 return Reassembled::Loss;
             }
             return Reassembled::Nothing;
@@ -591,15 +628,21 @@ impl Reassembler {
         }
         if lost {
             self.frames_lost += older.len().max(1) as u64;
-            self.waiting_key = true;
+            let first = older.iter().copied().chain(self.last_done.filter(|_| gap).map(|d| d.wrapping_add(1))).min_by(|a, b| if newer(*a, *b) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less });
+            self.mark_lost(first.unwrap_or(h.frame_id));
         }
         self.last_done = Some(h.frame_id);
 
-        if self.waiting_key && !p.key {
+        // Recuperación sin keyframe: el host ha dejado de usar los frames perdidos.
+        // (lo perdido justo antes da igual: el de recuperación solo usa frames anteriores al primer perdido)
+        let recovered = self.waiting_key && p.recovery && self.rfi && self.recovery_after.is_some_and(|a| newer(h.frame_id, a));
+        if self.waiting_key && !p.key && !recovered {
             return if lost { Reassembled::Loss } else { Reassembled::Nothing };
         }
-        if p.key {
+        if p.key || recovered {
             self.waiting_key = false;
+            self.first_lost = None;
+            self.recovery_after = None;
         }
         self.ready.push_back(Frame { id: h.frame_id, key: p.key, capture_us: p.capture_us, encode_us: p.encode_us, data });
         Reassembled::Frame
@@ -607,6 +650,73 @@ impl Reassembler {
 
     pub fn waiting_key(&self) -> bool {
         self.waiting_key
+    }
+
+    fn mark_lost(&mut self, id: u32) {
+        // (si ya se esperaba —p. ej. el keyframe inicial—, se mantiene lo que hubiera)
+        if !self.waiting_key {
+            self.first_lost = Some(id);
+        }
+        self.waiting_key = true;
+    }
+
+    /// Primer frame perdido de esta espera (None si se espera el keyframe inicial).
+    pub fn first_lost(&self) -> Option<u32> {
+        self.first_lost
+    }
+
+    /// Al pedir la recuperación: solo valdrá un frame posterior a lo ya visto.
+    pub fn arm_recovery(&mut self) {
+        self.recovery_after = self.last_done;
+    }
+}
+
+/// Qué pedirle al host cuando se ha perdido vídeo.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ask {
+    Nothing,
+    /// RFI_REQ: [primer perdido][intento]
+    Rfi(u32, u8),
+    Idr,
+}
+
+/// Decide entre recuperar sin keyframe (rápido y sin pico) o pedir un keyframe (si el host no
+/// sabe, o si la recuperación no llega en 1 s).
+#[derive(Default)]
+pub struct Recovery {
+    /// (primer perdido, intentos, inicio ms, último envío ms)
+    ep: Option<(u32, u8, u64, u64)>,
+    last_idr_ms: Option<u64>,
+}
+
+impl Recovery {
+    pub fn poll(&mut self, r: &mut Reassembler, now_ms: u64) -> Ask {
+        if !r.waiting_key() {
+            self.ep = None;
+            return Ask::Nothing;
+        }
+        if r.rfi
+            && let Some(f) = r.first_lost()
+        {
+            if self.ep.is_none_or(|e| e.0 != f) {
+                self.ep = Some((f, 0, now_ms, 0));
+                r.arm_recovery();
+            }
+            let e = self.ep.as_mut().unwrap();
+            if now_ms - e.2 < 1000 {
+                if e.1 == 0 || now_ms - e.3 >= 120 {
+                    e.1 = e.1.saturating_add(1);
+                    e.3 = now_ms;
+                    return Ask::Rfi(f, e.1 - 1);
+                }
+                return Ask::Nothing;
+            }
+        }
+        if self.last_idr_ms.is_none_or(|t| now_ms.saturating_sub(t) >= 100) {
+            self.last_idr_ms = Some(now_ms);
+            return Ask::Idr;
+        }
+        Ask::Nothing
     }
 }
 
@@ -627,6 +737,8 @@ pub struct Feedback {
     /// Retraso de cola estimado (µs): cuánto más tardan ahora los frames que el mínimo reciente.
     pub queue_delay_us: u32,
     pub frames_lost: u16,
+    /// Racha más larga de paquetes seguidos perdidos (Wi-Fi: pérdidas en ráfaga). 0 en versiones viejas.
+    pub burst: u16,
 }
 
 impl Feedback {
@@ -638,6 +750,7 @@ impl Feedback {
         v.extend_from_slice(&self.bytes.to_le_bytes());
         v.extend_from_slice(&self.queue_delay_us.to_le_bytes());
         v.extend_from_slice(&self.frames_lost.to_le_bytes());
+        v.extend_from_slice(&self.burst.to_le_bytes());
         v
     }
 
@@ -653,6 +766,7 @@ impl Feedback {
             bytes: u32_at(10),
             queue_delay_us: u32_at(14),
             frames_lost: u16::from_le_bytes(b[18..20].try_into().unwrap()),
+            burst: if b.len() >= 22 { u16::from_le_bytes(b[20..22].try_into().unwrap()) } else { 0 },
         })
     }
 }
@@ -949,7 +1063,7 @@ mod tests {
 
     #[test]
     fn feedback_ida_vuelta() {
-        let f = Feedback { interval_ms: 100, received: 900, lost: 12, bytes: 1_000_000, queue_delay_us: 15_000, frames_lost: 1 };
+        let f = Feedback { interval_ms: 100, received: 900, lost: 12, bytes: 1_000_000, queue_delay_us: 15_000, frames_lost: 1, burst: 3 };
         assert_eq!(Feedback::decode(&f.encode()), Some(f));
     }
 
@@ -983,4 +1097,61 @@ mod tests {
         assert_eq!(aplicados.len(), 7);
         assert_eq!(aplicados[6], InputEvent::MouseAbs { x: 65535, y: 40000 });
     }
+
+    #[test]
+    fn recupera_sin_keyframe() {
+        let mut r = Reassembler::default();
+        r.rfi = true;
+        let mut rec = Recovery::default();
+        assert_eq!(r.push(&fragment(1, true, 0, 0, b"k", 0)[0]), Reassembled::Frame);
+        assert_eq!(r.push(&fragment(2, false, 0, 0, b"p", 0)[0]), Reassembled::Frame);
+        // se pierde el 3
+        assert_eq!(r.push(&fragment(4, false, 0, 0, b"p", 0)[0]), Reassembled::Loss);
+        assert_eq!(rec.poll(&mut r, 1000), Ask::Rfi(3, 0));
+        assert_eq!(rec.poll(&mut r, 1050), Ask::Nothing);
+        assert_eq!(rec.poll(&mut r, 1130), Ask::Rfi(3, 1));
+        // los que salieron antes de la petición no valen (usan el 3)
+        assert_eq!(r.push(&fragment(5, false, 0, 0, b"p", 0)[0]), Reassembled::Nothing);
+        // un «recuperación» anterior a la petición tampoco
+        assert_eq!(r.push(&fragment_min(4, FLAG_RECOVERY, 0, 0, b"p", 0, 0)[0]), Reassembled::Nothing);
+        assert_eq!(r.push(&fragment_min(6, FLAG_RECOVERY, 0, 0, b"r", 0, 0)[0]), Reassembled::Frame);
+        assert!(!r.waiting_key());
+        assert_eq!(rec.poll(&mut r, 1200), Ask::Nothing);
+        assert_eq!(r.push(&fragment(7, false, 0, 0, b"p", 0)[0]), Reassembled::Frame);
+    }
+
+    #[test]
+    fn sin_recuperacion_en_1s_pide_keyframe() {
+        let mut r = Reassembler::default();
+        r.rfi = true;
+        let mut rec = Recovery::default();
+        r.push(&fragment(1, true, 0, 0, b"k", 0)[0]);
+        r.push(&fragment(3, false, 0, 0, b"p", 0)[0]);
+        assert_eq!(rec.poll(&mut r, 0), Ask::Rfi(2, 0));
+        assert_eq!(rec.poll(&mut r, 1001), Ask::Idr);
+        // y sin RFI (otro codificador), keyframe directamente
+        let mut r = Reassembler::default();
+        let mut rec = Recovery::default();
+        r.push(&fragment(1, true, 0, 0, b"k", 0)[0]);
+        r.push(&fragment(3, false, 0, 0, b"p", 0)[0]);
+        assert_eq!(rec.poll(&mut r, 0), Ask::Idr);
+    }
+}
+
+// ---------------------------------------------------------------- reenvío entre invitados
+
+/// Mensajes para que un invitado reenvíe el vídeo a otros (cuando la subida del host no da).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "t")]
+pub enum RelayMsg {
+    /// H→C: clave del vídeo del grupo (base64).
+    Key { key: String },
+    /// H→C: preparar el enlace `id` con otro invitado (`serve`: este reenvía; si no, recibe).
+    Peer { id: u32, secret: String, serve: bool },
+    /// Los dos sentidos: candidatos de red del enlace (del invitado al host y del host al otro).
+    Cands { id: u32, list: Vec<String> },
+    /// C→H: el enlace funciona (o no).
+    Up { id: u32, ok: bool },
+    /// H→C: se deja el enlace.
+    Stop { id: u32 },
 }

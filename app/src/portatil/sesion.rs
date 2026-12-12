@@ -127,6 +127,7 @@ pub fn run(c: Ctx) -> Result<()> {
     let mut fb_t = Instant::now();
     let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
     let mut max_seq = 0u64;
+    let mut fb_burst = 0u16;
     let mut frames_lost_sent = 0u64;
     let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
     let mut last_rx = Instant::now();
@@ -171,6 +172,7 @@ pub fn run(c: Ctx) -> Result<()> {
                 bytes: fb_bytes,
                 queue_delay_us: 0,
                 frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
+                burst: std::mem::take(&mut fb_burst),
             };
             frames_lost_sent = reasm.frames_lost;
             out.send(kind::FEEDBACK, &fb.encode());
@@ -300,6 +302,7 @@ pub fn run(c: Ctx) -> Result<()> {
             if max_seq > 0 {
                 let gap = (seq - max_seq - 1).min(10_000) as u32;
                 fb_lost += gap;
+                fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
                 sec_lost += gap as u64;
             }
             max_seq = seq;

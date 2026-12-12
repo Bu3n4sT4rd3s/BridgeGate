@@ -257,10 +257,16 @@ impl Drop for OpusDec {
 // ---------------------------------------------------------------- PC2: captura
 
 /// Captura y envía hasta que `stop()` diga que pare. Si el dispositivo cambia o falla, reintenta.
-pub fn capture_loop(source: Source, stop: impl Fn() -> bool, mut send: impl FnMut(&[u8])) {
+pub fn capture_loop(source: Source, stop: impl Fn() -> bool, send: impl FnMut(&[u8])) {
+    capture_loop_game(source, stop, || None, send)
+}
+
+/// Como `capture_loop`, pero si `game()` da un programa, solo se manda lo que suena en él (y sus
+/// hijos): al compartir un juego no se cuela la música ni los avisos del resto del PC.
+pub fn capture_loop_game(source: Source, stop: impl Fn() -> bool, game: impl Fn() -> Option<u32>, mut send: impl FnMut(&[u8])) {
     let mut warned = false;
     while !stop() {
-        match capture_session(source, &stop, &mut send) {
+        match capture_session(source, &stop, &game, &mut send) {
             // (se ha abierto o cerrado Discord: se vuelve a empezar para dejarlo fuera o no)
             Ok(true) => continue,
             Ok(false) => return,
@@ -312,14 +318,15 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
     }
 }
 
-/// Captura de todo lo que suena menos un programa y sus hijos (Windows 10 2004 o más nuevo).
-fn loopback_excluding(pid: u32) -> Result<IAudioClient> {
+/// Captura de lo que suena en un programa y sus hijos (`only`) o en todo menos ellos (Windows 10
+/// 2004 o más nuevo).
+fn loopback_process(pid: u32, only: bool) -> Result<IAudioClient> {
     use windows::Win32::System::{Com::BLOB, Com::StructuredStorage::PROPVARIANT, Variant::VT_BLOB};
     use windows::core::Interface;
     unsafe {
         let params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } },
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: if only { PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE } else { PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } } },
         });
         // (sin soltarlo al final: PROPVARIANT liberaría el blob, que es memoria de la pila → el
         // programa se cerraba de golpe al entrar alguien con Discord abierto)
@@ -342,21 +349,31 @@ fn loopback_excluding(pid: u32) -> Result<IAudioClient> {
     }
 }
 
-/// Devuelve true si hay que volver a empezar (se ha abierto o cerrado Discord).
-fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnMut(&[u8])) -> Result<bool> {
+/// Devuelve true si hay que volver a empezar (se ha abierto o cerrado Discord, o el juego).
+fn capture_session(source: Source, stop: &impl Fn() -> bool, game: &impl Fn() -> Option<u32>, send: &mut impl FnMut(&[u8])) -> Result<bool> {
     let dev = default_endpoint(if source == Source::Loopback { eRender } else { eCapture })?;
+    // Solo el juego, si se comparte uno y Windows deja (si no, como antes: todo menos Discord).
+    let game_pid = if source == Source::Loopback { game() } else { None };
+    let only = game_pid.and_then(|pid| match loopback_process(pid, true) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            warn!("audio: no se puede capturar solo el juego ({e:#}); se manda todo menos Discord");
+            None
+        }
+    });
+    let is_game = only.is_some();
     // (lo que suena en el PC2, sin Discord: si no, a quien habla le vuelve su voz por el vídeo)
-    let voice = if source == Source::Loopback { voice_app_root() } else { None };
-    let excluded = voice.and_then(|pid| match loopback_excluding(pid) {
+    let voice = if source == Source::Loopback && !is_game { voice_app_root() } else { None };
+    let excluded = only.or_else(|| voice.and_then(|pid| match loopback_process(pid, false) {
         Ok(c) => Some(c),
         Err(e) => {
             warn!("audio: no se puede dejar fuera Discord ({e:#}); se manda todo");
             None
         }
-    });
+    }));
     let mut voice_check = Instant::now();
     unsafe {
-        let is_excl = excluded.is_some();
+        let is_excl = excluded.is_some() && !is_game;
         let client: IAudioClient = match excluded {
             Some(c) => c,
             None => dev.Activate(CLSCTX_ALL, None).context("IAudioClient")?,
@@ -378,7 +395,7 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnM
         let mut enc = OpusEnc::new(if source == Source::Loopback { 128 } else { 64 })?;
         client.Start()?;
         match source {
-            Source::Loopback => info!("audio: capturando el sonido del PC2 (Opus 128 kbps, 10 ms){}", if is_excl { " · sin Discord" } else { "" }),
+            Source::Loopback => info!("audio: capturando el sonido del PC2 (Opus 128 kbps, 10 ms){}", if is_game { " · solo el juego" } else if is_excl { " · sin Discord" } else { "" }),
             Source::Microphone => info!("micrófono activado: «{}»", device_name(&dev)),
         }
         let mut acc: Vec<f32> = Vec::with_capacity(FRAME * CH * 8);
@@ -390,9 +407,15 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, send: &mut impl FnM
             std::thread::sleep(Duration::from_millis(4));
             if source == Source::Loopback && voice_check.elapsed() > Duration::from_secs(5) {
                 voice_check = Instant::now();
-                let now = voice_app_root();
+                // (el juego se ha abierto, cerrado o cambiado: si falló, no insistir con el mismo)
+                let g = game();
+                if g != game_pid {
+                    let _ = client.Stop();
+                    return Ok(true);
+                }
+                let now = if is_game { None } else { voice_app_root() };
                 // (se ha abierto o cerrado: si falló la exclusión, no insistir mientras siga abierto)
-                if now.is_some() != voice.is_some() || (is_excl && now != voice) {
+                if !is_game && (now.is_some() != voice.is_some() || (is_excl && now != voice)) {
                     let _ = client.Stop();
                     return Ok(true);
                 }

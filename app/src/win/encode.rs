@@ -25,6 +25,8 @@ pub struct Encoder {
     download: bool,
     pub name: String,
     pub codec: String,
+    /// NVENC directo (sin FFmpeg): ver nvenc.rs.
+    nv: Option<Box<super::nvenc::NvEnc>>,
 }
 
 unsafe impl Send for Encoder {}
@@ -152,6 +154,28 @@ impl Encoder {
 
     fn open_with(hw: &HwDevice, frames: *mut ff::AVBufferRef, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
         let mut errors = Vec::new();
+        // Primero NVENC directo (recupera pérdidas sin keyframe y no exige el driver más nuevo);
+        // en cualquier otra gráfica falla al momento (no hay nvEncodeAPI64.dll) y se sigue con FFmpeg.
+        let dev = hw.d3d_device_raw();
+        if !dev.is_null() && !frames.is_null() {
+            match super::nvenc::NvEnc::open(dev, codec, size, fps, kbps) {
+                Ok(nv) => {
+                    info!("codificador: NVENC directo ({codec}) {}x{} {fps} fps {kbps} kbps", size.0, size.1);
+                    return Ok(Self {
+                        ctx: std::ptr::null_mut(),
+                        frames: unsafe { ff::av_buffer_ref(frames) },
+                        pkt: unsafe { ff::av_packet_alloc() },
+                        pts: 0,
+                        pts_step: 1,
+                        download: false,
+                        name: format!("{codec}_nvenc_directo"),
+                        codec: codec.to_string(),
+                        nv: Some(Box::new(nv)),
+                    });
+                }
+                Err(e) => errors.push(format!("NVENC directo: {e:#}")),
+            }
+        }
         for name in candidates(codec) {
             // Primero con texturas de GPU; si el codificador no las acepta, con memoria de sistema.
             let modes: &[bool] = if is_software(name) { &[true] } else { &[false, true] };
@@ -240,6 +264,7 @@ impl Encoder {
                 download,
                 name: name.to_string(),
                 codec: codec.to_string(),
+                nv: None,
             })
         }
     }
@@ -248,6 +273,9 @@ impl Encoder {
     /// reabrirlo). NVENC y libx264 lo aplican en el siguiente frame sin keyframe. QSV no: al subirlo
     /// fallaba «Error during resetting: incompatible video parameters» y se cortaba la sesión.
     pub fn set_bitrate(&mut self, kbps: u32, fps: u32) -> bool {
+        if let Some(nv) = &mut self.nv {
+            return nv.set_bitrate(kbps);
+        }
         let dynamic = self.name.ends_with("_nvenc") || self.name.starts_with("libx26");
         if !dynamic {
             return false;
@@ -279,6 +307,15 @@ impl Encoder {
 
     /// Codifica la superficie (ya rellenada) y devuelve los paquetes listos.
     pub fn encode(&mut self, surface: Surface, force_key: bool) -> Result<Vec<EncodedPacket>> {
+        if let Some(nv) = &mut self.nv {
+            nv.set_rate_div(self.pts_step.max(1) as u32);
+            let (data, key) = nv.encode(&surface.texture, surface.slice, force_key).inspect_err(|e| {
+                warn!("NVENC directo: {e:#} → se vuelve a FFmpeg");
+                super::nvenc::FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+            })?;
+            drop(surface); // (después de codificar: la textura vuelve al pool)
+            return Ok(vec![EncodedPacket { data, key }]);
+        }
         unsafe {
             let mut sw: *mut ff::AVFrame = std::ptr::null_mut();
             let input = if self.download {
@@ -366,8 +403,33 @@ unsafe fn make_frames(hw: &HwDevice, size: (u32, u32)) -> Result<*mut ff::AVBuff
     bail!("no se pudieron crear superficies NV12 en la GPU:\n  {}", errors.join("\n  "))
 }
 
+impl Encoder {
+    /// ¿Puede recuperar una pérdida sin keyframe? (NVENC directo con HEVC: en H.264 el
+    /// decodificador rellena el hueco de frames y puede tirar la referencia buena)
+    pub fn rfi(&self) -> bool {
+        self.nv.as_ref().is_some_and(|n| n.hevc)
+    }
+
+    /// Cuántos frames atrás se puede recuperar sin keyframe.
+    pub fn dpb(&self) -> u32 {
+        self.nv.as_ref().map_or(0, |n| n.dpb)
+    }
+
+    /// Número interno del último frame codificado (para `invalidate`).
+    pub fn last_ts(&self) -> u64 {
+        self.nv.as_ref().map_or(0, |n| n.last_ts())
+    }
+
+    /// Ver `NvEnc::invalidate`.
+    pub fn invalidate(&mut self, ts: &[u64]) -> bool {
+        self.nv.as_mut().is_some_and(|n| n.invalidate(ts))
+    }
+}
+
 impl Drop for Encoder {
     fn drop(&mut self) {
+        // (NVENC suelta sus texturas registradas antes de que se libere el pool)
+        drop(self.nv.take());
         unsafe {
             ff::avcodec_free_context(&mut self.ctx);
             ff::av_buffer_unref(&mut self.frames);

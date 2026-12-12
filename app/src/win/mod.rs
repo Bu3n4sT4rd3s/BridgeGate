@@ -12,6 +12,9 @@ pub mod crash;
 pub mod desktop;
 pub mod diag;
 pub mod encode;
+pub mod nvenc;
+mod diag_video;
+mod nvenc_sys;
 pub mod firewall;
 pub mod hw;
 pub mod icon;
@@ -142,6 +145,20 @@ impl HwDevice {
                 bail!("av_hwdevice_ctx_init: {}", av_err(r));
             }
             Ok(Self { buf })
+        }
+    }
+}
+
+impl HwDevice {
+    /// El ID3D11Device de FFmpeg (puntero COM sin referencia propia: vive lo que viva `self`).
+    pub fn d3d_device_raw(&self) -> *mut std::ffi::c_void {
+        if self.buf.is_null() {
+            return std::ptr::null_mut();
+        }
+        unsafe {
+            let hw = (*self.buf).data as *mut ff::AVHWDeviceContext;
+            let d3d = (*hw).hwctx as *mut ff::AVD3D11VADeviceContext;
+            (*d3d).device as *mut std::ffi::c_void
         }
     }
 }

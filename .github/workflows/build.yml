@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - "herramientas/descargas.md"
       - "herramientas/capturas/**"
+      - ".github/workflows/ffmpeg.yml"
   workflow_dispatch:
     inputs:
       autoprueba:

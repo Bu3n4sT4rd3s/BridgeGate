@@ -110,8 +110,7 @@ impl Pipe {
                     "timestamps": { "start": start },
                     // (Discord no enseña los botones en tu propio perfil: solo los ven los demás)
                     "buttons": [
-                        { "label": "Descargar Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest" },
-                        { "label": "Qué es Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate" },
+                        { "label": "Descargar Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate" },
                     ],
                 });
                 if state.is_empty() {
@@ -122,7 +121,7 @@ impl Pipe {
                 if !NO_URLS.load(std::sync::atomic::Ordering::Relaxed) {
                     a["details_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate".into();
                     if !state.is_empty() {
-                        a["state_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest".into();
+                        a["state_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate".into();
                     }
                 }
                 a

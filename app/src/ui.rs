@@ -206,6 +206,10 @@ struct App {
     /// sesión en curso: (inicio, inicio Unix, PC, con quién, última línea de estadísticas)
     p5_sess: Option<(std::time::Instant, u64, String, Vec<String>, String)>,
     p5_end: Option<sala_p5::SessionEnd>,
+    /// La sesión que sigo la ha terminado el otro PC (también hay resumen).
+    p5_sess_host_end: bool,
+    /// Sesión en este PC (soy el anfitrión): (inicio, inicio unix, con quién, juegos y a los cuántos s).
+    p5_local: Option<(std::time::Instant, u64, Vec<String>, Vec<(String, u64)>)>,
     p5_end_scr: Option<Box<p5::sesion::Sesion>>,
     p5_avisos_scr: Option<Box<p5::avisos::Avisos>>,
     p5_tickets: Option<Box<p5::tickets::Tickets>>,
@@ -773,6 +777,8 @@ impl App {
             p5_sala_invite: false,
             p5_sess: None,
             p5_end: None,
+            p5_sess_host_end: false,
+            p5_local: None,
             p5_end_scr: None,
             p5_avisos_scr: None,
             p5_tickets: None,
@@ -4128,6 +4134,7 @@ impl App {
             });
         }
         self.track_session();
+        self.track_local_session();
         // (antes que las pantallas: los diálogos se quedan las teclas)
         self.approval_dialog(&ctx);
         self.shutdown_dialog(&ctx);

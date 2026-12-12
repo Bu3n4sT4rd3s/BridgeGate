@@ -88,6 +88,7 @@ pub struct Transport {
     last_maint: Mutex<Instant>,
     /// Relay forzado (para probar el respaldo aunque haya ruta directa).
     force_relay: bool,
+    stun: Option<SocketAddr>,
 }
 
 fn bind_dual_stack() -> Result<UdpSocket> {
@@ -194,7 +195,31 @@ impl Transport {
             probe_ok: Mutex::new(HashMap::new()),
             last_maint: Mutex::new(Instant::now()),
             force_relay,
+            stun: turn_cfg,
         })
+    }
+
+    /// Enlace directo entre dos invitados (sin TURN: si solo hubiera ruta por el relay, no merece
+    /// la pena). Con `stun`, también la IP pública.
+    pub fn new_p2p(stun: Option<SocketAddr>, stream_secret: &[u8; 32]) -> Result<Self> {
+        let sock = bind_dual_stack()?;
+        let mapped = stun.and_then(|s| stun_binding(&sock, s, Duration::from_secs(2)).ok());
+        Ok(Self {
+            sock,
+            turn: None,
+            mapped,
+            path: RwLock::new(None),
+            probe_key: probe_key(stream_secret),
+            probe_ok: Mutex::new(HashMap::new()),
+            last_maint: Mutex::new(Instant::now()),
+            force_relay: false,
+            stun,
+        })
+    }
+
+    /// Servidor STUN/TURN que usa este enlace (para abrir otros con la misma ayuda).
+    pub fn stun_server(&self) -> Option<SocketAddr> {
+        self.stun
     }
 
     pub fn candidates(&self) -> Vec<Candidate> {

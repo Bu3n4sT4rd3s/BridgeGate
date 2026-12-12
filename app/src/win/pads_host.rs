@@ -591,3 +591,8 @@ impl Drop for Pads {
         }
     }
 }
+
+/// Mandos virtuales de invitados enchufados ahora (todas las sesiones).
+pub fn guest_pads() -> usize {
+    X_LIVE.load(std::sync::atomic::Ordering::SeqCst) + DS4_LIVE.load(std::sync::atomic::Ordering::SeqCst)
+}

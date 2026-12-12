@@ -1,5 +1,51 @@
 [
   {
+    "fecha": "14.12",
+    "build": 472,
+    "items": [
+      [
+        "nuevo",
+        "Aviso cuando hay invitados con mando en un juego de Steam que tiene Steam Input activado (puede esconder mandos o cambiar el orden de los jugadores), con los pasos para quitarlo"
+      ],
+      [
+        "arreglo",
+        "Discord: el botón «Descargar Bridge;Gate» lleva a la portada del proyecto"
+      ],
+      [
+        "arreglo",
+        "Resumen de la sesión (tiempo, con quién y XP ganada) también cuando el otro PC termina la sesión y al acabar una sesión en tu propio PC"
+      ],
+      [
+        "arreglo",
+        "Al compartir un juego solo se manda el sonido de ese juego, no el de todo el PC (música, avisos, otros programas)"
+      ],
+      [
+        "rendimiento",
+        "Mejor con mala red: muchos menos congelados con Wi-Fi inestable (pérdidas en ráfaga) o cuando baja de golpe la velocidad, y ya no se baja la resolución por pérdidas sueltas de la Wi-Fi"
+      ],
+      [
+        "arreglo",
+        "Los paquetes de reparación ya no se suman encima del bitrate (con mala red se enviaba hasta un 50 % más de lo que cabía)"
+      ],
+      [
+        "nuevo",
+        "Si la imagen llega más pequeña que tu pantalla, las gráficas NVIDIA RTX e Intel la agrandan con su reescalado inteligente en vez de solo estirarla"
+      ],
+      [
+        "nuevo",
+        "Codificador NVIDIA propio: funciona con drivers más antiguos (522 o más nuevo) y, si se pierde una imagen por la red, sigue desde la última buena sin mandar una imagen completa (con HEVC). Si falla, se vuelve solo al de antes"
+      ],
+      [
+        "rendimiento",
+        "Jugar juntos: los invitados que ven el mismo juego comparten una sola captura y codificación (menos carga para la gráfica del PC que comparte). Si uno va mucho peor por su red, tiene la suya aparte para no bajar la calidad a los demás"
+      ],
+      [
+        "rendimiento",
+        "Jugar juntos con poca subida: si tu conexión no da para mandar el vídeo a todos, un invitado lo reenvía a los demás (cifrado). Si a alguien le va peor así, vuelve solo a recibirlo directo"
+      ]
+    ]
+  },
+  {
     "fecha": "12.12",
     "build": 455,
     "items": [

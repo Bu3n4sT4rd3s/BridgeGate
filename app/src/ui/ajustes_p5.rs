@@ -716,6 +716,11 @@ impl App {
             };
             items.push(Item { unread: !seen(&k), key: k, group: 2, tag: t("ACTUALIZACIÓN", "UPDATE"), title: t("No se puede actualizar", "Can't update"), body, buttons: vec![(t("PERMISO", "PERMISSION"), "perm".into()), (t("DESCARGAR", "DOWNLOAD"), "dl".into())] });
         }
+        if let Some((appid, name)) = super::avisos::steam_input_notice() {
+            let k = format!("steamin:{appid}");
+            let (title, body) = super::avisos::steam_input_text(&name);
+            items.push(Item { unread: !seen(&k), key: k, group: 2, tag: t("MANDOS", "CONTROLLERS"), title, body, buttons: vec![(t("ENTENDIDO", "GOT IT"), "ok".into())] });
+        }
         if info.as_ref().is_some_and(|i| !i.has_password && i.name.is_some()) {
             items.push(Item { unread: false, key: "pw".into(), group: 2, tag: t("CUENTA", "ACCOUNT"), title: t("Tu cuenta no tiene contraseña", "Your account has no password"), body: t("Cualquiera con acceso a este PC podría usarla.", "Anyone with access to this PC could use it."), buttons: vec![(t("PONERLE UNA", "SET ONE"), "go".into())] });
         }

@@ -15,6 +15,7 @@ pub(super) fn kinds() -> Vec<(&'static str, String, String)> {
         ("archivo", tx!("Archivo recibido", "File received"), tx!("Con botón para abrir la carpeta.", "With a button to open the folder.")),
         ("apagado", tx!("Este PC se va a apagar solo", "This PC is about to shut down by itself"), tx!("Tras encenderse a distancia, con botón para cancelar.", "After a remote power-on, with a button to cancel.")),
         ("bateria", tx!("Mando con poca batería", "Controller with low battery"), String::new()),
+        ("steaminput", tx!("Steam Input puede liar los mandos", "Steam Input may mix up controllers"), tx!("Con invitados jugando con mando a un juego de Steam.", "When guests play a Steam game with a controller.")),
         ("actualizacion", tx!("Bridge;Gate se ha actualizado", "Bridge;Gate has been updated"), String::new()),
         ("xp", tx!("Subes de nivel o de rango, o completas una tarea", "Level or rank up, or task done"), tx!("Las medallas nuevas no avisan: se ven en Mi perfil.", "New badges don't notify: see them in My profile.")),
     ]
@@ -53,6 +54,11 @@ impl App {
             }
             self.prof.last_build = build;
             let _ = profile::save_profile(&self.prof);
+        }
+        // ---- invitados con mando en un juego de Steam con Steam Input (una vez por juego)
+        if let Some((appid, name)) = steam_input_notice() {
+            let (title, body) = steam_input_text(&name);
+            self.toast_once("steaminput", format!("steamin:{appid}"), title, body, &[]);
         }
         // ---- Mac: no se puede poner la versión nueva → se abren los avisos (una vez) con qué hacer
         let blocked = crate::update::blocked();
@@ -365,6 +371,28 @@ impl App {
             }
         }
     }
+}
+
+/// Juego de Steam abierto con Steam Input activado mientras hay invitados con mando: (appid, nombre).
+pub(super) fn steam_input_notice() -> Option<(String, String)> {
+    #[cfg(windows)]
+    {
+        if crate::win::pads_host::guest_pads() > 0 {
+            return crate::win::library::steam_input_game();
+        }
+    }
+    None
+}
+
+/// Texto del aviso de Steam Input.
+pub(super) fn steam_input_text(name: &str) -> (String, String) {
+    (
+        tx!("Steam Input puede liar los mandos", "Steam Input may mix up controllers"),
+        tx!(
+            "«{name}» tiene Steam Input activado: puede esconder el mando de algún invitado o cambiar el orden de los jugadores. Para quitarlo: en Steam, clic derecho en el juego › Propiedades › Mando › «Desactivar Steam Input», y vuelve a abrir el juego.",
+            "«{name}» has Steam Input on: it can hide a guest's controller or change the players' order. To turn it off: in Steam, right-click the game › Properties › Controller › «Disable Steam Input», then reopen the game."
+        ),
+    )
 }
 
 /// Lo que se adjunta a un ticket: el autodiagnóstico y el final del registro.

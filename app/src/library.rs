@@ -171,11 +171,16 @@ pub fn steam_login_users(text: &str) -> Vec<(String, String, bool)> {
     out
 }
 
-/// Pares "clave" "valor" de un fichero VDF/ACF de Steam (sin anidar; basta para lo que se lee).
 /// Minutos jugados por juego según el localconfig.vdf de Steam (sección «apps»: "Playtime"):
 /// sirve aunque el perfil de Steam tenga las horas en privado. appid → minutos.
 pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u64> {
-    let mut out = std::collections::BTreeMap::new();
+    steam_app_values(text, "Playtime").into_iter().filter_map(|(k, v)| v.trim().parse::<u64>().ok().filter(|m| *m > 0).map(|m| (k, m))).collect()
+}
+
+/// Valor de `key` de cada juego en la sección «apps» del localconfig.vdf de Steam: appid → valor
+/// (p. ej. "UseSteamControllerConfig": "0" = Steam Input desactivado en ese juego).
+pub fn steam_app_values(text: &str, key_name: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     // pila de claves abiertas; la última clave suelta espera su valor o su llave
     let mut stack: Vec<String> = Vec::new();
     let mut pending: Option<String> = None;
@@ -198,14 +203,12 @@ pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u6
                 match pending.take() {
                     None => pending = Some(tok),
                     Some(key) => {
-                        // valor: ¿es el Playtime de un juego dentro de «apps»?
                         let n = stack.len();
-                        if key.eq_ignore_ascii_case("Playtime") && n >= 2 && stack[n - 2].eq_ignore_ascii_case("apps") && stack[n - 1].bytes().all(|b| b.is_ascii_digit()) {
-                            if let Ok(m) = tok.trim().parse::<u64>() {
-                                if m > 0 {
-                                    let e = out.entry(stack[n - 1].clone()).or_insert(0);
-                                    *e = (*e).max(m);
-                                }
+                        if key.eq_ignore_ascii_case(key_name) && n >= 2 && stack[n - 2].eq_ignore_ascii_case("apps") && stack[n - 1].bytes().all(|b| b.is_ascii_digit()) {
+                            // (si sale repetido —varias secciones «apps»—, para las horas vale el mayor)
+                            let e = out.entry(stack[n - 1].clone()).or_default();
+                            if e.is_empty() || tok.trim().parse::<u64>().ok() > e.trim().parse::<u64>().ok() {
+                                *e = tok;
                             }
                         }
                     }
@@ -222,6 +225,7 @@ pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u6
     out
 }
 
+/// Pares "clave" "valor" de un fichero VDF/ACF de Steam (sin anidar; basta para lo que se lee).
 pub fn vdf_pairs(text: &str) -> Vec<(String, String)> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
@@ -573,6 +577,8 @@ pub struct LibShared {
     pub vigia: bool,
     /// El otro PC cerró para dar paso a su Puente recién abierto: reconectar con paciencia.
     pub handover: bool,
+    /// El otro PC terminó la sesión (su dueño, el horario, te echaron…): hay resumen de la sesión.
+    pub host_ended: bool,
     /// Partida compartida: quién está jugando (si el PC2 lo manda).
     pub room: Option<crate::room::RoomView>,
     /// Peticiones para unirse que debo aprobar (soy el admin): (id, «usuario · PC»).
@@ -937,6 +943,20 @@ mod tests {
         let m = steam_local_playtime(t);
         assert_eq!(m.get("271590"), Some(&1890));
         assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn steam_input_por_juego() {
+        let t = r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" {
+            "2669320" { "UseSteamControllerConfig" "0" "Playtime" "5" }
+            "730" { "UseSteamControllerConfig" "2" }
+            "440" { "Playtime" "7" }
+        } } } } }"#;
+        let m = steam_app_values(t, "UseSteamControllerConfig");
+        assert_eq!(m.get("2669320").map(String::as_str), Some("0"));
+        assert_eq!(m.get("730").map(String::as_str), Some("2"));
+        assert!(!m.contains_key("440"));
+        assert_eq!(steam_local_playtime(t).len(), 2);
     }
 
     fn g(i: usize) -> Game {
