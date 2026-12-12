@@ -384,6 +384,9 @@ impl Salon {
         if d.admin {
             if !p.keyboard {
                 v.push(it(tx("DAR EL TECLADO", "GIVE THE KEYBOARD"), tx("SOLO UNO A LA VEZ", "ONE AT A TIME"), false, Action::Room(RoomCmd::Keyboard { id: p.id })));
+            } else if let Some(me) = d.players.iter().find(|q| q.me) {
+                // (quitárselo = que vuelva al admin)
+                v.push(it(tx("QUITAR EL TECLADO", "TAKE THE KEYBOARD AWAY"), tx("VUELVE A TI", "IT COMES BACK TO YOU"), false, Action::Room(RoomCmd::Keyboard { id: me.id })));
             }
             if !p.admin {
                 v.push(it(tx("HACER ADMIN", "MAKE ADMIN"), String::new(), false, Action::Room(RoomCmd::Admin { id: p.id })));
@@ -627,9 +630,9 @@ impl Salon {
                     let lab = if closed {
                         tx("CERRADA", "CLOSED")
                     } else if d.can_invite {
-                        tx("LIBRE · + INVITAR", "FREE · + INVITE")
+                        tx("+ INVITAR", "+ INVITE")
                     } else {
-                        tx("LIBRE", "FREE")
+                        String::new()
                     };
                     text(&app, &l, x0 + 70.0, cy, Align2::LEFT_CENTER, &lab, bc(), 18.0, 0.0, if hov { B } else { G4.gamma_multiply(a) });
                     if resp.clicked() && self.modal.is_none() && d.can_invite && !closed {
