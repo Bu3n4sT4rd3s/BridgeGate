@@ -863,11 +863,12 @@ pub fn steam_cover_id(appid: &str) -> Option<Vec<u8>> {
     if let Ok(d) = std::fs::read(&f) {
         return Some(d);
     }
-    if miss.exists() {
+    if recent_miss(&miss) {
         return None;
     }
     let _ = std::fs::create_dir_all(&dir);
     let agent = agent();
+    NET_FAIL.with(|f| f.set(false));
     for url in [
         format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{appid}/library_600x900.jpg"),
         format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg"),
@@ -880,7 +881,9 @@ pub fn steam_cover_id(appid: &str) -> Option<Vec<u8>> {
             return Some(d);
         }
     }
-    let _ = std::fs::write(&miss, b"");
+    if !NET_FAIL.with(|f| f.get()) {
+        let _ = std::fs::write(&miss, b"");
+    }
     None
 }
 
@@ -915,24 +918,46 @@ pub fn store_cover_for(name: &str, platform: Option<(&str, &str)>) -> Option<Vec
     let dir = base().join("caratulas_tienda3"); // (3: más fuentes; se vuelven a buscar las que faltaban)
     let key = short_hash(&format!("{}|{}", name.to_lowercase(), platform.map(|p| p.0).unwrap_or("")));
     let file = dir.join(format!("{key}.jpg"));
-    let miss = dir.join(format!("{key}.no"));
+    // (.no2: los «no tiene» de antes se vuelven a buscar, ahora con los nombres limpios)
+    let miss = dir.join(format!("{key}.no2"));
     if let Ok(d) = std::fs::read(&file) {
         return Some(d);
     }
-    if miss.exists() {
+    if recent_miss(&miss) {
         return None;
     }
+    NET_FAIL.with(|f| f.set(false));
     let found = fetch_store_cover(name, platform);
     let _ = std::fs::create_dir_all(&dir);
     match &found {
         Some(d) => {
             let _ = std::fs::write(&file, d);
         }
-        None => {
+        None if !NET_FAIL.with(|f| f.get()) => {
             let _ = std::fs::write(&miss, b"");
         }
+        None => {}
     }
     found
+}
+
+thread_local! {
+    /// Hubo un fallo de red (o la tienda pidió esperar) en esta búsqueda: no se apunta «no tiene».
+    static NET_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn note_err(e: ureq::Error) -> ureq::Error {
+    let real_answer = matches!(e, ureq::Error::StatusCode(c) if c < 500 && c != 429);
+    if !real_answer {
+        NET_FAIL.with(|f| f.set(true));
+    }
+    e
+}
+
+/// ¿Se buscó hace poco sin encontrarla? (marca «.no» de menos de 3 días; las viejas se vuelven a
+/// buscar: un corte de red o un límite de la tienda no debe dejar un juego sin carátula para siempre)
+fn recent_miss(miss: &std::path::Path) -> bool {
+    std::fs::metadata(miss).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|e| e.as_secs() < 3 * 86400)
 }
 
 fn norm(s: &str) -> String {
@@ -955,7 +980,9 @@ fn name_variants(name: &str) -> Vec<String> {
     }
     let no_paren = no_paren.split_whitespace().collect::<Vec<_>>().join(" ");
     let plain: String = no_paren.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    for x in [no_paren, plain] {
+    let clean = clean_name(&no_paren);
+    let no_edition = strip_edition(&clean);
+    for x in [no_paren, plain, clean, no_edition] {
         if !x.is_empty() && !v.contains(&x) {
             v.push(x);
         }
@@ -963,12 +990,100 @@ fn name_variants(name: &str) -> Vec<String> {
     v
 }
 
+/// Nombre de carpeta o de copia → nombre del juego: «Internet.Cafe.Simulator.2.v1.2.4» →
+/// «Internet Cafe Simulator 2»; «FiveNightsatFreddys4» → «Five Nightsat Freddys 4»; quita versiones
+/// («v1.160», «version 1.0», «V2.11») y etiquetas de copias («MULTi12», «ElAmigos», «by …»).
+fn clean_name(name: &str) -> String {
+    let mut s = name.trim().to_string();
+    if !s.contains(' ') {
+        // separadores de copia
+        if s.contains('.') || s.contains('_') {
+            // (la versión —«v1.2.4»— y lo que venga detrás se quitan antes de separar los números)
+            let parts: Vec<&str> = s.split(['.', '_']).collect();
+            let end = parts.iter().position(|p| p.len() > 1 && (p.starts_with('v') || p.starts_with('V')) && p[1..].chars().all(|c| c.is_ascii_digit())).unwrap_or(parts.len());
+            s = parts[..end].join(" ");
+        } else {
+            // TodoJunto → Todo Junto, y el número aparte
+            let mut out = String::new();
+            let mut prev: Option<char> = None;
+            for c in s.chars() {
+                if let Some(p) = prev {
+                    if (c.is_uppercase() && p.is_lowercase()) || (c.is_ascii_digit() && p.is_alphabetic()) {
+                        out.push(' ');
+                    }
+                }
+                out.push(c);
+                prev = Some(c);
+            }
+            s = out;
+        }
+    }
+    s = s.replace(" - ", " ");
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut keep: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        let l = w.to_lowercase();
+        let digits_dots = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit() || c == '.') && x.chars().next().is_some_and(|c| c.is_ascii_digit());
+        // «version 1.0», «build 123», «v 1 2»: se acaba aquí
+        if (l == "version" || l == "versión" || l == "build" || l == "ver") && i > 0 {
+            break;
+        }
+        // «by …» al final (quien lo subió)
+        if l == "by" && keep.len() >= 2 {
+            break;
+        }
+        // v1.2.4 / V2.11 / 1.160
+        if (l.starts_with('v') && l.len() > 1 && digits_dots(&l[1..])) || (l.contains('.') && digits_dots(&l)) {
+            i += 1;
+            continue;
+        }
+        if l.starts_with("multi") && l[5..].chars().all(|c| c.is_ascii_digit()) {
+            i += 1;
+            continue;
+        }
+        if ["elamigos", "repack", "fitgirl", "dodi", "portable", "completo", "complete", "x64", "x86", "win64", "pc", "crack", "cracked"].contains(&l.as_str()) {
+            i += 1;
+            continue;
+        }
+        keep.push(w);
+        i += 1;
+    }
+    keep.join(" ")
+}
+
+/// Sin «Deluxe Edition», «GOTY»… (la tienda suele tener el juego con el nombre corto).
+fn strip_edition(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let cut = words.iter().position(|w| ["deluxe", "edition", "goty", "definitive", "remastered", "ultimate", "complete", "gold"].contains(&w.to_lowercase().as_str())).unwrap_or(words.len());
+    if cut == 0 { name.to_string() } else { words[..cut].join(" ") }
+}
+
+#[cfg(test)]
+mod nombres_tests {
+    use super::*;
+    #[test]
+    fn limpia_nombres_de_copias() {
+        assert_eq!(clean_name("Internet.Cafe.Simulator.2.v1.2.4"), "Internet Cafe Simulator 2");
+        assert_eq!(clean_name("60 Seconds! v1.160"), "60 Seconds!");
+        assert_eq!(clean_name("SpongeGlock SquarePants version 1.0"), "SpongeGlock SquarePants");
+        assert_eq!(clean_name("Geometry Dash V2.11"), "Geometry Dash");
+        assert_eq!(clean_name("Five Nights at Freddy's COMPLETO by SMIXXIMS1"), "Five Nights at Freddy's");
+        assert_eq!(clean_name("FiveNightsatFreddys4"), "Five Nightsat Freddys 4");
+        assert_eq!(clean_name("Dark Souls III Deluxe Edition MULTi12 - ElAmigos"), "Dark Souls III Deluxe Edition");
+        assert_eq!(strip_edition("Dark Souls III Deluxe Edition"), "Dark Souls III");
+        assert_eq!(clean_name("Hades"), "Hades");
+        assert_eq!(clean_name("Half-Life 2"), "Half-Life 2");
+    }
+}
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(10))).user_agent("PuenteRemotePlay/1.0 (game cover lookup)").build().into()
 }
 
 fn get_bytes(agent: &ureq::Agent, url: &str, limit: u64) -> Option<Vec<u8>> {
-    let mut r = agent.get(url).call().ok()?;
+    let mut r = agent.get(url).call().map_err(note_err).ok()?;
     r.body_mut().with_config().limit(limit).read_to_vec().ok()
 }
 
@@ -1087,7 +1202,7 @@ fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
         #[serde(default)]
         items: Vec<Item>,
     }
-    let mut r = agent.get("https://store.steampowered.com/api/storesearch/").query("term", name).query("l", "english").query("cc", "US").call().ok()?;
+    let mut r = agent.get("https://store.steampowered.com/api/storesearch/").query("term", name).query("l", "english").query("cc", "US").call().map_err(note_err).ok()?;
     let raw = r.body_mut().with_config().limit(1_000_000).read_to_vec().ok()?;
     let resp: Resp = serde_json::from_slice(&raw).ok()?;
     // El primer resultado cuyo nombre se parezca de verdad (si no, mejor sin carátula que otra).
@@ -1105,6 +1220,15 @@ fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
             return Some(d);
         }
     }
+    // (juegos viejos o pequeños sin portada vertical: su cabecera, adaptada)
+    for url in [
+        format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg", item.id),
+        format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg", item.id),
+    ] {
+        if let Some(d) = get_bytes(agent, &url, 2_000_000).filter(|d| image::load_from_memory(d).is_ok()) {
+            return Some(fit_vertical(&d));
+        }
+    }
     None
 }
 
@@ -1113,7 +1237,7 @@ fn get_json(agent: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Option<se
     for (k, v) in query {
         req = req.query(*k, *v);
     }
-    let mut r = req.call().ok()?;
+    let mut r = req.call().map_err(note_err).ok()?;
     let raw = r.body_mut().with_config().limit(2_000_000).read_to_vec().ok()?;
     serde_json::from_slice(&raw).ok()
 }
@@ -1530,9 +1654,48 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
     Some(e)
 }
 
+/// Permisos de alguien que entra con una invitación de la partida en curso: basta la invitación
+/// (aunque su nivel no tenga «entrar» o «unirse»), pero solo para jugar en esa partida: sin
+/// escritorio, sin PC bloqueado, sin apagar, sin portapapeles ni archivos y sin horario (quien
+/// invita está en la partida). Se respetan los bloqueos explícitos y los juegos denegados.
+pub fn invited(p: &Profile, level: Level, user: &str) -> Option<Perms> {
+    let base = match level {
+        Level::Mine => &p.access.mine,
+        Level::Friend => &p.access.friends,
+        Level::Guest => &p.access.guests,
+    };
+    let ex = p.access_ex.get(user);
+    if ex.is_some_and(|o| o.blocked) {
+        return None;
+    }
+    let mut e = Perms::play_only(false);
+    e.denied = ex.and_then(|o| o.denied.clone()).unwrap_or_else(|| base.denied.clone());
+    Some(e)
+}
+
 #[cfg(test)]
 mod tests_accesos {
     use super::*;
+
+    #[test]
+    fn invitacion_basta_solo_para_jugar() {
+        let mut p = Profile::default();
+        // el dueño cierra amigos y códigos del todo, y a «ana» además le da escritorio
+        p.access.friends.enter = false;
+        p.access.guests.enter = false;
+        p.access.friends.denied = vec!["Juego X".into()];
+        p.access_ex.insert("ana".into(), PermsOver { desktop: Some(true), files: Some(true), ..Default::default() });
+        assert!(effective(&p, Level::Friend, "ana").is_none());
+        let a = invited(&p, Level::Friend, "ana").unwrap();
+        assert!(a.enter && a.multi && a.multi_max == 8 && !a.ask);
+        assert!(!a.desktop && !a.locked && !a.power && !a.clipboard && !a.files);
+        assert!(a.week.is_none() && a.schedule.is_none() && a.days.is_empty() && a.daily_min.is_none());
+        assert_eq!(a.denied, vec!["Juego X".to_string()]);
+        assert!(invited(&p, Level::Guest, "desconocido").is_some());
+        // bloqueado explícitamente: ni con invitación
+        p.access_ex.insert("pepe".into(), PermsOver { blocked: true, ..Default::default() });
+        assert!(invited(&p, Level::Friend, "pepe").is_none());
+    }
 
     #[test]
     fn niveles_con_excepciones() {

@@ -809,6 +809,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     };
     let hwnd_raw = hwnd.0 as usize;
     FIRST_SHOWN.store(false, Ordering::SeqCst);
+    OPENING.store(false, Ordering::SeqCst);
     *LOAD_T0.lock().unwrap() = Some(Instant::now());
     let render_thread = {
         let (stats, running) = (stats.clone(), running.clone());
@@ -889,6 +890,8 @@ fn net_loop(
     let mut quality_check = Instant::now();
     let screen_hz = screen_refresh_hz();
     let mut profile_asm = crate::library::BlobAssembler::default();
+    // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
+    let mut room_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
     let mut clip_asm = crate::library::BlobAssembler::default();
     let mut clip_seq = win::clipboard::seq();
@@ -1273,18 +1276,28 @@ fn net_loop(
                     sh.lock().unwrap().games = lib.games.clone();
                 }
             }
-            kind::ROOM => {
-                if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
+            kind::ROOM | kind::ROOM_PART => {
+                let whole = if k == kind::ROOM_PART {
+                    match room_asm.push(payload) {
+                        Some(crate::library::Blob::Done(_, d)) => Some(d),
+                        _ => None,
+                    }
+                } else {
+                    Some(payload.to_vec())
+                };
+                if let Some(v) = whole.and_then(|d| serde_json::from_slice::<crate::room::RoomView>(&d).ok()) {
                     PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
                     *ROOM_LAST.lock().unwrap() = Some(v.clone());
                     let (full, short) = badge_for(&v);
-                    let mut b = BADGE.lock().unwrap();
-                    if b.0 != full {
-                        *b = (full, short, Some(Instant::now()));
+                    {
+                        let mut b = BADGE.lock().unwrap();
+                        if b.0 != full {
+                            *b = (full, short, Some(Instant::now()));
+                        }
                     }
-                }
-                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
-                    sh.lock().unwrap().room = Some(v);
+                    if let Some(sh) = &shared {
+                        sh.lock().unwrap().room = Some(v);
+                    }
                 }
             }
             kind::ROOM_ASK => {
@@ -1409,6 +1422,22 @@ fn net_loop(
                 let st = &lib.status;
                 if st.state == "jugando" {
                     set_current_game(&st.name);
+                }
+                // (Discord: «jugando a …» mientras dure)
+                crate::win::discord::set_remote(if matches!(st.state.as_str(), "abriendo" | "jugando") { &st.name } else { "" });
+                // Abriéndose (lanzador, inicio de sesión…): pantalla «abriendo…» en vez de negro;
+                // quien tiene el teclado sí ve el lanzador (por si hay que iniciar sesión).
+                let keyboard = ROOM_LAST.lock().unwrap().as_ref().and_then(|r| r.me().map(|m| m.keyboard)).unwrap_or(true);
+                let opening = st.state == "abriendo" && !keyboard;
+                if opening != OPENING.swap(opening, Ordering::SeqCst) && opening {
+                    FIRST_SHOWN.store(false, Ordering::SeqCst);
+                    *LOAD_T0.lock().unwrap() = Some(Instant::now());
+                    let h = STREAM_HWND.load(Ordering::SeqCst);
+                    if h != 0 {
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_LOADING, WPARAM(0), LPARAM(0));
+                        }
+                    }
                 }
                 *GAME_LINE.lock().unwrap() = match st.state.as_str() {
                     "abriendo" | "jugando" | "cerrando" => format!("{}: {}", st.state, st.name),
@@ -1657,6 +1686,9 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     if Some(i) == last_frame {
                         stats.hw_decode.store(Decoder::is_hardware(frame), Ordering::Relaxed);
                         let tr = win::now_us();
+                        if OPENING.load(Ordering::SeqCst) {
+                            continue;
+                        }
                         if let Err(e) = renderer.render(frame) {
                             warn!("render: {e:#}");
                             continue;
@@ -1857,6 +1889,7 @@ const SC_T: u16 = 0x14;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
+const WM_APP_LOADING: u32 = WM_APP + 19;
 
 /// ¿Está el vídeo a pantalla completa?
 pub fn video_fullscreen() -> bool {
@@ -1880,6 +1913,8 @@ pub static PC_QUALITY_OWN: AtomicBool = AtomicBool::new(false);
 static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);
 /// ¿Ya se ha pintado la primera imagen? (antes, la ventana enseña la pantalla de carga)
 static FIRST_SHOWN: AtomicBool = AtomicBool::new(false);
+/// El juego se está abriendo: se enseña «abriendo…» en vez de la imagen (negra o del lanzador).
+static OPENING: AtomicBool = AtomicBool::new(false);
 static LOAD_T0: Mutex<Option<Instant>> = Mutex::new(None);
 /// La O del atajo está pulsada (para no contar la repetición).
 static O_DOWN: AtomicBool = AtomicBool::new(false);
@@ -2087,6 +2122,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 LRESULT(0)
             }
+            WM_APP_LOADING => {
+                SetTimer(Some(hwnd), 2, 33, None);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
             WM_APP_FULLSCREEN => {
                 if (wparam.0 == 1) != FULLSCREEN.lock().unwrap().is_some() {
                     toggle_fullscreen(hwnd);
@@ -2110,7 +2150,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT if !FIRST_SHOWN.load(Ordering::SeqCst) => {
                 let t = LOAD_T0.lock().unwrap().map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-                let sub = if crate::ui::en() { "WAITING FOR THE HOST'S PICTURE…" } else { "ESPERANDO LA IMAGEN DEL ANFITRIÓN…" };
+                let sub = match (OPENING.load(Ordering::SeqCst), crate::ui::en()) {
+                    (true, true) => "THE GAME IS STARTING…",
+                    (true, false) => "ABRIENDO EL JUEGO…",
+                    (false, true) => "WAITING FOR THE HOST'S PICTURE…",
+                    (false, false) => "ESPERANDO LA IMAGEN DEL ANFITRIÓN…",
+                };
                 win::hud::paint_loading(hwnd, t, sub);
                 LRESULT(0)
             }

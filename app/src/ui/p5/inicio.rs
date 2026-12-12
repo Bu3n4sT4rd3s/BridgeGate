@@ -20,6 +20,8 @@ pub struct Data {
     pub notices: usize,
     /// Abajo a la izquierda: iniciales, titular, subtítulo y si se puede ver la sala.
     pub friends: (Vec<String>, String, String, bool),
+    /// Fotos de perfil de esos amigos (en el mismo orden que las iniciales; sin foto, la inicial).
+    pub friend_avatars: Vec<Option<egui::TextureHandle>>,
     /// «Volver a…» (título, subtítulo) si se sigue conectado a otro PC.
     pub back: Option<(String, String)>,
     /// Este PC se comparte (al salir se ofrece dejarlo junto al reloj).
@@ -535,9 +537,14 @@ impl Inicio {
         let mut cx = 12.0;
         for (i, lt) in letters.iter().enumerate() {
             let c = m.t(cx + 20.0 + i as f32 * 30.0, h / 2.0);
-            p.circle(c, l.s(20.0), N, l.stroke(3.0, B));
-            let g = galley(p, l, lt, inter(), 18.0, 0.0, B);
-            p.galley(c - g.size() / 2.0, g, B);
+            match d.friend_avatars.get(i).and_then(|t| t.as_ref()) {
+                Some(t) => super::salon::avatar(p, l, c, 40.0, lt, Some(t), B, N, 18.0),
+                None => {
+                    p.circle(c, l.s(20.0), N, l.stroke(3.0, B));
+                    let g = galley(p, l, lt, inter(), 18.0, 0.0, B);
+                    p.galley(c - g.size() / 2.0, g, B);
+                }
+            }
         }
         cx += av;
         // (las dos líneas, centradas en vertical en la placa)

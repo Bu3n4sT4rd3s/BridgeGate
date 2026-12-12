@@ -21,7 +21,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CARD: Vec2 = Vec2::new(132.0, 198.0);
@@ -224,7 +224,7 @@ struct App {
     /// Carátulas de los juegos de este PC: None = pedida y aún no ha llegado.
     local_covers: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>,
     requested: std::collections::HashSet<String>,
-    cover_req: Option<mpsc::Sender<String>>,
+    cover_req: Option<Arc<CoverPool>>,
     textures: HashMap<String, Option<egui::TextureHandle>>,
     search: String,
     pw: String,
@@ -234,6 +234,8 @@ struct App {
     shared: Option<Shared>,
     cmd_tx: Option<mpsc::Sender<Cmd>>,
     remote_tex: HashMap<String, Option<egui::TextureHandle>>,
+    /// Carátulas por nombre que no se encontraron (cuándo: se reintentan pasados unos minutos).
+    cover_miss: HashMap<String, Instant>,
     /// Carátulas quitadas: se sueltan unos fotogramas después (si se soltaban en el mismo fotograma en que
     /// aún se pintaban, egui avisaba «Failed to find texture»).
     remote_tex_old: Vec<(u32, HashMap<String, Option<egui::TextureHandle>>)>,
@@ -417,6 +419,8 @@ struct App {
     palettes: HashMap<String, Vec<[u8; 3]>>,
     /// GIF animados del perfil: imágenes y su duración (ms).
     anims: HashMap<String, Vec<(egui::TextureHandle, u32)>>,
+    /// GIF que se están decodificando en otro hilo (clave → imágenes cuando estén).
+    anim_jobs: HashMap<String, Arc<Mutex<Option<Vec<(image::RgbaImage, u32)>>>>>,
     /// Tickets: categoría, texto, adjuntar diagnóstico, enviando, respuestas a medias.
     t_subject: String,
     t_text: String,
@@ -796,6 +800,7 @@ impl App {
             shared: None,
             cmd_tx: None,
             remote_tex: HashMap::new(),
+            cover_miss: HashMap::new(),
             remote_tex_old: Vec::new(),
             msg: String::new(),
             pair: Default::default(),
@@ -884,6 +889,7 @@ impl App {
             banner_rev: 0,
             palettes: HashMap::new(),
             anims: HashMap::new(),
+            anim_jobs: HashMap::new(),
             t_subject: String::new(),
             t_text: String::new(),
             t_diag: true,
@@ -928,21 +934,9 @@ impl App {
         a
     }
 
-    /// Hilo que busca carátulas de los juegos de este PC (pueden tardar: tienda de Steam).
+    /// Hilos que buscan carátulas de los juegos de este PC (pueden tardar: tienda de Steam).
     fn start_cover_worker(&mut self, ctx: egui::Context) {
-        let (tx, rx) = mpsc::channel::<String>();
-        let covers = self.local_covers.clone();
-        std::thread::Builder::new()
-            .name("caratulas-ui".into())
-            .spawn(move || {
-                while let Ok(id) = rx.recv() {
-                    let c = backend::local_cover(&id);
-                    covers.lock().unwrap().insert(id, c);
-                    ctx.request_repaint();
-                }
-            })
-            .ok();
-        self.cover_req = Some(tx);
+        self.cover_req = Some(CoverPool::start("caratulas-ui", 3, self.local_covers.clone(), ctx, backend::local_cover));
     }
 
     fn reload_local(&mut self) {
@@ -2350,8 +2344,8 @@ impl App {
             }
             None => {
                 if self.requested.insert(id.to_string()) {
-                    if let Some(tx) = &self.cover_req {
-                        let _ = tx.send(id.to_string());
+                    if let Some(p) = &self.cover_req {
+                        p.ask(id, id);
                     }
                 }
                 None
@@ -2408,53 +2402,36 @@ impl App {
     }
 
     fn name_cover_tex(&mut self, ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
-        use std::collections::HashMap;
         type Bytes = Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>;
         static BYTES: std::sync::OnceLock<Bytes> = std::sync::OnceLock::new();
-        static QUEUE: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
+        static POOL: std::sync::OnceLock<Arc<CoverPool>> = std::sync::OnceLock::new();
         let key = format!("n:{}", name.to_lowercase());
         if let Some(t) = self.remote_tex.get(&key) {
-            return t.clone();
+            // (si no se encontró, se vuelve a intentar pasados unos minutos: un fallo de red no es «no tiene»)
+            if t.is_some() || self.cover_miss.get(&key).is_none_or(|at| at.elapsed() < Duration::from_secs(300)) {
+                return t.clone();
+            }
+            self.remote_tex.remove(&key);
+            self.cover_miss.remove(&key);
+            if let Some(b) = BYTES.get() {
+                b.lock().unwrap().remove(&key);
+            }
         }
         let bytes = BYTES.get_or_init(Default::default).clone();
         let got = bytes.lock().unwrap().get(&key).cloned();
         match got {
             Some(data) => {
                 let t = data.and_then(|d| load_tex(ctx, &key, &d, 264, 396));
+                if t.is_none() {
+                    self.cover_miss.insert(key.clone(), Instant::now());
+                }
                 self.remote_tex.insert(key, t.clone());
                 t
             }
             None => {
-                let tx = QUEUE.get_or_init(|| {
-                    let (tx, rx) = std::sync::mpsc::channel::<String>();
-                    let bytes = bytes.clone();
-                    let ctx = ctx.clone();
-                    std::thread::spawn(move || {
-                        let mut seen = std::collections::HashSet::new();
-                        for name in rx {
-                            let key = format!("n:{}", name.to_lowercase());
-                            if !seen.insert(key.clone()) {
-                                continue;
-                            }
-                            // («steam#ID#nombre» / «url#dirección#nombre»: primero por número o imagen oficial)
-                            let mut parts = name.splitn(3, '#');
-                            let (kind, val, plain) = match (parts.next(), parts.next(), parts.next()) {
-                                (Some(k), Some(v), Some(n)) if k == "steam" || k == "url" => (k, v.to_string(), n.to_string()),
-                                _ => ("", String::new(), name.clone()),
-                            };
-                            let first = match kind {
-                                "steam" => crate::profile::steam_cover_id(&val),
-                                "url" => crate::profile::url_cover(&val),
-                                _ => None,
-                            };
-                            let c = first.or_else(|| crate::profile::catalog_cover(&plain, &[]).or_else(|| crate::profile::store_cover(&plain)).map(|c| crate::profile::fit_vertical(&c)));
-                            bytes.lock().unwrap().insert(key, c);
-                            ctx.request_repaint();
-                        }
-                    });
-                    tx
-                });
-                let _ = tx.send(name.to_string());
+                // (varios hilos y lo último pedido primero: antes era uno solo, en orden, y las de la
+                // pantalla abierta esperaban detrás de toda la biblioteca)
+                POOL.get_or_init(|| CoverPool::start("caratulas-nombre", 4, bytes, ctx.clone(), name_cover_fetch)).ask(&key, name);
                 None
             }
         }
@@ -3600,8 +3577,14 @@ impl eframe::App for App {
             perf_log(&format!("{:?}{}", self.screen, if self.p5_avisos { "+avisos" } else { "" }), c * 1000.0);
         }
         let ctx = ui.ctx().clone();
+        // (con el overlay abierto encima del juego, la sesión no le devuelve el foco al juego: se
+        // peleaban y el juego en pantalla completa parpadeaba y se minimizaba)
+        #[cfg(windows)]
+        crate::win::library::OVERLAY_OPEN.store(self.overlay && self.overlay_local, std::sync::atomic::Ordering::Relaxed);
         // Mando en todo Puente (las teclas se meten en raw_input_hook); sin sesión lo lee el hilo del menú.
         crate::pads::spawn_menu();
+        #[cfg(windows)]
+        crate::win::discord::spawn();
         let focused = ctx.input(|i| i.focused) || crate::pads::test_script();
         crate::pads::FOCUS.store(focused && !self.overlay, Ordering::Relaxed);
         // Marco del botón con el foco (lo mueve el mando o el tabulador): se ve en cualquier pantalla.
@@ -4381,6 +4364,10 @@ mod backend {
         crate::win::library::status()
     }
 
+    pub fn game_presence() -> String {
+        crate::win::library::presence()
+    }
+
     pub fn stats_text() -> String {
         crate::client::stats_text()
     }
@@ -5158,6 +5145,9 @@ mod backend {
     }
     pub fn game_status() -> crate::library::GameStatus {
         Default::default()
+    }
+    pub fn game_presence() -> String {
+        String::new()
     }
     pub fn room_labels() -> Vec<String> {
         Vec::new()
@@ -6679,4 +6669,65 @@ fn perf_log(screen: &str, cpu_ms: f32) {
     p.frames += 1;
     p.cpu += cpu_ms;
     p.worst = p.worst.max(cpu_ms);
+}
+
+/// Carátula por nombre («steam#ID#nombre» / «url#dirección#nombre»: primero por número o imagen
+/// oficial; si no, catálogo de Puente y tiendas).
+fn name_cover_fetch(name: &str) -> Option<Vec<u8>> {
+    let mut parts = name.splitn(3, '#');
+    let (kind, val, plain) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(k), Some(v), Some(n)) if k == "steam" || k == "url" => (k, v, n),
+        _ => ("", "", name),
+    };
+    let first = match kind {
+        "steam" => crate::profile::steam_cover_id(val),
+        "url" => crate::profile::url_cover(val),
+        _ => None,
+    };
+    first.or_else(|| crate::profile::catalog_cover(plain, &[]).or_else(|| crate::profile::store_cover(plain)).map(|c| crate::profile::fit_vertical(&c)))
+}
+
+/// Cola de carátulas atendida por varios hilos; lo último pedido va primero (la pantalla que se
+/// está viendo), y lo que ya está en cola no se repite aunque se pida en cada fotograma.
+pub(crate) struct CoverPool {
+    q: Mutex<(std::collections::VecDeque<(String, String)>, std::collections::HashSet<String>)>,
+    cv: std::sync::Condvar,
+}
+
+impl CoverPool {
+    fn start(name: &str, threads: usize, out: Arc<Mutex<HashMap<String, Option<Vec<u8>>>>>, ctx: egui::Context, fetch: fn(&str) -> Option<Vec<u8>>) -> Arc<Self> {
+        let pool = Arc::new(Self { q: Mutex::new(Default::default()), cv: std::sync::Condvar::new() });
+        for i in 0..threads {
+            let (p, out, ctx) = (pool.clone(), out.clone(), ctx.clone());
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+                loop {
+                    let (key, req) = {
+                        let mut g = p.q.lock().unwrap();
+                        loop {
+                            if let Some(x) = g.0.pop_front() {
+                                break x;
+                            }
+                            g = p.cv.wait(g).unwrap();
+                        }
+                    };
+                    let c = fetch(&req);
+                    out.lock().unwrap().insert(key.clone(), c);
+                    p.q.lock().unwrap().1.remove(&key);
+                    ctx.request_repaint();
+                }
+            });
+        }
+        pool
+    }
+
+    /// Pide una carátula (`key` para el resultado, `req` lo que se busca).
+    fn ask(&self, key: &str, req: &str) {
+        let mut g = self.q.lock().unwrap();
+        if !g.1.insert(key.to_string()) {
+            return;
+        }
+        g.0.push_front((key.to_string(), req.to_string()));
+        drop(g);
+        self.cv.notify_one();
+    }
 }

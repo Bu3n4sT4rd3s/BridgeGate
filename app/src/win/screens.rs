@@ -160,8 +160,15 @@ impl Screens {
     }
 
     /// ¿Captura de ventana (no recorte) que no está dando imagen?
+    /// (o solo frames negros: pasa con la pantalla completa exclusiva a otra resolución, p. ej. 4:3)
+    /// También el recorte, si deja de dar imagen.
     pub fn window_stalled(&self) -> bool {
-        self.window.is_some() && self.opened.elapsed() > std::time::Duration::from_secs(3) && self.last_frame.elapsed() > std::time::Duration::from_secs(3)
+        let long = std::time::Duration::from_secs(3);
+        (self.window.is_some() || self.crop.is_some()) && self.opened.elapsed() > long && (self.last_frame.elapsed() > long || self.window.as_ref().is_some_and(|w| w.black_for() > std::time::Duration::from_secs(4)))
+    }
+
+    pub fn is_crop(&self) -> bool {
+        self.crop.is_some()
     }
 
     pub fn is_blank(&self) -> bool {

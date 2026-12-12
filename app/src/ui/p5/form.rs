@@ -276,10 +276,14 @@ impl Form {
                 }
                 Row::Info { title, value } => {
                     let g = galley(&p, l, title, bc(), 21.0, 0.0, G5);
-                    let vw = galley(&p, l, value, mono(), 16.0, 2.0, B).size().x / l.scale;
+                    // (el valor —p. ej. «INVITACIÓN ENVIADA A …» con varios nombres— cabe en lo que deja el
+                    // título, en dos líneas como mucho: antes se montaba encima y se salía de la fila)
+                    let maxv = (w - g.size().x / l.scale - 18.0 - 18.0 - 30.0).max(120.0);
+                    let gv = super::galley_wrap(&p, l, value, mono(), 16.0, 2.0, B, maxv, 2);
+                    let vw = gv.size().x / l.scale;
                     let pc = p.with_clip_rect(l.r(x, ry, w - vw - 40.0, rh).intersect(p.clip_rect()));
                     pc.galley(l.p(x + 18.0, ry + rh / 2.0) - egui::vec2(0.0, g.size().y / 2.0), g, G5);
-                    text(&p, l, x + w - 18.0, ry + rh / 2.0, Align2::RIGHT_CENTER, value, mono(), 16.0, 2.0, B);
+                    p.galley(Align2::RIGHT_CENTER.anchor_size(l.p(x + w - 18.0, ry + rh / 2.0), gv.size()).min, gv, B);
                 }
                 Row::Password { title, help, value } => {
                     let resp = setting_row(ui, &p, l, x, ry, w, rh, title, help, on, &rid);
