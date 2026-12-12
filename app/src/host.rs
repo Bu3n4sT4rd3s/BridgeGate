@@ -2412,12 +2412,31 @@ fn start_virtual(size: (u32, u32), fps: u32, gpu: &str, mons: &mut Vec<capture::
 fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, size: (u32, u32), cursor: bool, keyboard: bool) -> Result<Screens> {
     // (quien tiene el teclado ve el lanzador mientras el juego se abre: puede tener que iniciar sesión)
     if let Some(h) = win::library::game_window().or_else(|| if keyboard { win::library::launcher_window() } else { None }) {
+        // Windows 10: su captura de ventanas pinta un recuadro amarillo alrededor del juego (solo
+        // Windows 11 deja quitarlo). Ahí, primero el recorte del monitor, que no lo pinta.
+        if !border_removable() && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            if let Ok(m) = capture::monitors() {
+                match Screens::window_crop(device, ctx, &m, h) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => warn!("no se pudo recortar el monitor: {e:#}"),
+                }
+            }
+        }
         match Screens::window(device, ctx, h, cursor) {
             Ok(s) => return Ok(s),
             Err(e) => warn!("no se pudo capturar la ventana del juego: {e:#}"),
         }
     }
     Screens::blank(device, ctx, size)
+}
+
+/// El recorte del monitor dejó de dar imagen hace poco (en Windows 10 se usa la captura de ventana).
+static CROP_FAILED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// ¿Deja Windows capturar una ventana sin el recuadro amarillo? (Windows 11 / Server 2022: 20348+)
+fn border_removable() -> bool {
+    static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *B.get_or_init(|| win::diag::reg_string(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild").and_then(|b| b.trim().parse::<u32>().ok()).is_some_and(|b| b >= 20348))
 }
 
 /// Encierra el ratón del PC2 en un rectángulo (None = libre).
@@ -2707,6 +2726,7 @@ fn stream(
                 if !switch && cap.window_stalled() && cap.is_crop() {
                     // (el recorte tampoco da imagen —p. ej. ha cambiado la resolución del monitor—: se empieza de nuevo)
                     warn!("el recorte del monitor no da imagen: se vuelve a capturar la ventana");
+                    *CROP_FAILED.lock().unwrap() = Some(Instant::now());
                     switch = true;
                 } else if !switch && cap.window_stalled() {
                     if let (Some(h), Ok(m)) = (target, capture::monitors()) {
