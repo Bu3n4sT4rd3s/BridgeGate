@@ -622,6 +622,11 @@ impl Room {
         n
     }
 
+    /// Huecos con jugador, desde 0 (J1 = 0).
+    pub fn occupied(&self) -> Vec<usize> {
+        self.slots.values().filter(|&&n| n > 0).map(|&n| n as usize - 1).collect()
+    }
+
     /// Hueco de un jugador (0 = espectador / sin hueco).
     pub fn slot(&self, id: u32) -> u8 {
         self.slots.get(&id).copied().unwrap_or(0)

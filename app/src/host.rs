@@ -204,6 +204,7 @@ impl HostHandle {
                 m.stop.store(true, Ordering::SeqCst);
             }
             room.remove(l.id);
+            win::pads_host::keep_only(&room.occupied());
             room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone() })
         };
         if let Some(r) = rec {
@@ -429,6 +430,8 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     let (empty, rec) = {
                         let mut room = active.lock().unwrap();
                         room.remove(my_id);
+                        // (fuera los mandos guardasitio de huecos que ya no tienen jugador)
+                        win::pads_host::keep_only(&room.occupied());
                         let rec = room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone() });
                         (room.is_empty(), rec)
                     };
@@ -1366,6 +1369,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     s.failed = Some(msg);
                 }
             }
+            // (plaza propia y plazas ocupadas, para que los mandos se enchufen en orden J1, J2…)
+            if s.pads_room_at.elapsed() > Duration::from_secs(1) {
+                s.pads_room_at = Instant::now();
+                let (me, occupied) = {
+                    let room = link.room.lock().unwrap();
+                    let n = room.slot(link.id) as usize;
+                    ((n > 0).then(|| n - 1), room.occupied())
+                };
+                s.pads.set_room(me, occupied);
+            }
             // (el stick del ratón del mando del teclado vuelve al centro al dejar de moverlo)
             if let Some(st) = s.keypad.take_change() {
                 s.pads.update(&st);
@@ -1683,6 +1696,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     pads_locked: false,
                     layout: None,
                     kp_log: Instant::now(),
+                    pads_room_at: Instant::now() - Duration::from_secs(5),
                     pad_seq: 0,
                     pad_stale: 0,
                     who: String::new(),
@@ -2175,6 +2189,8 @@ struct Session {
     pads_locked: bool,
     /// Último resumen del mando del teclado en el registro.
     kp_log: Instant,
+    /// Última vez que se pasó la plaza a los mandos.
+    pads_room_at: Instant,
     /// Nombre del jugador para el registro.
     who: String,
     /// Micrófono del PC1 → micrófono virtual del PC2 (se crea con el primer paquete).

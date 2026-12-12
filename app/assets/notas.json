@@ -8,6 +8,14 @@
         "Mientras el juego se abre, los demás ya no pueden ver el escritorio ni otras ventanas del PC (pasaba sobre todo en Windows 10)"
       ],
       [
+        "arreglo",
+        "Mandos: si J2 pulsa antes que J1, el juego ya no le da el mando de J1 (se enchufan siempre en orden J1, J2, J3…)"
+      ],
+      [
+        "arreglo",
+        "El botón SFX apagado también silencia el chat y los avisos"
+      ],
+      [
         "nuevo",
         "Discord: Bridge;Gate sale en tu perfil también mientras estás en el menú («En el menú»), no solo jugando"
       ],

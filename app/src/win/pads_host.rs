@@ -41,10 +41,15 @@ impl Target {
 /// puede no verlos (muchos solo admiten 4 mandos).
 pub static DS4_LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Mandos Xbox 360 virtuales enchufados ahora (todas las sesiones).
+static X_LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Drop for Target {
     fn drop(&mut self) {
         if matches!(self, Target::D(_)) {
             DS4_LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            X_LIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -125,11 +130,16 @@ pub struct Pads {
     last_try: Option<std::time::Instant>,
     /// Envía [hueco, motor grande, motor pequeño] al PC1.
     rumble: Arc<dyn Fn([u8; 3]) + Send + Sync>,
+    /// Plaza de esta sesión (J1 = 0) y plazas con jugador (para el orden de los mandos).
+    plaza: Option<usize>,
+    occupied: Vec<usize>,
+    /// Plaza en la que se contó cada mando (en `PLAZA_PADS`).
+    counted: [Option<usize>; MAX_PADS],
 }
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], later: Default::default(), last_rx: [None; MAX_PADS], last_try: None, rumble: Arc::new(rumble) }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], later: Default::default(), last_rx: [None; MAX_PADS], last_try: None, rumble: Arc::new(rumble), plaza: None, occupied: Vec::new(), counted: [None; MAX_PADS] }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -160,6 +170,96 @@ impl Pads {
         self.client.clone()
     }
 
+    /// Crea y enchufa el mando virtual del hueco `i` (`rumble`: con vibración hacia esta sesión).
+    fn make(&mut self, i: usize, rumble: bool) -> Option<Target> {
+        let client = self.client()?;
+        let t = if xinput_used() < 4 {
+                let mut t = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
+                if let Err(e) = t.plugin() {
+                    warn!("mandos: no se pudo enchufar el mando {} ({e:?})", i + 1);
+                    return None;
+                }
+                // (en algunos PCs el driver no confirma que está listo aunque funcione: se deja
+                // enchufado y los primeros envíos que fallen se toleran)
+                if let Err(e) = t.wait_ready() {
+                    warn!("mandos: el mando {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
+                }
+                // Vibración: el driver avisa cuando el juego la cambia.
+                match if rumble { t.request_notification().map(Some) } else { Ok(None) } {
+                    Ok(Some(n)) => {
+                        let rumble = self.rumble.clone();
+                        n.spawn_thread(move |_, x| rumble([i as u8, x.large_motor, x.small_motor]));
+                    }
+                    Ok(None) => {}
+                    Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
+                }
+                if i < MAX_PADS {
+                    VIRTUAL_XI.lock().unwrap()[i] = t.get_user_index().ok();
+                }
+                X_LIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Target::X(t)
+            } else {
+                // XInput lleno (4): del 5.º jugador en adelante, mando PS4 virtual
+                let mut t = DualShock4Wired::new(client, TargetId::DUALSHOCK4_WIRED);
+                if let Err(e) = t.plugin() {
+                    warn!("mandos: no se pudo enchufar el mando PS4 {} ({e:?})", i + 1);
+                    return None;
+                }
+                if let Err(e) = t.wait_ready() {
+                    warn!("mandos: el mando PS4 {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
+                }
+                if i < MAX_PADS {
+                    VIRTUAL_XI.lock().unwrap()[i] = None;
+                }
+                DS4_LIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Target::D(t)
+        };
+        Some(t)
+    }
+
+    fn listen_rumble(&self, i: usize, t: &mut Target) {
+        if let Target::X(x) = t {
+            match x.request_notification() {
+                Ok(n) => {
+                    let rumble = self.rumble.clone();
+                    n.spawn_thread(move |_, x| rumble([i as u8, x.large_motor, x.small_motor]));
+                }
+                Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
+            }
+        }
+    }
+
+    /// Plaza de esta sesión (J1 = 0) y plazas con jugador (la sesión lo pone al día cada segundo).
+    pub fn set_room(&mut self, plaza: Option<usize>, occupied: Vec<usize>) {
+        self.plaza = plaza;
+        self.occupied = occupied;
+    }
+
+    /// Antes del primer mando de esta sesión: las plazas anteriores con jugador que aún no tienen
+    /// mando reciben uno quieto («guardasitio»), para que el juego numere en orden (J1, J2…)
+    /// aunque J2 pulse antes que J1.
+    fn keep_order(&mut self) {
+        let Some(me) = self.plaza else { return };
+        // (mandos de verdad enchufados al PC —sesión local—: ya ocupan los primeros números,
+        // como las primeras plazas)
+        let mut physical = xinput_used().saturating_sub(X_LIVE.load(std::sync::atomic::Ordering::SeqCst));
+        let mut lower: Vec<usize> = self.occupied.iter().copied().filter(|&j| j < me).collect();
+        lower.sort_unstable();
+        for j in lower {
+            if physical > 0 {
+                physical -= 1;
+                continue;
+            }
+            let has = PLAZA_PADS.lock().unwrap().get(&j).copied().unwrap_or(0) > 0 || RESERVED.lock().unwrap().iter().any(|(k, _)| *k == j);
+            if !has {
+                if let Some(t) = self.make(MAX_PADS, false) {
+                    info!("mando quieto para J{} (guardasitio: aún no ha pulsado)", j + 1);
+                    RESERVED.lock().unwrap().push((j, t));
+                }
+            }
+        }
+    }
+
     pub fn update(&mut self, st: &PadState) {
         let i = st.slot as usize;
         if i >= MAX_PADS {
@@ -169,6 +269,7 @@ impl Pads {
             SENT.lock().unwrap()[i] = None;
             WANT.lock().unwrap()[i] = None;
             if let Some(mut t) = self.targets[i].take() {
+                uncount(&mut self.counted[i]);
                 VIRTUAL_XI.lock().unwrap()[i] = None;
                 let r = t.unplug();
                 info!("mando {} retirado ({})", i + 1, if r.is_ok() { "ok".to_string() } else { format!("{r:?}") });
@@ -176,41 +277,26 @@ impl Pads {
             return;
         }
         if self.targets[i].is_none() {
-            let Some(client) = self.client() else { return };
-            let t = if xinput_used() < 4 {
-                let mut t = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
-                if let Err(e) = t.plugin() {
-                    warn!("mandos: no se pudo enchufar el mando {} ({e:?})", i + 1);
-                    return;
-                }
-                // (en algunos PCs el driver no confirma que está listo aunque funcione: se deja
-                // enchufado y los primeros envíos que fallen se toleran)
-                if let Err(e) = t.wait_ready() {
-                    warn!("mandos: el mando {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
-                }
-                // Vibración: el driver avisa cuando el juego la cambia.
-                match t.request_notification() {
-                    Ok(n) => {
-                        let rumble = self.rumble.clone();
-                        n.spawn_thread(move |_, x| rumble([i as u8, x.large_motor, x.small_motor]));
+            // Primer mando de esta sesión: si ya tenía un «guardasitio» enchufado se queda con ese
+            // (mismo número en el juego); si no, antes se enchufan quietos los de las plazas anteriores.
+            let first = self.count() == 0;
+            let reserved = if first { self.plaza.and_then(take_reserved) } else { None };
+            if first && reserved.is_none() {
+                self.keep_order();
+            }
+            let t = match reserved {
+                Some(mut t) => {
+                    self.listen_rumble(i, &mut t);
+                    if let Target::X(x) = &mut t {
+                        VIRTUAL_XI.lock().unwrap()[i] = x.get_user_index().ok();
                     }
-                    Err(e) => warn!("mandos: sin vibración en el mando {} ({e:?})", i + 1),
+                    info!("J{}: usa su mando guardasitio", self.plaza.map_or(0, |p| p + 1));
+                    t
                 }
-                VIRTUAL_XI.lock().unwrap()[i] = t.get_user_index().ok();
-                Target::X(t)
-            } else {
-                // XInput lleno (4): del 5.º jugador en adelante, mando PS4 virtual
-                let mut t = DualShock4Wired::new(client, TargetId::DUALSHOCK4_WIRED);
-                if let Err(e) = t.plugin() {
-                    warn!("mandos: no se pudo enchufar el mando PS4 {} ({e:?})", i + 1);
-                    return;
+                None => {
+                    let Some(t) = self.make(i, true) else { return };
+                    t
                 }
-                if let Err(e) = t.wait_ready() {
-                    warn!("mandos: el mando PS4 {} no confirma que está listo ({e:?}); se deja y se reintenta", i + 1);
-                }
-                VIRTUAL_XI.lock().unwrap()[i] = None;
-                DS4_LIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Target::D(t)
             };
             self.created += 1;
             let xi = match (&t, VIRTUAL_XI.lock().unwrap()[i]) {
@@ -222,6 +308,10 @@ impl Pads {
             info!("mando {} conectado en el PC2 ({} virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {})", i + 1, t.kind(), self.created);
             self.targets[i] = Some(t);
             self.fails[i] = 0;
+            if let Some(p) = self.plaza {
+                *PLAZA_PADS.lock().unwrap().entry(p).or_default() += 1;
+                self.counted[i] = Some(p);
+            }
         }
         // Si la pulsación y la suelta llegan juntas (un tirón de la red o del PC2), el juego no
         // vería el botón: se mantiene pulsado al menos MIN_HOLD y la suelta se aplica después.
@@ -450,8 +540,36 @@ pub fn local_combo() -> bool {
     xinput_snapshot().iter().any(|(i, b, ..)| !virt.contains(&Some(*i)) && b & 0x0030 == 0x0030)
 }
 
+/// Mandos «guardasitio» (hueco, mando): enchufados quietos para mantener el orden de los jugadores.
+static RESERVED: std::sync::Mutex<Vec<(usize, Target)>> = std::sync::Mutex::new(Vec::new());
+
+fn take_reserved(i: usize) -> Option<Target> {
+    let mut r = RESERVED.lock().unwrap();
+    let k = r.iter().position(|(j, _)| *j == i)?;
+    Some(r.remove(k).1)
+}
+
+/// Quita los guardasitios de huecos que ya no tienen jugador.
+pub fn keep_only(occupied: &[usize]) {
+    RESERVED.lock().unwrap().retain(|(j, _)| occupied.contains(j));
+}
+
+/// Mandos enchufados por plaza (todas las sesiones).
+static PLAZA_PADS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<usize, usize>>> = std::sync::LazyLock::new(Default::default);
+
+fn uncount(c: &mut Option<usize>) {
+    if let Some(p) = c.take() {
+        if let Some(n) = PLAZA_PADS.lock().unwrap().get_mut(&p) {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
 impl Drop for Pads {
     fn drop(&mut self) {
+        for c in self.counted.iter_mut() {
+            uncount(c);
+        }
         *VIRTUAL_XI.lock().unwrap() = [None; MAX_PADS];
         let (mut sent, mut want) = (SENT.lock().unwrap(), WANT.lock().unwrap());
         for (i, t) in self.targets.iter().enumerate() {
