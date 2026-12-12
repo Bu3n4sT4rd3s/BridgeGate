@@ -4,16 +4,16 @@
 
 <h1 align="center">Bridge;Gate</h1>
 
-<p align="center"><b>Juega en cualquier dispositivo a los juegos instalados en tu PC, solo o con amigos.</b><br>
+<p align="center"><b>Streaming de juegos de baja latencia desde tu PC a cualquier dispositivo, en solitario o en multijugador local a distancia.</b><br>
 Windows · Mac · Android (beta) · PS Vita (beta)</p>
 
 <p align="center"><a href="https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest"><b>⬇ Descargar</b></a></p>
 
 ## Qué es
 
-Bridge;Gate convierte el PC donde tienes los juegos en una consola a la que te conectas desde cualquier otro dispositivo. El juego corre en ese PC, y tú lo ves, lo oyes y lo controlas desde donde estés: en casa o por internet.
+Bridge;Gate convierte el PC donde están instalados tus juegos en un anfitrión al que puedes conectarte desde cualquier otro dispositivo. El juego se ejecuta en ese PC; el vídeo y el audio se envían en tiempo real y los controles vuelven al anfitrión, tanto en la red local como por internet.
 
-Además de jugar tú solo, puedes abrir **sesiones**: tus amigos entran desde sus PCs, y cada uno juega con su propio mando como si estuvierais en el mismo sofá.
+Además del juego individual, Bridge;Gate permite **sesiones multijugador**: varias personas se conectan al mismo anfitrión desde sus propios dispositivos y cada una dispone de su propio mando virtual, de modo que cualquier juego con multijugador local se puede jugar a distancia.
 
 ## Plataformas y conexiones
 
