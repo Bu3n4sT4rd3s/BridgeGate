@@ -165,7 +165,8 @@ pub fn play_ex(name: &str, delay: f32, vol: f32) {
         *LAST_MOVER.lock().unwrap() = Some(Instant::now());
     }
     let notice = is_notice(name);
-    if notice && !NOTICES.load(Ordering::Relaxed) || !notice && !on() {
+    // (SFX apagado: nada, tampoco los avisos ni el chat; con SFX encendido, los avisos tienen su propio interruptor)
+    if !on() || notice && !NOTICES.load(Ordering::Relaxed) {
         return;
     }
     // el mismo sonido muy seguido (rueda, teclas repetidas) satura: separación mínima
