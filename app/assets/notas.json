@@ -4,6 +4,10 @@
     "fecha": "12.12",
     "items": [
       [
+        "nuevo",
+        "Beta de Bridge;Gate para Android y PS Vita: se descargan en GitHub (Releases › Latest), junto con Windows y Mac"
+      ],
+      [
         "arreglo",
         "Juegos con lanzador o inicio de sesión (EA app…): se sigue la ventana del juego aunque la abra otro programa; los invitados ven «abriendo el juego…» y quien tiene el teclado, el lanzador"
       ],
@@ -38,6 +42,22 @@
       [
         "nuevo",
         "Discord: con Discord abierto, tu perfil enseña que juegas por Bridge;Gate (y a qué, si lo muestras en tu ficha)"
+      ],
+      [
+        "arreglo",
+        "Windows 10: sin el recuadro amarillo alrededor del juego al compartirlo"
+      ],
+      [
+        "arreglo",
+        "Ranking: al volver del perfil de alguien, se vuelve al ranking"
+      ],
+      [
+        "arreglo",
+        "Colores: los botones ya no quedan debajo de los de la ventana y se marca lo que tiene el ratón encima"
+      ],
+      [
+        "arreglo",
+        "Sesión: cambiar el número de jugadores es inmediato; los huecos vacíos solo dicen «+ invitar»; el admin puede quitarle el teclado a alguien"
       ]
     ]
   },

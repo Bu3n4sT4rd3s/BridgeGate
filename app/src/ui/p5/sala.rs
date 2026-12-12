@@ -174,6 +174,10 @@ impl Sala {
             if !p.spectator && !p.keyboard {
                 v.push((tx("DARLE EL TECLADO", "GIVE THE KEYBOARD"), Some(RoomCmd::Keyboard { id: p.id }), false));
             }
+            // (quitárselo = que vuelva al admin)
+            if let (true, Some(me)) = (p.keyboard, d.players.iter().find(|q| q.me)) {
+                v.push((tx("QUITARLE EL TECLADO", "TAKE THE KEYBOARD AWAY"), Some(RoomCmd::Keyboard { id: me.id }), false));
+            }
             if !p.admin {
                 v.push((tx("HACERLE ADMIN", "MAKE ADMIN"), Some(RoomCmd::Admin { id: p.id }), true));
             }

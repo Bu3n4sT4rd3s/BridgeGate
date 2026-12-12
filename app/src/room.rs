@@ -881,6 +881,9 @@ impl Room {
             }
             RoomCmd::Max { max } => {
                 need_admin()?;
+                // (se ve ya en la sala, sin esperar a la siguiente vuelta de las sesiones)
+                self.max = max.clamp(1, 8);
+                self.version += 1;
                 Applied::Max(max.clamp(1, 8))
             }
             RoomCmd::GuestsLaunch { on } => {
