@@ -700,6 +700,22 @@ impl App {
             let k = format!("upd:{u}");
             items.push(Item { unread: !seen(&k), key: k, group: 2, tag: t("ACTUALIZACIÓN", "UPDATE"), title: t("Bridge;Gate se ha actualizado", "Bridge;Gate has been updated"), body: u, buttons: vec![(t("CERRAR", "CLOSE"), "close".into())] });
         }
+        let blocked = crate::update::blocked();
+        if blocked != 0 {
+            let k = format!("updblk:{blocked}");
+            let body = if crate::update::outside_applications() {
+                t(
+                    "Hay una versión nueva, pero macOS no deja cambiar la app donde está. Cierra Bridge;Gate, arrástrala desde el Finder a la carpeta Aplicaciones y ábrela desde allí. Si aun así no se actualiza, pulsa PERMISO y activa Bridge;Gate en «Gestión de apps».",
+                    "There's a new version, but macOS won't let the app be replaced where it is. Quit Bridge;Gate, drag it in Finder into the Applications folder and open it from there. If it still doesn't update, press PERMISSION and turn on Bridge;Gate in «App Management».",
+                )
+            } else {
+                t(
+                    "Hay una versión nueva, pero macOS no deja cambiar la app. Pulsa PERMISO, activa Bridge;Gate en «Gestión de apps» y vuelve a abrirla. También puedes bajarla a mano con DESCARGAR.",
+                    "There's a new version, but macOS won't let the app be replaced. Press PERMISSION, turn on Bridge;Gate in «App Management» and reopen it. You can also get it by hand with DOWNLOAD.",
+                )
+            };
+            items.push(Item { unread: !seen(&k), key: k, group: 2, tag: t("ACTUALIZACIÓN", "UPDATE"), title: t("No se puede actualizar", "Can't update"), body, buttons: vec![(t("PERMISO", "PERMISSION"), "perm".into()), (t("DESCARGAR", "DOWNLOAD"), "dl".into())] });
+        }
         if info.as_ref().is_some_and(|i| !i.has_password && i.name.is_some()) {
             items.push(Item { unread: false, key: "pw".into(), group: 2, tag: t("CUENTA", "ACCOUNT"), title: t("Tu cuenta no tiene contraseña", "Your account has no password"), body: t("Cualquiera con acceso a este PC podría usarla.", "Anyone with access to this PC could use it."), buttons: vec![(t("PONERLE UNA", "SET ONE"), "go".into())] });
         }
@@ -746,6 +762,8 @@ impl App {
                         self.p5_tickets_open = true;
                     }
                     ("upd", _) => self.update_notice = None,
+                    ("updblk", "perm") => crate::xp::open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"),
+                    ("updblk", _) => crate::xp::open_url("https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest"),
                     ("pw", _) => {
                         close(self);
                         self.screen = Screen::Settings(0);

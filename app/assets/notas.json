@@ -1,5 +1,19 @@
 [
   {
+    "fecha": "12.12",
+    "build": 451,
+    "items": [
+      [
+        "nuevo",
+        "Discord: en tu estado salen los botones «Descargar Bridge;Gate» y «Qué es Bridge;Gate» (los ven los demás)"
+      ],
+      [
+        "arreglo",
+        "Mac: si macOS no deja actualizar la app, se abren los Avisos explicando qué hacer (moverla a Aplicaciones o darle permiso de «Gestión de apps»)"
+      ]
+    ]
+  },
+  {
     "build": 450,
     "fecha": "12.12",
     "items": [

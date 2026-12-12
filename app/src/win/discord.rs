@@ -78,6 +78,11 @@ impl Pipe {
                     "details": details,
                     "state": state,
                     "timestamps": { "start": start },
+                    // (Discord no enseña los botones en tu propio perfil: solo los ven los demás)
+                    "buttons": [
+                        { "label": "Descargar Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest" },
+                        { "label": "Qué es Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate" },
+                    ],
                 })
             }
             None => serde_json::Value::Null,
