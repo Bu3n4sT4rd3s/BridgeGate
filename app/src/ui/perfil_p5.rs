@@ -127,7 +127,10 @@ impl App {
                 p5::focus_nav();
                 return self.plataformas_p5(ui, input, notices);
             }
-            _ => self.p5_psub = 0,
+            // (en el perfil de otro, no se toca: volviendo al ranking, la transición lo pinta un
+            // momento con el 2 ya puesto, y ponerlo a 0 llevaba al perfil en vez de al ranking)
+            _ if other.is_none() => self.p5_psub = 0,
+            _ => {}
         }
         if self.p5_fav.is_none() {
             p5::focus_nav(); // (sin flechas propias: el mando mueve el foco por los botones; Medallas y Ranking tienen las suyas)
