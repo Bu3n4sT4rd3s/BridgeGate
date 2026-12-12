@@ -4157,7 +4157,7 @@ impl App {
                 let ev = ctx.input_mut(|i| std::mem::take(&mut i.events));
                 ui.add_enabled_ui(false, |ui| {
                     ui.set_opacity(1.0);
-                    self.inicio_screen(ui);
+                    self.avisos_fondo(ui);
                 });
                 ctx.input_mut(|i| i.events = ev);
                 // (en una capa por encima de todo: si no, partes del Inicio de detrás se quedaban los clics)
@@ -4199,6 +4199,35 @@ impl App {
             egui::CentralPanel::default_margins().show(ui, |ui| self.screen_content(ui));
         }
         ctx.request_repaint_after(Duration::from_millis(if matches!(self.conn, Conn::Idle) { 1000 } else { 250 }));
+    }
+}
+
+impl App {
+    /// Detrás del panel de AVISOS: la pantalla en la que se estaba (antes siempre el Inicio).
+    fn avisos_fondo(&mut self, ui: &mut egui::Ui) {
+        let classic = self.p5_classic;
+        match self.screen.clone() {
+            Screen::Home => self.biblioteca_screen(ui),
+            Screen::PcCfg(id) if !classic => self.pc_screen(ui, &id),
+            Screen::Remote if !classic => self.salon_p5(ui, false),
+            Screen::Clients if !classic => self.compartir_screen(ui),
+            Screen::Profile if !classic => self.perfil_p5_screen(ui, None),
+            Screen::UserProfile(u) if !classic => self.perfil_p5_screen(ui, Some(u)),
+            Screen::Settings(tab) if !classic => {
+                if self.p5_tickets_open && tab == 6 {
+                    self.tickets_p5_screen(ui)
+                } else {
+                    self.ajustes_p5_screen(ui, tab)
+                }
+            }
+            Screen::Friends => self.amigos_screen(ui),
+            Screen::Person(u) => self.persona_p5_screen(ui, &u),
+            Screen::Access => self.accesos_p5_screen(ui),
+            Screen::AddPc => self.anadir_screen(ui),
+            Screen::Hosts => self.conectar_screen(ui),
+            Screen::GameCfg(id) => self.juego_screen(ui, &id),
+            _ => self.inicio_screen(ui),
+        }
     }
 }
 

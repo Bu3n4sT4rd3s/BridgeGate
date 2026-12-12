@@ -2414,7 +2414,7 @@ fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &
     if let Some(h) = win::library::game_window().or_else(|| if keyboard { win::library::launcher_window() } else { None }) {
         // Windows 10: su captura de ventanas pinta un recuadro amarillo alrededor del juego (solo
         // Windows 11 deja quitarlo). Ahí, primero el recorte del monitor, que no lo pinta.
-        if !border_removable() && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+        if !border_removable() && crop_safe(h) && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             if let Ok(m) = capture::monitors() {
                 match Screens::window_crop(device, ctx, &m, h) {
                     Ok(s) => return Ok(s),
@@ -2428,6 +2428,14 @@ fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &
         }
     }
     Screens::blank(device, ctx, size)
+}
+
+/// ¿Se puede recortar la zona del juego del monitor sin enseñar nada más? Solo si el juego ya
+/// está abierto del todo y su ventana está delante: mientras carga (ventana vacía o negra) o con
+/// otra cosa encima, el recorte enseñaba lo de detrás (escritorio, otras ventanas).
+fn crop_safe(h: windows::Win32::Foundation::HWND) -> bool {
+    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    fg == h && win::library::status().state == "jugando"
 }
 
 /// El recorte del monitor dejó de dar imagen hace poco (en Windows 10 se usa la captura de ventana).
@@ -2723,12 +2731,21 @@ fn stream(
                     (None, _) => !cap.is_blank() && !game_min,
                 };
                 // La captura de la ventana no da imagen (algunos juegos): plan B, recortar el monitor.
+                // (recortando y el juego ya no está delante —u otra vez cargando—: se vería lo de encima)
+                if !switch && cap.is_crop() && !target.is_some_and(crop_safe) {
+                    info!("el juego no está delante: se deja de recortar el monitor");
+                    switch = true;
+                }
+                // (Windows 10: el juego vuelve a estar delante y jugando → otra vez el recorte, sin recuadro amarillo)
+                if !switch && !cap.is_crop() && cap.is_window().is_some() && !border_removable() && target.is_some_and(crop_safe) && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    switch = true;
+                }
                 if !switch && cap.window_stalled() && cap.is_crop() {
                     // (el recorte tampoco da imagen —p. ej. ha cambiado la resolución del monitor—: se empieza de nuevo)
                     warn!("el recorte del monitor no da imagen: se vuelve a capturar la ventana");
                     *CROP_FAILED.lock().unwrap() = Some(Instant::now());
                     switch = true;
-                } else if !switch && cap.window_stalled() {
+                } else if !switch && cap.window_stalled() && target.is_some_and(crop_safe) {
                     if let (Some(h), Ok(m)) = (target, capture::monitors()) {
                         warn!("la captura de la ventana del juego no da imagen: se recorta del monitor");
                         match Screens::window_crop(&device, &ctx, &m, h) {
