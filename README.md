@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest"><img alt="Descargar" src="https://img.shields.io/badge/DESCARGAR-%C3%9ALTIMA%20VERSI%C3%93N-f2f0eb?style=for-the-badge&labelColor=141414"></a>
-  <img alt="Compilación" src="https://img.shields.io/github/actions/workflow/status/Bu3n4sT4rd3s/BridgeGate/build.yml?label=COMPILACI%C3%93N&style=for-the-badge&labelColor=141414&color=3a3a3a">
-  <img alt="Descargas" src="https://img.shields.io/github/downloads/Bu3n4sT4rd3s/BridgeGate/total?label=DESCARGAS&style=for-the-badge&labelColor=141414&color=3a3a3a">
+  <a href="https://github.com/Bu3n4sT4rd3s/BridgeGate/actions/workflows/build.yml"><img alt="Compilación" src="https://img.shields.io/github/actions/workflow/status/Bu3n4sT4rd3s/BridgeGate/build.yml?label=COMPILACI%C3%93N&style=for-the-badge&labelColor=141414&color=3a3a3a"></a>
+  <a href="https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest"><img alt="Descargas" src="https://img.shields.io/github/downloads/Bu3n4sT4rd3s/BridgeGate/total?label=DESCARGAS&style=for-the-badge&labelColor=141414&color=3a3a3a"></a>
 </p>
 
 <p align="center">
