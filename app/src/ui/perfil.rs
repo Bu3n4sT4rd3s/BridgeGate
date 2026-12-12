@@ -201,23 +201,39 @@ impl App {
     pub(super) fn bytes_tex(&mut self, ctx: &egui::Context, key: String, bytes: &[u8]) -> Option<egui::TextureHandle> {
         if profile::is_gif(bytes) {
             if !self.anims.contains_key(&key) {
-                // (en la memoria de la gráfica: a lo sumo 60 imágenes y 960 px de ancho; antes eran hasta
-                // 120 a tamaño completo, cientos de MB, y en gráficas integradas se hundían los FPS)
-                let raw = profile::gif_frames(bytes, 120);
-                let step = raw.len().div_ceil(60).max(1);
-                let mut merged: Vec<(image::RgbaImage, u32)> = Vec::new();
-                for (i, (img, ms)) in raw.into_iter().enumerate() {
-                    if i % step == 0 {
-                        merged.push((img, ms));
-                    } else if let Some(last) = merged.last_mut() {
-                        last.1 += ms;
-                    }
+                // (decodificar un GIF de 1 MB —hasta 120 imágenes— tarda: en otro hilo, para que la
+                // pantalla no se quede congelada mientras; aquí solo se suben las imágenes ya hechas.
+                // En la memoria de la gráfica: a lo sumo 60 imágenes y 960 px de ancho)
+                let job = self.anim_jobs.entry(key.clone()).or_insert_with(|| {
+                    let slot: std::sync::Arc<std::sync::Mutex<Option<Vec<(image::RgbaImage, u32)>>>> = Default::default();
+                    let (out, data, ctx) = (slot.clone(), bytes.to_vec(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let raw = profile::gif_frames(&data, 120);
+                        let step = raw.len().div_ceil(60).max(1);
+                        let mut merged: Vec<(image::RgbaImage, u32)> = Vec::new();
+                        for (i, (img, ms)) in raw.into_iter().enumerate() {
+                            if i % step == 0 {
+                                merged.push((fit_width(img, 960), ms));
+                            } else if let Some(last) = merged.last_mut() {
+                                last.1 += ms;
+                            }
+                        }
+                        *out.lock().unwrap() = Some(merged);
+                        ctx.request_repaint();
+                    });
+                    slot
+                });
+                let done = job.lock().unwrap().take();
+                let merged = done?;
+                self.anim_jobs.remove(&key);
+                // (las de una versión anterior de la misma imagen ya no se verán: fuera de la gráfica)
+                if let Some(base) = key.rsplit_once(':').map(|(b, _)| format!("{b}:")) {
+                    self.anims.retain(|k, _| !k.starts_with(&base));
                 }
                 let frames: Vec<(egui::TextureHandle, u32)> = merged
                     .into_iter()
                     .enumerate()
                     .map(|(i, (img, ms))| {
-                        let img = fit_width(img, 960);
                         let size = [img.width() as usize, img.height() as usize];
                         (ctx.load_texture(format!("{key}#{i}"), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), SMOOTH), ms)
                     })
@@ -324,12 +340,15 @@ impl App {
             let _ = profile::save_profile(&self.prof);
             self.profile_edited();
         }
-        let due = self.profile_dirty || self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
+        // (el juego cambia: se publica ya, no a los 10 min; como mucho cada 15 s)
+        static LAST_PLAYING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let playing = backend::game_presence();
+        let changed = *LAST_PLAYING.lock().unwrap() != playing && self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(15));
+        let due = self.profile_dirty || changed || self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
         if !due {
             return;
         }
-        let playing = backend::game_status();
-        let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
+        *LAST_PLAYING.lock().unwrap() = playing.clone();
         let json = profile::public_json(&self.prof, &me, &playing);
         let (avatar, banner, frame) = if self.profile_dirty {
             // (los GIF van tal cual; el marco propio ya no existe: se borra el que hubiera)
@@ -636,8 +655,7 @@ impl App {
         });
         ui.add_space(8.0);
         let me = crate::account::my_name().unwrap_or_else(|| self.prof.name.clone());
-        let playing = backend::game_status();
-        let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
+        let playing = backend::game_presence();
         let json: serde_json::Value = serde_json::from_str(&profile::public_json(&self.prof, &me, &playing)).unwrap_or_default();
         let (my_a, my_b) = self.my_images();
         let avatar = my_a.and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));

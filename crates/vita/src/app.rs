@@ -315,6 +315,7 @@ impl App {
             friends: amigos_ini,
             back,
             sharing: false,
+            friend_avatars: Vec::new(),
         };
         let input = self.input_ok();
         let ctx = ui.ctx().clone();

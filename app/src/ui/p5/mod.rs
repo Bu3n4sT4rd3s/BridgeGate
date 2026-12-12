@@ -322,6 +322,16 @@ pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spa
     p.layout_job(job)
 }
 
+/// Como `galley`, pero partido en líneas de como mucho `max_w` (unidades del lienzo) y `rows` líneas;
+/// lo que no quepa termina en «…» (para textos que llegan de fuera: avisos, mensajes del servidor).
+#[allow(clippy::too_many_arguments)]
+pub fn galley_wrap(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32, rows: usize) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::default();
+    job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
+    job.wrap = egui::text::TextWrapping { max_width: l.s(max_w.max(40.0)), max_rows: rows.max(1), break_anywhere: false, overflow_character: Some('…') };
+    p.layout_job(job)
+}
+
 /// Escribe un texto con la esquina `anchor` en (x, y) del lienzo. Devuelve su caja en pantalla.
 #[allow(clippy::too_many_arguments)]
 /// Título grueso y apretado (como «font:900» del prototipo): Inter pintada varias veces desplazada.

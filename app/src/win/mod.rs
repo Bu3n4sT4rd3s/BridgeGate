@@ -22,6 +22,7 @@ pub mod toast;
 pub mod inject;
 pub mod kbd;
 pub mod install;
+pub mod discord;
 pub mod library;
 pub mod mouse;
 pub mod overlay_fx;
