@@ -1,5 +1,5 @@
 //! Discord: «Jugando a Bridge;Gate» en el perfil (Rich Presence por la tubería local de Discord).
-//! Con la ventana abierta («En el menú») o con un juego abierto (en este PC o en otro desde aquí);
+//! Con la ventana delante («En el menú») o con un juego abierto (en este PC o en otro desde aquí);
 //! si Discord no está abierto, nada.
 //! Sin secretos: solo el número de la aplicación de Discord.
 
@@ -23,7 +23,7 @@ pub fn set_remote(name: &str) {
 }
 
 /// Qué enseñar ahora: (juego, desde otro PC); juego vacío = en el menú de Bridge;Gate (con la
-/// ventana abierta). None = nada (escondido junto al reloj y sin jugar).
+/// ventana delante). None = nada (en segundo plano o escondido, y sin jugar).
 fn now_playing() -> Option<(String, bool)> {
     if let Some((n, t)) = REMOTE.lock().unwrap().clone() {
         if t.elapsed() < Duration::from_secs(10) {
@@ -34,7 +34,17 @@ fn now_playing() -> Option<(String, bool)> {
     if !local.is_empty() {
         return Some((local, false));
     }
-    crate::update::ui_seen_within(Duration::from_secs(120)).then(|| (String::new(), false))
+    (crate::update::ui_seen_within(Duration::from_secs(5)) && in_front()).then(|| (String::new(), false))
+}
+
+/// ¿La ventana de delante es de Bridge;Gate? (en segundo plano no sale «En el menú»)
+fn in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    pid == std::process::id()
 }
 
 struct Pipe {
