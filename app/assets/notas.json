@@ -6,6 +6,10 @@
       [
         "arreglo",
         "Discord: en el menú ya no sale «Bridge;Gate» repetido debajo"
+      ],
+      [
+        "arreglo",
+        "Mandos: en la sesión local ya no aparece un jugador de más (el J2 movía al J3); los mandos del PC cuentan para quien juega delante"
       ]
     ]
   },

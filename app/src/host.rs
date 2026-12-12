@@ -1375,7 +1375,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 let (me, occupied) = {
                     let room = link.room.lock().unwrap();
                     let n = room.slot(link.id) as usize;
-                    ((n > 0).then(|| n - 1), room.occupied())
+                    ((n > 0).then(|| n - 1), room.occupied_remote())
                 };
                 s.pads.set_room(me, occupied);
             }

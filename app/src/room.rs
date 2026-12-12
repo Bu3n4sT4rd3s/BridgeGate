@@ -627,6 +627,12 @@ impl Room {
         self.slots.values().filter(|&&n| n > 0).map(|&n| n as usize - 1).collect()
     }
 
+    /// Huecos de jugadores que juegan desde otro PC (sin el dueño en sesión local: él usa los
+    /// mandos de verdad del PC, que no hay que guardarle).
+    pub fn occupied_remote(&self) -> Vec<usize> {
+        self.slots.iter().filter(|(id, n)| **n > 0 && !self.members.iter().any(|m| m.id == **id && m.peer_key == LOCAL_KEY)).map(|(_, &n)| n as usize - 1).collect()
+    }
+
     /// Hueco de un jugador (0 = espectador / sin hueco).
     pub fn slot(&self, id: u32) -> u8 {
         self.slots.get(&id).copied().unwrap_or(0)

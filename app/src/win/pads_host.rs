@@ -231,6 +231,22 @@ impl Pads {
 
     /// Plaza de esta sesión (J1 = 0) y plazas con jugador (la sesión lo pone al día cada segundo).
     pub fn set_room(&mut self, plaza: Option<usize>, occupied: Vec<usize>) {
+        // (mandos que ya tenía, contados en su plaza actual: puede que al crearlos aún no la supiera)
+        for i in 0..MAX_PADS {
+            if self.targets[i].is_some() && self.counted[i] != plaza {
+                uncount(&mut self.counted[i]);
+                if let Some(p) = plaza {
+                    *PLAZA_PADS.lock().unwrap().entry(p).or_default() += 1;
+                    self.counted[i] = Some(p);
+                }
+            }
+        }
+        // (ya tiene mando propio: su guardasitio sobra)
+        if let Some(p) = plaza.filter(|_| self.count() > 0) {
+            if take_reserved(p).is_some() {
+                info!("J{}: ya tiene su mando, se quita el guardasitio", p + 1);
+            }
+        }
         self.plaza = plaza;
         self.occupied = occupied;
     }
@@ -240,16 +256,9 @@ impl Pads {
     /// aunque J2 pulse antes que J1.
     fn keep_order(&mut self) {
         let Some(me) = self.plaza else { return };
-        // (mandos de verdad enchufados al PC —sesión local—: ya ocupan los primeros números,
-        // como las primeras plazas)
-        let mut physical = xinput_used().saturating_sub(X_LIVE.load(std::sync::atomic::Ordering::SeqCst));
         let mut lower: Vec<usize> = self.occupied.iter().copied().filter(|&j| j < me).collect();
         lower.sort_unstable();
         for j in lower {
-            if physical > 0 {
-                physical -= 1;
-                continue;
-            }
             let has = PLAZA_PADS.lock().unwrap().get(&j).copied().unwrap_or(0) > 0 || RESERVED.lock().unwrap().iter().any(|(k, _)| *k == j);
             if !has {
                 if let Some(t) = self.make(MAX_PADS, false) {
