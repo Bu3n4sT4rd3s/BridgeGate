@@ -1,5 +1,6 @@
 //! Discord: «Jugando a Bridge;Gate» en el perfil (Rich Presence por la tubería local de Discord).
-//! Solo con un juego abierto (en este PC o en otro desde aquí); si Discord no está abierto, nada.
+//! Con la ventana abierta («En el menú») o con un juego abierto (en este PC o en otro desde aquí);
+//! si Discord no está abierto, nada.
 //! Sin secretos: solo el número de la aplicación de Discord.
 
 use std::io::{Read, Write};
@@ -21,7 +22,8 @@ pub fn set_remote(name: &str) {
     *REMOTE.lock().unwrap() = (!name.is_empty()).then(|| (name.to_string(), Instant::now()));
 }
 
-/// Qué enseñar ahora: (juego, desde otro PC). None = nada.
+/// Qué enseñar ahora: (juego, desde otro PC); juego vacío = en el menú de Bridge;Gate (con la
+/// ventana abierta). None = nada (escondido junto al reloj y sin jugar).
 fn now_playing() -> Option<(String, bool)> {
     if let Some((n, t)) = REMOTE.lock().unwrap().clone() {
         if t.elapsed() < Duration::from_secs(10) {
@@ -29,7 +31,10 @@ fn now_playing() -> Option<(String, bool)> {
         }
     }
     let local = super::library::presence();
-    (!local.is_empty()).then_some((local, false))
+    if !local.is_empty() {
+        return Some((local, false));
+    }
+    crate::update::ui_seen_within(Duration::from_secs(120)).then(|| (String::new(), false))
 }
 
 struct Pipe {
@@ -75,8 +80,20 @@ impl Pipe {
         let activity = match what {
             Some((game, remote)) => {
                 let show_game = crate::profile::profile().card.show_game;
-                let details = if show_game { format!("Jugando a {game}") } else { "Jugando".to_string() };
-                let state = if *remote { "En otro PC, por Bridge;Gate" } else { "Con Bridge;Gate" };
+                let details = if game.is_empty() {
+                    "En el menú".to_string()
+                } else if show_game {
+                    format!("Jugando a {game}")
+                } else {
+                    "Jugando".to_string()
+                };
+                let state = if game.is_empty() {
+                    "Bridge;Gate"
+                } else if *remote {
+                    "En otro PC, por Bridge;Gate"
+                } else {
+                    "Con Bridge;Gate"
+                };
                 let mut a = serde_json::json!({
                     "details": details,
                     "state": state,

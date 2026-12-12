@@ -533,6 +533,11 @@ pub fn ui_beat() {
     *UI_BEAT.lock().unwrap() = Some(Instant::now());
 }
 
+/// La ventana se ha pintado hace menos de `d` (abierta y no escondida junto al reloj).
+pub fn ui_seen_within(d: Duration) -> bool {
+    UI_BEAT.lock().unwrap().is_some_and(|t| t.elapsed() < d)
+}
+
 fn ui_visible() -> bool {
     UI_BEAT.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(5))
 }

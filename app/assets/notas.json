@@ -1,6 +1,16 @@
 [
   {
     "fecha": "12.12",
+    "build": 452,
+    "items": [
+      [
+        "nuevo",
+        "Discord: Bridge;Gate sale en tu perfil también mientras estás en el menú («En el menú»), no solo jugando"
+      ]
+    ]
+  },
+  {
+    "fecha": "12.12",
     "build": 451,
     "items": [
       [
