@@ -585,7 +585,8 @@ impl Selector {
         egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             ui.set_min_size(screen.size());
             let p = ui.painter().clone();
-            let (x0, y0, w, h) = (if self.left { 68.0 } else { 1112.0 }, 70.0, 740.0, 980.0);
+            // (más abajo que los botones de la ventana —minimizar, cerrar—, que quedaban encima de las pestañas)
+            let (x0, y0, w, h) = (if self.left { 68.0 } else { 1112.0 }, 124.0, 740.0, 930.0);
             p.rect_filled(l.r(x0 + 16.0, y0 + 16.0, w, h), 0.0, Color32::from_black_alpha(160));
             p.rect_filled(l.r(x0, y0, w, h), 0.0, N);
             p.rect_stroke(l.r(x0, y0, w, h), 0.0, l.stroke(4.0, B), egui::StrokeKind::Inside);
@@ -604,6 +605,7 @@ impl Selector {
                 p.text(r.center(), Align2::CENTER_CENTER, *lab, l.font(bcb(), 21.0), if on { N } else { G4 });
                 let rr = ui.interact(r, id.with(("modo", j)), egui::Sense::click());
                 hover_own(&rr);
+                hover_mark(ui, &l, r, &rr);
                 if rr.clicked() && !on {
                     self.partes = j == 1;
                     sfx::play("interruptor");
@@ -624,6 +626,7 @@ impl Selector {
                 p.text(r.center(), Align2::CENTER_CENTER, *lab, l.font(bcb(), 16.0), G4);
                 let rr = ui.interact(r, id.with(("lado", j)), egui::Sense::click());
                 hover_own(&rr);
+                hover_mark(ui, &l, r, &rr);
                 if rr.clicked() {
                     if j == 0 {
                         self.left = !self.left;
@@ -644,6 +647,7 @@ impl Selector {
                 p.text(r.center(), Align2::CENTER_CENTER, if en { v.1 } else { v.0 }, l.font(bcb(), 17.0), if on { N } else { G4 });
                 let rr = ui.interact(r, id.with(("vista", j)), egui::Sense::click());
                 hover_own(&rr);
+                hover_mark(ui, &l, r, &rr);
                 if rr.clicked() {
                     self.set_vista(j);
                 }
@@ -676,6 +680,7 @@ impl Selector {
                     }
                     let resp = ui.interact(r, id.with(("t", i)), egui::Sense::click());
                     hover_own(&resp);
+                    hover_mark(ui, &l, r, &resp);
                     if resp.clicked() && !on {
                         self.sel = i;
                         sfx::play("interruptor");
@@ -730,6 +735,7 @@ impl Selector {
                     p.text(r.center(), Align2::CENTER_CENTER, lab, l.font(bcb(), 19.0), G4);
                     let rr = ui.interact(r, id.with(key), egui::Sense::click());
                     hover_own(&rr);
+                    hover_mark(ui, &l, r, &rr);
                     if rr.clicked() {
                         if key == "r1" {
                             self.ov[self.part] = None;
@@ -806,11 +812,13 @@ impl Selector {
             p.text(save.center(), Align2::CENTER_CENTER, tx("GUARDAR · ENTER", "SAVE · ENTER"), l.font(bcb(), 22.0), N);
             let rc = ui.interact(cancel, id.with("cancel"), egui::Sense::click());
             hover_own(&rc);
+            hover_mark(ui, &l, cancel, &rc);
             if rc.clicked() {
                 out = Some(Out::Cancel);
             }
             let rs = ui.interact(save, id.with("save"), egui::Sense::click());
             hover_own(&rs);
+            hover_mark(ui, &l, save, &rs);
             if rs.clicked() {
                 out = Some(Out::Save(self.id()));
             }
@@ -833,5 +841,14 @@ fn swatch(ui: &egui::Ui, p: &egui::Painter, l: &Lienzo, r: Rect, c: Rgb, lab: &s
     p.rect_stroke(r, 0.0, l.stroke(if on { 4.0 } else { 1.5 }, if on { B } else { GRIS }), egui::StrokeKind::Inside);
     let resp = ui.interact(r, id, egui::Sense::click());
     hover_own(&resp);
+    hover_mark(ui, &l, r, &resp);
     resp.clicked()
+}
+
+/// Con el ratón encima: marco del color del texto (antes no se veía qué se iba a pulsar).
+fn hover_mark(ui: &egui::Ui, l: &Lienzo, r: Rect, resp: &egui::Response) {
+    if resp.hovered() {
+        ui.painter().rect_stroke(r.expand(l.s(3.0)), 0.0, l.stroke(2.5, B), egui::StrokeKind::Outside);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 }

@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" font-family="'Barlow Condensed','Arial Narrow','Helvetica Neue',Arial,sans-serif">
+  <defs>
+    <pattern id="rayas" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)">
+      <rect width="14" height="14" fill="#141414"/>
+      <rect width="6" height="14" fill="#1c1c1c"/>
+    </pattern>
+    <marker id="pf" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f2f0eb"/>
+    </marker>
+    <marker id="pg" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="660" fill="url(#rayas)"/>
+  <text x="40" y="58" fill="#8a8a8a" font-family="'Share Tech Mono',monospace" font-size="15" letter-spacing="4">// PLATAFORMAS Y CONEXIONES</text>
+  <text x="38" y="104" fill="#f2f0eb" font-size="46" font-weight="800" font-style="italic">UN PC CON LOS JUEGOS → TODOS TUS DISPOSITIVOS</text>
+
+  <!-- Anfitrión -->
+  <g transform="translate(60,190)">
+    <polygon points="10,10 360,0 350,290 0,300" fill="#3a3a3a"/>
+    <polygon points="0,0 350,-10 340,280 -10,290" fill="#f2f0eb"/>
+    <text x="24" y="44" fill="#141414" font-family="'Share Tech Mono',monospace" font-size="13" letter-spacing="3">ANFITRIÓN · SOLO WINDOWS</text>
+    <text x="22" y="96" fill="#141414" font-size="44" font-weight="800" font-style="italic">PC CON JUEGOS</text>
+    <g fill="#141414" font-family="'Share Tech Mono',monospace" font-size="14">
+      <text x="24" y="136">▸ abre el juego y lo captura</text>
+      <text x="24" y="162">▸ vídeo por la gráfica</text>
+      <text x="24" y="188">▸ un mando virtual por jugador</text>
+      <text x="24" y="214">▸ sesión: hasta 8 jugadores</text>
+      <text x="24" y="240">▸ + espectadores, chat y voz</text>
+    </g>
+  </g>
+
+  <!-- Clientes -->
+  <g font-family="'Share Tech Mono',monospace">
+    <g transform="translate(760,150)">
+      <polygon points="0,0 380,-6 374,78 -6,84" fill="#141414" stroke="#f2f0eb" stroke-width="3"/>
+      <text x="22" y="36" fill="#f2f0eb" font-family="'Barlow Condensed',sans-serif" font-size="30" font-weight="800" font-style="italic">WINDOWS</text>
+      <text x="22" y="62" fill="#8a8a8a" font-size="13">juega y también comparte</text>
+    </g>
+    <g transform="translate(760,262)">
+      <polygon points="0,0 380,-6 374,78 -6,84" fill="#141414" stroke="#f2f0eb" stroke-width="3"/>
+      <text x="22" y="36" fill="#f2f0eb" font-family="'Barlow Condensed',sans-serif" font-size="30" font-weight="800" font-style="italic">MAC</text>
+      <text x="22" y="62" fill="#8a8a8a" font-size="13">Apple Silicon · para jugar</text>
+    </g>
+    <g transform="translate(760,374)">
+      <polygon points="0,0 380,-6 374,78 -6,84" fill="#141414" stroke="#f2f0eb" stroke-width="3"/>
+      <text x="22" y="36" fill="#f2f0eb" font-family="'Barlow Condensed',sans-serif" font-size="30" font-weight="800" font-style="italic">ANDROID · BETA</text>
+      <text x="22" y="62" fill="#8a8a8a" font-size="13">mando táctil o de verdad</text>
+    </g>
+    <g transform="translate(760,486)">
+      <polygon points="0,0 380,-6 374,78 -6,84" fill="#141414" stroke="#f2f0eb" stroke-width="3"/>
+      <text x="22" y="36" fill="#f2f0eb" font-family="'Barlow Condensed',sans-serif" font-size="30" font-weight="800" font-style="italic">PS VITA · BETA</text>
+      <text x="22" y="62" fill="#8a8a8a" font-size="13">la consola es el mando</text>
+    </g>
+  </g>
+
+  <!-- Flechas -->
+  <g stroke="#f2f0eb" stroke-width="3">
+    <line x1="420" y1="300" x2="748" y2="190" marker-end="url(#pf)" marker-start="url(#pf)"/>
+    <line x1="420" y1="320" x2="748" y2="302" marker-end="url(#pf)" marker-start="url(#pf)"/>
+    <line x1="420" y1="340" x2="748" y2="414" marker-end="url(#pf)" marker-start="url(#pf)"/>
+    <line x1="420" y1="360" x2="748" y2="526" marker-end="url(#pf)" marker-start="url(#pf)"/>
+  </g>
+  <text x="560" y="226" fill="#f2f0eb" text-anchor="middle" font-size="20" font-weight="700" font-style="italic" transform="rotate(-18 560 226)">VÍDEO + AUDIO →</text>
+  <text x="580" y="486" fill="#f2f0eb" text-anchor="middle" font-size="20" font-weight="700" font-style="italic" transform="rotate(26 580 486)">← MANDOS · TECLADO · VOZ</text>
+
+  <!-- Servidor -->
+  <g transform="translate(60,540)">
+    <polygon points="0,0 560,-6 554,66 -6,72" fill="#141414" stroke="#8a8a8a" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="280" y="28" fill="#f2f0eb" text-anchor="middle" font-size="24" font-weight="800" font-style="italic">SERVIDOR BRIDGE;GATE</text>
+    <text x="280" y="52" fill="#8a8a8a" text-anchor="middle" font-family="'Share Tech Mono',monospace" font-size="12" letter-spacing="1">cuentas · amigos · invitaciones · XP · relevo si no hay conexión directa</text>
+  </g>
+</svg>
