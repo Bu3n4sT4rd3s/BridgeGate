@@ -44,6 +44,33 @@ const ENV_UPDATED: &str = "PUENTE_RECIEN_ACTUALIZADO";
 pub static CHECK_NOW: AtomicBool = AtomicBool::new(false);
 /// Versión que se ha rechazado al abrir (0 = ninguna).
 static DECLINED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Versión que no se pudo poner porque el sistema no deja sustituir la app (Mac: fuera de
+/// Aplicaciones o sin permiso de «Gestión de apps»). La ventana lo enseña en «Avisos».
+static BLOCKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// La versión nueva que no se ha podido instalar (0 = ninguna).
+pub fn blocked() -> u32 {
+    BLOCKED.load(Ordering::Relaxed)
+}
+
+/// Mac: la app no está en /Applications (desde el Escritorio o Descargas no se deja sustituir).
+pub fn outside_applications() -> bool {
+    #[cfg(target_os = "macos")]
+    return app_bundle().is_some_and(|a| !a.starts_with("/Applications"));
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Tras un fallo al instalar: en el Mac, si es de permisos, se avisa en la ventana y no se
+/// vuelve a ofrecer esa versión hasta reabrir (si no, el «HAY VERSIÓN NUEVA» saldría cada 3 min).
+fn failed(m: &Manifest, e: &anyhow::Error) {
+    let _ = (m, e);
+    #[cfg(target_os = "macos")]
+    if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| matches!(io.raw_os_error(), Some(1) | Some(13)))) {
+        BLOCKED.store(m.build, Ordering::Relaxed);
+        DECLINED.store(m.build, Ordering::Relaxed);
+    }
+}
 
 const fn parse_u32(s: &str) -> u32 {
     let b = s.as_bytes();
@@ -407,6 +434,7 @@ pub fn at_startup() {
         }
         Err(e) => {
             warn!("actualización fallida: {e:#} (se sigue con esta versión)");
+            failed(&m, &e);
         }
     }
 }
@@ -449,6 +477,7 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
             println!("\n  Hay una versión nueva de Bridge;Gate (compilación {}). Actualizando…", m.build);
             if let Err(e) = install(&m) {
                 warn!("actualización fallida: {e:#}");
+                failed(&m, &e);
                 continue;
             }
             before_exit();

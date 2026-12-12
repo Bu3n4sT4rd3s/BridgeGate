@@ -54,6 +54,11 @@ impl App {
             self.prof.last_build = build;
             let _ = profile::save_profile(&self.prof);
         }
+        // ---- Mac: no se puede poner la versión nueva → se abren los avisos (una vez) con qué hacer
+        let blocked = crate::update::blocked();
+        if blocked != 0 && self.toasted.insert(format!("updblk-abrir:{blocked}")) {
+            self.p5_avisos = true;
+        }
         // ---- alguien quiere jugar en este PC (aprobación)
         let pending = self.approval.lock().unwrap().as_ref().map(|(n, h, _)| (n.clone(), h.clone()));
         if let Some((name, huella)) = pending {

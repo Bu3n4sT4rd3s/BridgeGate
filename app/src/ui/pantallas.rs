@@ -113,6 +113,9 @@ impl App {
         if let Some(u) = &self.update_notice {
             k.push(format!("upd:{u}"));
         }
+        if crate::update::blocked() != 0 {
+            k.push(format!("updblk:{}", crate::update::blocked()));
+        }
         if let Some(t) = &self.ticket_notice {
             k.push(format!("tk:{t}"));
         }
