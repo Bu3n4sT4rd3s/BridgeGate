@@ -2,6 +2,12 @@ name: build
 
 on:
   push:
+    # (cambios solo de la página de GitHub: sin compilar ni gastar un número de versión)
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "herramientas/descargas.md"
+      - "herramientas/capturas/**"
   workflow_dispatch:
     inputs:
       autoprueba:

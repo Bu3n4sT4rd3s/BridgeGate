@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/Bu3n4sT4rd3s/BridgeGate/main/docs/descargas-cabecera.png" alt="Bridge;Gate · descargas" width="100%"></p>
+
 ## Descargas
 
 | | Archivo | Cómo instalarlo |

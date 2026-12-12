@@ -27,6 +27,10 @@ docker exec -d pvista sh -c "ffmpeg -loglevel error -f x11grab -framerate 30 -vi
 python3 "$H/drive.py" "$W" "$H/gif.txt" >/dev/null
 docker exec pvista pkill -INT ffmpeg; sleep 3
 docker run --rm -v "$W":/w -v "$R/docs":/d puente-vista ffmpeg -loglevel error -y -ss 1 -i /w/rec.mp4 -filter_complex "fps=10,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none" -gifflags -transdiff /d/demo.gif
-# diagrama (con las fuentes de la app)
-docker run --rm -v "$R/app/assets/p5":/usr/share/fonts/app -v "$R/docs":/d puente-vista sh -c 'fc-cache -f >/dev/null; rsvg-convert -z 1.5 -o /d/como-funciona.png /d/como-funciona.svg'
-echo "listo: docs/demo.gif, docs/img/*.jpg, docs/como-funciona.png"
+
+# esquemas del README (docs/*.svg, con las fuentes de la app; el técnico a 1.25)
+for n in banner sesion descargas-cabecera; do
+  docker run --rm -v "$R/app/assets/p5":/usr/share/fonts/app -v "$R/docs":/d puente-vista sh -c "fc-cache -f >/dev/null; rsvg-convert -z 1.5 -o /d/$n.png /d/$n.svg"
+done
+docker run --rm -v "$R/app/assets/p5":/usr/share/fonts/app -v "$R/docs":/d puente-vista sh -c 'fc-cache -f >/dev/null; rsvg-convert -z 1.25 -o /d/tecnico.png /d/tecnico.svg'
+echo "listo: docs/demo.gif, docs/img/*.jpg y los esquemas de docs/"
