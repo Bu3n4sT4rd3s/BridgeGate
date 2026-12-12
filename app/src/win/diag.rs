@@ -26,7 +26,7 @@ impl Report {
     }
 }
 
-fn reg_string(path: &str, name: &str) -> Option<String> {
+pub fn reg_string(path: &str, name: &str) -> Option<String> {
     let o = std::process::Command::new("reg").args(["query", path, "/v", name]).creation_flags(NO_WINDOW).output().ok()?;
     let s = String::from_utf8_lossy(&o.stdout).to_string();
     s.lines().find(|l| l.contains(name)).and_then(|l| l.split_whitespace().last()).map(String::from)

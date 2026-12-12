@@ -56,6 +56,7 @@ pub mod kind {
     pub const ROOM_ASK: u8 = 33; // host → admin: alguien pide unirse (JSON {id, user, device})
     pub const NOTICE: u8 = 34;
     pub const CHAT: u8 = 36; // los dos sentidos: texto del chat de la partida (C→H texto; H→C JSON {seq, from, text})
+    pub const ROOM_PART: u8 = 41; // host → cliente: estado de la sala troceado (split_blob, id "sala") cuando no cabe en un paquete
     pub const CLIENT_STATS: u8 = 40; // cliente → host: texto de lo que ve el PC1 cada ~10 s (va al registro del PC2)
     pub const QUALITY: u8 = 39; // cliente → host: calidad pedida a mitad de partida (calidad::Want::encode)
     pub const CONTROLS: u8 = 38; // cliente → host: controles del jugador para el juego (controls::Msg::encode)
@@ -144,7 +145,13 @@ impl Crypto {
 
     /// Como `seal`, pero con `prefix` en claro tras la cabecera (autenticado como AAD).
     pub fn seal_prefixed(&mut self, kind: u8, prefix: &[u8], payload: &[u8], out: &mut Vec<u8>) -> usize {
-        assert!(prefix.len() + payload.len() <= MAX_PAYLOAD, "carga demasiado grande");
+        // Nunca cerrar el programa por un paquete demasiado grande: se descarta (datagrama vacío,
+        // que `Transport::send` no envía) y queda en el registro.
+        if prefix.len() + payload.len() > MAX_PAYLOAD {
+            tracing::error!("paquete de tipo {kind} demasiado grande ({} > {MAX_PAYLOAD} bytes): no se envía", prefix.len() + payload.len());
+            out.clear();
+            return 0;
+        }
         self.tx_seq += 1;
         out.clear();
         out.push(MAGIC);

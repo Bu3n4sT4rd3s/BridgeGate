@@ -872,6 +872,24 @@ fn invalidate() {
     }
 }
 
+/// Programas que se cuelan en la biblioteca y no son juegos (salían como «jugando a Roblox Studio»).
+fn not_a_game(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    const EXACT: &[&str] = &["steam", "ea", "ea app", "medal", "medal.tv", "opera gx", "opera gx browser", "letsview", "apowermirror", "rapidcrc", "rapidcrc unicode", "battle.net", "ubisoft connect", "epic games launcher", "gog galaxy", "discord", "obs studio"];
+    const PART: &[&str] = &["roblox studio", "wondershare", "maintenance tool", "uninstall", "redistributable", "远控"];
+    EXACT.contains(&n.as_str()) || PART.iter().any(|p| n.contains(p))
+}
+
+#[test]
+fn no_juegos() {
+    assert!(not_a_game("Roblox Studio"));
+    assert!(not_a_game("yuzu Maintenance Tool"));
+    assert!(not_a_game("Medal"));
+    assert!(!not_a_game("Medal of Honor"));
+    assert!(!not_a_game("Roblox"));
+    assert!(!not_a_game("EA SPORTS FC 25"));
+}
+
 fn entries() -> (u32, Vec<Entry>) {
     let mut c = CACHE.lock().unwrap();
     if let Some(c) = c.as_ref().filter(|c| c.at.elapsed() < Duration::from_secs(300)) {
@@ -879,8 +897,9 @@ fn entries() -> (u32, Vec<Entry>) {
     }
     let t = Instant::now();
     let mut all: Vec<Entry> = Vec::new();
-    for part in [custom(), emulators(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()] {
-        let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists())).collect();
+    for (k, part) in [custom(), emulators(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()].into_iter().enumerate() {
+        // (los añadidos a mano —k == 0— se respetan aunque parezcan programas)
+        let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists()) && (k == 0 || !not_a_game(&e.game.name))).collect();
         add_unique(&mut all, part);
     }
     tracing::debug!("biblioteca escaneada en {} ms", t.elapsed().as_millis());
@@ -918,6 +937,13 @@ fn cover_raw(id: &str) -> Option<Vec<u8>> {
         return Some(c);
     }
     if let Some(c) = steam_cache_cover(id) {
+        return Some(c);
+    }
+    // (instalados de Steam o Epic: su imagen oficial antes que buscar por el nombre)
+    if let Some(c) = id.strip_prefix("steam:").and_then(crate::profile::steam_cover_id) {
+        return Some(c);
+    }
+    if let Some(c) = id.strip_prefix("epic:").and_then(crate::epic::cover_url).and_then(|u| crate::profile::url_cover(&u)) {
         return Some(c);
     }
     // Juegos de Xbox: su propio logo (MicrosoftGame.config → ShellVisuals).
@@ -1300,6 +1326,85 @@ struct Running {
     focused: bool,
     /// Abierto desde otro PC (se cierra si esa sesión termina).
     remote: bool,
+    /// Procesos que ya estaban al abrirlo (no son el juego).
+    before: Vec<u32>,
+    /// Procesos del juego fuera de su carpeta (número y ruta): a veces el juego de verdad lo abre
+    /// otro programa (EA app, un selector…) desde otro sitio.
+    extra: Vec<(u32, String)>,
+    /// Ya ha tenido ventana: hasta entonces sigue «abriendo» (lanzador, inicio de sesión…).
+    shown: bool,
+    /// Última vez que estuvo en primer plano (para «jugando a…» en el perfil).
+    last_fg: Instant,
+}
+
+/// Programas que no son el juego aunque aparezcan al abrirlo (lanzadores, inicios de sesión,
+/// navegadores): mientras solo esté uno de estos, los demás ven «abriendo…».
+const NOT_GAME: &[&str] = &[
+    "eadesktop.exe", "ealauncher.exe", "eabackgroundservice.exe", "ealocalhostsvc.exe", "origin.exe", "originwebhelperservice.exe",
+    "steam.exe", "steamwebhelper.exe", "steamservice.exe", "epicgameslauncher.exe", "epicwebhelper.exe", "battle.net.exe", "agent.exe",
+    "upc.exe", "ubisoftconnect.exe", "ubisoftgamelauncher.exe", "uplaywebcore.exe", "galaxyclient.exe", "galaxyclient helper.exe",
+    "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe", "launcher.exe", "socialclubhelper.exe", "rockstarservice.exe",
+    "xboxpcapp.exe", "gamingservices.exe", "explorer.exe", "applicationframehost.exe", "searchhost.exe", "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe", "chrome.exe", "msedge.exe", "msedgewebview2.exe", "firefox.exe", "opera.exe", "brave.exe", "discord.exe",
+    "easyanticheat.exe", "easyanticheat_eos.exe", "crashreportclient.exe", "unitycrashhandler64.exe", "werfault.exe", "puente.exe",
+];
+
+fn exe_file(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
+}
+
+/// Procesos del juego: los de su carpeta y los de fuera ya reconocidos como suyos.
+fn pids_of(dir: Option<&Path>, extra: &[(u32, String)]) -> Vec<u32> {
+    let prefix = dir.map(|d| {
+        let mut p = d.to_string_lossy().to_lowercase();
+        if !p.ends_with('\\') {
+            p.push('\\');
+        }
+        p
+    });
+    processes()
+        .into_iter()
+        .filter(|(pid, p)| extra.iter().any(|(e, ep)| e == pid && ep == p) || prefix.as_ref().is_some_and(|x| p.to_lowercase().starts_with(x.as_str())))
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// Procesos del juego en marcha (vacío si no hay).
+fn running_pids() -> Vec<u32> {
+    let (dir, extra) = {
+        let st = STATE.lock().unwrap();
+        let Some(r) = st.running.as_ref() else { return Vec::new() };
+        (r.dir.clone(), r.extra.clone())
+    };
+    pids_of(dir.as_deref(), &extra)
+}
+
+/// La ventana del frente, si parece el juego recién abierto aunque no sea de su carpeta: grande, de
+/// un proceso que no estaba antes y que no es un lanzador ni un navegador.
+fn foreground_newcomer(before: &[u32]) -> Option<(u32, String)> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let (hwnd, pid) = unsafe {
+        let h = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        (h, pid)
+    };
+    if pid == 0 || pid == std::process::id() || before.contains(&pid) {
+        return None;
+    }
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    if r.right - r.left < 640 || r.bottom - r.top < 400 {
+        return None;
+    }
+    let path = processes().into_iter().find(|(p, _)| *p == pid)?.1;
+    let f = exe_file(&path);
+    if NOT_GAME.contains(&f.as_str()) || path.to_lowercase().contains("\\windows\\") {
+        return None;
+    }
+    Some((pid, path))
 }
 
 struct State {
@@ -1394,6 +1499,12 @@ pub fn launch_from(id: &str, remote: bool) {
         set_status(&mut st, "error", "", "ese juego ya no está en la biblioteca");
         return;
     };
+    // (recién cerrado —«cerrando» unos segundos—: volver a darle a jugar lo abre otra vez; antes
+    // se ignoraba y los demás se quedaban en negro)
+    if st.running.as_ref().is_some_and(|r| r.game.id == e.game.id && (r.closing.is_some() || r.gone_since.is_some())) {
+        info!("juego: {} se vuelve a abrir (estaba cerrándose)", e.game.name);
+        st.running = None;
+    }
     if st.running.as_ref().is_some_and(|r| r.game.id == e.game.id) {
         // Ya abierto: solo traerlo al frente.
         if let Some(r) = st.running.as_mut() {
@@ -1424,6 +1535,7 @@ pub fn launch_from(id: &str, remote: bool) {
     // captura, que lo consultan a menudo, se quedarían esperando)
     set_status(&mut st, "abriendo", &e.game.name, "");
     drop(st);
+    let before: Vec<u32> = processes().into_iter().map(|(p, _)| p).collect();
     // Opciones del juego (perfil): argumentos, administrador, pantalla virtual.
     let cfg = crate::profile::games_cfg().remove(&e.game.id).unwrap_or_default();
     let vdisp = if cfg.virtual_display {
@@ -1468,7 +1580,7 @@ pub fn launch_from(id: &str, remote: bool) {
         }
     }
     crate::profile::mark_played(&e.game.id);
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, last_fg: Instant::now() });
     set_status(&mut st, "abriendo", &name, "");
 }
 
@@ -1476,11 +1588,11 @@ pub fn launch_from(id: &str, remote: bool) {
 /// que preguntan «¿seguro?», al momento: la partida guardada no se toca).
 fn close_previous(old: Running) {
     info!("se abre otro juego: se cierra «{}»", old.game.name);
-    let Some(d) = old.dir.clone() else { return };
-    let pids = pids_in(&d);
+    let (d, extra) = (old.dir.clone(), old.extra.clone());
+    let pids = pids_of(d.as_deref(), &extra);
     let kill = move |pids: &[u32]| {
-        // (solo los que siguen siendo de esa carpeta: el número de proceso se puede reutilizar)
-        let still = pids_in(&d);
+        // (solo los que siguen siendo del juego: el número de proceso se puede reutilizar)
+        let still = pids_of(d.as_deref(), &extra);
         for pid in pids.iter().filter(|p| still.contains(p)) {
             unsafe {
                 if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, *pid) {
@@ -1505,15 +1617,21 @@ fn close_previous(old: Running) {
     });
 }
 
+/// El overlay de la sesión local está abierto encima del juego (no se le quita el foco).
+pub static OVERLAY_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// El juego en marcha al frente (si no lo está): las teclas inyectadas van a la ventana activa.
 pub fn ensure_game_focus() {
+    if OVERLAY_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let wins = {
         let st = STATE.lock().unwrap();
         let Some(r) = st.running.as_ref() else { return };
-        let Some(d) = r.dir.clone() else { return };
+        let (d, extra) = (r.dir.clone(), r.extra.clone());
         drop(st);
-        windows_of(&pids_in(&d))
+        windows_of(&pids_of(d.as_deref(), &extra))
     };
     // (si el juego se minimizó —pantalla completa exclusiva al perder el foco—, se restaura)
     if wins.is_empty() {
@@ -1552,12 +1670,12 @@ pub fn close() {
     let Some(r) = st.running.as_mut() else { return };
     if r.closing.is_none() {
         r.closing = Some(Instant::now());
-        if let Some(d) = &r.dir {
-            for h in windows_of(&pids_in(d)) {
-                unsafe {
-                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
+        for h in windows_of(&pids_of(r.dir.as_deref(), &r.extra)) {
+            unsafe {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
+        }
+        if let Some(d) = &r.dir {
             // Emuladores: preguntan «¿seguro que quieres parar?» y no se cierran solos → al poco,
             // se cierra el proceso (la partida guardada del juego no se toca).
             if r.game.id.starts_with("emu:") {
@@ -1586,6 +1704,19 @@ pub fn notice(msg: &str) {
     set_status(&mut st, "error", "", msg);
 }
 
+/// Juego para «jugando a…» del perfil: el abierto, si se está jugando de verdad (desde otro PC o
+/// en primer plano hace menos de 5 min; minimizado o en segundo plano no cuenta).
+pub fn presence() -> String {
+    let st = STATE.lock().unwrap();
+    let Some(r) = st.running.as_ref() else { return String::new() };
+    let active = r.remote || r.last_fg.elapsed() < Duration::from_secs(5 * 60);
+    if active && matches!(st.status.state.as_str(), "abriendo" | "jugando") {
+        r.game.name.clone()
+    } else {
+        String::new()
+    }
+}
+
 /// Estado actual del juego (sin vigilar).
 pub fn status() -> GameStatus {
     STATE.lock().unwrap().status.clone()
@@ -1593,23 +1724,49 @@ pub fn status() -> GameStatus {
 
 /// Vigila el juego (llamar cada ~1 s). Devuelve el estado actual.
 pub fn tick() -> GameStatus {
-    let dir = {
+    let (dir, extra, before, look) = {
         let mut st = STATE.lock().unwrap();
         if st.running.is_none() {
             adopt_foreground(&mut st);
         }
         let Some(r) = st.running.as_ref() else { return st.status.clone() };
-        r.dir.clone()
+        (r.dir.clone(), r.extra.clone(), r.before.clone(), r.closing.is_none() && r.started.elapsed() < Duration::from_secs(20 * 60))
     };
     // (recorrer los procesos tarda 50-500 ms: sin el candado puesto, o `status()` esperaba y con
     // él el bucle de la sesión del PC2: los mandos y la imagen llegaban a tirones)
-    let pids = dir.as_deref().map(pids_in).unwrap_or_default();
+    let mut pids = pids_of(dir.as_deref(), &extra);
+    let mut has_window = !windows_of(&pids).is_empty();
+    // Sin ventana del juego todavía: ¿la del frente es el juego abierto desde otro sitio (EA app…)?
+    let newcomer = if !has_window && look { foreground_newcomer(&before) } else { None };
+    if let Some((pid, _)) = &newcomer {
+        pids.push(*pid);
+        has_window = true;
+    }
+    let fg = {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        }
+        pid != 0 && pids.contains(&pid)
+    };
     let mut st = STATE.lock().unwrap();
     let Some(r) = st.running.as_mut() else { return st.status.clone() };
     if r.dir != dir {
         return st.status.clone();
     }
+    if fg {
+        r.last_fg = Instant::now();
+    }
+    if let Some(n) = newcomer {
+        info!("juego: {} se ha abierto desde fuera de su carpeta ({}): se sigue esa ventana", r.game.name, n.1);
+        r.extra.push(n);
+    }
     let name = r.game.name.clone();
+    // (si en 3 min no se le ve ventana —algunas no las encontramos—, se da por abierto igual)
+    if has_window || (!pids.is_empty() && r.started.elapsed() > Duration::from_secs(180)) {
+        r.shown = true;
+    }
     if !pids.is_empty() {
         r.gone_since = None;
         if !r.seen {
@@ -1640,7 +1797,10 @@ pub fn tick() -> GameStatus {
             }
             return st.status.clone();
         }
-        set_status(&mut st, "jugando", &name, "");
+        // (solo con ventana: mientras haya solo un lanzador o un inicio de sesión, «abriendo»)
+        if r.shown {
+            set_status(&mut st, "jugando", &name, "");
+        }
     } else if r.seen || r.closing.is_some() {
         // Sin procesos 5 s seguidos: cerrado (algunos juegos se relanzan a sí mismos).
         if r.gone_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) || r.closing.is_some() {
@@ -1662,7 +1822,7 @@ pub fn tick() -> GameStatus {
         st.running = None;
         set_status(&mut st, "error", &name, "Steam pide reparar su servicio en el PC2 (Steam Client Service): su dueño tiene que aceptarlo allí. Se ha cancelado.");
         crate::win::tray::notify("Steam necesita tu permiso", &format!("Alguien intentó abrir «{name}» desde otro PC, pero Steam pide reparar su servicio (Steam Client Service). Abre Steam en este PC y acéptalo; se ha cancelado."));
-    } else if r.started.elapsed() > Duration::from_secs(180) {
+    } else if r.started.elapsed() > Duration::from_secs(600) {
         st.running = None;
         set_status(&mut st, "error", &name, "no llegó a abrirse (¿pide algo en el launcher del PC2?)");
     }
@@ -1722,14 +1882,56 @@ fn adopt_foreground(st: &mut State) {
     let (Some(e), None) = (found.next(), found.next()) else { return };
     let name = e.game.name.clone();
     info!("juego: {name} estaba abierto fuera de Puente (se trata como abierto)");
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, last_fg: Instant::now() });
     set_status(st, "jugando", &name, "");
+}
+
+/// Mientras el juego se abre (aún sin ventana suya): la ventana del frente si es de otro programa
+/// grande (el lanzador o el inicio de sesión), para que quien tiene el teclado pueda usarla.
+pub fn launcher_window() -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    {
+        let st = STATE.lock().unwrap();
+        let r = st.running.as_ref()?;
+        if r.shown || r.closing.is_some() {
+            return None;
+        }
+    }
+    let (h, pid) = unsafe {
+        let h = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        (h, pid)
+    };
+    if pid == 0 || pid == std::process::id() {
+        return None;
+    }
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    if r.right - r.left < 400 || r.bottom - r.top < 300 {
+        return None;
+    }
+    let exe = unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))?
+    };
+    // (el escritorio y la barra de tareas no)
+    let f = exe_file(&exe);
+    if matches!(f.as_str(), "explorer.exe" | "searchhost.exe" | "startmenuexperiencehost.exe" | "shellexperiencehost.exe" | "lockapp.exe") {
+        return None;
+    }
+    Some(h)
 }
 
 /// Ventana principal del juego en marcha (para capturar su monitor).
 pub fn game_window() -> Option<HWND> {
-    let dir = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone())?;
-    windows_of(&pids_in(&dir)).first().copied()
+    windows_of(&running_pids()).first().copied()
 }
 
 /// La ventana del juego si está minimizada (los juegos en pantalla completa exclusiva se minimizan
@@ -1752,8 +1954,7 @@ pub fn minimized_game_window() -> Option<HWND> {
             BOOL(1)
         }
     }
-    let dir = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone())?;
-    let mut ctx = Ctx { pids: pids_in(&dir), out: None };
+    let mut ctx = Ctx { pids: running_pids(), out: None };
     if ctx.pids.is_empty() {
         return None;
     }
@@ -1793,12 +1994,11 @@ pub fn game_minimized() -> bool {
 /// ¿Está el juego en marcha en primer plano? (para remapear las teclas del dueño solo en el juego)
 pub fn game_is_foreground() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    let Some(dir) = STATE.lock().unwrap().running.as_ref().and_then(|r| r.dir.clone()) else { return false };
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
     }
-    pid != 0 && pids_in(&dir).contains(&pid)
+    pid != 0 && running_pids().contains(&pid)
 }
 
 /// Rectángulo (x, y, ancho, alto) para el overlay de la sesión local: la ventana del juego o, si no

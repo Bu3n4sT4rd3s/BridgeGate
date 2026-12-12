@@ -376,6 +376,9 @@ fn run(send: impl Fn(&PadState), rumble_rx: mpsc::Receiver<[u8; 3]>, running: Ar
             unsafe {
                 // Que los mandos funcionen aunque la ventana no tenga el foco.
                 (sdl.SDL_SetHint)(c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS".as_ptr(), c"1".as_ptr());
+                // (los mandos enchufados con la sesión ya empezada: Windows avisa con mensajes que este
+                // hilo no atiende; con su propio hilo, SDL los ve)
+                (sdl.SDL_SetHint)(c"SDL_JOYSTICK_THREAD".as_ptr(), c"1".as_ptr());
                 if !(sdl.SDL_Init)(SDL_INIT_GAMEPAD) {
                     warn!("mandos: SDL_Init: {}", CStr::from_ptr((sdl.SDL_GetError)()).to_string_lossy());
                     return false;

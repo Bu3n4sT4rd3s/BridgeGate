@@ -134,7 +134,12 @@ impl App {
                     }
                     g.chat_unread = 0;
                     let chat = g.chat.iter().rev().take(30).rev().map(|(_, f, x)| (f.clone(), x.clone())).collect();
-                    (g.room.clone(), g.join_asks.iter().map(|(i, l, _)| (*i, l.clone())).collect(), chat, g.games.clone(), g.notice.as_ref().map(|n| n.0.clone()), g.status.name.clone())
+                    // (el nombre del juego solo cuenta si está abierto: tras cerrarse o fallar, el PC
+                    // lo sigue mandando y «jugar solo» se quedaba en la sala; si falló, se dice por qué)
+                    let open = matches!(g.status.state.as_str(), "abriendo" | "jugando" | "cerrando");
+                    let failed = (matches!(g.status.state.as_str(), "error" | "bloqueado") && !g.status.msg.is_empty()).then(|| g.status.msg.clone());
+                    let name = if open { g.status.name.clone() } else { String::new() };
+                    (g.room.clone(), g.join_asks.iter().map(|(i, l, _)| (*i, l.clone())).collect(), chat, g.games.clone(), g.notice.as_ref().map(|n| n.0.clone()).or(failed), name)
                 }
                 None => (None, Vec::new(), Vec::new(), Vec::new(), None, String::new()),
             }
@@ -249,7 +254,8 @@ impl App {
         let mut chat_input = std::mem::take(&mut self.chat_input);
         // «jugar solo»: mientras no haya juego ni escritorio, solo la lista de juegos
         let desk_on = self.shared.as_ref().is_some_and(|sh| sh.lock().unwrap().show_video);
-        let solo_pick = !host && self.p5_solo.is_some() && status_game.is_empty() && !desk_on && self.p5_salon_game.is_none();
+        // (tras escoger, se sigue en la lista hasta que el juego se abre; si falla o se cierra, vuelve a ella)
+        let solo_pick = !host && self.p5_solo.is_some() && status_game.is_empty() && !desk_on;
         let data = p5::salon::Data {
             admin,
             creator: host && !muestra_noadmin,

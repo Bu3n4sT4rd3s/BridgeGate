@@ -1527,7 +1527,16 @@ impl App {
         } else {
             (friends, back)
         };
+        // (las fotos de los amigos conectados de la placa; las de muestra no tienen)
+        let friend_avatars: Vec<Option<egui::TextureHandle>> = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() || friends.3 {
+            Vec::new()
+        } else {
+            let ctx = ui.ctx().clone();
+            let names: Vec<String> = online.iter().take(3).map(|f| f.name.clone()).collect();
+            names.iter().map(|n| self.user_avatar_tex(&ctx, n)).collect()
+        };
         let data = p5::inicio::Data {
+            friend_avatars,
             ops,
             status: tx!("INICIO :: {on} PCs en línea · {} amigos conectados", "HOME :: {on} PCs online · {} friends online", online.len()),
             notices: self.notice_count(),
