@@ -918,7 +918,8 @@ pub fn store_cover_for(name: &str, platform: Option<(&str, &str)>) -> Option<Vec
     let dir = base().join("caratulas_tienda3"); // (3: más fuentes; se vuelven a buscar las que faltaban)
     let key = short_hash(&format!("{}|{}", name.to_lowercase(), platform.map(|p| p.0).unwrap_or("")));
     let file = dir.join(format!("{key}.jpg"));
-    let miss = dir.join(format!("{key}.no"));
+    // (.no2: los «no tiene» de antes se vuelven a buscar, ahora con los nombres limpios)
+    let miss = dir.join(format!("{key}.no2"));
     if let Ok(d) = std::fs::read(&file) {
         return Some(d);
     }
@@ -979,12 +980,102 @@ fn name_variants(name: &str) -> Vec<String> {
     }
     let no_paren = no_paren.split_whitespace().collect::<Vec<_>>().join(" ");
     let plain: String = no_paren.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    for x in [no_paren, plain] {
+    let clean = clean_name(&no_paren);
+    let no_edition = strip_edition(&clean);
+    for x in [no_paren, plain, clean, no_edition] {
         if !x.is_empty() && !v.contains(&x) {
             v.push(x);
         }
     }
     v
+}
+
+/// Nombre de carpeta o de copia → nombre del juego: «Internet.Cafe.Simulator.2.v1.2.4» →
+/// «Internet Cafe Simulator 2»; «FiveNightsatFreddys4» → «Five Nightsat Freddys 4»; quita versiones
+/// («v1.160», «version 1.0», «V2.11») y etiquetas de copias («MULTi12», «ElAmigos», «by …»).
+fn clean_name(name: &str) -> String {
+    let mut s = name.trim().to_string();
+    if !s.contains(' ') {
+        // separadores de copia
+        if s.contains('.') || s.contains('_') {
+            // (la versión —«v1.2.4»— y lo que venga detrás se quitan antes de separar los números)
+            let parts: Vec<&str> = s.split(['.', '_']).collect();
+            let end = parts.iter().position(|p| p.len() > 1 && (p.starts_with('v') || p.starts_with('V')) && p[1..].chars().all(|c| c.is_ascii_digit())).unwrap_or(parts.len());
+            s = parts[..end].join(" ");
+        } else {
+            // TodoJunto → Todo Junto, y el número aparte
+            let mut out = String::new();
+            let mut prev: Option<char> = None;
+            for c in s.chars() {
+                if let Some(p) = prev {
+                    if (c.is_uppercase() && p.is_lowercase()) || (c.is_ascii_digit() && p.is_alphabetic()) {
+                        out.push(' ');
+                    }
+                }
+                out.push(c);
+                prev = Some(c);
+            }
+            s = out;
+        }
+    }
+    s = s.replace(" - ", " ");
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut keep: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i];
+        let l = w.to_lowercase();
+        let digits_dots = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_digit() || c == '.') && x.chars().next().is_some_and(|c| c.is_ascii_digit());
+        // «version 1.0», «build 123», «v 1 2»: se acaba aquí
+        if (l == "version" || l == "versión" || l == "build" || l == "ver") && i > 0 {
+            break;
+        }
+        // «by …» al final (quien lo subió)
+        if l == "by" && keep.len() >= 2 {
+            break;
+        }
+        // v1.2.4 / V2.11 / 1.160
+        if (l.starts_with('v') && l.len() > 1 && digits_dots(&l[1..])) || (l.contains('.') && digits_dots(&l)) {
+            i += 1;
+            continue;
+        }
+        if l.starts_with("multi") && l[5..].chars().all(|c| c.is_ascii_digit()) {
+            i += 1;
+            continue;
+        }
+        if ["elamigos", "repack", "fitgirl", "dodi", "portable", "completo", "complete", "x64", "x86", "win64", "pc", "crack", "cracked"].contains(&l.as_str()) {
+            i += 1;
+            continue;
+        }
+        keep.push(w);
+        i += 1;
+    }
+    keep.join(" ")
+}
+
+/// Sin «Deluxe Edition», «GOTY»… (la tienda suele tener el juego con el nombre corto).
+fn strip_edition(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let cut = words.iter().position(|w| ["deluxe", "edition", "goty", "definitive", "remastered", "ultimate", "complete", "gold"].contains(&w.to_lowercase().as_str())).unwrap_or(words.len());
+    if cut == 0 { name.to_string() } else { words[..cut].join(" ") }
+}
+
+#[cfg(test)]
+mod nombres_tests {
+    use super::*;
+    #[test]
+    fn limpia_nombres_de_copias() {
+        assert_eq!(clean_name("Internet.Cafe.Simulator.2.v1.2.4"), "Internet Cafe Simulator 2");
+        assert_eq!(clean_name("60 Seconds! v1.160"), "60 Seconds!");
+        assert_eq!(clean_name("SpongeGlock SquarePants version 1.0"), "SpongeGlock SquarePants");
+        assert_eq!(clean_name("Geometry Dash V2.11"), "Geometry Dash");
+        assert_eq!(clean_name("Five Nights at Freddy's COMPLETO by SMIXXIMS1"), "Five Nights at Freddy's");
+        assert_eq!(clean_name("FiveNightsatFreddys4"), "Five Nightsat Freddys 4");
+        assert_eq!(clean_name("Dark Souls III Deluxe Edition MULTi12 - ElAmigos"), "Dark Souls III Deluxe Edition");
+        assert_eq!(strip_edition("Dark Souls III Deluxe Edition"), "Dark Souls III");
+        assert_eq!(clean_name("Hades"), "Hades");
+        assert_eq!(clean_name("Half-Life 2"), "Half-Life 2");
+    }
 }
 
 fn agent() -> ureq::Agent {
@@ -1127,6 +1218,15 @@ fn steam_search(agent: &ureq::Agent, name: &str) -> Option<Vec<u8>> {
     ] {
         if let Some(d) = get_bytes(agent, &url, 2_000_000).filter(|d| image::load_from_memory(d).is_ok()) {
             return Some(d);
+        }
+    }
+    // (juegos viejos o pequeños sin portada vertical: su cabecera, adaptada)
+    for url in [
+        format!("https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps/{}/header.jpg", item.id),
+        format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{}/header.jpg", item.id),
+    ] {
+        if let Some(d) = get_bytes(agent, &url, 2_000_000).filter(|d| image::load_from_memory(d).is_ok()) {
+            return Some(fit_vertical(&d));
         }
     }
     None

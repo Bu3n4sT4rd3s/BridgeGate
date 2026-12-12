@@ -3577,8 +3577,14 @@ impl eframe::App for App {
             perf_log(&format!("{:?}{}", self.screen, if self.p5_avisos { "+avisos" } else { "" }), c * 1000.0);
         }
         let ctx = ui.ctx().clone();
+        // (con el overlay abierto encima del juego, la sesión no le devuelve el foco al juego: se
+        // peleaban y el juego en pantalla completa parpadeaba y se minimizaba)
+        #[cfg(windows)]
+        crate::win::library::OVERLAY_OPEN.store(self.overlay && self.overlay_local, std::sync::atomic::Ordering::Relaxed);
         // Mando en todo Puente (las teclas se meten en raw_input_hook); sin sesión lo lee el hilo del menú.
         crate::pads::spawn_menu();
+        #[cfg(windows)]
+        crate::win::discord::spawn();
         let focused = ctx.input(|i| i.focused) || crate::pads::test_script();
         crate::pads::FOCUS.store(focused && !self.overlay, Ordering::Relaxed);
         // Marco del botón con el foco (lo mueve el mando o el tabulador): se ve en cualquier pantalla.
@@ -4358,6 +4364,10 @@ mod backend {
         crate::win::library::status()
     }
 
+    pub fn game_presence() -> String {
+        crate::win::library::presence()
+    }
+
     pub fn stats_text() -> String {
         crate::client::stats_text()
     }
@@ -5135,6 +5145,9 @@ mod backend {
     }
     pub fn game_status() -> crate::library::GameStatus {
         Default::default()
+    }
+    pub fn game_presence() -> String {
+        String::new()
     }
     pub fn room_labels() -> Vec<String> {
         Vec::new()

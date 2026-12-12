@@ -1353,8 +1353,18 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     Err(_) => "fallo interno del hilo de captura".into(),
                 };
                 error!("streaming: {msg}");
-                send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
-                s.failed = Some(msg);
+                // Se vuelve a arrancar (hasta 5 veces por minuto); si no, se avisa del error.
+                s.restarts.retain(|t| t.elapsed() < Duration::from_secs(60));
+                let again = (s.restarts.len() < 5 && !s.shared.stop.load(Ordering::SeqCst)).then(|| (s.restart)()).and_then(|r| r.ok());
+                if let Some(w) = again {
+                    warn!("la captura se vuelve a arrancar ({}.ª vez en el último minuto)", s.restarts.len() + 1);
+                    s.restarts.push(Instant::now());
+                    s.worker = Some(w);
+                    s.shared.idr.store(true, Ordering::SeqCst);
+                } else {
+                    send(&transport, &s.tx, kind::ERROR, truncate(&msg).as_bytes());
+                    s.failed = Some(msg);
+                }
             }
             // (el stick del ratón del mando del teclado vuelve al centro al dejar de moverlo)
             if let Some(st) = s.keypad.take_change() {
@@ -1625,10 +1635,16 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     feedback: Mutex::new(Vec::new()),
                     quality: Mutex::new(None),
                 });
-                let worker = {
+                // (se guarda cómo arrancarla: si la captura falla —p. ej. el juego cambia a pantalla
+                // completa con otra resolución—, se vuelve a arrancar sola en vez de dejar negro)
+                let restart: Box<dyn Fn() -> std::io::Result<JoinHandle<Result<()>>> + Send> = {
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
-                    std::thread::Builder::new().name("captura".into()).spawn(move || stream(t, tx, shared, monitor, hello))?
+                    Box::new(move || {
+                        let (t, tx, shared, hello) = (t.clone(), tx.clone(), shared.clone(), hello.clone());
+                        std::thread::Builder::new().name("captura".into()).spawn(move || stream(t, tx, shared, monitor, hello))
+                    })
                 };
+                let worker = restart()?;
                 // Sonido del PC2 → PC1, en su propio hilo (termina con la sesión).
                 let audio = {
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
@@ -1663,6 +1679,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     pads,
                     keypad: Default::default(),
                     real_pad: false,
+                    pad_live: [false; 4],
                     pads_locked: false,
                     layout: None,
                     kp_log: Instant::now(),
@@ -1674,6 +1691,8 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     inputs: InputReceiver::default(),
                     last_rx: Instant::now(),
                     worker: Some(worker),
+                    restart,
+                    restarts: Vec::new(),
                     audio: Some(audio),
                     failed: None,
                     game_req: 0,
@@ -1820,6 +1839,20 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     }
                 }
                 if let Some(st) = net::PadState::decode(payload) {
+                    // El mando virtual se crea con la primera pulsación, no al entrar (si no, Windows
+                    // avisaba de «mandos nuevos» y el juego contaba jugadores que aún no juegan).
+                    let i = (st.slot as usize).min(3);
+                    if !st.connected {
+                        s.pad_live[i] = false;
+                    } else if !s.pad_live[i] {
+                        let neutral = st.buttons == 0 && st.lt < 64 && st.rt < 64 && [st.lx, st.ly, st.rx, st.ry].iter().all(|v| v.unsigned_abs() < 12000);
+                        if !neutral {
+                            s.pad_live[i] = true;
+                            info!("«{}» ha pulsado el mando {}: se enchufa", s.who, st.slot + 1);
+                        }
+                    }
+                    let st = if st.connected && !s.pad_live[i] { None } else { Some(st) };
+                    if let Some(st) = st {
                     if st.connected && !s.real_pad && st.slot != crate::keypad::SLOT {
                         s.real_pad = true;
                         info!("«{}» usa un mando de verdad (hueco {}): su teclado ya no hace de mando", s.who, st.slot + 1);
@@ -1837,6 +1870,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                             st
                         };
                         s.pads.update(&st);
+                    }
                     }
                 }
             }
@@ -2133,6 +2167,8 @@ struct Session {
     keypad: crate::keypad::KeyPad,
     /// Este PC1 usa un mando de verdad: su teclado no crea otro mando (sería un jugador de más).
     real_pad: bool,
+    /// Mandos de verdad de este PC1 ya pulsados alguna vez (hasta entonces no se enchufan).
+    pad_live: [bool; 4],
     /// Controles personalizados del jugador para el juego actual (None = por defecto).
     layout: Option<crate::controls::Layout>,
     /// El admin ha bloqueado los mandos de los demás (menús): llegan, pero quietos.
@@ -2145,6 +2181,9 @@ struct Session {
     mic: Option<win::audio::Player>,
     last_rx: Instant,
     worker: Option<JoinHandle<Result<()>>>,
+    /// Vuelve a arrancar la captura (y cuándo se ha hecho, para no hacerlo en bucle).
+    restart: Box<dyn Fn() -> std::io::Result<JoinHandle<Result<()>>> + Send>,
+    restarts: Vec<Instant>,
     audio: Option<JoinHandle<()>>,
     /// Error que paró el streaming: se le repite al cliente en cada HELLO.
     failed: Option<String>,
@@ -2370,8 +2409,9 @@ fn start_virtual(size: (u32, u32), fps: u32, gpu: &str, mons: &mut Vec<capture::
 }
 
 /// "Solo el juego": la ventana del juego abierto desde Puente o, si no hay, imagen negra.
-fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, size: (u32, u32), cursor: bool) -> Result<Screens> {
-    if let Some(h) = win::library::game_window() {
+fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, size: (u32, u32), cursor: bool, keyboard: bool) -> Result<Screens> {
+    // (quien tiene el teclado ve el lanzador mientras el juego se abre: puede tener que iniciar sesión)
+    if let Some(h) = win::library::game_window().or_else(|| if keyboard { win::library::launcher_window() } else { None }) {
         match Screens::window(device, ctx, h, cursor) {
             Ok(s) => return Ok(s),
             Err(e) => warn!("no se pudo capturar la ventana del juego: {e:#}"),
@@ -2484,7 +2524,7 @@ fn stream(
     }
     let mut desk_check = Instant::now();
     let mut cursor_on = shared.draw_cursor.load(Ordering::Relaxed);
-    let mut cap = if game_only { game_view(&device, &ctx, base_out, cursor_on)? } else { open_view(&device, &ctx, &mons, Some(monitor), dev_luid)? };
+    let mut cap = if game_only { game_view(&device, &ctx, base_out, cursor_on, shared.has_keyboard.load(Ordering::Relaxed))? } else { open_view(&device, &ctx, &mons, Some(monitor), dev_luid)? };
     let mut clipped = false;
     let _unclip = Unclip;
     let mut last_game_check = Instant::now();
@@ -2645,7 +2685,7 @@ fn stream(
         if now_game_only != game_only {
             game_only = now_game_only;
             info!("permiso de escritorio cambiado: {}", if game_only { "solo el juego" } else { "escritorio completo" });
-            let next = if game_only { game_view(&device, &ctx, base_out, cursor_on) } else { clip_cursor(None); open_view(&device, &ctx, &mons, Some(monitor.min(mons.len().saturating_sub(1))), dev_luid) };
+            let next = if game_only { game_view(&device, &ctx, base_out, cursor_on, shared.has_keyboard.load(Ordering::Relaxed)) } else { clip_cursor(None); open_view(&device, &ctx, &mons, Some(monitor.min(mons.len().saturating_sub(1))), dev_luid) };
             if let Ok(s) = next {
                 cap = s;
                 (vp, first, dirty) = (None, true, true);
@@ -2655,7 +2695,8 @@ fn stream(
             if last_game_check.elapsed() > Duration::from_millis(500) {
                 last_game_check = Instant::now();
                 let (target, game_min) = win::library::game_window_cached();
-                let switch = match (target, cap.is_window()) {
+                let target = target.or_else(|| if shared.has_keyboard.load(Ordering::Relaxed) { win::library::launcher_window() } else { None });
+                let mut switch = match (target, cap.is_window()) {
                     (Some(h), Some(cur)) => h != cur || !cap.available(),
                     (Some(_), None) => true,
                     // (minimizado —pantalla completa exclusiva que ha perdido el foco, p. ej. por el overlay—:
@@ -2663,7 +2704,11 @@ fn stream(
                     (None, _) => !cap.is_blank() && !game_min,
                 };
                 // La captura de la ventana no da imagen (algunos juegos): plan B, recortar el monitor.
-                if !switch && cap.window_stalled() {
+                if !switch && cap.window_stalled() && cap.is_crop() {
+                    // (el recorte tampoco da imagen —p. ej. ha cambiado la resolución del monitor—: se empieza de nuevo)
+                    warn!("el recorte del monitor no da imagen: se vuelve a capturar la ventana");
+                    switch = true;
+                } else if !switch && cap.window_stalled() {
                     if let (Some(h), Ok(m)) = (target, capture::monitors()) {
                         warn!("la captura de la ventana del juego no da imagen: se recorta del monitor");
                         match Screens::window_crop(&device, &ctx, &m, h) {
@@ -2676,7 +2721,7 @@ fn stream(
                     }
                 }
                 if switch {
-                    match game_view(&device, &ctx, base_out, cursor_on) {
+                    match game_view(&device, &ctx, base_out, cursor_on, shared.has_keyboard.load(Ordering::Relaxed)) {
                         Ok(s) => {
                             cap = s;
                             (vp, first, dirty) = (None, true, true);

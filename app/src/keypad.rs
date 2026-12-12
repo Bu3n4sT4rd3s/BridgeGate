@@ -37,10 +37,10 @@ pub struct KeyPad {
 
 impl KeyPad {
     /// Procesa un evento. Devuelve true si es el que ha creado el mando (para el registro).
-    /// El mando solo se crea al pulsar algo (mover el ratón no basta: no queremos un jugador
-    /// de más porque alguien mueva el ratón por el menú de Puente).
+    /// El mando solo se crea al pulsar una tecla (el ratón no basta: no queremos un jugador de
+    /// más —un «J5 teclado y ratón»— porque alguien haga clic en la imagen o en un menú).
     pub fn event(&mut self, e: &InputEvent) -> bool {
-        let press = matches!(*e, InputEvent::Key { down: true, .. } | InputEvent::MouseButton { down: true, .. });
+        let press = matches!(*e, InputEvent::Key { down: true, .. });
         match *e {
             InputEvent::Key { scancode, down } => {
                 self.stats[0] += 1;

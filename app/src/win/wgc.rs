@@ -96,6 +96,11 @@ impl WindowCapture {
         window_rect(self.hwnd)
     }
 
+    /// Cuánto tiempo lleva dando solo frames negros (0 si no).
+    pub fn black_for(&self) -> std::time::Duration {
+        self.black_since.map(|t| t.elapsed()).unwrap_or_default()
+    }
+
     /// Espera un frame nuevo (como mucho `timeout_ms`).
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<bool> {
         let t = std::time::Instant::now();

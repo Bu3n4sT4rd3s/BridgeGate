@@ -1,5 +1,47 @@
 [
   {
+    "build": 450,
+    "fecha": "12.12",
+    "items": [
+      [
+        "arreglo",
+        "Juegos con lanzador o inicio de sesión (EA app…): se sigue la ventana del juego aunque la abra otro programa; los invitados ven «abriendo el juego…» y quien tiene el teclado, el lanzador"
+      ],
+      [
+        "arreglo",
+        "Cerrar y volver a abrir el juego en la sala ya no deja a los demás en negro; si la captura falla, se vuelve a arrancar sola"
+      ],
+      [
+        "arreglo",
+        "Juegos en pantalla completa a otra resolución (4:3…): si la captura de la ventana solo da negro, se recorta del monitor"
+      ],
+      [
+        "arreglo",
+        "Overlay en la sesión local: ya no le quita el foco al juego (parpadeo y juego minimizado)"
+      ],
+      [
+        "arreglo",
+        "Jugar solo en otro PC: ya no acaba en una sala sin «ver el escritorio»; si el juego no se abre, se dice por qué"
+      ],
+      [
+        "arreglo",
+        "Mandos: el ratón ya no crea un jugador de teclado de más; el mando de cada invitado se enchufa con su primera pulsación; se detectan los mandos enchufados con la sesión empezada"
+      ],
+      [
+        "arreglo",
+        "«Jugando a…»: solo si el juego está en primer plano (o se juega desde otro PC) y se actualiza al momento; programas como Roblox Studio ya no cuentan como juego"
+      ],
+      [
+        "arreglo",
+        "Carátulas: nombres de copias limpiados, imagen oficial de Steam/Epic para los instalados, cabecera si no hay portada y se vuelven a buscar las que faltaban"
+      ],
+      [
+        "nuevo",
+        "Discord: con Discord abierto, tu perfil enseña que juegas por Bridge;Gate (y a qué, si lo muestras en tu ficha)"
+      ]
+    ]
+  },
+  {
     "build": 449,
     "fecha": "12.12",
     "items": [
