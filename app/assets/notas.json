@@ -4,8 +4,16 @@
     "build": 452,
     "items": [
       [
+        "seguridad",
+        "Mientras el juego se abre, los demás ya no pueden ver el escritorio ni otras ventanas del PC (pasaba sobre todo en Windows 10)"
+      ],
+      [
         "nuevo",
         "Discord: Bridge;Gate sale en tu perfil también mientras estás en el menú («En el menú»), no solo jugando"
+      ],
+      [
+        "arreglo",
+        "Avisos: al abrirlos desde cualquier pantalla, detrás se ve esa pantalla y no el Inicio"
       ]
     ]
   },
@@ -15,7 +23,7 @@
     "items": [
       [
         "nuevo",
-        "Discord: en tu estado salen los botones «Descargar Bridge;Gate» y «Qué es Bridge;Gate», y al pulsar las líneas de la tarjeta se va a la página de Bridge;Gate en GitHub"
+        "Discord: en tu estado salen los botones «Descargar Bridge;Gate» y «Qué es Bridge;Gate» (los ven los demás), y al pulsar «Jugando a…» en tu actividad de Discord se abre la página de Bridge;Gate en GitHub"
       ],
       [
         "arreglo",
