@@ -2434,7 +2434,11 @@ fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &
             if let Ok(m) = capture::monitors() {
                 match Screens::window_crop(device, ctx, &m, h) {
                     Ok(s) => return Ok(s),
-                    Err(e) => warn!("no se pudo recortar el monitor: {e:#}"),
+                    Err(e) => {
+                        // (sin esto se reintentaba cada medio segundo y el vídeo caía a 4 fps)
+                        *CROP_FAILED.lock().unwrap() = Some(Instant::now());
+                        warn!("no se pudo recortar el monitor (se reintenta en 1 min): {e:#}");
+                    }
                 }
             }
         }

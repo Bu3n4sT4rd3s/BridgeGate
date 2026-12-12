@@ -1,6 +1,20 @@
 [
   {
     "fecha": "12.12",
+    "build": 455,
+    "items": [
+      [
+        "rendimiento",
+        "Solo el juego en Windows 10: si no se puede recortar el monitor ya no se reintenta cada medio segundo (el vídeo iba a tirones)"
+      ],
+      [
+        "arreglo",
+        "Mandos: el registro apunta qué mandos ve Windows al enchufar cada uno, para encontrar por qué un juego no ve al 3.º"
+      ]
+    ]
+  },
+  {
+    "fecha": "12.12",
     "build": 453,
     "items": [
       [

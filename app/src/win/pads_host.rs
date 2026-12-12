@@ -261,8 +261,9 @@ impl Pads {
         for j in lower {
             let has = PLAZA_PADS.lock().unwrap().get(&j).copied().unwrap_or(0) > 0 || RESERVED.lock().unwrap().iter().any(|(k, _)| *k == j);
             if !has {
-                if let Some(t) = self.make(MAX_PADS, false) {
-                    info!("mando quieto para J{} (guardasitio: aún no ha pulsado)", j + 1);
+                if let Some(mut t) = self.make(MAX_PADS, false) {
+                    let xi = if let Target::X(x) = &mut t { x.get_user_index().ok().map(|u| u + 1) } else { None };
+                    info!("mando quieto para J{} (guardasitio: aún no ha pulsado; XInput {xi:?})", j + 1);
                     RESERVED.lock().unwrap().push((j, t));
                 }
             }
@@ -314,7 +315,8 @@ impl Pads {
                 (Target::D(_), _) => "DualShock 4".to_string(),
             };
             let alive = self.targets.iter().filter(|t| t.is_some()).count() + 1;
-            info!("mando {} conectado en el PC2 ({} virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {})", i + 1, t.kind(), self.created);
+            let used: Vec<u32> = xinput_snapshot().iter().map(|x| x.0 + 1).collect();
+            info!("mando {} conectado en el PC2 ({} virtual, {xi}; mandos de esta sesión ahora: {alive}, creados: {}; XInput ocupados en el PC2: {used:?}, PS4 virtuales: {})", i + 1, t.kind(), self.created, DS4_LIVE.load(std::sync::atomic::Ordering::SeqCst));
             self.targets[i] = Some(t);
             self.fails[i] = 0;
             if let Some(p) = self.plaza {
