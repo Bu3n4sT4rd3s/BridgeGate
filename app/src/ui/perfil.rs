@@ -340,12 +340,15 @@ impl App {
             let _ = profile::save_profile(&self.prof);
             self.profile_edited();
         }
-        let due = self.profile_dirty || self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
+        // (el juego cambia: se publica ya, no a los 10 min; como mucho cada 15 s)
+        static LAST_PLAYING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let playing = backend::game_presence();
+        let changed = *LAST_PLAYING.lock().unwrap() != playing && self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(15));
+        let due = self.profile_dirty || changed || self.profile_pub.is_none_or(|t| t.elapsed() > Duration::from_secs(600));
         if !due {
             return;
         }
-        let playing = backend::game_status();
-        let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
+        *LAST_PLAYING.lock().unwrap() = playing.clone();
         let json = profile::public_json(&self.prof, &me, &playing);
         let (avatar, banner, frame) = if self.profile_dirty {
             // (los GIF van tal cual; el marco propio ya no existe: se borra el que hubiera)
@@ -652,8 +655,7 @@ impl App {
         });
         ui.add_space(8.0);
         let me = crate::account::my_name().unwrap_or_else(|| self.prof.name.clone());
-        let playing = backend::game_status();
-        let playing = if matches!(playing.state.as_str(), "abriendo" | "jugando") { playing.name } else { String::new() };
+        let playing = backend::game_presence();
         let json: serde_json::Value = serde_json::from_str(&profile::public_json(&self.prof, &me, &playing)).unwrap_or_default();
         let (my_a, my_b) = self.my_images();
         let avatar = my_a.and_then(|b| self.bytes_tex(&ctx, format!("mi_foto:{}", self.banner_rev), &b));
