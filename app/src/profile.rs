@@ -311,9 +311,10 @@ pub fn diag_captures(p: &Profile) -> bool {
     !p.diag_off && crate::account::is_admin()
 }
 
+static PROFILE_CACHE: std::sync::Mutex<Option<(std::time::Instant, Profile)>> = std::sync::Mutex::new(None);
+
 pub fn profile_cached() -> Profile {
-    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Profile)>> = std::sync::Mutex::new(None);
-    let mut c = CACHE.lock().unwrap();
+    let mut c = PROFILE_CACHE.lock().unwrap();
     if let Some((t, p)) = c.as_ref() {
         if t.elapsed() < std::time::Duration::from_secs(1) {
             return p.clone();
@@ -325,6 +326,8 @@ pub fn profile_cached() -> Profile {
 }
 
 pub fn save_profile(p: &Profile) -> anyhow::Result<()> {
+    // (lo guardado se ve ya: con la copia de 1 s, cambiar las plazas de la sala tardaba y volvía atrás)
+    *PROFILE_CACHE.lock().unwrap() = Some((std::time::Instant::now(), p.clone()));
     write("perfil.json", p)
 }
 
