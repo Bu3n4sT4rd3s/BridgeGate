@@ -88,7 +88,7 @@ impl Pipe {
                     "Jugando".to_string()
                 };
                 let state = if game.is_empty() {
-                    "Bridge;Gate"
+                    "" // (en el menú: el nombre ya sale arriba)
                 } else if *remote {
                     "En otro PC, por Bridge;Gate"
                 } else {
@@ -104,11 +104,16 @@ impl Pipe {
                         { "label": "Qué es Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate" },
                     ],
                 });
+                if state.is_empty() {
+                    a.as_object_mut().map(|o| o.remove("state"));
+                }
                 // (las líneas de la tarjeta, pulsables: llevan a GitHub; si este Discord no las
                 // conoce y da error, se quitan)
                 if !NO_URLS.load(std::sync::atomic::Ordering::Relaxed) {
                     a["details_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate".into();
-                    a["state_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest".into();
+                    if !state.is_empty() {
+                        a["state_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest".into();
+                    }
                 }
                 a
             }
