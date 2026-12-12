@@ -99,3 +99,6 @@ jobs:
         run: |
           gh release delete "mac-${{ steps.n.outputs.n }}" --repo "${{ github.repository }}" -y --cleanup-tag 2>/dev/null || true
           gh release create "mac-${{ steps.n.outputs.n }}" dist/puente-mac-${{ steps.n.outputs.n }}.zip dist/ultima.txt --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Bridge;Gate para Mac ${{ steps.n.outputs.n }}" --notes "Cliente para Mac (Apple Silicon). Primera vez: clic derecho › Abrir, o Ajustes del Sistema › Privacidad y seguridad › Abrir igualmente." --draft
+          # Descarga fija (la publicación «descargar», con las demás plataformas)
+          cp dist/puente-mac-${{ steps.n.outputs.n }}.zip dist/BridgeGate-Mac.zip
+          gh release upload descargar dist/BridgeGate-Mac.zip --repo "${{ github.repository }}" --clobber || true
