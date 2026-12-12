@@ -918,6 +918,12 @@ impl Salon {
             // («jugar solo»: la sala no se ve, solo la lista)
             top.rect_filled(app_rect(&l), 0.0, if d.solo { N } else { Color32::from_black_alpha((187.0 * a) as u8) });
             let close = self.modals(ui, &top, &l, &d, &mut act, input);
+            // («jugar solo»: la sala no se ve; el aviso —p. ej. por qué no se abrió el juego— encima de la lista)
+            if d.solo {
+                if let Some(n) = &d.notice {
+                    text(&top, &l, 1824.0, 1000.0, Align2::RIGHT_CENTER, &n.to_uppercase(), mono(), 12.0, 2.0, G5);
+                }
+            }
             if close {
                 self.modal = None;
             }
@@ -1007,8 +1013,10 @@ impl Salon {
             let off = 16.0 * (1.0 - k);
             // (los avisos de Bridge;Gate van como línea del sistema, sin foto)
             if from.is_empty() || from == "Bridge;Gate" {
-                yb -= 20.0;
-                let g = galley(&clip, l, &format!("— {} —", msgs[0].to_uppercase()), mono(), 13.0, 3.0, G4.gamma_multiply(k));
+                // (las largas —«INVITACIÓN ENVIADA A …» con varios nombres— en varias líneas dentro del
+                // chat: antes salían en una sola, cortadas por los lados)
+                let g = galley_wrap(&clip, l, &format!("— {} —", msgs[0].to_uppercase()), mono(), 13.0, 3.0, G4.gamma_multiply(k), w - 48.0, 3);
+                yb -= 4.0 + g.size().y / l.scale;
                 clip.galley(l.p(cx + w / 2.0, yb + off) - egui::vec2(g.size().x / 2.0, 0.0), g, G4);
                 yb -= 16.0;
             } else {
