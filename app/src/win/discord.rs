@@ -11,6 +11,9 @@ use tracing::{info, warn};
 const APP_ID: &str = "1581268989324165235";
 
 /// Juego que se está jugando en otro PC desde aquí (lo pone la sesión) y cuándo se dijo.
+/// Este Discord no acepta los enlaces de las líneas de la tarjeta (se mandan sin ellos).
+static NO_URLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static REMOTE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 /// La sesión avisa del juego del otro PC (vacío = ninguno). Se repite cada ~2 s mientras dure.
@@ -74,7 +77,7 @@ impl Pipe {
                 let show_game = crate::profile::profile().card.show_game;
                 let details = if show_game { format!("Jugando a {game}") } else { "Jugando".to_string() };
                 let state = if *remote { "En otro PC, por Bridge;Gate" } else { "Con Bridge;Gate" };
-                serde_json::json!({
+                let mut a = serde_json::json!({
                     "details": details,
                     "state": state,
                     "timestamps": { "start": start },
@@ -83,7 +86,14 @@ impl Pipe {
                         { "label": "Descargar Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest" },
                         { "label": "Qué es Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate" },
                     ],
-                })
+                });
+                // (las líneas de la tarjeta, pulsables: llevan a GitHub; si este Discord no las
+                // conoce y da error, se quitan)
+                if !NO_URLS.load(std::sync::atomic::Ordering::Relaxed) {
+                    a["details_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate".into();
+                    a["state_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate/releases/latest".into();
+                }
+                a
             }
             None => serde_json::Value::Null,
         };
@@ -92,6 +102,9 @@ impl Pipe {
         let r = self.recv()?;
         if r["evt"] == "ERROR" {
             warn!("discord: {}", r["data"]["message"]);
+            if what.is_some() && !NO_URLS.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return self.set(what, start);
+            }
         }
         Ok(())
     }
