@@ -25,6 +25,9 @@ jobs:
           # FFmpeg 9.0 con nv-codec-headers sdk/13.0 (BtbN ya lo hace así para la 8.0 y la 8.1)
           sed -i 's/elif (( \$FFVER <= 801 )); then/elif (( $FFVER <= 900 )); then/' scripts.d/50-ffnvcodec.sh
           grep -n 'FFVER <= 900' scripts.d/50-ffnvcodec.sh
+          # el svn de xvid ya no deja descargar (E175013 forbidden) y Puente no lo usa
+          sed -i 's/^ffbuild_enabled() {$/ffbuild_enabled() {\n    return 1/' scripts.d/50-xvid.sh
+          grep -A1 '^ffbuild_enabled' scripts.d/50-xvid.sh
       - name: Espacio
         run: cd b && ./util/free_disk_space.sh || true
       - name: Imagen

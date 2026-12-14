@@ -1,6 +1,16 @@
 [
   {
     "fecha": "14.12",
+    "build": 473,
+    "items": [
+      [
+        "rendimiento",
+        "El codificador de las tarjetas NVIDIA ya funciona con drivers desde la versión 570 (antes hacía falta la 610 o más nueva; con una anterior se usaba el de Windows, con peor imagen)"
+      ]
+    ]
+  },
+  {
+    "fecha": "14.12",
     "build": 472,
     "items": [
       [
