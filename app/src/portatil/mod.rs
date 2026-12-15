@@ -213,6 +213,7 @@ pub fn run(res: Option<(u32, u32)>, fps: u32, mbps: u32, codec: &str, conn: crat
         Some(l) => (Some(l.cmds), Some(l.shared)),
         None => (None, None),
     };
+    let sh = shared.clone();
     let r = sesion::run(sesion::Ctx {
         sock: conn.transport.clone(),
         tx: net::Crypto::new(&keys.c2h, net::Dir::ClientToHost),
@@ -224,6 +225,10 @@ pub fn run(res: Option<(u32, u32)>, fps: u32, mbps: u32, codec: &str, conn: crat
         shared,
         running: running.clone(),
     });
+    // (fallo de la red: que la ventana de Puente reconecte sola)
+    if let (Err(_), Some(sh)) = (&r, &sh) {
+        sh.lock().unwrap().lost = true;
+    }
     running.store(false, Ordering::SeqCst);
     ACTIVE.store(false, Ordering::SeqCst);
     VIDEO_WANTED.store(false, Ordering::SeqCst);

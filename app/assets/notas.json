@@ -1,5 +1,51 @@
 [
   {
+    "fecha": "15.12",
+    "build": 474,
+    "items": [
+      [
+        "seguridad",
+        "Comprobación reforzada de la identidad de los invitados"
+      ],
+      [
+        "seguridad",
+        "Un PC que quitas de tu cuenta pierde el acceso sin tener que reiniciar Bridge;Gate"
+      ],
+      [
+        "seguridad",
+        "Si el dueño se desconecta, quien entró con un código no pasa a ser admin; si hay un amigo, hace de admin hasta que el dueño vuelve"
+      ],
+      [
+        "seguridad",
+        "Más límites a lo que puede enviar un invitado y bloqueos de la partida más difíciles de esquivar"
+      ],
+      [
+        "arreglo",
+        "Si se corta la conexión con una tecla o un botón del ratón pulsados, ya no se quedan pulsados en el otro PC"
+      ],
+      [
+        "arreglo",
+        "Mac, Linux y Android: la lista de jugadores se actualiza también en las partidas grandes"
+      ],
+      [
+        "arreglo",
+        "Portapapeles compartido: llega también con mala conexión"
+      ],
+      [
+        "arreglo",
+        "Enviar archivos: puedes escoger varios seguidos (van de uno en uno), los grandes gastan mucha menos memoria y no quedan archivos a medias si se corta"
+      ],
+      [
+        "arreglo",
+        "Corregido un posible cierre de Bridge;Gate con el PC recién encendido"
+      ],
+      [
+        "arreglo",
+        "Si falla la red durante una partida, la ventana se cierra y vuelve a conectar, en vez de quedarse congelada"
+      ]
+    ]
+  },
+  {
     "fecha": "14.12",
     "build": 473,
     "items": [

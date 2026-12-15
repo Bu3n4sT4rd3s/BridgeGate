@@ -803,7 +803,16 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                 let mut g = s.lock().unwrap();
                 g.running = false;
                 if let Err(e) = r {
+                    // (fallo de la red: se cierra el vídeo y se reconecta)
                     g.error = Some(format!("{e:#}"));
+                    g.lost = true;
+                    g.quit = true;
+                    let h = STREAM_HWND.load(Ordering::SeqCst);
+                    if h != 0 {
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
                 }
             }
         })?
@@ -894,11 +903,11 @@ fn net_loop(
     // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
     let mut room_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
-    let mut clip_asm = crate::library::BlobAssembler::default();
+    let mut clip = crate::library::ClipSync::default();
     let mut clip_seq = win::clipboard::seq();
     let mut clip_last = String::new();
     let mut clip_at = Instant::now();
-    let mut file_acks: Option<(u32, mpsc::Sender<Vec<u8>>)> = None;
+    let mut files = crate::archivos::Envios::default();
     let mut covers = CoverFetcher::default();
     let mut video_shown = shared.is_none();
     let hello_json = serde_json::to_vec(&hello)?;
@@ -1028,15 +1037,13 @@ fn net_loop(
                     continue;
                 }
                 if let crate::library::Cmd::SendFile(path) = &c {
-                    if let Some(sh) = &shared {
-                        let (atx, arx) = mpsc::channel();
-                        let id: u32 = rand::random::<u32>() & 0x7fff_ffff;
-                        file_acks = Some((id, atx));
-                        crate::archivos::spawn_file_sender(path.clone(), id, sock.clone(), tx.clone(), arx, sh.clone());
-                    }
+                    files.add(path.clone());
                     continue;
                 }
                 lib.command(c, now);
+            }
+            if let Some(sh) = &shared {
+                files.tick(&sock, &tx, sh);
             }
             // Portapapeles: lo copiado aquí va al PC2.
             if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) && now - clip_at > Duration::from_millis(500) {
@@ -1045,14 +1052,15 @@ fn net_loop(
                 if seq != clip_seq {
                     clip_seq = seq;
                     if let Some(t) = win::clipboard::get_text().filter(|t| *t != clip_last && t.len() <= 100_000) {
-                        for p in crate::library::split_blob("c", t.as_bytes()) {
-                            tx.lock().unwrap().seal(kind::CLIPBOARD, &p, &mut out);
-                            crate::xp::funcion("portapapeles");
-                            let _ = sock.send(&out);
-                        }
+                        crate::xp::funcion("portapapeles");
+                        clip.send(&t, now);
                         clip_last = t;
                     }
                 }
+            }
+            for p in clip.due(now) {
+                tx.lock().unwrap().seal(kind::CLIPBOARD, p, &mut out);
+                let _ = sock.send(&out);
             }
             if CLOSE_GAME.swap(false, Ordering::SeqCst) {
                 lib.command(crate::library::Cmd::Close, now);
@@ -1433,8 +1441,7 @@ fn net_loop(
                 }
             }
             kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
-                if let Some(crate::library::Blob::Done(_, d)) = clip_asm.push(payload) {
-                    let t = String::from_utf8_lossy(&d).into_owned();
+                if let Some(t) = clip.recv(payload) {
                     if t != clip_last {
                         win::clipboard::set_text(&t);
                         clip_seq = win::clipboard::seq();
@@ -1443,11 +1450,7 @@ fn net_loop(
                 }
             }
             kind::FILE_ACK if payload.len() >= 8 => {
-                if let Some((id, atx)) = &file_acks {
-                    if u32::from_le_bytes(payload[0..4].try_into().unwrap()) == *id {
-                        let _ = atx.send(payload.to_vec());
-                    }
-                }
+                files.ack(payload);
             }
             kind::PROFILE => match profile_asm.push(payload) {
                 Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),

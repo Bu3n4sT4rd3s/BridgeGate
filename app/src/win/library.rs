@@ -859,7 +859,8 @@ fn emulators() -> Vec<Entry> {
 // ---------------------------------------------------------------- lista (en caché)
 
 struct Cache {
-    at: Instant,
+    /// None = caducada.
+    at: Option<Instant>,
     entries: Vec<Entry>,
     version: u32,
 }
@@ -868,7 +869,7 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 fn invalidate() {
     if let Some(c) = CACHE.lock().unwrap().as_mut() {
-        c.at = Instant::now() - Duration::from_secs(3600);
+        c.at = None;
     }
 }
 
@@ -892,7 +893,7 @@ fn no_juegos() {
 
 fn entries() -> (u32, Vec<Entry>) {
     let mut c = CACHE.lock().unwrap();
-    if let Some(c) = c.as_ref().filter(|c| c.at.elapsed() < Duration::from_secs(300)) {
+    if let Some(c) = c.as_ref().filter(|c| c.at.is_some_and(|t| t.elapsed() < Duration::from_secs(300))) {
         return (c.version, c.entries.clone());
     }
     let t = Instant::now();
@@ -915,7 +916,7 @@ fn entries() -> (u32, Vec<Entry>) {
         let names: Vec<String> = all.iter().map(|e| format!("{} [{}]", e.game.name, e.game.source)).collect();
         info!("biblioteca: {} juegos: {}", all.len(), names.join(" · "));
     }
-    *c = Some(Cache { at: Instant::now(), entries: all.clone(), version });
+    *c = Some(Cache { at: Some(Instant::now()), entries: all.clone(), version });
     (version, all)
 }
 

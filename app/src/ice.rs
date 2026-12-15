@@ -307,6 +307,8 @@ impl Transport {
                 Ok(x) => x,
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue, // ICMP en Windows
+                // Windows: paquete más grande que el búfer (10040) o aviso de la red (10052): se ignora.
+                Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(10040 | 10052)) => continue,
                 Err(e) => return Err(e.into()),
             };
             let from = canonical(from);
@@ -486,9 +488,12 @@ impl Drop for Transport {
     }
 }
 
+/// Direcciones que se aceptan del otro PC (de sobra para varias tarjetas de red).
+const MAX_CANDIDATES: usize = 32;
+
 /// Pequeña ayuda para el host: candidatos remotos en texto → estructura.
 pub fn decode_all(list: &[String]) -> Vec<Candidate> {
-    list.iter().filter_map(|s| Candidate::decode(s)).collect()
+    list.iter().take(MAX_CANDIDATES).filter_map(|s| Candidate::decode(s)).collect()
 }
 
 pub fn encode_all(list: &[Candidate]) -> Vec<String> {

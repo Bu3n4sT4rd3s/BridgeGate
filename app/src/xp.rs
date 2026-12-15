@@ -263,7 +263,8 @@ pub fn refresh_mine() {
     let Some(key) = crate::account::my_name().map(|n| n.to_lowercase()) else { return };
     with(|c| {
         if let Some(e) = c.data.get_mut(&key) {
-            e.1 = Instant::now() - Duration::from_secs(120);
+            // (con el PC recién encendido no se pueden restar 2 minutos)
+            e.1 = Instant::now().checked_sub(Duration::from_secs(120)).unwrap_or(e.1);
         }
         if c.asked.get(&key).is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
             c.asked.remove(&key);

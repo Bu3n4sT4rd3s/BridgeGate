@@ -275,10 +275,6 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
         s.reject(&format!("demasiados intentos fallidos; espera {secs} s"));
         return Ok(());
     }
-    if let Some(why) = (ctx.can_connect)(&key) {
-        s.reject(&why);
-        return Ok(());
-    }
     let (mut sec, m2) = resp.accept()?;
     s.send(&m2);
     s.accept();
@@ -297,6 +293,11 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
         return Ok(());
     }
     ctx.guard.lock().unwrap().success(&key);
+    if let Some(why) = (ctx.can_connect)(&key) {
+        s.send(&sec.seal(&Ctrl::AuthFail { reason: why })?);
+        std::thread::sleep(Duration::from_millis(300));
+        return Ok(());
+    }
     info!("«{}» autenticado", client.name);
     finish_connect(ctx, s, sec, key, client.name.clone())
 }
@@ -343,14 +344,22 @@ fn account_ctrl(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String
         }
         _ => return fail(s, &mut sec, "este PC no es de tu cuenta ni tiene invitación"),
     };
-    if crate::account::verify_guest_proof(&key, &ed, &sig).is_err() {
+    let Ok(id) = crate::account::verify_guest_proof(&key, &ed, &sig) else {
         ctx.guard.lock().unwrap().fail(&key);
         return fail(s, &mut sec, "identidad del invitado no válida");
+    };
+    if invite.is_none() {
+        let wait = ctx.guard.lock().unwrap().check_codes();
+        if let Err(secs) = wait {
+            return fail(s, &mut sec, &format!("demasiados intentos fallidos; espera {secs} s"));
+        }
     }
-    let guest = match crate::account::admit(&key, &user, &device, pcs, invite.as_deref(), code.as_deref(), password.as_deref()) {
+    let guest = match crate::account::admit(&key, &id, &user, &device, pcs, invite.as_deref(), code.as_deref(), password.as_deref()) {
         Ok(g) => g,
         Err(why) => {
-            ctx.guard.lock().unwrap().fail(&key);
+            let mut g = ctx.guard.lock().unwrap();
+            if invite.is_none() { g.fail_code(&key) } else { g.fail(&key) }
+            drop(g);
             return fail(s, &mut sec, &why);
         }
     };
@@ -359,7 +368,7 @@ fn account_ctrl(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String
         return fail(s, &mut sec, &why);
     }
     ctx.guard.lock().unwrap().success(&key);
-    info!("invitado «{} · {}» admitido ({})", guest.user, guest.device, if guest.invited { "invitación" } else { "código" });
+    info!("invitado «{} · {}» admitido ({})", guest.shown_user(), guest.device, if guest.invited { "invitación" } else { "código" });
     finish_connect(ctx, s, sec, key, guest.device.clone())
 }
 

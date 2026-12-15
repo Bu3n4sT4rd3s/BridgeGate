@@ -1657,6 +1657,28 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
     Some(e)
 }
 
+/// Permisos de un invitado que no es amigo: las excepciones del nombre que dice solo le quitan cosas.
+/// `by_invite` = entra con una invitación de la partida (ver `invited`).
+pub fn unverified(p: &Profile, says: &str, by_invite: bool) -> Option<Perms> {
+    let f = if by_invite { invited } else { effective };
+    let mut e = f(p, Level::Guest, "")?;
+    let o = f(p, Level::Guest, says)?;
+    e.desktop &= o.desktop;
+    e.locked &= o.locked;
+    e.multi &= o.multi;
+    e.multi_max = e.multi_max.min(o.multi_max);
+    e.power &= o.power;
+    e.clipboard &= o.clipboard;
+    e.files &= o.files;
+    e.ask |= o.ask;
+    for d in o.denied {
+        if !e.denied.contains(&d) {
+            e.denied.push(d);
+        }
+    }
+    Some(e)
+}
+
 /// Permisos de alguien que entra con una invitación de la partida en curso: basta la invitación
 /// (aunque su nivel no tenga «entrar» o «unirse»), pero solo para jugar en esa partida: sin
 /// escritorio, sin PC bloqueado, sin apagar, sin portapapeles ni archivos y sin horario (quien
@@ -1679,6 +1701,19 @@ pub fn invited(p: &Profile, level: Level, user: &str) -> Option<Perms> {
 #[cfg(test)]
 mod tests_accesos {
     use super::*;
+
+    #[test]
+    fn decir_que_eres_otro_no_da_permisos() {
+        let mut p = Profile::default();
+        p.access_ex.insert("ana".into(), PermsOver { desktop: Some(true), power: Some(true), files: Some(true), denied: Some(vec!["Juego X".into()]), ..Default::default() });
+        p.access_ex.insert("pepe".into(), PermsOver { blocked: true, ..Default::default() });
+        assert!(effective(&p, Level::Friend, "ana").unwrap().desktop);
+        let a = unverified(&p, "ana", false).unwrap();
+        assert!(!a.desktop && !a.power && !a.files);
+        assert_eq!(a.denied, vec!["Juego X".to_string()], "lo que quita, sí");
+        assert!(unverified(&p, "pepe", false).is_none() && unverified(&p, "pepe", true).is_none(), "un bloqueo sí vale");
+        assert_eq!(unverified(&p, "nadie", false), effective(&p, Level::Guest, "nadie"));
+    }
 
     #[test]
     fn invitacion_basta_solo_para_jugar() {
