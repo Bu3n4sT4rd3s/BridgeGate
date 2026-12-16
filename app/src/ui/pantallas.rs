@@ -529,7 +529,7 @@ impl App {
             let game = r.games.first().cloned().unwrap_or_default();
             let up = name.to_uppercase();
             let line = if game.is_empty() { t(&format!("{up} entró"), &format!("{up} joined")) } else { t(&format!("{up} jugó a {game}"), &format!("{up} played {game}")) };
-            let sub = format!("{} · {}", profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60))).to_uppercase();
+            let sub = format!("{} · {}", profile::ago(r.start), profile::duration_text(r.played_secs().max(60))).to_uppercase();
             let avatar = user.as_deref().and_then(|u| self.user_avatar_tex(&ctx, u));
             last.push(p5::compartir::Last { name, avatar, line, sub });
         }
@@ -546,7 +546,7 @@ impl App {
                 .map(|r| p5::sesiones::Fila {
                     start: r.start,
                     what: if r.games.is_empty() { if en { "On this PC".into() } else { "En este PC".into() } } else { r.games.join(", ") },
-                    dur: profile::duration_text(r.end.saturating_sub(r.start).max(60)),
+                    dur: profile::duration_text(r.played_secs().max(60)),
                     who: r.players.join(", "),
                 })
                 .collect()
@@ -2599,7 +2599,7 @@ impl App {
         let friend_entry = |f: &puente_proto::FriendInfo| -> Entry {
             let low = f.name.to_lowercase();
             let mine: Vec<&profile::RoomRec> = hist.iter().filter(|r| r.players.iter().any(|p| p.to_lowercase() == low || p.to_lowercase().starts_with(&format!("{low}-")))).collect();
-            let mut together = (mine.iter().map(|r| r.end.saturating_sub(r.start)).sum::<u64>(), mine.len());
+            let mut together = (mine.iter().map(|r| r.played_secs()).sum::<u64>(), mine.len());
             if together.1 == 0 && std::env::var_os("PUENTE_P5_MUESTRA").is_some() && f.name == "Ana" {
                 together = (46 * 3600, 31);
             }

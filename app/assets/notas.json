@@ -1,5 +1,27 @@
 [
   {
+    "fecha": "16.12",
+    "build": 475,
+    "items": [
+      [
+        "seguridad",
+        "Al compartir un juego ya no se puede confundir otro programa abierto (como un chat) con el juego"
+      ],
+      [
+        "arreglo",
+        "El tiempo de partida y la XP cuentan solo con un juego abierto, no mientras se espera en la sala"
+      ],
+      [
+        "arreglo",
+        "Al compartir un juego, los demás ya no oyen el resto del PC mientras no hay ninguno abierto"
+      ],
+      [
+        "arreglo",
+        "El botón de iniciar abre el juego aunque Bridge;Gate creyera que ya estaba abierto"
+      ]
+    ]
+  },
+  {
     "fecha": "15.12",
     "build": 474,
     "items": [

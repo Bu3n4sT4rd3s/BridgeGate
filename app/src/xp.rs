@@ -49,14 +49,15 @@ pub fn utc_offset() -> i64 {
 }
 
 /// Una partida terminada: «jugar» (yo en otro PC) o «anfitrion» (otros en mi PC).
-pub fn partida(kind: &str, start: u64, end: u64, others: &[String], pc: &str, full: bool) {
-    if end <= start {
+/// `secs` = el rato con un juego abierto, no lo que duró la sala.
+pub fn partida(kind: &str, start: u64, secs: u64, others: &[String], pc: &str, full: bool) {
+    if secs == 0 {
         return;
     }
     let hour = ((start as i64 + utc_offset()).rem_euclid(86400) / 3600) as i8;
     send(serde_json::json!({
         "id": format!("p-{kind}-{start}-{}", rand::random::<u32>()),
-        "kind": kind, "start": start, "secs": end - start, "hour": hour,
+        "kind": kind, "start": start, "secs": secs, "hour": hour,
         "others": others, "pc": pc, "full": full,
     }));
     if cfg!(target_os = "macos") && kind == "jugar" {

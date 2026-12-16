@@ -1095,6 +1095,22 @@ fn processes() -> Vec<(u32, String)> {
     out
 }
 
+/// El proceso que abrió a este.
+fn parent_pid(pid: u32) -> Option<u32> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut pe).is_ok();
+        let mut out = None;
+        while ok && out.is_none() {
+            out = (pe.th32ProcessID == pid).then_some(pe.th32ParentProcessID);
+            ok = Process32NextW(snap, &mut pe).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        out
+    }
+}
+
 /// (XP) Juegos de la biblioteca que están abiertos ahora mismo, se hayan abierto desde Puente o no.
 pub fn running_games() -> Vec<Game> {
     let procs: Vec<String> = processes().into_iter().map(|(_, p)| p.to_lowercase()).collect();
@@ -1334,6 +1350,10 @@ struct Running {
     extra: Vec<(u32, String)>,
     /// Ya ha tenido ventana: hasta entonces sigue «abriendo» (lanzador, inicio de sesión…).
     shown: bool,
+    /// Se le ha visto alguna ventana (`shown` también se pone a los 3 min sin verla).
+    had_window: bool,
+    /// Se abrió fuera de Puente: solo valen los programas de su carpeta.
+    adopted: bool,
     /// Última vez que estuvo en primer plano (para «jugando a…» en el perfil).
     last_fg: Instant,
 }
@@ -1381,7 +1401,7 @@ fn running_pids() -> Vec<u32> {
 }
 
 /// La ventana del frente, si parece el juego recién abierto aunque no sea de su carpeta: grande, de
-/// un proceso que no estaba antes y que no es un lanzador ni un navegador.
+/// un proceso que no estaba antes, que no ha abierto el usuario y que no es un lanzador ni un navegador.
 fn foreground_newcomer(before: &[u32]) -> Option<(u32, String)> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let (hwnd, pid) = unsafe {
@@ -1400,8 +1420,14 @@ fn foreground_newcomer(before: &[u32]) -> Option<(u32, String)> {
     if r.right - r.left < 640 || r.bottom - r.top < 400 {
         return None;
     }
-    let path = processes().into_iter().find(|(p, _)| *p == pid)?.1;
+    let procs = processes();
+    let path_of = |id: u32| procs.iter().find(|(p, _)| *p == id).map(|(_, p)| p.clone());
+    let path = path_of(pid)?;
     let f = exe_file(&path);
+    let parent = parent_pid(pid).and_then(path_of).map(|p| exe_file(&p)).unwrap_or_default();
+    if crate::library::is_user_app(&f, &parent) {
+        return None;
+    }
     if NOT_GAME.contains(&f.as_str()) || path.to_lowercase().contains("\\windows\\") {
         return None;
     }
@@ -1495,6 +1521,8 @@ fn not_ready(e: &Entry) -> Option<String> {
 
 pub fn launch_from(id: &str, remote: bool) {
     let (_, all) = entries();
+    // (antes de bloquear el estado: estas dos también lo consultan)
+    let visible = game_window().is_some() || minimized_game_window().is_some();
     let mut st = STATE.lock().unwrap();
     let Some(e) = all.into_iter().find(|e| e.game.id == id) else {
         set_status(&mut st, "error", "", "ese juego ya no está en la biblioteca");
@@ -1506,8 +1534,14 @@ pub fn launch_from(id: &str, remote: bool) {
         info!("juego: {} se vuelve a abrir (estaba cerrándose)", e.game.name);
         st.running = None;
     }
+    // (tuvo ventana y ya no: solo queda algún proceso suyo de fondo, no hay nada que traer al frente)
+    if st.running.as_ref().is_some_and(|r| r.game.id == e.game.id && r.had_window && !visible) {
+        info!("juego: {} se vuelve a abrir (ya no tenía ventana)", e.game.name);
+        st.running = None;
+    }
     if st.running.as_ref().is_some_and(|r| r.game.id == e.game.id) {
         // Ya abierto: solo traerlo al frente.
+        info!("juego: {} ya estaba abierto: se trae al frente", e.game.name);
         if let Some(r) = st.running.as_mut() {
             r.focused = false;
         }
@@ -1581,7 +1615,7 @@ pub fn launch_from(id: &str, remote: bool) {
         }
     }
     crate::profile::mark_played(&e.game.id);
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, had_window: false, adopted: false, last_fg: Instant::now() });
     set_status(&mut st, "abriendo", &name, "");
 }
 
@@ -1731,7 +1765,7 @@ pub fn tick() -> GameStatus {
             adopt_foreground(&mut st);
         }
         let Some(r) = st.running.as_ref() else { return st.status.clone() };
-        (r.dir.clone(), r.extra.clone(), r.before.clone(), r.closing.is_none() && r.started.elapsed() < Duration::from_secs(20 * 60))
+        (r.dir.clone(), r.extra.clone(), r.before.clone(), !r.adopted && r.closing.is_none() && r.started.elapsed() < Duration::from_secs(20 * 60))
     };
     // (recorrer los procesos tarda 50-500 ms: sin el candado puesto, o `status()` esperaba y con
     // él el bucle de la sesión del PC2: los mandos y la imagen llegaban a tirones)
@@ -1764,6 +1798,7 @@ pub fn tick() -> GameStatus {
         r.extra.push(n);
     }
     let name = r.game.name.clone();
+    r.had_window |= has_window;
     // (si en 3 min no se le ve ventana —algunas no las encontramos—, se da por abierto igual)
     if has_window || (!pids.is_empty() && r.started.elapsed() > Duration::from_secs(180)) {
         r.shown = true;
@@ -1883,7 +1918,7 @@ fn adopt_foreground(st: &mut State) {
     let (Some(e), None) = (found.next(), found.next()) else { return };
     let name = e.game.name.clone();
     info!("juego: {name} estaba abierto fuera de Puente (se trata como abierto)");
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, had_window: true, adopted: true, last_fg: Instant::now() });
     set_status(st, "jugando", &name, "");
 }
 

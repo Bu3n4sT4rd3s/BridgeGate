@@ -258,12 +258,21 @@ impl Drop for OpusDec {
 
 /// Captura y envía hasta que `stop()` diga que pare. Si el dispositivo cambia o falla, reintenta.
 pub fn capture_loop(source: Source, stop: impl Fn() -> bool, send: impl FnMut(&[u8])) {
-    capture_loop_game(source, stop, || None, send)
+    capture_loop_game(source, stop, || Share::All, send)
 }
 
-/// Como `capture_loop`, pero si `game()` da un programa, solo se manda lo que suena en él (y sus
-/// hijos): al compartir un juego no se cuela la música ni los avisos del resto del PC.
-pub fn capture_loop_game(source: Source, stop: impl Fn() -> bool, game: impl Fn() -> Option<u32>, mut send: impl FnMut(&[u8])) {
+/// Qué sonido de este PC se manda.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Share {
+    /// Todo menos Discord.
+    All,
+    /// Solo el de un juego (su programa y sus hijos). None = aún no hay ninguno: silencio.
+    Game(Option<u32>),
+}
+
+/// Como `capture_loop`, pero `game()` dice qué se comparte: con un juego no se cuela la música ni
+/// los avisos del resto del PC.
+pub fn capture_loop_game(source: Source, stop: impl Fn() -> bool, game: impl Fn() -> Share, mut send: impl FnMut(&[u8])) {
     let mut warned = false;
     while !stop() {
         match capture_session(source, &stop, &game, &mut send) {
@@ -350,10 +359,21 @@ fn loopback_process(pid: u32, only: bool) -> Result<IAudioClient> {
 }
 
 /// Devuelve true si hay que volver a empezar (se ha abierto o cerrado Discord, o el juego).
-fn capture_session(source: Source, stop: &impl Fn() -> bool, game: &impl Fn() -> Option<u32>, send: &mut impl FnMut(&[u8])) -> Result<bool> {
+fn capture_session(source: Source, stop: &impl Fn() -> bool, game: &impl Fn() -> Share, send: &mut impl FnMut(&[u8])) -> Result<bool> {
+    let share = if source == Source::Loopback { game() } else { Share::All };
+    if share == Share::Game(None) {
+        info!("audio: en silencio hasta que se abra un juego");
+        while !stop() {
+            std::thread::sleep(Duration::from_millis(500));
+            if game() != share {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     let dev = default_endpoint(if source == Source::Loopback { eRender } else { eCapture })?;
-    // Solo el juego, si se comparte uno y Windows deja (si no, como antes: todo menos Discord).
-    let game_pid = if source == Source::Loopback { game() } else { None };
+    // Solo el juego, si se comparte uno y Windows deja (si no, todo menos Discord).
+    let game_pid = if let Share::Game(pid) = share { pid } else { None };
     let only = game_pid.and_then(|pid| match loopback_process(pid, true) {
         Ok(c) => Some(c),
         Err(e) => {
@@ -408,8 +428,7 @@ fn capture_session(source: Source, stop: &impl Fn() -> bool, game: &impl Fn() ->
             if source == Source::Loopback && voice_check.elapsed() > Duration::from_secs(5) {
                 voice_check = Instant::now();
                 // (el juego se ha abierto, cerrado o cambiado: si falló, no insistir con el mismo)
-                let g = game();
-                if g != game_pid {
+                if game() != share {
                     let _ = client.Stop();
                     return Ok(true);
                 }

@@ -22,6 +22,20 @@ pub struct Game {
     pub last: u64,
 }
 
+/// Programas personales: nunca se toman por el juego que se está abriendo.
+const USER_APPS: &[&str] = &[
+    "telegram.exe", "whatsapp.exe", "whatsapp.root.exe", "signal.exe", "slack.exe", "teams.exe", "ms-teams.exe", "skype.exe", "zoom.exe", "messenger.exe",
+    "discord.exe", "discordptb.exe", "discordcanary.exe", "teamspeak.exe", "ts3client_win64.exe", "spotify.exe", "vlc.exe", "obs64.exe",
+    "outlook.exe", "olk.exe", "thunderbird.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe", "acrobat.exe", "acrord32.exe",
+    "notepad.exe", "notepad++.exe", "code.exe", "windowsterminal.exe", "vivaldi.exe", "opera_gx.exe", "zen.exe", "librewolf.exe", "keepass.exe", "1password.exe", "bitwarden.exe",
+];
+
+/// ¿Es un programa del usuario y no el juego recién abierto? Los personales, y lo que se abre a
+/// mano desde el escritorio, el menú Inicio o la barra de tareas (lo abre el Explorador).
+pub fn is_user_app(exe: &str, parent: &str) -> bool {
+    parent == "explorer.exe" || USER_APPS.contains(&exe)
+}
+
 /// Orden de la biblioteca: favoritos primero y luego por nombre, recientes o más jugados.
 pub fn sort_games(games: &mut [Game], by: u8) {
     games.sort_by(|a, b| {
@@ -1017,6 +1031,16 @@ impl LibClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_programa_del_usuario_no_es_el_juego() {
+        assert!(is_user_app("telegram.exe", "explorer.exe"));
+        assert!(is_user_app("telegram.exe", "updater.exe"));
+        assert!(is_user_app("cualquiera.exe", "explorer.exe"));
+        // el juego que abre su lanzador desde otra carpeta se sigue reconociendo
+        assert!(!is_user_app("easteamlauncher.exe", "steam.exe"));
+        assert!(!is_user_app("fc25.exe", "eadesktop.exe"));
+    }
 
     #[test]
     fn steam_playtime_local() {

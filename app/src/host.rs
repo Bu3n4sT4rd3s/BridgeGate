@@ -214,7 +214,7 @@ impl HostHandle {
             }
             room.remove(l.id);
             win::pads_host::keep_only(&room.occupied());
-            room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone() })
+            room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone(), played: Some(room.clock.secs()) })
         };
         if let Some(r) = rec {
             if r.players.len() > 1 {
@@ -443,7 +443,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         room.remove(my_id);
                         // (fuera los mandos guardasitio de huecos que ya no tienen jugador)
                         win::pads_host::keep_only(&room.occupied());
-                        let rec = room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone() });
+                        let rec = room.is_empty().then(|| crate::profile::RoomRec { start: room.started, end: store::now_secs(), players: room.players_seen.clone(), games: room.games_seen.clone(), played: Some(room.clock.secs()) });
                         (room.is_empty(), rec)
                     };
                     // historial de partidas de este PC (al salir el último)
@@ -627,6 +627,8 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 if !r.is_empty() && matches!(st.state.as_str(), "abriendo" | "jugando") && !st.name.is_empty() && !r.games_seen.contains(&st.name) {
                     r.games_seen.push(st.name.clone());
                 }
+                let playing = !r.is_empty() && st.state == "jugando";
+                r.clock.tick(playing);
                 (r.members.len(), r.labels(), r.by_key(crate::room::LOCAL_KEY).is_some())
             };
             let away = crate::update::BUSY_CLIENT.load(Ordering::SeqCst);
@@ -1696,7 +1698,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let (t, tx, shared) = (transport.clone(), tx.clone(), shared.clone());
                     std::thread::Builder::new().name("audio".into()).spawn(move || {
                         // (compartiendo un juego, solo su sonido: no la música ni los avisos del resto del PC)
-                        let game = || if shared.game_only.load(Ordering::Relaxed) { win::library::game_pid() } else { None };
+                        let game = || if shared.game_only.load(Ordering::Relaxed) { win::audio::Share::Game(win::library::game_pid()) } else { win::audio::Share::All };
                         win::audio::capture_loop_game(win::audio::Source::Loopback, || shared.stop.load(Ordering::Relaxed), game, |p| send(&t, &tx, kind::AUDIO, p));
                     })?
                 };

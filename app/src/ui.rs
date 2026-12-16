@@ -342,6 +342,8 @@ struct App {
     play_started: Option<(String, std::time::Instant)>,
     /// Partida en otro PC en curso (para «Mis partidas»).
     remote_rec: Option<profile::PlayRec>,
+    /// El rato con un juego abierto de `remote_rec`.
+    remote_clock: profile::PlayClock,
     /// Autoprueba: capturas de cada pantalla.
     capture: Option<Capture>,
     /// Pantalla de amigos: lo que se está escribiendo.
@@ -870,6 +872,7 @@ impl App {
             reconnecting: false,
             play_started: None,
             remote_rec: None,
+            remote_clock: Default::default(),
             reconnects: 0,
             handover_until: None,
             wake_res: Arc::new(Mutex::new(None)),
@@ -3241,7 +3244,7 @@ impl App {
             for r in h.iter().rev().take(15) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(profile::ago(r.start)).small().weak());
-                    ui.label(RichText::new(profile::duration_text(r.end.saturating_sub(r.start).max(60))).small());
+                    ui.label(RichText::new(profile::duration_text(r.played_secs().max(60))).small());
                     ui.label(r.players.join(", "));
                     if !r.games.is_empty() {
                         ui.label(RichText::new(format!("· {}", r.games.join(", "))).small().weak());
@@ -3872,6 +3875,8 @@ impl App {
             let st = self.shared.as_ref().map(|s| s.lock().unwrap().status.clone()).unwrap_or_default();
             let r = self.remote_rec.get_or_insert_with(|| profile::PlayRec { start: crate::store::now_secs(), pc: self.connected_to.clone().unwrap_or_default(), ..Default::default() });
             r.end = crate::store::now_secs();
+            self.remote_clock.tick(st.state == "jugando");
+            r.played = Some(self.remote_clock.secs());
             if matches!(st.state.as_str(), "abriendo" | "jugando") && !st.name.is_empty() && !r.games.contains(&st.name) {
                 r.games.push(st.name.clone());
             }
@@ -3882,7 +3887,11 @@ impl App {
                     }
                 }
             }
-        } else if !self.reconnecting && self.reconnect_at.is_none() && !matches!(self.conn, Conn::Connecting(_)) {
+        } else if self.reconnecting || self.reconnect_at.is_some() || matches!(self.conn, Conn::Connecting(_)) {
+            // (reconectando: el corte no cuenta)
+            self.remote_clock.tick(false);
+        } else {
+            self.remote_clock = Default::default();
             if let Some(r) = self.remote_rec.take() {
                 if r.end.saturating_sub(r.start) >= 60 {
                     profile::add_play_history(r);

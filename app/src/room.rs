@@ -149,6 +149,8 @@ pub struct Room {
     pub started: u64,
     pub players_seen: Vec<String>,
     pub games_seen: Vec<String>,
+    /// El rato con un juego abierto.
+    pub clock: crate::profile::PlayClock,
     // ---- lobby
     /// Plazas de jugador (lo pone el host antes de añadir; 0 = 4).
     pub max: u8,
@@ -578,6 +580,7 @@ impl Room {
             self.started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             self.players_seen.clear();
             self.games_seen.clear();
+            self.clock = Default::default();
         }
         let l = m.label();
         if !self.players_seen.contains(&l) {
