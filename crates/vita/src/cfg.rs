@@ -21,13 +21,14 @@ pub struct Cfg {
     pub voice_default: bool,
     /// Datos de la sesión arriba a la izquierda
     pub stats: bool,
-    /// (desactivado: lado del cliente de las actualizaciones automáticas; ver update_vita.rs)
-    pub auto_update: bool,
+    /// Avisar cuando haya versión nueva (actualizar.rs). (`auto_update`, de versiones anteriores,
+    /// se guardaba siempre en false y ya no se usa.)
+    pub avisar_versiones: bool,
 }
 
 impl Default for Cfg {
     fn default() -> Self {
-        Self { lang: String::new(), sfx: true, sfx_vol: 60, sfx_ui: 70, sfx_notices: true, fps: 30, mbps: 8, rear_triggers: true, voice_default: false, stats: true, auto_update: false }
+        Self { lang: String::new(), sfx: true, sfx_vol: 60, sfx_ui: 70, sfx_notices: true, fps: 30, mbps: 8, rear_triggers: true, voice_default: false, stats: true, avisar_versiones: true }
     }
 }
 

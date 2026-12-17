@@ -728,9 +728,12 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
     let tf = Tf::new(l, 0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0);
     let mut y = y0 + 16.0;
     tf.text(&p, 1280.0 + sx(y + 18.0), y + 18.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("HAY VERSIÓN NUEVA", "NEW VERSION AVAILABLE"), t.build), bc(), 30.0, 0.0, B);
-    let left = crate::update::OFFER_WAIT.as_secs_f32() - t.since.elapsed().as_secs_f32();
-    let mins = (left / 60.0).ceil().max(1.0) as u32;
-    tf.text(&p, 1800.0 + sx(y + 22.0), y + 22.0, Align2::RIGHT_CENTER, &tx(&format!("EN {mins} MIN · AL CERRAR"), &format!("IN {mins} MIN · ON CLOSE")), mono(), 12.0, 3.0, G4);
+    // (en la Vita y Android no se instala sola: solo si se pulsa)
+    if !cfg!(any(target_os = "vita", target_os = "android")) {
+        let left = crate::update::OFFER_WAIT.as_secs_f32() - t.since.elapsed().as_secs_f32();
+        let mins = (left / 60.0).ceil().max(1.0) as u32;
+        tf.text(&p, 1800.0 + sx(y + 22.0), y + 22.0, Align2::RIGHT_CENTER, &tx(&format!("EN {mins} MIN · AL CERRAR"), &format!("IN {mins} MIN · ON CLOSE")), mono(), 12.0, 3.0, G4);
+    }
     y += 36.0;
     y += 10.0;
     let c = y + 14.0;
@@ -741,7 +744,9 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
         let (px, hh) = if i == 0 { (20.0, 26.0) } else { (18.0, 28.0) };
         let w = tf.width(&p, lab, bc(), px, 0.0) + 28.0 + if i == 0 { 0.0 } else { 4.0 };
         let r = Rect::from_min_size(pos2(x, c - hh / 2.0), vec2(w, hh));
-        let h = pointer.is_some_and(|q| tf.aabb(r).contains(q));
+        // (con el dedo, la zona que se puede tocar es más alta que el botón)
+        let zona = if cfg!(any(target_os = "vita", target_os = "android")) { tf.aabb(r).expand2(vec2(l.s(4.0), l.s(14.0))) } else { tf.aabb(r) };
+        let h = pointer.is_some_and(|q| zona.contains(q));
         if i == 0 {
             tf.fill(&p, r.translate(vec2(6.0, 6.0)), -12.0, G3);
             tf.fill(&p, r, -12.0, B);
@@ -758,6 +763,10 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
             if clicked {
                 act = Some(i as u8);
             }
+        }
+        // (con el dedo, al soltar ya no hay puntero: el toque lo da egui)
+        if cfg!(any(target_os = "vita", target_os = "android")) && e > 0.6 && ui.interact(zona, egui::Id::new(("notas_toast_boton", i)), egui::Sense::click()).clicked() {
+            act = Some(i as u8);
         }
         x = r.right() + 10.0;
     }

@@ -1239,6 +1239,7 @@ dependencies = [
  "if-addrs-vita",
  "image",
  "md-5",
+ "miniz_oxide 0.8.9",
  "puente-proto",
  "rand",
  "reed-solomon-simd",

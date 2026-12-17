@@ -121,17 +121,12 @@ pub mod update {
     pub const OFFER_WAIT: Duration = Duration::from_secs(5 * 60);
     pub static OFFER_VIEWING: AtomicBool = AtomicBool::new(false);
     pub fn ui_beat() {}
-    pub fn offer_state() -> Option<(u32, Instant, bool)> {
-        None
-    }
-    pub fn offer_notes() -> Vec<crate::notas::Version> {
-        Vec::new()
-    }
+    // (el aviso «HAY VERSIÓN NUEVA» de p5::novedades: lo lleva crate::actualizar)
+    pub use crate::actualizar::{offer_later, offer_notes, offer_now, offer_state};
     pub fn offer_sample(_build: u32, _notes: Vec<crate::notas::Version>) {}
-    pub fn offer_now() {}
-    pub fn offer_later() {}
+    /// Sin partida ni conexión en marcha.
     pub fn idle() -> bool {
-        true
+        !crate::actualizar::EN_PARTIDA.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

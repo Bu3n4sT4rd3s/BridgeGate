@@ -50,6 +50,28 @@ if [ -n "${MNUM:-}" ]; then
     [ -n "$t" ] && gh release delete "$t" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true
   done
 fi
+# PS Vita y Android: Release «vita-N» / «android-N» (las crean vita.yml y android.yml al publicar
+# esas ramas) → actualizaciones/<sistema>/ (paquete + ultima.txt firmado)
+for SIS in vita android; do
+  SDIR="$DIR/$SIS"
+  STAGS=$(gh release list -R "$REPO" -L 30 --json tagName -q '.[].tagName' | grep "^$SIS-[0-9]*$" | sort -t- -k2 -n -r || true)
+  SNUM=$(echo "$STAGS" | head -1 | sed "s/^$SIS-//")
+  [ -n "${SNUM:-}" ] || continue
+  mkdir -p "$SDIR"
+  SCUR=$( { head -1 "$SDIR/ultima.txt" 2>/dev/null || true; } | sed -n 's/.*"build":\([0-9]*\).*/\1/p')
+  STMP=$(mktemp -d)
+  if [ "${SCUR:-0}" -lt "$SNUM" ] && gh release download "$SIS-$SNUM" -R "$REPO" -D "$STMP" 2>/dev/null && [ -f "$STMP/ultima.txt" ] && ls "$STMP"/puente-$SIS-$SNUM.* >/dev/null 2>&1; then
+    mv "$STMP"/puente-$SIS-$SNUM.* "$SDIR/"
+    mv "$STMP/ultima.txt" "$SDIR/ultima.txt.tmp" && mv "$SDIR/ultima.txt.tmp" "$SDIR/ultima.txt"
+    find "$SDIR" -maxdepth 1 -type f -exec chmod 644 {} +
+    ls -1t "$SDIR"/puente-$SIS-* | tail -n +3 | xargs -r rm -f
+    echo "$(date -Is) publicada la compilación de $SIS $SNUM"
+  fi
+  rm -rf "$STMP"
+  echo "$STAGS" | tail -n +4 | while read -r t; do
+    [ -n "$t" ] && gh release delete "$t" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true
+  done
+done
 # En GitHub, solo las 5 últimas Releases de actualización
 echo "$TAGS" | tail -n +6 | while read -r t; do
   [ -n "$t" ] && gh release delete "$t" -R "$REPO" -y --cleanup-tag >/dev/null 2>&1 || true
