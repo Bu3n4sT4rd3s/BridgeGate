@@ -79,6 +79,8 @@ mod permisos;
 mod mando_tactil;
 #[cfg(target_os = "android")]
 mod atajos;
+#[cfg(target_os = "android")]
+mod instalar;
 mod registro;
 
 use std::sync::{Arc, Mutex};

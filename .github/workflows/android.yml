@@ -2,7 +2,10 @@ name: android
 
 # Cliente de Android (crates/movil): compila el APK en un runner de GitHub (no en los PCs), lo
 # arranca en el emulador de Android y, con un PC de pruebas (puente-vita anfitrion, cuenta de
-# pruebas zzprueba… del servidor real), prueba vincular, conectar y el vídeo. No publica nada.
+# pruebas zzprueba… del servidor real), prueba vincular, conectar y el vídeo. En un push a la rama
+# android, si la prueba pasa, lo publica: lo firma (como las actualizaciones del PC), crea la
+# Release borrador android-N (de ahí la recoge el servidor: publicar-actualizacion.sh) y cambia la
+# descarga fija BridgeGate-Android-beta.apk. N = la última versión de app/assets/notas.json.
 on:
   push:
     branches: [android]
@@ -12,8 +15,16 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    outputs:
+      n: ${{ steps.n.outputs.n }}
     steps:
       - uses: actions/checkout@v4
+      - name: Número de versión
+        id: n
+        run: |
+          n=$(grep -o '"build": *[0-9]*' app/assets/notas.json | grep -o '[0-9]*' | sort -n | tail -1)
+          echo "n=$n" >> $GITHUB_OUTPUT
+          echo "versión $n"
       - uses: actions/cache@v4
         with:
           path: |
@@ -25,7 +36,7 @@ jobs:
       - name: Compilar
         working-directory: crates/movil
         env:
-          PUENTE_BUILD: ${{ github.run_number }}
+          PUENTE_BUILD: ${{ steps.n.outputs.n }}
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
         run: |
@@ -100,3 +111,41 @@ jobs:
         with:
           name: puente-android-pruebas
           path: fotos
+
+  publicar:
+    needs: [apk, emulador]
+    if: github.ref == 'refs/heads/android' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: puente-android-apk
+          path: upd
+      - name: Firmar y publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
+          N: ${{ needs.apk.outputs.n }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$PUENTE_CLAVE_FIRMA" ]; then echo "::error::sin PUENTE_CLAVE_FIRMA"; exit 1; fi
+          mv upd/puente-android.apk upd/puente-android-$N.apk
+          pip install --quiet cryptography
+          python3 - <<'PY'
+          import hashlib, json, os
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          n = int(os.environ["N"])
+          data = open(f"upd/puente-android-{n}.apk", "rb").read()
+          key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ["PUENTE_CLAVE_FIRMA"].strip()))
+          # (el mismo JSON que serde: build, sha256, size, sin espacios)
+          m = json.dumps({"build": n, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}, separators=(",", ":"))
+          open("upd/ultima.txt", "w").write(m + "\n" + key.sign(m.encode()).hex() + "\n")
+          print(m)
+          PY
+          gh release delete "android-$N" --repo "$REPO" -y --cleanup-tag 2>/dev/null || true
+          gh release create "android-$N" upd/puente-android-$N.apk upd/ultima.txt --repo "$REPO" --target "${{ github.sha }}" --title "Bridge;Gate para Android $N" --notes "Actualización de la beta de Android." --draft
+          cp upd/puente-android-$N.apk upd/BridgeGate-Android-beta.apk
+          gh release upload descargar upd/BridgeGate-Android-beta.apk --repo "$REPO" --clobber

@@ -50,6 +50,7 @@ fn android_main(aapp: AndroidApp) {
         tracing::error!("cuenta: {e:#}");
     }
     let mut app = app::App::new();
+    crate::actualizar::empezar();
     let mut ent = Entrada::default();
     ent.ppp = 1.0;
     let mut pintor: Option<Pintor> = None;

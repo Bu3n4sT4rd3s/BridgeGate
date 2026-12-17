@@ -13,7 +13,7 @@ pub fn init(vm: *mut c_void, activity: *mut c_void) {
 }
 
 /// Llama a `f` con el JNIEnv de este hilo (se engancha y se suelta si hace falta).
-fn con_env<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> R) -> Option<R> {
+pub(crate) fn con_env<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> R) -> Option<R> {
     let vm = VM.load(Ordering::SeqCst) as *mut JavaVM;
     let act = ACT.load(Ordering::SeqCst) as jobject;
     if vm.is_null() || act.is_null() {
@@ -37,7 +37,7 @@ fn con_env<R>(f: impl FnOnce(*mut JNIEnv, jobject) -> R) -> Option<R> {
     }
 }
 
-unsafe fn limpiar(env: *mut JNIEnv) -> bool {
+pub(crate) unsafe fn limpiar(env: *mut JNIEnv) -> bool {
     unsafe {
         let e = &**env;
         if (e.v1_2.ExceptionCheck)(env) {
