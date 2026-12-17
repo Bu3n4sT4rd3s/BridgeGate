@@ -1,5 +1,6 @@
 //! Discord: «Jugando a Bridge;Gate» en el perfil (Rich Presence por la tubería local de Discord).
-//! Solo con un juego abierto (en este PC o en otro desde aquí); si Discord no está abierto, nada.
+//! Con la ventana delante («En el menú») o con un juego abierto (en este PC o en otro desde aquí);
+//! si Discord no está abierto, nada.
 //! Sin secretos: solo el número de la aplicación de Discord.
 
 use std::io::{Read, Write};
@@ -11,6 +12,9 @@ use tracing::{info, warn};
 const APP_ID: &str = "1581268989324165235";
 
 /// Juego que se está jugando en otro PC desde aquí (lo pone la sesión) y cuándo se dijo.
+/// Este Discord no acepta los enlaces de las líneas de la tarjeta (se mandan sin ellos).
+static NO_URLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static REMOTE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
 /// La sesión avisa del juego del otro PC (vacío = ninguno). Se repite cada ~2 s mientras dure.
@@ -18,7 +22,8 @@ pub fn set_remote(name: &str) {
     *REMOTE.lock().unwrap() = (!name.is_empty()).then(|| (name.to_string(), Instant::now()));
 }
 
-/// Qué enseñar ahora: (juego, desde otro PC). None = nada.
+/// Qué enseñar ahora: (juego, desde otro PC); juego vacío = en el menú de Bridge;Gate (con la
+/// ventana delante). None = nada (en segundo plano o escondido, y sin jugar).
 fn now_playing() -> Option<(String, bool)> {
     if let Some((n, t)) = REMOTE.lock().unwrap().clone() {
         if t.elapsed() < Duration::from_secs(10) {
@@ -26,7 +31,20 @@ fn now_playing() -> Option<(String, bool)> {
         }
     }
     let local = super::library::presence();
-    (!local.is_empty()).then_some((local, false))
+    if !local.is_empty() {
+        return Some((local, false));
+    }
+    (crate::update::ui_seen_within(Duration::from_secs(5)) && in_front()).then(|| (String::new(), false))
+}
+
+/// ¿La ventana de delante es de Bridge;Gate? (en segundo plano no sale «En el menú»)
+fn in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    pid == std::process::id()
 }
 
 struct Pipe {
@@ -72,13 +90,41 @@ impl Pipe {
         let activity = match what {
             Some((game, remote)) => {
                 let show_game = crate::profile::profile().card.show_game;
-                let details = if show_game { format!("Jugando a {game}") } else { "Jugando".to_string() };
-                let state = if *remote { "En otro PC, por Bridge;Gate" } else { "Con Bridge;Gate" };
-                serde_json::json!({
+                let details = if game.is_empty() {
+                    "En el menú".to_string()
+                } else if show_game {
+                    format!("Jugando a {game}")
+                } else {
+                    "Jugando".to_string()
+                };
+                let state = if game.is_empty() {
+                    "" // (en el menú: el nombre ya sale arriba)
+                } else if *remote {
+                    "En otro PC, por Bridge;Gate"
+                } else {
+                    "Con Bridge;Gate"
+                };
+                let mut a = serde_json::json!({
                     "details": details,
                     "state": state,
                     "timestamps": { "start": start },
-                })
+                    // (Discord no enseña los botones en tu propio perfil: solo los ven los demás)
+                    "buttons": [
+                        { "label": "Descargar Bridge;Gate", "url": "https://github.com/Bu3n4sT4rd3s/BridgeGate" },
+                    ],
+                });
+                if state.is_empty() {
+                    a.as_object_mut().map(|o| o.remove("state"));
+                }
+                // (las líneas de la tarjeta, pulsables: llevan a GitHub; si este Discord no las
+                // conoce y da error, se quitan)
+                if !NO_URLS.load(std::sync::atomic::Ordering::Relaxed) {
+                    a["details_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate".into();
+                    if !state.is_empty() {
+                        a["state_url"] = "https://github.com/Bu3n4sT4rd3s/BridgeGate".into();
+                    }
+                }
+                a
             }
             None => serde_json::Value::Null,
         };
@@ -87,6 +133,9 @@ impl Pipe {
         let r = self.recv()?;
         if r["evt"] == "ERROR" {
             warn!("discord: {}", r["data"]["message"]);
+            if what.is_some() && !NO_URLS.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                return self.set(what, start);
+            }
         }
         Ok(())
     }

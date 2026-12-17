@@ -510,6 +510,9 @@ struct CodeRule {
 /// Un invitado admitido (mientras dure la partida).
 #[derive(Clone, Debug)]
 pub struct Guest {
+    /// ID de su PC, demostrado con su firma (lo único de lo que fiarse).
+    pub device_id: String,
+    /// El nombre que dice tener (ver `friend_name`).
     pub user: String,
     pub device: String,
     /// Cuántos PCs tiene su cuenta (para enseñar «usuario» o «usuario-PC»).
@@ -569,7 +572,7 @@ pub fn drop_codes() {
 }
 
 /// (PC2) ¿Puede entrar este invitado? Gasta la invitación o un uso del código.
-pub fn admit(noise_key: &str, user: &str, device_label: &str, pcs: usize, invite: Option<&str>, code: Option<&str>, password: Option<&str>) -> Result<Guest, String> {
+pub fn admit(noise_key: &str, device_id: &str, user: &str, device_label: &str, pcs: usize, invite: Option<&str>, code: Option<&str>, password: Option<&str>) -> Result<Guest, String> {
     let user: String = user.chars().filter(|c| !c.is_control()).take(40).collect();
     let device: String = device_label.chars().filter(|c| !c.is_control()).take(40).collect();
     let (invited, spectator) = if let Some(t) = invite {
@@ -600,9 +603,62 @@ pub fn admit(noise_key: &str, user: &str, device_label: &str, pcs: usize, invite
     } else {
         return Err("hace falta una invitación o un código".into());
     };
-    let guest = Guest { user, device, pcs: pcs.clamp(1, 8), invited, spectator };
+    let guest = Guest { device_id: device_id.to_string(), user, device, pcs: pcs.clamp(1, 8), invited, spectator };
     GUESTS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), guest.clone());
     Ok(guest)
+}
+
+impl Guest {
+    /// El amigo al que pertenece este PC (por su ID firmado, no por el nombre que diga).
+    pub fn friend_name(&self) -> Option<String> {
+        friend_of(&info()?, &self.device_id)
+    }
+
+    /// Nombre para enseñar: el de su cuenta si es un amigo; si no, el que dice, con una marca
+    /// cuando es el de un amigo o el mío.
+    pub fn shown_user(&self) -> String {
+        match info() {
+            Some(i) => shown_guest(&i, &self.device_id, &self.user),
+            None => self.user.clone(),
+        }
+    }
+}
+
+fn friend_of(i: &puente_proto::AccountInfo, device_id: &str) -> Option<String> {
+    i.friends.iter().find(|f| f.devices.iter().any(|d| d.id == device_id)).map(|f| f.name.clone())
+}
+
+fn shown_guest(i: &puente_proto::AccountInfo, device_id: &str, says: &str) -> String {
+    if let Some(n) = friend_of(i, device_id) {
+        return n;
+    }
+    let says = says.trim();
+    let l = says.to_lowercase();
+    if i.friends.iter().any(|f| f.name.to_lowercase() == l) || i.name.as_ref().is_some_and(|n| n.to_lowercase() == l) {
+        return format!("{says} (sin verificar)");
+    }
+    says.to_string()
+}
+
+#[cfg(test)]
+mod tests_invitados {
+    use super::*;
+
+    #[test]
+    fn el_nombre_sale_de_la_identidad() {
+        let dev = |id: &str| puente_proto::DeviceInfo { id: id.into(), ..Default::default() };
+        let i = puente_proto::AccountInfo {
+            name: Some("yo".into()),
+            friends: vec![puente_proto::FriendInfo { name: "ana".into(), devices: vec![dev("A1"), dev("A2")] }],
+            ..Default::default()
+        };
+        assert_eq!(friend_of(&i, "A2").as_deref(), Some("ana"));
+        assert_eq!(shown_guest(&i, "A2", "otra cosa"), "ana", "manda su identidad, no lo que diga");
+        assert_eq!(friend_of(&i, "X9"), None, "decir «ana» no basta");
+        assert_eq!(shown_guest(&i, "X9", "Ana "), "Ana (sin verificar)");
+        assert_eq!(shown_guest(&i, "X9", "YO"), "YO (sin verificar)");
+        assert_eq!(shown_guest(&i, "X9", "pepe"), "pepe");
+    }
 }
 
 /// (PC2) Datos del invitado con esta clave (si lo es).
@@ -638,20 +694,20 @@ mod tests {
     #[test]
     fn invites_and_codes() {
         let t = new_invite("Marc", false);
-        assert!(admit("k1", "ana", "PC", 1, Some(&t), None, None).is_err(), "para otra persona");
+        assert!(admit("k1", "ID", "ana", "PC", 1, Some(&t), None, None).is_err(), "para otra persona");
         let t = new_invite("marc", false);
-        assert!(admit("k1", "Marc", "PC-MARC", 1, Some(&t), None, None).unwrap().invited);
-        assert!(admit("k1", "Marc", "PC-MARC", 1, Some(&t), None, None).is_err(), "un solo uso");
+        assert!(admit("k1", "ID", "Marc", "PC-MARC", 1, Some(&t), None, None).unwrap().invited);
+        assert!(admit("k1", "ID", "Marc", "PC-MARC", 1, Some(&t), None, None).is_err(), "un solo uso");
         assert_eq!(guest("k1").unwrap().device, "PC-MARC");
         let id = crate::store::Identity::generate().unwrap();
         let j = JoinInfo::new(&id, "PC", "").unwrap();
         let c = new_code(10, 2, Some("secreta1"), &j, false).unwrap();
-        assert!(admit("k2", "x", "y", 1, None, Some(&c), Some("mala")).is_err());
-        assert!(admit("k2", "x", "y", 1, None, Some(&c.to_lowercase()), Some("secreta1")).is_ok());
-        assert!(admit("k3", "x", "y", 1, None, Some(&c), Some("secreta1")).is_ok());
-        assert!(admit("k4", "x", "y", 1, None, Some(&c), Some("secreta1")).is_err(), "sin usos");
+        assert!(admit("k2", "ID", "x", "y", 1, None, Some(&c), Some("mala")).is_err());
+        assert!(admit("k2", "ID", "x", "y", 1, None, Some(&c.to_lowercase()), Some("secreta1")).is_ok());
+        assert!(admit("k3", "ID", "x", "y", 1, None, Some(&c), Some("secreta1")).is_ok());
+        assert!(admit("k4", "ID", "x", "y", 1, None, Some(&c), Some("secreta1")).is_err(), "sin usos");
         let c2 = new_code(10, 1, None, &j, true).unwrap();
-        assert!(admit("k5", "x", "y", 1, None, Some(&c2), None).is_ok());
+        assert!(admit("k5", "ID", "x", "y", 1, None, Some(&c2), None).is_ok());
     }
 }
 
@@ -834,8 +890,8 @@ pub fn password_result() -> Option<bool> {
     with(|s| s.pw_check)
 }
 
-/// (PC2) Mis propios PCs que se conectan (por la cuenta, sin emparejar): clave Noise → (usuario, PC, nº de PCs).
-static OWNERS: Mutex<Option<HashMap<String, (String, String, usize)>>> = Mutex::new(None);
+/// (PC2) Mis propios PCs que se conectan (por la cuenta, sin emparejar): clave Noise → (usuario, PC, nº de PCs) y su ID.
+static OWNERS: Mutex<Option<HashMap<String, ((String, String, usize), String)>>> = Mutex::new(None);
 
 pub fn admit_owner(noise_key: &str, device_id: &str, device_label: &str) -> Result<(String, String, usize), String> {
     if !is_my_device(device_id) {
@@ -844,12 +900,14 @@ pub fn admit_owner(noise_key: &str, device_id: &str, device_label: &str) -> Resu
     let (user, n) = my_account().ok_or("este PC no tiene cuenta")?;
     let label = info().and_then(|i| i.devices.iter().find(|d| d.id == device_id).map(|d| d.label.clone())).unwrap_or_else(|| device_label.to_string());
     let v = (user, label, n);
-    OWNERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), v.clone());
+    OWNERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), (v.clone(), device_id.to_string()));
     Ok(v)
 }
 
 pub fn owner(noise_key: &str) -> Option<(String, String, usize)> {
-    OWNERS.lock().unwrap().as_ref()?.get(noise_key).cloned()
+    let (v, id) = OWNERS.lock().unwrap().as_ref()?.get(noise_key).cloned()?;
+    // (se mira cada vez: el PC puede haber salido de la cuenta)
+    is_my_device(&id).then_some(v)
 }
 
 /// Vídeos de demostración en Linux (PUENTE_VIDEO_CUENTA): un servidor de cuentas simulado en

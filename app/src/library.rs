@@ -22,6 +22,20 @@ pub struct Game {
     pub last: u64,
 }
 
+/// Programas personales: nunca se toman por el juego que se está abriendo.
+const USER_APPS: &[&str] = &[
+    "telegram.exe", "whatsapp.exe", "whatsapp.root.exe", "signal.exe", "slack.exe", "teams.exe", "ms-teams.exe", "skype.exe", "zoom.exe", "messenger.exe",
+    "discord.exe", "discordptb.exe", "discordcanary.exe", "teamspeak.exe", "ts3client_win64.exe", "spotify.exe", "vlc.exe", "obs64.exe",
+    "outlook.exe", "olk.exe", "thunderbird.exe", "winword.exe", "excel.exe", "powerpnt.exe", "onenote.exe", "acrobat.exe", "acrord32.exe",
+    "notepad.exe", "notepad++.exe", "code.exe", "windowsterminal.exe", "vivaldi.exe", "opera_gx.exe", "zen.exe", "librewolf.exe", "keepass.exe", "1password.exe", "bitwarden.exe",
+];
+
+/// ¿Es un programa del usuario y no el juego recién abierto? Los personales, y lo que se abre a
+/// mano desde el escritorio, el menú Inicio o la barra de tareas (lo abre el Explorador).
+pub fn is_user_app(exe: &str, parent: &str) -> bool {
+    parent == "explorer.exe" || USER_APPS.contains(&exe)
+}
+
 /// Orden de la biblioteca: favoritos primero y luego por nombre, recientes o más jugados.
 pub fn sort_games(games: &mut [Game], by: u8) {
     games.sort_by(|a, b| {
@@ -171,11 +185,16 @@ pub fn steam_login_users(text: &str) -> Vec<(String, String, bool)> {
     out
 }
 
-/// Pares "clave" "valor" de un fichero VDF/ACF de Steam (sin anidar; basta para lo que se lee).
 /// Minutos jugados por juego según el localconfig.vdf de Steam (sección «apps»: "Playtime"):
 /// sirve aunque el perfil de Steam tenga las horas en privado. appid → minutos.
 pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u64> {
-    let mut out = std::collections::BTreeMap::new();
+    steam_app_values(text, "Playtime").into_iter().filter_map(|(k, v)| v.trim().parse::<u64>().ok().filter(|m| *m > 0).map(|m| (k, m))).collect()
+}
+
+/// Valor de `key` de cada juego en la sección «apps» del localconfig.vdf de Steam: appid → valor
+/// (p. ej. "UseSteamControllerConfig": "0" = Steam Input desactivado en ese juego).
+pub fn steam_app_values(text: &str, key_name: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     // pila de claves abiertas; la última clave suelta espera su valor o su llave
     let mut stack: Vec<String> = Vec::new();
     let mut pending: Option<String> = None;
@@ -198,14 +217,12 @@ pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u6
                 match pending.take() {
                     None => pending = Some(tok),
                     Some(key) => {
-                        // valor: ¿es el Playtime de un juego dentro de «apps»?
                         let n = stack.len();
-                        if key.eq_ignore_ascii_case("Playtime") && n >= 2 && stack[n - 2].eq_ignore_ascii_case("apps") && stack[n - 1].bytes().all(|b| b.is_ascii_digit()) {
-                            if let Ok(m) = tok.trim().parse::<u64>() {
-                                if m > 0 {
-                                    let e = out.entry(stack[n - 1].clone()).or_insert(0);
-                                    *e = (*e).max(m);
-                                }
+                        if key.eq_ignore_ascii_case(key_name) && n >= 2 && stack[n - 2].eq_ignore_ascii_case("apps") && stack[n - 1].bytes().all(|b| b.is_ascii_digit()) {
+                            // (si sale repetido —varias secciones «apps»—, para las horas vale el mayor)
+                            let e = out.entry(stack[n - 1].clone()).or_default();
+                            if e.is_empty() || tok.trim().parse::<u64>().ok() > e.trim().parse::<u64>().ok() {
+                                *e = tok;
                             }
                         }
                     }
@@ -222,6 +239,7 @@ pub fn steam_local_playtime(text: &str) -> std::collections::BTreeMap<String, u6
     out
 }
 
+/// Pares "clave" "valor" de un fichero VDF/ACF de Steam (sin anidar; basta para lo que se lee).
 pub fn vdf_pairs(text: &str) -> Vec<(String, String)> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
@@ -507,9 +525,17 @@ pub fn split_blob(id: &str, data: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// Recompone carátulas de varios juegos a la vez.
-#[derive(Default)]
 pub struct BlobAssembler {
     parts: std::collections::HashMap<String, Vec<Option<Vec<u8>>>>,
+    /// Por orden de llegada: al pasar de `max` a medias, se olvida el más antiguo.
+    order: std::collections::VecDeque<String>,
+    max: usize,
+}
+
+impl Default for BlobAssembler {
+    fn default() -> Self {
+        Self::limited(32)
+    }
 }
 
 pub enum Blob {
@@ -518,6 +544,16 @@ pub enum Blob {
 }
 
 impl BlobAssembler {
+    /// Con `max` archivos a medias como mucho.
+    pub fn limited(max: usize) -> Self {
+        Self { parts: Default::default(), order: Default::default(), max }
+    }
+
+    fn forget(&mut self, id: &str) -> Option<Vec<Option<Vec<u8>>>> {
+        self.order.retain(|o| o != id);
+        self.parts.remove(id)
+    }
+
     pub fn push(&mut self, p: &[u8]) -> Option<Blob> {
         let n = *p.first()? as usize;
         if p.len() < 1 + n + 4 {
@@ -527,11 +563,18 @@ impl BlobAssembler {
         let idx = u16::from_le_bytes([p[1 + n], p[2 + n]]) as usize;
         let total = u16::from_le_bytes([p[3 + n], p[4 + n]]) as usize;
         if total == 0 {
-            self.parts.remove(&id);
+            self.forget(&id);
             return Some(Blob::Missing(id));
         }
         if idx >= total || total > 2000 {
             return None;
+        }
+        if !self.parts.contains_key(&id) {
+            while self.parts.len() >= self.max {
+                let Some(old) = self.order.pop_front() else { break };
+                self.parts.remove(&old);
+            }
+            self.order.push_back(id.clone());
         }
         let v = self.parts.entry(id.clone()).or_insert_with(|| vec![None; total]);
         if v.len() != total {
@@ -539,10 +582,92 @@ impl BlobAssembler {
         }
         v[idx] = Some(p[5 + n..].to_vec());
         if v.iter().all(|x| x.is_some()) {
-            let data: Vec<u8> = self.parts.remove(&id)?.into_iter().flatten().flatten().collect();
+            let data: Vec<u8> = self.forget(&id)?.into_iter().flatten().flatten().collect();
             return Some(Blob::Done(id, data));
         }
         None
+    }
+}
+
+/// Portapapeles compartido por UDP: cada texto se manda 3 veces (por si se pierde algún trozo) con su
+/// propio número, para que el otro lado ponga cada uno una sola vez y no mezcle dos.
+pub struct ClipSync {
+    asm: BlobAssembler,
+    last_id: String,
+    out: Vec<Vec<u8>>,
+    left: u8,
+    at: std::time::Instant,
+}
+
+impl Default for ClipSync {
+    fn default() -> Self {
+        Self { asm: BlobAssembler::limited(2), last_id: String::new(), out: Vec::new(), left: 0, at: std::time::Instant::now() }
+    }
+}
+
+impl ClipSync {
+    /// Texto copiado aquí: se manda en las próximas llamadas a `due`.
+    pub fn send(&mut self, text: &str, now: std::time::Instant) {
+        self.out = split_blob(&format!("c{:08x}", rand::random::<u32>()), text.as_bytes());
+        (self.left, self.at) = (3, now);
+    }
+
+    /// Paquetes que toca mandar ahora.
+    pub fn due(&mut self, now: std::time::Instant) -> &[Vec<u8>] {
+        if self.left == 0 || now < self.at {
+            return &[];
+        }
+        self.left -= 1;
+        self.at = now + std::time::Duration::from_millis(if self.left == 2 { 400 } else { 1200 });
+        &self.out
+    }
+
+    /// Trozo recibido; el texto, cuando está completo y es nuevo.
+    pub fn recv(&mut self, p: &[u8]) -> Option<String> {
+        let Some(Blob::Done(id, d)) = self.asm.push(p) else { return None };
+        // (una versión anterior manda siempre «c», sin número ni repeticiones)
+        if id != "c" && id == self.last_id {
+            return None;
+        }
+        self.last_id = id;
+        self.left = 0; // lo del otro PC es más nuevo: no seguir repitiendo lo mío
+        Some(String::from_utf8_lossy(&d).into_owned())
+    }
+}
+
+/// Teclas y botones del ratón que un PC1 tiene pulsados en este PC: si se va, se corta la red o
+/// pierde el teclado, se sueltan.
+#[derive(Default)]
+pub struct Held {
+    keys: std::collections::BTreeSet<u16>,
+    buttons: std::collections::BTreeSet<u8>,
+}
+
+impl Held {
+    pub fn seen(&mut self, e: &crate::net::InputEvent) {
+        use crate::net::InputEvent::*;
+        match *e {
+            Key { scancode, down: true } => drop(self.keys.insert(scancode)),
+            Key { scancode, down: false } => drop(self.keys.remove(&scancode)),
+            MouseButton { button, down: true } => drop(self.buttons.insert(button)),
+            MouseButton { button, down: false } => drop(self.buttons.remove(&button)),
+            _ => {}
+        }
+    }
+
+    pub fn has_key(&self, scancode: u16) -> bool {
+        self.keys.contains(&scancode)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+
+    /// Lo que hay que inyectar para soltarlo todo.
+    pub fn release(&mut self) -> Vec<crate::net::InputEvent> {
+        use crate::net::InputEvent::*;
+        let k = std::mem::take(&mut self.keys).into_iter().map(|scancode| Key { scancode, down: false });
+        k.chain(std::mem::take(&mut self.buttons).into_iter().map(|button| MouseButton { button, down: false })).collect()
     }
 }
 
@@ -573,6 +698,8 @@ pub struct LibShared {
     pub vigia: bool,
     /// El otro PC cerró para dar paso a su Puente recién abierto: reconectar con paciencia.
     pub handover: bool,
+    /// El otro PC terminó la sesión (su dueño, el horario, te echaron…): hay resumen de la sesión.
+    pub host_ended: bool,
     /// Partida compartida: quién está jugando (si el PC2 lo manda).
     pub room: Option<crate::room::RoomView>,
     /// Peticiones para unirse que debo aprobar (soy el admin): (id, «usuario · PC»).
@@ -906,6 +1033,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn un_programa_del_usuario_no_es_el_juego() {
+        assert!(is_user_app("telegram.exe", "explorer.exe"));
+        assert!(is_user_app("telegram.exe", "updater.exe"));
+        assert!(is_user_app("cualquiera.exe", "explorer.exe"));
+        // el juego que abre su lanzador desde otra carpeta se sigue reconociendo
+        assert!(!is_user_app("easteamlauncher.exe", "steam.exe"));
+        assert!(!is_user_app("fc25.exe", "eadesktop.exe"));
+    }
+
+    #[test]
     fn steam_playtime_local() {
         let t = r#""UserLocalConfigStore"
 {
@@ -937,6 +1074,20 @@ mod tests {
         let m = steam_local_playtime(t);
         assert_eq!(m.get("271590"), Some(&1890));
         assert_eq!(m.len(), 1);
+    }
+
+    #[test]
+    fn steam_input_por_juego() {
+        let t = r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" {
+            "2669320" { "UseSteamControllerConfig" "0" "Playtime" "5" }
+            "730" { "UseSteamControllerConfig" "2" }
+            "440" { "Playtime" "7" }
+        } } } } }"#;
+        let m = steam_app_values(t, "UseSteamControllerConfig");
+        assert_eq!(m.get("2669320").map(String::as_str), Some("0"));
+        assert_eq!(m.get("730").map(String::as_str), Some("2"));
+        assert!(!m.contains_key("440"));
+        assert_eq!(steam_local_playtime(t).len(), 2);
     }
 
     fn g(i: usize) -> Game {
@@ -1083,6 +1234,56 @@ mod tests {
             r.mark(i);
         }
         assert_eq!(parse_ack(&r.ack(), 7).unwrap(), (true, vec![]));
+    }
+
+    #[test]
+    fn trozos_a_medias_con_limite() {
+        let mut a = BlobAssembler::limited(4);
+        for i in 0..5000 {
+            a.push(&split_blob(&format!("n{i}"), &vec![1; 5000])[0]);
+        }
+        assert!(a.parts.len() == 4 && a.order.len() == 4);
+        let mut got = false;
+        for p in split_blob("bueno", &vec![2; 5000]) {
+            got |= matches!(a.push(&p), Some(Blob::Done(id, d)) if id == "bueno" && d.len() == 5000);
+        }
+        assert!(got && a.parts.len() == 3 && a.order.len() == 3);
+    }
+
+    #[test]
+    fn portapapeles_con_perdidas() {
+        use std::time::{Duration, Instant};
+        let (mut tx, mut rx) = (ClipSync::default(), ClipSync::default());
+        let t0 = Instant::now();
+        let text = "hola ".repeat(1000);
+        tx.send(&text, t0);
+        let mut got = Vec::new();
+        for (n, ms) in [0u64, 100, 500, 2000, 9000].into_iter().enumerate() {
+            for (i, p) in tx.due(t0 + Duration::from_millis(ms)).to_vec().iter().enumerate() {
+                // la primera vez se pierde el segundo trozo
+                if !(n == 0 && i == 1) {
+                    got.extend(rx.recv(p));
+                }
+            }
+        }
+        assert_eq!(got, vec![text], "llega, y una sola vez");
+        // de una versión anterior (sin número): siempre
+        for _ in 0..2 {
+            assert_eq!(rx.recv(&split_blob("c", b"x")[0]).as_deref(), Some("x"));
+        }
+    }
+
+    #[test]
+    fn soltar_lo_pulsado() {
+        use crate::net::InputEvent::*;
+        let mut h = Held::default();
+        h.seen(&Key { scancode: 0x11, down: true });
+        h.seen(&Key { scancode: 0x1E, down: true });
+        h.seen(&Key { scancode: 0x1E, down: false });
+        h.seen(&MouseButton { button: 0, down: true });
+        assert!(h.has_key(0x11) && !h.has_key(0x1E));
+        assert_eq!(h.release(), vec![Key { scancode: 0x11, down: false }, MouseButton { button: 0, down: false }]);
+        assert!(h.is_empty() && h.release().is_empty());
     }
 
     #[test]

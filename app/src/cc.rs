@@ -21,6 +21,8 @@ pub struct Decision {
     pub level: usize,
     /// 1 = FPS completos, 2 = la mitad.
     pub fps_div: u32,
+    /// Mínimo de trozos de paridad por frame (para aguantar las ráfagas de pérdidas medidas).
+    pub fec_min: u32,
 }
 
 pub const SCALES: [f64; 5] = [1.0, 0.8333, 0.6667, 0.5, 0.375];
@@ -39,6 +41,8 @@ pub struct RateController {
     fps: u32,
     kbps: f64,
     loss_ewma: f64,
+    /// Racha de pérdidas seguidas reciente (decae poco a poco).
+    burst: f64,
     /// Paquetes acumulados para medir la pérdida con una muestra suficiente.
     acc: (u32, u32),
     /// Máximo entregado recientemente (decae): lo que la red ha DEMOSTRADO aguantar.
@@ -56,6 +60,14 @@ const BPP_DOWN: f64 = 0.045;
 /// encima de BPP_DOWN (histéresis justa): con 0,09 un máximo de 8 Mbps nunca volvía a 1080p60.
 const BPP_UP: f64 = 0.056;
 
+impl Decision {
+    /// Bitrate para el codificador: el total menos lo que ocupa la paridad del FEC (así lo que sale
+    /// por la red es `kbps`, no `kbps` + FEC).
+    pub fn video_kbps(&self) -> u32 {
+        (self.kbps as u64 * 100 / (100 + self.fec_pct as u64)).max(300) as u32
+    }
+}
+
 impl RateController {
     pub fn new(max_kbps: u32, base: (u32, u32), fps: u32, now: Instant) -> Self {
         Self {
@@ -66,6 +78,7 @@ impl RateController {
             // Arranque prudente: 70 % del máximo; sube solo si la red lo permite.
             kbps: max_kbps as f64 * 0.7,
             loss_ewma: 0.0,
+            burst: 0.0,
             acc: (0, 0),
             proven_kbps: 0.0,
             level: 0,
@@ -77,11 +90,16 @@ impl RateController {
     }
 
     pub fn decision(&self) -> Decision {
-        Decision { kbps: self.kbps.round() as u32, fec_pct: self.fec_pct(), level: self.level, fps_div: self.fps_div }
+        Decision { kbps: self.kbps.round() as u32, fec_pct: self.fec_pct(), level: self.level, fps_div: self.fps_div, fec_min: self.fec_min() }
     }
 
     fn fec_pct(&self) -> u32 {
         (5.0 + self.loss_ewma * 400.0).clamp(5.0, 50.0).round() as u32
+    }
+
+    /// Ráfagas de 2 o más: tantos trozos de paridad como la racha (+1), hasta 12.
+    fn fec_min(&self) -> u32 {
+        if self.burst < 1.5 { 0 } else { (self.burst.ceil() as u32 + 1).min(12) }
     }
 
     fn bpp(&self, level: usize, fps_div: u32) -> f64 {
@@ -96,18 +114,27 @@ impl RateController {
     pub fn on_feedback(&mut self, fb: &Feedback, sent_kbps: f64, now: Instant) -> Decision {
         // Pérdida sobre al menos 40 paquetes: con la pantalla casi quieta llegan muy pocos por
         // informe y 1 perdido de 8 parecería un 12 % (falsas congestiones → resolución por los suelos).
+        let qd_ms = fb.queue_delay_us as f64 / 1000.0;
         self.acc.0 += fb.received;
         self.acc.1 += fb.lost;
         let total = self.acc.0 + self.acc.1;
         let loss = if total >= 40 {
             let l = self.acc.1 as f64 / total as f64;
             self.acc = (0, 0);
-            self.loss_ewma = self.loss_ewma * 0.8 + l * 0.2;
+            // (con la cola llena, lo que se pierde lo tira el router por exceso: más paridad sería
+            // más exceso; eso lo arregla bajar el bitrate)
+            let w = if qd_ms > 40.0 { 0.05 } else { 0.2 };
+            self.loss_ewma = self.loss_ewma * (1.0 - w) + l * w;
             l
         } else {
             0.0
         };
-        let qd_ms = fb.queue_delay_us as f64 / 1000.0;
+        // Rachas de pérdidas con la cola vacía = la Wi-Fi (se arreglan con paridad); con la cola
+        // llena son el router tirando lo que no cabe (eso se arregla bajando el bitrate, no con más).
+        self.burst *= 0.995;
+        if qd_ms < 15.0 {
+            self.burst = self.burst.max(fb.burst as f64);
+        }
         let since_dec = self.last_decrease.map_or(Duration::MAX, |t| now - t);
 
         // Lo que llega de verdad (para no pedir más de lo que la red está entregando).
@@ -116,8 +143,13 @@ impl RateController {
         self.proven_kbps = (self.proven_kbps * 0.998).max(delivered_kbps);
 
         // Pérdidas sueltas (típicas de la Wi-Fi) las arregla el FEC: solo cuentan si son muchas.
-        let severe = qd_ms > 40.0 || loss > 0.15;
-        let mild = qd_ms > 20.0 || loss > 0.06;
+        // Pérdidas con la cola vacía (Wi-Fi, ráfagas): cuenta la media, no una muestra suelta (una
+        // ráfaga de 10 en 40 paquetes no es falta de ancho de banda y el FEC ya la cubre). Si se
+        // mantienen (p. ej. un limitador del operador que tira sin encolar), sí se baja.
+        let loss_q = if qd_ms > 8.0 { loss } else { self.loss_ewma };
+        let severe = qd_ms > 40.0 || loss_q > 0.15;
+        // (pérdidas sin cola: la Wi-Fi; bajar el bitrate no las arregla, el FEC sí)
+        let mild = qd_ms > 20.0 || loss_q > 0.06;
         if severe && since_dec > Duration::from_millis(300) {
             // Bajada fuerte, sin pasar de lo que realmente está llegando.
             let mut next = self.kbps * 0.7;
@@ -127,7 +159,12 @@ impl RateController {
             }
             // Solo retraso, sin pérdidas: casi siempre es el PC2 atascado (p. ej. cargando un juego),
             // no la red → no bajar del 60 % de lo que la red ya ha demostrado aguantar.
-            if loss < 0.05 {
+            // (si lo entregado se queda corto, el ancho de banda ha bajado de verdad: sin suelo)
+            // Solo vale para un pico suelto o si el PC2 casi no manda nada (atascado): si se repite
+            // en pocos segundos mandando lo pedido, la cola es de verdad y hay que seguir bajando.
+            let isolated = self.last_congestion.is_none_or(|t| now - t > Duration::from_secs(5));
+            let host_stuck = sent_kbps < self.kbps * 0.5;
+            if loss < 0.05 && (isolated || host_stuck) && !(delivered_kbps > 0.0 && delivered_kbps < sent_kbps * 0.8) {
                 next = next.max(self.proven_kbps * 0.6);
             }
             self.kbps = next;
@@ -187,7 +224,7 @@ mod tests {
     use super::*;
 
     fn fb(received: u32, lost: u32, kbps: f64, qd_ms: u32) -> Feedback {
-        Feedback { interval_ms: 100, received, lost, bytes: (kbps * 100.0 / 8.0) as u32, queue_delay_us: qd_ms * 1000, frames_lost: 0 }
+        Feedback { interval_ms: 100, received, lost, bytes: (kbps * 100.0 / 8.0) as u32, queue_delay_us: qd_ms * 1000, frames_lost: 0, burst: 0 }
     }
 
     #[test]

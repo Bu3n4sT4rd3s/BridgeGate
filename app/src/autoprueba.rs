@@ -416,6 +416,16 @@ fn local_owner_steps(out: &Path) {
 // ---------------------------------------------------------------- PC2
 
 pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
+    unsafe { std::env::set_var("PUENTE_AUTOPRUEBA_HOST", "1") };
+    // (con varios invitados, el vídeo se reenvía de uno a otro: así se prueba ese camino)
+    if std::env::var_os("PUENTE_RELE").is_none() {
+        unsafe { std::env::set_var("PUENTE_RELE", "forzar") };
+    }
+    // (y que no vuelvan a salir delante mientras dura la prueba)
+    std::thread::spawn(|| loop {
+        let _ = minimize_popups();
+        std::thread::sleep(Duration::from_secs(2));
+    });
     let dir = out.join("pc2");
     let game_log = out.join("juego.log");
     // (y un segundo juego de prueba para la votación de cambiar de juego: en un PC de verdad el
@@ -1428,4 +1438,53 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         let _ = Command::new("taskkill").args(["/F", "/T", "/IM", exe]).creation_flags(0x0800_0000).output();
     }
     Ok(res.iter().all(|s| s.ok) && !res.is_empty())
+}
+
+/// Ventanas del sistema que se quedan delante en el PC de pruebas (p. ej. «Cuenta de Microsoft»)
+/// y tapan el juego: se minimizan (no se cierran). Devuelve cuántas.
+fn minimize_popups() -> usize {
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM},
+        UI::WindowsAndMessaging::{EnumWindows, InternalGetWindowText, IsWindowVisible, SW_MINIMIZE, ShowWindow},
+    };
+    use windows::core::BOOL;
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            let n = &mut *(lp.0 as *mut usize);
+            if IsWindowVisible(hwnd).as_bool() {
+                let mut buf = [0u16; 256];
+                let len = InternalGetWindowText(hwnd, &mut buf).max(0) as usize;
+                let t = String::from_utf16_lossy(&buf[..len]).to_lowercase();
+                if t == "cuenta de microsoft" || t == "microsoft account" {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                    *n += 1;
+                }
+            }
+            BOOL(1)
+        }
+    }
+    let mut n = 0usize;
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut n as *mut usize as isize));
+    }
+    // (la que está en primer plano, aunque no salga en la lista —ventanas de UWP—)
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_SYSCOMMAND, SC_MINIMIZE};
+        let fg = GetForegroundWindow();
+        let mut buf = [0u16; 256];
+        let len = InternalGetWindowText(fg, &mut buf).max(0) as usize;
+        let t = String::from_utf16_lossy(&buf[..len]).to_lowercase();
+        if t == "cuenta de microsoft" || t == "microsoft account" {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            let shown = ShowWindow(fg, SW_MINIMIZE).as_bool();
+            let posted = PostMessageW(Some(fg), WM_SYSCOMMAND, windows::Win32::Foundation::WPARAM(SC_MINIMIZE as usize), LPARAM(0)).is_ok();
+            static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                info!("autoprueba PC2: «{t}» en primer plano (proceso {pid}): minimizar {shown}, mensaje {posted}");
+            }
+            n += 1;
+        }
+    }
+    n
 }

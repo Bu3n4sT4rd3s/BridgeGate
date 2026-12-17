@@ -1,0 +1,51 @@
+name: ffmpeg
+
+# FFmpeg 9.0 para Windows (compartida, como la de BtbN) pero con las cabeceras NVENC 13.0: la oficial
+# exige el driver de NVIDIA 610+ (API 13.1) y con uno anterior NVENC no arranca y se codifica con el
+# de Windows (peor imagen con más Mbps). Con 13.0 basta el 570+ (incluye las GTX 10xx).
+# Se lanza a mano; deja el zip en la Release «ffmpeg» y build.yml lo usa desde ahí.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NOMBRE: ffmpeg-n9.0-nvenc130-win64-gpl-shared
+
+jobs:
+  ffmpeg:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Scripts de BtbN
+        run: |
+          git clone --depth 1 https://github.com/BtbN/FFmpeg-Builds.git b
+          cd b
+          # FFmpeg 9.0 con nv-codec-headers sdk/13.0 (BtbN ya lo hace así para la 8.0 y la 8.1)
+          sed -i 's/elif (( \$FFVER <= 801 )); then/elif (( $FFVER <= 900 )); then/' scripts.d/50-ffnvcodec.sh
+          grep -n 'FFVER <= 900' scripts.d/50-ffnvcodec.sh
+          # el svn de xvid ya no deja descargar (E175013 forbidden) y Puente no lo usa
+          sed -i 's/^ffbuild_enabled() {$/ffbuild_enabled() {\n    return 1/' scripts.d/50-xvid.sh
+          grep -A1 '^ffbuild_enabled' scripts.d/50-xvid.sh
+      - name: Espacio
+        run: cd b && ./util/free_disk_space.sh || true
+      - name: Imagen
+        run: cd b && ./makeimage.sh win64 gpl-shared 9.0
+      - name: Compilar
+        run: cd b && ./build.sh win64 gpl-shared 9.0
+      - name: Empaquetar
+        run: |
+          cd b/artifacts
+          ls -la
+          unzip -q ffmpeg-*.zip
+          dir=$(find . -maxdepth 1 -type d -name 'ffmpeg-*' | head -1)
+          mv "$dir" "$NOMBRE"
+          zip -qr "$NOMBRE.zip" "$NOMBRE"
+          ls "$NOMBRE/bin"
+      - name: Publicar en la Release «ffmpeg»
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ffmpeg -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create ffmpeg -R "$GITHUB_REPOSITORY" --title "FFmpeg (para compilar)" --notes "FFmpeg 9.0 con NVENC para drivers 570+" --prerelease
+          gh release upload ffmpeg "b/artifacts/$NOMBRE.zip" -R "$GITHUB_REPOSITORY" --clobber

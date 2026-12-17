@@ -7,6 +7,11 @@
 //! `max_num_reorder_frames = 0` (el host nunca usa fotogramas B), como hacen otros clientes de
 //! streaming con decodificadores por hardware.
 
+/// Fotogramas de referencia que prepara el decodificador (`video.rs`). Los PCs con NVIDIA anuncian
+/// hasta 16 desde la 472 (para recuperar pérdidas sin fotograma clave), pero cada fotograma solo usa
+/// el anterior: en el SPS se deja este máximo.
+pub const MAX_REFS: u32 = 4;
+
 /// Devuelve la unidad (Annex B) con sus SPS arreglados, o `None` si no había nada que cambiar.
 pub fn arreglar(au: &[u8]) -> Option<Vec<u8>> {
     // (el SPS va al principio de los fotogramas clave: no recorrer entero cada fotograma)
@@ -162,7 +167,11 @@ impl Escritor {
     }
     /// Copia los primeros `n` bits de `d`.
     fn copiar(&mut self, d: &[u8], n: usize) {
-        for p in 0..n {
+        self.copiar_tramo(d, 0, n);
+    }
+    /// Copia los bits de `d` desde `a` hasta `z` (sin incluirlo).
+    fn copiar_tramo(&mut self, d: &[u8], a: usize, z: usize) {
+        for p in a..z {
             self.bit(((d[p / 8] >> (7 - p % 8)) & 1) as u32);
         }
     }
@@ -175,8 +184,9 @@ impl Escritor {
     }
 }
 
-/// Lee el SPS (sin prevención) hasta `vui_parameters_present_flag`: (posición de ese bit, refs).
-fn cabecera(rbsp: &[u8]) -> Option<(usize, u32)> {
+/// Lee el SPS (sin prevención) hasta `vui_parameters_present_flag`: (posición de ese bit, refs,
+/// tramo de bits donde están escritas las refs).
+fn cabecera(rbsp: &[u8]) -> Option<(usize, u32, (usize, usize))> {
     let mut b = Lector { d: rbsp, p: 0 };
     let profile = b.bits(8)?;
     b.bits(16)?;
@@ -216,7 +226,9 @@ fn cabecera(rbsp: &[u8]) -> Option<(usize, u32)> {
             b.se()?;
         }
     }
+    let ini = b.p;
     let refs = b.ue()?;
+    let tramo = (ini, b.p);
     b.bit()?;
     b.ue()?;
     b.ue()?;
@@ -229,13 +241,23 @@ fn cabecera(rbsp: &[u8]) -> Option<(usize, u32)> {
             b.ue()?;
         }
     }
-    Some((b.p, refs))
+    Some((b.p, refs, tramo))
 }
 
 /// `nal` = cabecera (1 byte) + carga con prevención. Devuelve el NAL nuevo o `None`.
 fn arreglar_sps(nal: &[u8]) -> Option<Vec<u8>> {
-    let rbsp = sin_prevencion(&nal[1..]);
-    let (pos_vui, refs) = cabecera(&rbsp)?;
+    let mut rbsp = sin_prevencion(&nal[1..]);
+    let (mut pos_vui, mut refs, (ini, fin)) = cabecera(&rbsp)?;
+    let recortado = refs > MAX_REFS;
+    if recortado {
+        let mut w = Escritor::default();
+        w.copiar(&rbsp, ini);
+        w.ue(MAX_REFS);
+        let total = rbsp.len() * 8;
+        w.copiar_tramo(&rbsp, fin, total);
+        rbsp = w.d;
+        (pos_vui, refs, _) = cabecera(&rbsp)?;
+    }
     let buf = refs.max(1);
     let mut b = Lector { d: &rbsp, p: pos_vui };
     let mut w = Escritor::default();
@@ -288,7 +310,7 @@ fn arreglar_sps(nal: &[u8]) -> Option<Vec<u8>> {
             let v = [b.ue()?, b.ue()?, b.ue()?, b.ue()?];
             let reorder = b.ue()?;
             let dec = b.ue()?;
-            if reorder == 0 && dec >= 1 {
+            if reorder == 0 && dec >= 1 && dec <= MAX_REFS && !recortado {
                 return None; // ya está bien
             }
             (mv, v)
@@ -324,7 +346,7 @@ mod tests {
     fn sin_vui(au: &[u8]) -> Vec<u8> {
         let (s, e) = partir(au)[0];
         let rbsp = sin_prevencion(&au[s + 1..e]);
-        let (pos, _) = cabecera(&rbsp).unwrap();
+        let (pos, _, _) = cabecera(&rbsp).unwrap();
         let mut w = Escritor::default();
         w.copiar(&rbsp, pos);
         w.bit(0);
@@ -347,6 +369,31 @@ mod tests {
         let a = arreglar(&s).expect("cambia");
         assert_eq!(crate::video::sps_size(&a), Some((960, 544)));
         assert!(arreglar(&a).is_none());
+    }
+
+    /// Como los de NVENC desde la 472: 16 referencias, con y sin VUI.
+    #[test]
+    fn recorta_referencias() {
+        for base in [X264.to_vec(), sin_vui(&X264), arreglar(&X264).unwrap()] {
+            let (s, e) = partir(&base)[0];
+            let rbsp = sin_prevencion(&base[s + 1..e]);
+            let (_, _, (ini, fin)) = cabecera(&rbsp).unwrap();
+            let mut w = Escritor::default();
+            w.copiar(&rbsp, ini);
+            w.ue(16);
+            w.copiar_tramo(&rbsp, fin, rbsp.len() * 8);
+            let mut au = vec![0, 0, 0, 1, base[s]];
+            au.extend_from_slice(&con_prevencion(&w.d));
+            let refs = |au: &[u8]| {
+                let (s, e) = partir(au)[0];
+                cabecera(&sin_prevencion(&au[s + 1..e])).unwrap().1
+            };
+            assert_eq!(refs(&au), 16);
+            let a = arreglar(&au).expect("cambia");
+            assert_eq!(refs(&a), MAX_REFS);
+            assert_eq!(crate::video::sps_size(&a), Some((960, 544)));
+            assert!(arreglar(&a).is_none(), "ya arreglado: no cambia más");
+        }
     }
 
     #[test]

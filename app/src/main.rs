@@ -18,6 +18,8 @@ mod atajos;
 mod auth;
 mod calidad;
 mod cc;
+#[cfg(test)]
+mod simred;
 mod connect;
 mod ice;
 mod controls;
@@ -26,6 +28,7 @@ mod latencia;
 mod library;
 mod net;
 mod pacer;
+mod relevo;
 mod profile;
 mod room;
 mod emu;

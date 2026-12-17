@@ -109,6 +109,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
         codecs: vec!["h264".into()],
         build: crate::update::BUILD,
         kbd: String::new(),
+        relay: false,
     };
     info!("vita: conectado con «{}»; pidiendo {}x{} {} fps {} kbps h264", conn.peer_name, ANCHO, ALTO, hello.fps, hello.bitrate_kbps);
     let random: [u8; 32] = rand::random();
@@ -174,12 +175,15 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     let mut buf = vec![0u8; 2048];
     let mut configured: Option<Config> = None;
     let mut reasm = Reassembler::default();
+    // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
+    let mut room_asm = crate::library::BlobAssembler::default();
     let t0 = Instant::now() - Duration::from_secs(2);
     let (mut last_hello, mut last_ping, mut last_idr, mut last_mode, mut last_pad) = (t0, t0, t0, t0, t0);
     let mut sent_pad: Option<PadState> = None;
     let mut fb_t = Instant::now();
     let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
     let mut max_seq = 0u64;
+    let mut fb_burst = 0u16;
     let mut frames_lost_sent = 0u64;
     let (mut sec_recv, mut sec_lost, mut sec_bytes, mut sec_t) = (0u64, 0u64, 0u64, Instant::now());
     let mut last_rx = Instant::now();
@@ -240,6 +244,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                 bytes: fb_bytes,
                 queue_delay_us: 0,
                 frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
+                burst: std::mem::take(&mut fb_burst),
             };
             frames_lost_sent = reasm.frames_lost;
             send(&mut tx, kind::FEEDBACK, &fb.encode(), &mut out);
@@ -295,6 +300,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
             if max_seq > 0 {
                 let gap = (seq - max_seq - 1).min(10_000) as u32;
                 fb_lost += gap;
+                fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
                 sec_lost += gap as u64;
             }
             max_seq = seq;
@@ -319,6 +325,8 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                     info!("configuración: {} ({}) {}x{} {} fps {} kbps", cfg.codec, cfg.encoder, cfg.width, cfg.height, cfg.fps, cfg.bitrate_kbps);
                     let same = configured.as_ref().is_some_and(|c| c.codec == cfg.codec && c.encoder == cfg.encoder);
                     if !same {
+                        // (`reasm.rfi` se queda en false: la Vita guarda solo `sps::MAX_REFS` fotogramas y
+                        // el de recuperación puede apoyarse en uno más antiguo; se piden fotogramas clave)
                         reasm = Reassembler::default();
                         let _ = vtx.send(VideoMsg::Codec(cfg.codec.clone()));
                     }
@@ -330,7 +338,12 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                     dg_inicio.get_or_insert_with(Instant::now);
                 }
             }
-            kind::VIDEO if configured.is_some() => match reasm.push(payload) {
+            kind::VIDEO if configured.is_some() => {
+                // recuperación que pidió otro invitado: puede usar un fotograma que aquí ya no está
+                if net::FragHeader::read(payload).is_some_and(|(h, _)| h.flags & net::FLAG_RECOVERY != 0) {
+                    pide_idr.store(true, Ordering::Relaxed);
+                }
+                match reasm.push(payload) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
                         dg_rx += 1;
@@ -348,7 +361,8 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                     }
                 }
                 Reassembled::Nothing => {}
-            },
+                }
+            }
             kind::PONG if payload.len() >= 16 => {
                 let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 estado.lock().unwrap().rtt_us = net::mono_us().saturating_sub(t_cli);
@@ -371,8 +385,16 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                 lib.on_status(payload);
                 estado.lock().unwrap().status = lib.status.clone();
             }
-            kind::ROOM => {
-                if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(payload) {
+            kind::ROOM | kind::ROOM_PART => {
+                let whole = if k == kind::ROOM_PART {
+                    match room_asm.push(payload) {
+                        Some(crate::library::Blob::Done(_, d)) => d,
+                        _ => continue,
+                    }
+                } else {
+                    payload.to_vec()
+                };
+                if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(&whole) {
                     estado.lock().unwrap().room = Some(v);
                 }
             }

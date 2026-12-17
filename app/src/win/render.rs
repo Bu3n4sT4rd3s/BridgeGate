@@ -146,6 +146,16 @@ impl Renderer {
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
             )?);
+            // Si la imagen llega más pequeña que la ventana (poca red o resolución baja), que la
+            // gráfica la agrande con su reescalado inteligente en vez de solo estirarla.
+            if let Some(vp) = &self.vproc
+                && (fsize.0 < self.size.0 || fsize.1 < self.size.1)
+            {
+                match vp.super_resolution() {
+                    Some(who) => tracing::info!("reescalado inteligente de {who}: {}x{} → {}x{}", fsize.0, fsize.1, self.size.0, self.size.1),
+                    None => tracing::debug!("sin reescalado inteligente en esta gráfica"),
+                }
+            }
         }
         let sw_tex = if Decoder::is_hardware(frame) { None } else { Some(self.upload_software(frame)?) };
         let vproc = self.vproc.as_ref().unwrap();

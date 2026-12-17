@@ -136,7 +136,7 @@ mod vita {
                         size: std::mem::size_of::<sce::SceVideodecQueryInitInfoHwAvcdec>() as u32,
                         horizontal: MAX_W,
                         vertical: MAX_H,
-                        numOfRefFrames: 4,
+                        numOfRefFrames: crate::sps::MAX_REFS,
                         numOfStreams: 1,
                     };
                     let r = unsafe { sce::sceVideodecInitLibrary(sce::SCE_VIDEODEC_TYPE_HW_AVCDEC as _, &init) };
@@ -146,7 +146,7 @@ mod vita {
                     *lib = true;
                 }
             }
-            let query = sce::SceAvcdecQueryDecoderInfo { horizontal: MAX_W, vertical: MAX_H, numOfRefFrames: 4 };
+            let query = sce::SceAvcdecQueryDecoderInfo { horizontal: MAX_W, vertical: MAX_H, numOfRefFrames: crate::sps::MAX_REFS };
             let mut info = sce::SceAvcdecDecoderInfo { frameMemSize: 0 };
             let r = unsafe { sce::sceAvcdecQueryDecoderMemSize(sce::SCE_VIDEODEC_TYPE_HW_AVCDEC as _, &query, &mut info) };
             if r < 0 {

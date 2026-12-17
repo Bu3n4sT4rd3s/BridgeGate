@@ -94,6 +94,10 @@ pub struct Member {
     pub joined: u64,
     /// Invitado (entró con invitación o código): su nombre es el de su usuario, no el del perfil.
     pub guest: bool,
+    /// Invitado que es amigo del dueño (comprobado por la identidad de su PC).
+    pub friend: bool,
+    /// Identidad de su PC (para los bloqueos; vacío si no es un invitado).
+    pub ident: String,
     /// Cuántos PCs tiene su cuenta (1 → se le ve solo por el usuario).
     pub pcs: usize,
     /// Espectador: solo ve (sin mando, teclado ni ratón).
@@ -125,6 +129,8 @@ pub struct Room {
     pub banned: HashSet<String>,
     /// Sala cerrada: no entra nadie más.
     pub closed: bool,
+    /// Amigo que hace de admin porque el de verdad se fue (lo devuelve cuando vuelve un PC del dueño).
+    stand_in: Option<u32>,
     /// Mandos de los que no son admin bloqueados (p. ej. en los menús del juego).
     pub pads_locked: bool,
     next_id: u32,
@@ -143,6 +149,8 @@ pub struct Room {
     pub started: u64,
     pub players_seen: Vec<String>,
     pub games_seen: Vec<String>,
+    /// El rato con un juego abierto.
+    pub clock: crate::profile::PlayClock,
     // ---- lobby
     /// Plazas de jugador (lo pone el host antes de añadir; 0 = 4).
     pub max: u8,
@@ -519,7 +527,8 @@ impl Room {
     }
 
     /// Añade a alguien. Si es el mismo PC1 que ya estaba (reconexión), hereda su papel y el viejo
-    /// se corta. El primero de la sala es admin y tiene el teclado.
+    /// se corta. El primero de la sala es admin y tiene el teclado (un invitado con código, nunca:
+    /// solo si se lo dan).
     pub fn add(&mut self, mut m: Member) -> u32 {
         if let Some(old) = self.members.iter_mut().find(|o| o.peer_key == m.peer_key) {
             m.admin = old.admin;
@@ -527,11 +536,42 @@ impl Room {
             old.admin = false;
             old.keyboard = false;
             old.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            let old = old.id;
+            if self.stand_in == Some(old) {
+                self.stand_in = Some(m.id);
+            }
+            // su voto (o la votación para echarle) sigue siendo el mismo: no vota dos veces
+            if let Some(v) = &mut self.vote {
+                if v.yes.remove(&old) {
+                    v.yes.insert(m.id);
+                }
+                if v.no.remove(&old) {
+                    v.no.insert(m.id);
+                }
+                if v.by == old {
+                    v.by = m.id;
+                }
+                if let VoteKind::Kick { id, .. } = &mut v.kind {
+                    if *id == old {
+                        *id = m.id;
+                    }
+                }
+            }
         }
-        if self.admin().is_none() {
+        // vuelve un PC del dueño: recupera el mando de la sala y el teclado
+        if !m.guest && self.stand_in.take().is_some() {
+            for o in &mut self.members {
+                o.admin = false;
+                o.keyboard = false;
+            }
             m.admin = true;
+            m.keyboard = true;
         }
-        if !self.members.iter().any(|o| o.keyboard) {
+        if !m.admin && self.admin().is_none() && (!m.guest || m.friend) {
+            m.admin = true;
+            self.stand_in = m.guest.then_some(m.id);
+        }
+        if m.admin && !self.members.iter().any(|o| o.keyboard) {
             m.keyboard = true;
         }
         let id = m.id;
@@ -540,6 +580,7 @@ impl Room {
             self.started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             self.players_seen.clear();
             self.games_seen.clear();
+            self.clock = Default::default();
         }
         let l = m.label();
         if !self.players_seen.contains(&l) {
@@ -622,6 +663,17 @@ impl Room {
         n
     }
 
+    /// Huecos con jugador, desde 0 (J1 = 0).
+    pub fn occupied(&self) -> Vec<usize> {
+        self.slots.values().filter(|&&n| n > 0).map(|&n| n as usize - 1).collect()
+    }
+
+    /// Huecos de jugadores que juegan desde otro PC (sin el dueño en sesión local: él usa los
+    /// mandos de verdad del PC, que no hay que guardarle).
+    pub fn occupied_remote(&self) -> Vec<usize> {
+        self.slots.iter().filter(|(id, n)| **n > 0 && !self.members.iter().any(|m| m.id == **id && m.peer_key == LOCAL_KEY)).map(|(_, &n)| n as usize - 1).collect()
+    }
+
     /// Hueco de un jugador (0 = espectador / sin hueco).
     pub fn slot(&self, id: u32) -> u8 {
         self.slots.get(&id).copied().unwrap_or(0)
@@ -647,14 +699,18 @@ impl Room {
         }
     }
 
-    /// Quita a alguien (al terminar su sesión). Si era admin o tenía el teclado, pasan al que
-    /// lleve más tiempo. Al vaciarse, se olvidan los bloqueos y se reabre.
+    /// Quita a alguien (al terminar su sesión). Si era admin, pasa a serlo otro PC del dueño, un amigo
+    /// o nadie (nunca quien entró con código). Al vaciarse, se olvidan los bloqueos y se reabre.
     pub fn remove(&mut self, id: u32) {
         let Some(i) = self.members.iter().position(|m| m.id == id) else { return };
         let m = self.members.remove(i);
         self.queue.retain(|q| *q != id);
         self.wants_play.remove(&id);
         self.ready.remove(&id);
+        if let Some(v) = &mut self.vote {
+            v.yes.remove(&id);
+            v.no.remove(&id);
+        }
         if let Some(sl) = self.slots.remove(&id) {
             // (si vuelve el mismo PC en unos minutos, recupera su hueco)
             if !m.stop.load(std::sync::atomic::Ordering::SeqCst) || m.kick.lock().unwrap().is_none() {
@@ -665,14 +721,19 @@ impl Room {
         if !self.members.is_empty() && !self.members.iter().any(|x| x.peer_key == m.peer_key) {
             self.post_system(&format!("«{}» ha salido", m.label()));
         }
-        if m.admin && let Some(n) = self.members.first_mut() {
-            n.admin = true;
+        if m.admin {
+            let i = self.members.iter().position(|x| !x.guest).or_else(|| self.members.iter().position(|x| x.friend));
+            self.stand_in = i.map(|i| &self.members[i]).filter(|x| x.guest).map(|x| x.id);
+            if let Some(i) = i {
+                self.members[i].admin = true;
+            }
         }
         if m.keyboard && let Some(n) = self.members.iter_mut().find(|x| x.admin) {
             n.keyboard = true;
         }
         if self.members.is_empty() {
             self.banned.clear();
+            self.stand_in = None;
             self.closed = false;
             self.chat.clear();
             self.vote = None;
@@ -775,6 +836,12 @@ impl Room {
         let owner = by.is_none();
         let admin = owner || by.is_some_and(|b| self.is_admin(b));
         let need_admin = || if admin { Ok(()) } else { Err("solo el admin de la partida puede hacerlo".to_string()) };
+        // (ajustes que se quedan guardados en el PC: quien hace de admin en su ausencia no los toca)
+        let stand_in = by.is_some() && by == self.stand_in;
+        let need_owner = || {
+            need_admin()?;
+            if stand_in { Err("eso solo lo puede cambiar el dueño del PC".to_string()) } else { Ok(()) }
+        };
         let r = match *cmd {
             // pedir el teclado: le llega al admin (lo da con «Dar teclado»)
             RoomCmd::RequestKeyboard => {
@@ -829,9 +896,13 @@ impl Room {
                     return Err("al admin solo lo puede echar el dueño del PC".into());
                 }
                 let ban = matches!(cmd, RoomCmd::Ban { .. });
-                let (key, kick, stop) = (target.peer_key.clone(), target.kick.clone(), target.stop.clone());
+                let (key, ident, kick, stop) = (target.peer_key.clone(), target.ident.clone(), target.kick.clone(), target.stop.clone());
                 if ban {
                     self.banned.insert(key);
+                    // (y su PC, aunque cambie de clave de conexión)
+                    if !ident.is_empty() {
+                        self.banned.insert(ident);
+                    }
                 }
                 *kick.lock().unwrap() = Some(if ban { "te han bloqueado en esta partida".into() } else { "te han expulsado de la partida".into() });
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -864,6 +935,7 @@ impl Room {
                 for m in &mut self.members {
                     m.admin = m.id == id;
                 }
+                self.stand_in = None;
                 Applied::Nothing
             }
             RoomCmd::LockPads { on } => {
@@ -880,14 +952,14 @@ impl Room {
                 Applied::Nothing
             }
             RoomCmd::Max { max } => {
-                need_admin()?;
+                need_owner()?;
                 // (se ve ya en la sala, sin esperar a la siguiente vuelta de las sesiones)
                 self.max = max.clamp(1, 8);
                 self.version += 1;
                 Applied::Max(max.clamp(1, 8))
             }
             RoomCmd::GuestsLaunch { on } => {
-                need_admin()?;
+                need_owner()?;
                 Applied::GuestsLaunch(on)
             }
             RoomCmd::Approve { id, ok } => {
@@ -938,7 +1010,7 @@ impl Room {
                 Applied::Nothing
             }
             RoomCmd::MaxSpectators { max } => {
-                need_admin()?;
+                need_owner()?;
                 Applied::MaxSpectators(max.min(16))
             }
             RoomCmd::StartVote { ref vote } => {
@@ -987,7 +1059,7 @@ impl Room {
                 return Ok(self.vote_outcome());
             }
             RoomCmd::OthersInvite { on } => {
-                need_admin()?;
+                need_owner()?;
                 Applied::OthersInvite(on)
             }
         };
@@ -1016,6 +1088,10 @@ mod tests {
     use super::*;
 
     fn member(room: &mut Room, key: &str) -> u32 {
+        member_as(room, key, false, false)
+    }
+
+    fn member_as(room: &mut Room, key: &str, guest: bool, friend: bool) -> u32 {
         let (tx, _rx) = mpsc::channel();
         let id = room.next_id();
         room.add(Member {
@@ -1027,7 +1103,9 @@ mod tests {
             keyboard: false,
             wants_keyboard: false,
             joined: 0,
-            guest: false,
+            guest,
+            friend,
+            ident: if guest { format!("ID-{key}") } else { String::new() },
             pcs: 1,
             spectator: false,
             muted: false,
@@ -1137,6 +1215,54 @@ mod tests {
             r.remove(id);
         }
         assert!(r.can_join("b", 4).is_ok() && !r.closed);
+    }
+
+    /// Si el dueño pierde la conexión, un desconocido con código no se queda con su PC.
+    #[test]
+    fn sin_dueno_no_manda_un_desconocido() {
+        let mut r = Room::default();
+        let me = member(&mut r, "mi-portatil");
+        let cod = member_as(&mut r, "codigo", true, false);
+        r.remove(me);
+        assert!(r.admin().is_none() && !r.has_keyboard(cod));
+        let cod2 = member_as(&mut r, "codigo2", true, false);
+        assert!(r.admin().is_none() && !r.has_keyboard(cod2), "ni uno que entre después");
+        // vuelve el dueño: admin y teclado
+        let me = member(&mut r, "mi-portatil");
+        assert!(r.is_admin(me) && r.has_keyboard(me));
+        // con un amigo en la sala, hace de admin mientras tanto… sin tocar los ajustes del PC
+        let ana = member_as(&mut r, "ana", true, true);
+        r.remove(me);
+        assert!(r.is_admin(ana) && r.has_keyboard(ana) && !r.is_admin(cod));
+        assert!(r.apply(Some(ana), &RoomCmd::GuestsLaunch { on: true }).is_err());
+        assert!(r.apply(Some(ana), &RoomCmd::LockPads { on: true }).is_ok());
+        let ana = member_as(&mut r, "ana", true, true);
+        assert!(r.is_admin(ana), "reconectar no le quita el papel");
+        assert!(r.apply(Some(ana), &RoomCmd::Max { max: 8 }).is_err());
+        // …y se lo devuelve al dueño
+        let me = member(&mut r, "mi-portatil");
+        assert!(r.is_admin(me) && r.has_keyboard(me) && !r.is_admin(ana) && !r.has_keyboard(ana));
+        // si el dueño se lo da a propósito, es admin del todo
+        r.apply(Some(me), &RoomCmd::Admin { id: ana }).unwrap();
+        assert!(r.apply(Some(ana), &RoomCmd::GuestsLaunch { on: true }).is_ok());
+    }
+
+    #[test]
+    fn bloqueo_y_voto_al_reconectar() {
+        let mut r = Room::default();
+        let a = member(&mut r, "a");
+        let b = member_as(&mut r, "b", true, false);
+        let _c = member_as(&mut r, "c", true, false);
+        let _d = member_as(&mut r, "d", true, false);
+        // 4 votantes: hacen falta 3 síes; b vota, reconecta y vuelve a votar: sigue siendo uno
+        r.apply(Some(b), &RoomCmd::StartVote { vote: VoteKind::Game { id: "x".into(), name: "X".into() } }).unwrap();
+        let b2 = member_as(&mut r, "b", true, false);
+        r.remove(b);
+        r.apply(Some(b2), &RoomCmd::Cast { yes: true }).unwrap();
+        assert_eq!(r.vote.as_ref().unwrap().yes.len(), 1);
+        // bloqueado: ni con otra clave de conexión
+        r.apply(Some(a), &RoomCmd::Ban { id: b2 }).unwrap();
+        assert!(r.banned.contains("b") && r.banned.contains("ID-b"));
     }
 
     #[test]

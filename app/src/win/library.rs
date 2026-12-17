@@ -859,7 +859,8 @@ fn emulators() -> Vec<Entry> {
 // ---------------------------------------------------------------- lista (en caché)
 
 struct Cache {
-    at: Instant,
+    /// None = caducada.
+    at: Option<Instant>,
     entries: Vec<Entry>,
     version: u32,
 }
@@ -868,7 +869,7 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 fn invalidate() {
     if let Some(c) = CACHE.lock().unwrap().as_mut() {
-        c.at = Instant::now() - Duration::from_secs(3600);
+        c.at = None;
     }
 }
 
@@ -892,7 +893,7 @@ fn no_juegos() {
 
 fn entries() -> (u32, Vec<Entry>) {
     let mut c = CACHE.lock().unwrap();
-    if let Some(c) = c.as_ref().filter(|c| c.at.elapsed() < Duration::from_secs(300)) {
+    if let Some(c) = c.as_ref().filter(|c| c.at.is_some_and(|t| t.elapsed() < Duration::from_secs(300))) {
         return (c.version, c.entries.clone());
     }
     let t = Instant::now();
@@ -915,7 +916,7 @@ fn entries() -> (u32, Vec<Entry>) {
         let names: Vec<String> = all.iter().map(|e| format!("{} [{}]", e.game.name, e.game.source)).collect();
         info!("biblioteca: {} juegos: {}", all.len(), names.join(" · "));
     }
-    *c = Some(Cache { at: Instant::now(), entries: all.clone(), version });
+    *c = Some(Cache { at: Some(Instant::now()), entries: all.clone(), version });
     (version, all)
 }
 
@@ -1092,6 +1093,22 @@ fn processes() -> Vec<(u32, String)> {
         let _ = CloseHandle(snap);
     }
     out
+}
+
+/// El proceso que abrió a este.
+fn parent_pid(pid: u32) -> Option<u32> {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut pe).is_ok();
+        let mut out = None;
+        while ok && out.is_none() {
+            out = (pe.th32ProcessID == pid).then_some(pe.th32ParentProcessID);
+            ok = Process32NextW(snap, &mut pe).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        out
+    }
 }
 
 /// (XP) Juegos de la biblioteca que están abiertos ahora mismo, se hayan abierto desde Puente o no.
@@ -1333,6 +1350,10 @@ struct Running {
     extra: Vec<(u32, String)>,
     /// Ya ha tenido ventana: hasta entonces sigue «abriendo» (lanzador, inicio de sesión…).
     shown: bool,
+    /// Se le ha visto alguna ventana (`shown` también se pone a los 3 min sin verla).
+    had_window: bool,
+    /// Se abrió fuera de Puente: solo valen los programas de su carpeta.
+    adopted: bool,
     /// Última vez que estuvo en primer plano (para «jugando a…» en el perfil).
     last_fg: Instant,
 }
@@ -1380,7 +1401,7 @@ fn running_pids() -> Vec<u32> {
 }
 
 /// La ventana del frente, si parece el juego recién abierto aunque no sea de su carpeta: grande, de
-/// un proceso que no estaba antes y que no es un lanzador ni un navegador.
+/// un proceso que no estaba antes, que no ha abierto el usuario y que no es un lanzador ni un navegador.
 fn foreground_newcomer(before: &[u32]) -> Option<(u32, String)> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     let (hwnd, pid) = unsafe {
@@ -1399,8 +1420,14 @@ fn foreground_newcomer(before: &[u32]) -> Option<(u32, String)> {
     if r.right - r.left < 640 || r.bottom - r.top < 400 {
         return None;
     }
-    let path = processes().into_iter().find(|(p, _)| *p == pid)?.1;
+    let procs = processes();
+    let path_of = |id: u32| procs.iter().find(|(p, _)| *p == id).map(|(_, p)| p.clone());
+    let path = path_of(pid)?;
     let f = exe_file(&path);
+    let parent = parent_pid(pid).and_then(path_of).map(|p| exe_file(&p)).unwrap_or_default();
+    if crate::library::is_user_app(&f, &parent) {
+        return None;
+    }
     if NOT_GAME.contains(&f.as_str()) || path.to_lowercase().contains("\\windows\\") {
         return None;
     }
@@ -1494,6 +1521,8 @@ fn not_ready(e: &Entry) -> Option<String> {
 
 pub fn launch_from(id: &str, remote: bool) {
     let (_, all) = entries();
+    // (antes de bloquear el estado: estas dos también lo consultan)
+    let visible = game_window().is_some() || minimized_game_window().is_some();
     let mut st = STATE.lock().unwrap();
     let Some(e) = all.into_iter().find(|e| e.game.id == id) else {
         set_status(&mut st, "error", "", "ese juego ya no está en la biblioteca");
@@ -1505,8 +1534,14 @@ pub fn launch_from(id: &str, remote: bool) {
         info!("juego: {} se vuelve a abrir (estaba cerrándose)", e.game.name);
         st.running = None;
     }
+    // (tuvo ventana y ya no: solo queda algún proceso suyo de fondo, no hay nada que traer al frente)
+    if st.running.as_ref().is_some_and(|r| r.game.id == e.game.id && r.had_window && !visible) {
+        info!("juego: {} se vuelve a abrir (ya no tenía ventana)", e.game.name);
+        st.running = None;
+    }
     if st.running.as_ref().is_some_and(|r| r.game.id == e.game.id) {
         // Ya abierto: solo traerlo al frente.
+        info!("juego: {} ya estaba abierto: se trae al frente", e.game.name);
         if let Some(r) = st.running.as_mut() {
             r.focused = false;
         }
@@ -1580,7 +1615,7 @@ pub fn launch_from(id: &str, remote: bool) {
         }
     }
     crate::profile::mark_played(&e.game.id);
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, had_window: false, adopted: false, last_fg: Instant::now() });
     set_status(&mut st, "abriendo", &name, "");
 }
 
@@ -1730,7 +1765,7 @@ pub fn tick() -> GameStatus {
             adopt_foreground(&mut st);
         }
         let Some(r) = st.running.as_ref() else { return st.status.clone() };
-        (r.dir.clone(), r.extra.clone(), r.before.clone(), r.closing.is_none() && r.started.elapsed() < Duration::from_secs(20 * 60))
+        (r.dir.clone(), r.extra.clone(), r.before.clone(), !r.adopted && r.closing.is_none() && r.started.elapsed() < Duration::from_secs(20 * 60))
     };
     // (recorrer los procesos tarda 50-500 ms: sin el candado puesto, o `status()` esperaba y con
     // él el bucle de la sesión del PC2: los mandos y la imagen llegaban a tirones)
@@ -1763,6 +1798,7 @@ pub fn tick() -> GameStatus {
         r.extra.push(n);
     }
     let name = r.game.name.clone();
+    r.had_window |= has_window;
     // (si en 3 min no se le ve ventana —algunas no las encontramos—, se da por abierto igual)
     if has_window || (!pids.is_empty() && r.started.elapsed() > Duration::from_secs(180)) {
         r.shown = true;
@@ -1882,7 +1918,7 @@ fn adopt_foreground(st: &mut State) {
     let (Some(e), None) = (found.next(), found.next()) else { return };
     let name = e.game.name.clone();
     info!("juego: {name} estaba abierto fuera de Puente (se trata como abierto)");
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, had_window: true, adopted: true, last_fg: Instant::now() });
     set_status(st, "jugando", &name, "");
 }
 
@@ -1932,6 +1968,17 @@ pub fn launcher_window() -> Option<HWND> {
 /// Ventana principal del juego en marcha (para capturar su monitor).
 pub fn game_window() -> Option<HWND> {
     windows_of(&running_pids()).first().copied()
+}
+
+/// El programa dueño de la ventana del juego (el que suele sonar; también minimizado, p. ej. con
+/// el overlay abierto en pantalla completa exclusiva).
+pub fn game_pid() -> Option<u32> {
+    let h = game_window().or_else(minimized_game_window)?;
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+    }
+    (pid != 0).then_some(pid)
 }
 
 /// La ventana del juego si está minimizada (los juegos en pantalla completa exclusiva se minimizan
@@ -2024,4 +2071,31 @@ pub fn overlay_rect() -> Option<(i32, i32, i32, i32)> {
         }
         None
     }
+}
+
+/// Juego de Steam abierto ahora con Steam Input sin desactivar: (appid, nombre). Steam Input se
+/// apodera de los mandos virtuales de los invitados y puede esconder alguno o cambiarlos de orden.
+/// (localconfig.vdf, "UseSteamControllerConfig": "0" = desactivado; se lee como mucho cada 30 s)
+pub fn steam_input_game() -> Option<(String, String)> {
+    static CACHE: Mutex<Option<(Instant, String, bool)>> = Mutex::new(None);
+    let (appid, name) = {
+        let st = STATE.lock().unwrap();
+        let r = st.running.as_ref()?;
+        (r.game.id.strip_prefix("steam:")?.to_string(), r.game.name.clone())
+    };
+    let mut c = CACHE.lock().unwrap();
+    if let Some((t, a, on)) = c.as_ref() {
+        if *a == appid && t.elapsed() < Duration::from_secs(30) {
+            return on.then_some((appid, name));
+        }
+    }
+    let on = (|| {
+        let root = PathBuf::from(reg_str(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")?.replace('/', "\\"));
+        let acc = detected_accounts().0?.0.parse::<u64>().ok()?.checked_sub(76561197960265728)?;
+        let text = std::fs::read_to_string(root.join("userdata").join(acc.to_string()).join("config").join("localconfig.vdf")).ok()?;
+        Some(crate::library::steam_app_values(&text, "UseSteamControllerConfig").get(&appid).is_none_or(|v| v.trim() != "0"))
+    })()
+    .unwrap_or(false);
+    *c = Some((Instant::now(), appid.clone(), on));
+    on.then_some((appid, name))
 }

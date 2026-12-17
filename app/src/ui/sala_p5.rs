@@ -17,6 +17,37 @@ pub(super) struct SessionEnd {
 }
 
 impl App {
+    /// Lleva la cuenta de la sesión en este PC (soy el anfitrión), para el resumen al terminarla.
+    pub(super) fn track_local_session(&mut self) {
+        let view = self.host.as_ref().filter(|h| h.local_id().is_some()).map(|h| h.room_view());
+        match (&mut self.p5_local, view) {
+            (None, Some(_)) => self.p5_local = Some((std::time::Instant::now(), crate::store::now_secs(), Vec::new(), Vec::new())),
+            (Some(s), Some(view)) => {
+                if let Some(v) = view {
+                    for m in v.members.iter().filter(|m| m.id != v.you) {
+                        let n = m.label();
+                        if !s.2.contains(&n) {
+                            s.2.push(n);
+                        }
+                    }
+                }
+                let st = backend::game_status();
+                if st.state == "jugando" && !st.name.is_empty() && !s.3.iter().any(|g| g.0 == st.name) {
+                    s.3.push((st.name.clone(), s.0.elapsed().as_secs()));
+                }
+            }
+            (Some(_), None) => {
+                let (t0, since, people, games) = self.p5_local.take().unwrap();
+                if t0.elapsed().as_secs() >= 20 && p5_style() && self.p5_end.is_none() {
+                    let game = games.first().map(|g| g.0.clone()).unwrap_or_default();
+                    self.p5_end = Some(SessionEnd { game, pc: tx!("Este PC", "This PC"), secs: t0.elapsed().as_secs(), people, image: String::new(), games, since });
+                    self.p5_end_scr = None;
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
     /// Lleva la cuenta de la sesión (para el resumen al desconectar).
     pub(super) fn track_session(&mut self) {
         let playing = matches!(self.conn, Conn::Playing);
@@ -25,6 +56,9 @@ impl App {
                 self.p5_sess = Some((std::time::Instant::now(), crate::store::now_secs(), self.connected_to.clone().unwrap_or_default(), Vec::new(), String::new()));
             }
             (Some(s), true) => {
+                if let Some(sh) = &self.shared {
+                    self.p5_sess_host_end = sh.lock().unwrap().host_ended;
+                }
                 if let Some(sh) = &self.shared {
                     if let Some(room) = sh.lock().unwrap().room.as_ref() {
                         for m in room.members.iter().filter(|m| m.id != room.you) {
@@ -48,7 +82,9 @@ impl App {
             }
             (Some(_), false) => {
                 let (t0, since, pc, people, games) = self.p5_sess.take().unwrap();
-                if self.user_quit && t0.elapsed().as_secs() >= 20 && p5_style() {
+                // (al salir yo o al terminarla el otro PC; no si se ha cortado la conexión)
+                let ended = std::mem::take(&mut self.p5_sess_host_end) || self.shared.as_ref().is_some_and(|sh| sh.lock().unwrap().host_ended);
+                if (self.user_quit || ended) && t0.elapsed().as_secs() >= 20 && p5_style() {
                     let games: Vec<(String, u64)> = games.split('\n').filter(|g| !g.is_empty()).map(|g| { let mut it = g.split('\u{1f}'); (it.next().unwrap_or_default().to_string(), it.next().and_then(|n| n.parse().ok()).unwrap_or(0)) }).collect();
                     self.p5_end = Some(SessionEnd { game: self.play_started.as_ref().map(|p| p.0.clone()).unwrap_or_default(), pc, secs: t0.elapsed().as_secs(), people, image: String::new(), games, since });
                     self.p5_end_scr = None;

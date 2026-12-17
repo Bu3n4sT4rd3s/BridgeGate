@@ -104,6 +104,44 @@ impl VideoProc {
         view.context("vista de salida nula")
     }
 
+    /// Reescalado inteligente de la gráfica al agrandar la imagen (NVIDIA RTX Video Super
+    /// Resolution, Intel Video Super Resolution): con poca red se manda menos resolución y aquí se
+    /// recupera nitidez. Si la gráfica o el driver no lo tienen, no pasa nada (los dos se piden; el
+    /// que no es del fabricante simplemente falla). Devuelve qué fabricante lo ha aceptado.
+    pub fn super_resolution(&self) -> Option<&'static str> {
+        use windows::core::GUID;
+        unsafe {
+            // NVIDIA (como Chrome/Edge): versión 1, método 2 = super resolución, activar.
+            const NV: GUID = GUID::from_values(0xd43ce1b3, 0x1f4b, 0x48ac, [0xba, 0xee, 0xc3, 0xc2, 0x53, 0x95, 0x93, 0x0b]);
+            let nv: [u32; 3] = [1, 2, 1];
+            if self.vctx.VideoProcessorSetStreamExtension(&self.proc_, 0, &NV, 12, nv.as_ptr().cast()) >= 0 {
+                return Some("NVIDIA");
+            }
+            // Intel: versión 3 → modo preproceso → escalado «super resolución».
+            const INTEL: GUID = GUID::from_values(0xedd1d4b9, 0x8659, 0x4cbc, [0xa4, 0xd6, 0x98, 0x59, 0xa2, 0x0a, 0x40, 0x4d]);
+            #[repr(C)]
+            struct Ext {
+                function: u32,
+                param: *const core::ffi::c_void,
+            }
+            let (version, mode, scaling) = (3u32, 1u32, 2u32);
+            let size = std::mem::size_of::<Ext>() as u32;
+            let e = Ext { function: 0x01, param: (&version as *const u32).cast() };
+            if self.vctx.VideoProcessorSetOutputExtension(&self.proc_, &INTEL, size, (&e as *const Ext).cast()) < 0 {
+                return None;
+            }
+            let e = Ext { function: 0x20, param: (&mode as *const u32).cast() };
+            if self.vctx.VideoProcessorSetOutputExtension(&self.proc_, &INTEL, size, (&e as *const Ext).cast()) < 0 {
+                return None;
+            }
+            let e = Ext { function: 0x37, param: (&scaling as *const u32).cast() };
+            if self.vctx.VideoProcessorSetStreamExtension(&self.proc_, 0, &INTEL, size, (&e as *const Ext).cast()) < 0 {
+                return None;
+            }
+            Some("Intel")
+        }
+    }
+
     /// Copia `src` (rectángulo de la entrada) a `dst` (rectángulo de la salida), convirtiendo y
     /// escalando. Lo que queda fuera de `dst` se pinta de negro.
     pub fn blt(

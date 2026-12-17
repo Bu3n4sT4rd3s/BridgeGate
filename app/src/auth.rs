@@ -284,8 +284,8 @@ pub fn verify_password(pw: &str, hash: &str) -> bool {
 
 pub const MIN_PASSWORD: usize = 8;
 
-/// Límite de intentos: 5 fallos seguidos de un mismo PC1 → bloqueado 15 min; más de 20 fallos
-/// en 10 min en total → todo el mundo espera 1 min.
+/// Límite de intentos: 5 fallos seguidos de un mismo PC1 → bloqueado 15 min; más de 20 códigos
+/// fallados en 10 min en total → espera 1 min quien entra con código (los demás no).
 #[derive(Default)]
 pub struct Guard {
     per: HashMap<String, (u32, Option<Instant>)>,
@@ -300,11 +300,6 @@ impl Guard {
     /// `Err(segundos)` si hay que esperar.
     pub fn check(&mut self, who: &str) -> Result<(), u64> {
         let now = Instant::now();
-        if let Some(t) = self.global_until {
-            if t > now {
-                return Err((t - now).as_secs() + 1);
-            }
-        }
         if let Some((_, Some(until))) = self.per.get(who) {
             if *until > now {
                 return Err((*until - now).as_secs() + 1);
@@ -313,14 +308,33 @@ impl Guard {
         Ok(())
     }
 
+    /// Como `check`, para quien entra con un código (además, el límite de todos juntos).
+    pub fn check_codes(&self) -> Result<(), u64> {
+        let now = Instant::now();
+        match self.global_until {
+            Some(t) if t > now => Err((t - now).as_secs() + 1),
+            _ => Ok(()),
+        }
+    }
+
     pub fn fail(&mut self, who: &str) {
         let now = Instant::now();
+        // (que la lista no crezca sin fin)
+        if self.per.len() > 1000 {
+            self.per.retain(|_, (_, until)| until.is_some_and(|t| t > now));
+        }
         let e = self.per.entry(who.to_string()).or_default();
         e.0 += 1;
         if e.0 >= MAX_FAILS {
             e.0 = 0;
             e.1 = Some(now + LOCK);
         }
+    }
+
+    /// Un código (o su contraseña) que no vale: cuenta también para el límite de todos juntos.
+    pub fn fail_code(&mut self, who: &str) {
+        self.fail(who);
+        let now = Instant::now();
         self.global.push_back(now);
         while self.global.front().is_some_and(|t| now - *t > Duration::from_secs(600)) {
             self.global.pop_front();
@@ -401,6 +415,13 @@ mod tests {
         }
         g.fail("pc");
         assert!(g.check("pc").is_err());
+        assert!(g.check("otro").is_ok());
+        // muchos códigos fallados: espera quien entra con código, no mis PCs ni los invitados
+        for i in 0..21 {
+            assert!(g.check_codes().is_ok());
+            g.fail_code(&format!("pc{i}"));
+        }
+        assert!(g.check_codes().is_err());
         assert!(g.check("otro").is_ok());
     }
 
