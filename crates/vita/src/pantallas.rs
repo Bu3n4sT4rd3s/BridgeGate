@@ -550,7 +550,12 @@ impl App {
                 add("", Row::Info { title: t("Compilación", "Build"), value: crate::update::BUILD.to_string() });
                 add("", Row::Info { title: t("Servidor", "Server"), value: if crate::account::online() { t("CONECTADO", "CONNECTED") } else { t("SIN CONEXIÓN", "OFFLINE") } });
                 add("", Row::Note { title: t("Registro", "Log"), help: "ux0:data/puente/puente.log".into() });
-                add("", Row::Note { title: t("Actualizaciones", "Updates"), help: t("De momento se instalan a mano (VPK nuevo con VitaShell).", "For now they're installed by hand (new VPK with VitaShell).") });
+                add("", Row::Group(t("ACTUALIZACIONES", "UPDATES")));
+                add("avisar_ver", Row::Switch { title: t("Avisar cuando haya versión nueva", "Tell me when there's a new version"), help: t("Nunca se instala sola ni durante una partida.", "It never installs by itself or during a game."), on: c.avisar_versiones });
+                match crate::actualizar::ofrecida() {
+                    Some(b) => add("act_inst", Row::Button { title: format!("{} {b}", t("Instalar la versión", "Install version")), help: t("Se descarga, se instala y Bridge;Gate se vuelve a abrir.", "It downloads, installs and Bridge;Gate opens again."), label: t("INSTALAR", "INSTALL") }),
+                    None => add("act_mirar", Row::Button { title: t("Buscar versión nueva", "Check for a new version"), help: String::new(), label: t("BUSCAR", "CHECK") }),
+                }
             }
         }
         let data = p5::ajustes::Data { tab, user, notices: self.avisos_items().iter().filter(|i| i.unread).count(), msg: if self.msg.is_empty() { crate::account::message() } else { Some((self.msg.clone(), false)) }, preview_extra: "", capturing: false };
@@ -613,6 +618,15 @@ impl App {
                 (Row::Switch { on, .. }, "voz") => {
                     c.voice_default = *on;
                     save = true;
+                }
+                (Row::Switch { on, .. }, "avisar_ver") => {
+                    c.avisar_versiones = *on;
+                    save = true;
+                }
+                (_, "act_mirar") if e == Ev::Pressed => crate::actualizar::mirar_ya(),
+                (_, "act_inst") if e == Ev::Pressed => {
+                    p5::sfx::play("confirmar");
+                    crate::actualizar::offer_now();
                 }
                 _ => {}
             }

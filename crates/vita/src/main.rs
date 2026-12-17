@@ -163,6 +163,8 @@ fn main() {
     unsafe {
         std::env::set_var("PUENTE_DIR", dir);
         std::env::set_var("HOSTNAME", "PS Vita");
+        // (las notas de versión vistas, como en el PC: en la carpeta de la app)
+        std::env::set_var("HOME", dir);
     }
     std::panic::set_hook(Box::new(|info| {
         let _ = std::fs::write("ux0:data/puente/panic.txt", format!("{info}\n"));
@@ -178,6 +180,7 @@ fn main() {
         tracing::error!("cuenta: {e:#}");
     }
     let mut app = app::App::new();
+    actualizar::empezar();
     let mut inp = input::Input::default();
     let t0 = Instant::now();
     // (el teclado en pantalla se abre una vez por campo enfocado; ✕ lo vuelve a abrir)
@@ -187,6 +190,10 @@ fn main() {
     let mut intro_pendiente = 0u8;
     let mut prueba_ord = prueba::Prueba::default();
     loop {
+        // versión nueva ya instalada: la app se vuelve a abrir (fuera de una partida)
+        if actualizar::RELANZAR.swap(false, std::sync::atomic::Ordering::SeqCst) && !matches!(app.pantalla, app::Pantalla::Jugando) {
+            actualizar::relanzar();
+        }
         let t = t0.elapsed().as_secs_f64();
         let mut events = Vec::new();
         let (sim, captura) = prueba_ord.tick();

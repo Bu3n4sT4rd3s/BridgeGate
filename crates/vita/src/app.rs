@@ -205,6 +205,13 @@ impl App {
             }
         }
 
+        // versión nueva (actualizar.rs): nunca con una partida o una conexión en marcha
+        let partida = self.conectando.is_some() || matches!(self.pantalla, Pantalla::Jugando) || self.sesion.as_ref().is_some_and(|s| s.viva());
+        crate::actualizar::EN_PARTIDA.store(partida, std::sync::atomic::Ordering::Relaxed);
+        let ctx = root.ctx().clone();
+        // (las notas de la versión nueva, abiertas, se quedan las teclas)
+        let notas_ev = p5::novedades::wants_keys(false).then(|| ctx.input_mut(|i| std::mem::take(&mut i.events)));
+
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| match self.pantalla {
             Pantalla::Arranque => self.arranque(ui),
             Pantalla::Primera => self.primera(ui),
@@ -221,6 +228,23 @@ impl App {
             Pantalla::Perfil => self.perfil_ui(ui),
             Pantalla::Ajustes => self.ajustes_ui(ui),
         });
+        if let Some(ev) = notas_ev {
+            ctx.input_mut(|i| i.events = ev);
+        }
+        let ofrecer = !partida && !matches!(self.pantalla, Pantalla::Arranque | Pantalla::Primera) && self.avisos.is_none() && self.sala.is_none();
+        p5::novedades::show(&ctx, false, ofrecer);
+        // cómo va la actualización (descargando, instalando, un error)
+        if let Some(s) = crate::actualizar::estado_actual().filter(|_| !partida) {
+            let screen = ctx.content_rect();
+            let l = p5::Lienzo::fit(screen);
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("estado_act")));
+            let g = p5::galley(&p, &l, &s, p5::mono(), 20.0, 1.0, p5::B);
+            // (abajo, en el centro: dentro del marco de las pantallas)
+            let r = egui::Rect::from_center_size(l.p(960.0, 1080.0 - 150.0), g.size() + egui::vec2(l.s(24.0), l.s(12.0)));
+            p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(200));
+            p.galley(r.min + egui::vec2(l.s(12.0), l.s(6.0)), g, p5::B);
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
     }
 
     fn arranque(&mut self, ui: &mut egui::Ui) {

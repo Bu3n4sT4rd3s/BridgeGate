@@ -25,6 +25,8 @@ ed25519-dalek = "3.0.0"
 hmac = "0.13.0"
 md-5 = "0.11.0"
 reed-solomon-simd = "3.1.0"
+# (actualizaciones: leer el VPK)
+miniz_oxide = "0.8"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -46,12 +48,15 @@ cpal = { package = "cpal-vita", path = "cpal-shim" }
 tracing-subscriber = { version = "0.3.23", features = ["fmt"] }
 
 [target.'cfg(target_os = "vita")'.dependencies]
-vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceVideodec_stub", "SceSysmodule_stub", "SceSysmem_stub", "SceAudio_stub", "SceAudioIn_stub"] }
+vitasdk-sys = { version = "0.3.3", features = ["SceCtrl_stub", "SceTouch_stub", "SceVideodec_stub", "SceSysmodule_stub", "SceSysmem_stub", "SceAudio_stub", "SceAudioIn_stub", "SceAppMgr_stub"] }
 
 [package.metadata.vita]
 title_id = "BRGT00001"
 title_name = "Bridge;Gate"
 assets = "static"
+# sin «-s»: app «insegura» (HENkaku → homebrew inseguro, como VitaShell), para poder cambiar su
+# propio eboot.bin al actualizarse (actualizar.rs)
+vita_make_fself_flags = []
 
 [profile.release]
 panic = "unwind"

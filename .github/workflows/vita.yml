@@ -1,7 +1,9 @@
 name: vita
 
-# Cliente de PS Vita (crates/vita): compila el VPK en un runner de GitHub (no en los PCs).
-# No publica nada: el VPK queda como artefacto.
+# Cliente de PS Vita (crates/vita): compila el VPK en un runner de GitHub (no en los PCs). En un
+# push a la rama vita, además lo publica: lo firma (como las actualizaciones del PC), crea la
+# Release borrador vita-N (de ahí la recoge el servidor: publicar-actualizacion.sh) y cambia la
+# descarga fija BridgeGate-Vita-beta.vpk. N = la última versión de app/assets/notas.json.
 on:
   push:
     branches: [vita]
@@ -13,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/vita-rust/vitasdk-rs:latest
+    outputs:
+      n: ${{ steps.n.outputs.n }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -23,13 +27,60 @@ jobs:
             crates/vita/target
           key: vita-${{ hashFiles('crates/vita/Cargo.lock') }}
           restore-keys: vita-
+      - name: Número de versión
+        id: n
+        run: |
+          n=$(grep -o '"build": *[0-9]*' app/assets/notas.json | grep -o '[0-9]*' | sort -n | tail -1)
+          echo "n=$n" >> $GITHUB_OUTPUT
+          echo "versión $n"
       - name: Compilar el VPK
         working-directory: crates/vita
+        env:
+          PUENTE_BUILD: ${{ steps.n.outputs.n }}
         run: |
+          cargo test --release
           cargo run --release   # prueba sin pantalla de la interfaz (en el propio runner)
           cargo vita build vpk -- --release
-          ls -la target/armv7-sony-vita-newlibeabihf/release/*.vpk
+          cp target/armv7-sony-vita-newlibeabihf/release/puente-vita.vpk puente-vita-$PUENTE_BUILD.vpk
+          ls -la puente-vita-$PUENTE_BUILD.vpk
       - uses: actions/upload-artifact@v4
         with:
           name: puente-vita-vpk
-          path: crates/vita/target/armv7-sony-vita-newlibeabihf/release/puente-vita.vpk
+          path: crates/vita/puente-vita-${{ steps.n.outputs.n }}.vpk
+
+  publicar:
+    needs: vpk
+    if: github.ref == 'refs/heads/vita' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: puente-vita-vpk
+          path: upd
+      - name: Firmar y publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUENTE_CLAVE_FIRMA: ${{ secrets.PUENTE_CLAVE_FIRMA }}
+          N: ${{ needs.vpk.outputs.n }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$PUENTE_CLAVE_FIRMA" ]; then echo "::error::sin PUENTE_CLAVE_FIRMA"; exit 1; fi
+          pip install --quiet cryptography
+          python3 - <<'PY'
+          import hashlib, json, os
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          n = int(os.environ["N"])
+          data = open(f"upd/puente-vita-{n}.vpk", "rb").read()
+          key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ["PUENTE_CLAVE_FIRMA"].strip()))
+          # (el mismo JSON que serde: build, sha256, size, sin espacios)
+          m = json.dumps({"build": n, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}, separators=(",", ":"))
+          open("upd/ultima.txt", "w").write(m + "\n" + key.sign(m.encode()).hex() + "\n")
+          print(m)
+          PY
+          gh release delete "vita-$N" --repo "$REPO" -y --cleanup-tag 2>/dev/null || true
+          gh release create "vita-$N" upd/puente-vita-$N.vpk upd/ultima.txt --repo "$REPO" --target "${{ github.sha }}" --title "Bridge;Gate para PS Vita $N" --notes "Actualización de la beta de PS Vita." --draft
+          cp upd/puente-vita-$N.vpk upd/BridgeGate-Vita-beta.vpk
+          gh release upload descargar upd/BridgeGate-Vita-beta.vpk --repo "$REPO" --clobber
