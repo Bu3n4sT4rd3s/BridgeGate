@@ -4,6 +4,13 @@ on:
   push:
     # las ramas vita y android (clientes de PS Vita y Android) tienen su propio flujo (vita.yml, android.yml): no gastan el PC2 ni números de compilación
     branches-ignore: [vita, android]
+    # (cambios solo de la página de GitHub: sin compilar ni gastar un número de versión)
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - "herramientas/descargas.md"
+      - "herramientas/capturas/**"
+      - ".github/workflows/ffmpeg.yml"
   workflow_dispatch:
     inputs:
       autoprueba:
@@ -25,8 +32,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Build compartida de FFmpeg 9.0 (BtbN). Debe coincidir con la versión mayor de ffmpeg-sys-next.
-  FFMPEG_BUILD: ffmpeg-n9.0-latest-win64-gpl-shared-9.0
+  # FFmpeg 9.0 compartida con NVENC para drivers 570+ (la compila ffmpeg.yml, Release «ffmpeg»).
+  # Debe coincidir con la versión mayor de ffmpeg-sys-next.
+  FFMPEG_BUILD: ffmpeg-n9.0-nvenc130-win64-gpl-shared
 
 jobs:
   windows:
@@ -65,7 +73,7 @@ jobs:
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           if (-not (Test-Path "C:\ffmpeg\$env:FFMPEG_BUILD\bin")) {
-            $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$env:FFMPEG_BUILD.zip"
+            $url = "https://github.com/${{ github.repository }}/releases/download/ffmpeg/$env:FFMPEG_BUILD.zip"
             Invoke-WebRequest -UseBasicParsing $url -OutFile ffmpeg.zip
             Expand-Archive ffmpeg.zip -DestinationPath C:\ffmpeg -Force
           }

@@ -14,6 +14,8 @@ use std::{
 struct Batch {
     frags: Vec<Vec<u8>>,
     rate_bps: f64,
+    /// Vídeo del grupo (para reenviar): cifrado con su clave y con tipo VIDEO_G.
+    group: Option<Arc<Mutex<Crypto>>>,
 }
 
 pub struct Pacer {
@@ -37,6 +39,9 @@ impl Pacer {
                         // ¿Hay más frames esperando? Entonces vamos tarde: el doble de rápido.
                         let mut rate = batch.rate_bps;
                         if let Ok(more) = rx.try_recv() {
+                            // (si cambia el cifrado, lo que queda sale ya con el nuevo: en el cambio
+                            // se pide un keyframe de todos modos)
+                            batch.group = more.group;
                             batch.frags.extend(more.frags);
                             rate *= 2.0;
                             batch.rate_bps = rate;
@@ -55,7 +60,10 @@ impl Pacer {
                         if frag.len() >= net::FRAG_HEADER {
                             frag[net::SEND_US_OFFSET..net::SEND_US_OFFSET + 8].copy_from_slice(&net::mono_us().to_le_bytes());
                         }
-                        crypto.lock().unwrap().seal(kind::VIDEO, frag, &mut out);
+                        match &batch.group {
+                            Some(g) => g.lock().unwrap().seal(kind::VIDEO_G, frag, &mut out),
+                            None => crypto.lock().unwrap().seal(kind::VIDEO, frag, &mut out),
+                        };
                         transport.send(&out);
                         next = next.max(now) + Duration::from_secs_f64(out.len() as f64 * 8.0 / rate);
                         i += 1;
@@ -68,6 +76,11 @@ impl Pacer {
 
     /// Encola los fragmentos de un frame para enviarlos a `rate_bps`.
     pub fn send(&self, frags: Vec<Vec<u8>>, rate_bps: f64) {
-        let _ = self.tx.send(Batch { frags, rate_bps: rate_bps.max(1_000_000.0) });
+        let _ = self.tx.send(Batch { frags, rate_bps: rate_bps.max(1_000_000.0), group: None });
+    }
+
+    /// Como `send`, pero cifrado con la clave del grupo (este invitado lo reenvía a otros).
+    pub fn send_group(&self, frags: Vec<Vec<u8>>, rate_bps: f64, group: Arc<Mutex<Crypto>>) {
+        let _ = self.tx.send(Batch { frags, rate_bps: rate_bps.max(1_000_000.0), group: Some(group) });
     }
 }

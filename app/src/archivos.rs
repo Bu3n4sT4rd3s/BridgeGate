@@ -6,18 +6,55 @@ use crate::net::{self, Crypto, kind};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-pub fn spawn_file_sender(path: std::path::PathBuf, id: u32, sock: Arc<Transport>, tx: Arc<Mutex<Crypto>>, acks: mpsc::Receiver<Vec<u8>>, sh: crate::library::Shared) {
+/// Archivos por enviar en esta sesión: de uno en uno.
+#[derive(Default)]
+pub struct Envios {
+    now: Option<(u32, mpsc::Sender<Vec<u8>>, std::thread::JoinHandle<()>)>,
+    queue: std::collections::VecDeque<std::path::PathBuf>,
+}
+
+impl Envios {
+    pub fn add(&mut self, path: std::path::PathBuf) {
+        self.queue.push_back(path);
+    }
+
+    /// Empieza el siguiente si no hay ninguno en marcha (llamar a menudo).
+    pub fn tick(&mut self, sock: &Arc<Transport>, tx: &Arc<Mutex<Crypto>>, sh: &crate::library::Shared) {
+        if self.now.as_ref().is_some_and(|(_, _, t)| !t.is_finished()) {
+            return;
+        }
+        self.now = self.queue.pop_front().map(|path| {
+            let (atx, arx) = mpsc::channel();
+            let id: u32 = rand::random::<u32>() & 0x7fff_ffff;
+            (id, atx, spawn_file_sender(path, id, sock.clone(), tx.clone(), arx, sh.clone()))
+        });
+    }
+
+    /// Confirmación del otro PC (FILE_ACK, al menos 8 bytes).
+    pub fn ack(&self, payload: &[u8]) {
+        if let Some((id, atx, _)) = &self.now {
+            if payload[..4] == id.to_le_bytes() {
+                let _ = atx.send(payload.to_vec());
+            }
+        }
+    }
+}
+
+const MAX_FILE: u64 = 2_000_000_000;
+
+fn spawn_file_sender(path: std::path::PathBuf, id: u32, sock: Arc<Transport>, tx: Arc<Mutex<Crypto>>, acks: mpsc::Receiver<Vec<u8>>, sh: crate::library::Shared) -> std::thread::JoinHandle<()> {
     use crate::library::{FILE_CHUNK, FILE_WINDOW, FileMeta, parse_ack};
     let set = move |s: String| sh.lock().unwrap().file_status = s;
     std::thread::spawn(move || {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archivo".into());
-        let data = match std::fs::read(&path) {
-            Ok(d) if d.len() as u64 <= 2_000_000_000 => d,
-            Ok(_) => return set(format!("«{name}» es demasiado grande (máximo 2 GB)")),
+        // (se lee según se envía, sin cargarlo entero en memoria)
+        let (mut file, size) = match std::fs::File::open(&path).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+            Ok((_, n)) if n > MAX_FILE => return set(format!("«{name}» es demasiado grande (máximo 2 GB)")),
+            Ok(x) => x,
             Err(e) => return set(format!("No se puede leer «{name}»: {e}")),
         };
-        let chunks = data.len().div_ceil(FILE_CHUNK).max(1) as u32;
-        let meta = serde_json::to_vec(&FileMeta { id, name: name.clone(), size: data.len() as u64, chunks }).unwrap_or_default();
+        let chunks = size.div_ceil(FILE_CHUNK as u64).max(1) as u32;
+        let meta = serde_json::to_vec(&FileMeta { id, name: name.clone(), size, chunks }).unwrap_or_default();
         let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
         let send = |k: u8, p: &[u8], out: &mut Vec<u8>| {
             tx.lock().unwrap().seal(k, p, out);
@@ -49,10 +86,11 @@ pub fn spawn_file_sender(path: std::path::PathBuf, id: u32, sock: Arc<Transport>
                 next_new += 1;
             }
             for (k, i) in todo.iter().enumerate() {
-                let start = *i as usize * FILE_CHUNK;
                 let mut p = id.to_le_bytes().to_vec();
                 p.extend_from_slice(&i.to_le_bytes());
-                p.extend_from_slice(&data[start..(start + FILE_CHUNK).min(data.len())]);
+                if let Err(e) = read_chunk(&mut file, size, *i, &mut p) {
+                    return set(format!("No se puede leer «{name}»: {e}"));
+                }
                 send(kind::FILE, &p, &mut out);
                 if k % 64 == 63 {
                     std::thread::sleep(Duration::from_millis(1)); // sin ráfagas enormes
@@ -79,5 +117,39 @@ pub fn spawn_file_sender(path: std::path::PathBuf, id: u32, sock: Arc<Transport>
                 Err(_) => return,
             }
         }
-    });
+    })
+}
+
+/// Añade a `out` el trozo `i` de un archivo de `size` bytes.
+fn read_chunk(f: &mut (impl std::io::Read + std::io::Seek), size: u64, i: u32, out: &mut Vec<u8>) -> std::io::Result<()> {
+    let start = i as u64 * crate::library::FILE_CHUNK as u64;
+    let n = size.saturating_sub(start).min(crate::library::FILE_CHUNK as u64) as usize;
+    let at = out.len();
+    out.resize(at + n, 0);
+    f.seek(std::io::SeekFrom::Start(start))?;
+    f.read_exact(&mut out[at..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trozos_de_un_archivo() {
+        let data: Vec<u8> = (0..2500u32).map(|i| i as u8).collect();
+        let mut f = std::io::Cursor::new(data.clone());
+        // desordenados (reenvíos), el último más corto
+        let mut got = vec![Vec::new(); 3];
+        for i in [2u32, 0, 1] {
+            read_chunk(&mut f, 2500, i, &mut got[i as usize]).unwrap();
+        }
+        assert_eq!(got[2].len(), 500);
+        assert_eq!(got.concat(), data);
+        // vacío: un trozo sin nada
+        let mut e = Vec::new();
+        read_chunk(&mut std::io::Cursor::new(Vec::new()), 0, 0, &mut e).unwrap();
+        assert!(e.is_empty());
+        // si el archivo encoge mientras se envía: error, no datos inventados
+        assert!(read_chunk(&mut std::io::Cursor::new(vec![0; 10]), 2500, 0, &mut e).is_err());
+    }
 }

@@ -162,7 +162,7 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
     if !hello.codecs.iter().any(|c| c == "h264") {
         bail!("el cliente no acepta H.264");
     }
-    let cfg = Config { codec: "h264".into(), encoder: "prueba".into(), width: w, height: h, fps, bitrate_kbps: hello.bitrate_kbps, version: net::PROTO_VERSION };
+    let cfg = Config { codec: "h264".into(), encoder: "prueba".into(), width: w, height: h, fps, bitrate_kbps: hello.bitrate_kbps, version: net::PROTO_VERSION, rfi: false };
     let cfg_json = serde_json::to_vec(&cfg)?;
     // sonido de prueba (PUENTE_AUDIO = Ogg Opus de 10 ms por paquete), en bucle
     let audio: Vec<Vec<u8>> = std::env::var("PUENTE_AUDIO").ok().and_then(|p| std::fs::read(p).ok()).map(|d| ogg_packets(&d).into_iter().skip(2).collect()).unwrap_or_default();

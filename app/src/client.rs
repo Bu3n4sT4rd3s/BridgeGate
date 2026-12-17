@@ -726,6 +726,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         codecs: codecs.clone(),
         build: crate::update::BUILD,
         kbd: crate::win::kbd::current_klid(),
+        relay: true,
     };
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
 
@@ -802,7 +803,16 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                 let mut g = s.lock().unwrap();
                 g.running = false;
                 if let Err(e) = r {
+                    // (fallo de la red: se cierra el vídeo y se reconecta)
                     g.error = Some(format!("{e:#}"));
+                    g.lost = true;
+                    g.quit = true;
+                    let h = STREAM_HWND.load(Ordering::SeqCst);
+                    if h != 0 {
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
                 }
             }
         })?
@@ -893,11 +903,11 @@ fn net_loop(
     // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
     let mut room_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
-    let mut clip_asm = crate::library::BlobAssembler::default();
+    let mut clip = crate::library::ClipSync::default();
     let mut clip_seq = win::clipboard::seq();
     let mut clip_last = String::new();
     let mut clip_at = Instant::now();
-    let mut file_acks: Option<(u32, mpsc::Sender<Vec<u8>>)> = None;
+    let mut files = crate::archivos::Envios::default();
     let mut covers = CoverFetcher::default();
     let mut video_shown = shared.is_none();
     let hello_json = serde_json::to_vec(&hello)?;
@@ -907,7 +917,8 @@ fn net_loop(
     let mut reasm = Reassembler::default();
     let mut last_hello = Instant::now() - Duration::from_secs(1);
     let mut last_ping = Instant::now() - Duration::from_secs(1);
-    let mut last_idr = Instant::now() - Duration::from_secs(1);
+    // Pérdidas de vídeo: recuperar sin keyframe si el host sabe; si no, pedir keyframe.
+    let mut recovery = net::Recovery::default();
     let mut best_rtt = u64::MAX;
     let mut best_rtt_at = Instant::now();
     let mut sent_mode: Option<bool> = None;
@@ -917,6 +928,9 @@ fn net_loop(
     let mut fb_t = Instant::now();
     let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
     let mut max_seq = 0u64;
+    // Reenvío entre invitados (el vídeo puede llegar a través de otro invitado).
+    let mut relay = crate::relevo::Relay::default();
+    let mut fb_burst = 0u16;
     let mut frames_lost_sent = 0u64;
     let mut delay = QueueDelay::default();
     let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
@@ -933,10 +947,8 @@ fn net_loop(
             last_ping = Instant::now();
         }
         // Sin keyframe todavía (o perdido): insistir, sin saturar.
-        if configured.is_some() && reasm.waiting_key() && last_idr.elapsed() > Duration::from_millis(250) {
-            tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
-            let _ = sock.send(&out);
-            last_idr = Instant::now();
+        if configured.is_some() {
+            ask_recovery(&mut recovery, &mut reasm, &tx, &sock, &mut out);
         }
         if let Some(inp) = INPUT.get() {
             inp.lock().unwrap().flush_if_due();
@@ -949,6 +961,7 @@ fn net_loop(
                 bytes: fb_bytes,
                 queue_delay_us: delay.take_queue_delay_us(),
                 frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
+                burst: std::mem::take(&mut fb_burst),
             };
             frames_lost_sent = reasm.frames_lost;
             tx.lock().unwrap().seal(kind::FEEDBACK, &fb.encode(), &mut out);
@@ -1024,15 +1037,13 @@ fn net_loop(
                     continue;
                 }
                 if let crate::library::Cmd::SendFile(path) = &c {
-                    if let Some(sh) = &shared {
-                        let (atx, arx) = mpsc::channel();
-                        let id: u32 = rand::random::<u32>() & 0x7fff_ffff;
-                        file_acks = Some((id, atx));
-                        crate::archivos::spawn_file_sender(path.clone(), id, sock.clone(), tx.clone(), arx, sh.clone());
-                    }
+                    files.add(path.clone());
                     continue;
                 }
                 lib.command(c, now);
+            }
+            if let Some(sh) = &shared {
+                files.tick(&sock, &tx, sh);
             }
             // Portapapeles: lo copiado aquí va al PC2.
             if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) && now - clip_at > Duration::from_millis(500) {
@@ -1041,14 +1052,15 @@ fn net_loop(
                 if seq != clip_seq {
                     clip_seq = seq;
                     if let Some(t) = win::clipboard::get_text().filter(|t| *t != clip_last && t.len() <= 100_000) {
-                        for p in crate::library::split_blob("c", t.as_bytes()) {
-                            tx.lock().unwrap().seal(kind::CLIPBOARD, &p, &mut out);
-                            crate::xp::funcion("portapapeles");
-                            let _ = sock.send(&out);
-                        }
+                        crate::xp::funcion("portapapeles");
+                        clip.send(&t, now);
                         clip_last = t;
                     }
                 }
+            }
+            for p in clip.due(now) {
+                tx.lock().unwrap().seal(kind::CLIPBOARD, p, &mut out);
+                let _ = sock.send(&out);
             }
             if CLOSE_GAME.swap(false, Ordering::SeqCst) {
                 lib.command(crate::library::Cmd::Close, now);
@@ -1175,21 +1187,60 @@ fn net_loop(
             }
         }
 
-        let n = match sock.recv(&mut buf, Duration::from_millis(2))? {
-            Some((n, _)) => n,
-            None => continue,
-        };
-        let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
-        // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
-        let seq = rx.last_seq;
-        if seq > max_seq {
-            if max_seq > 0 {
-                let gap = (seq - max_seq - 1).min(10_000) as u32;
-                fb_lost += gap;
-                sec_lost += gap as u64;
-            }
-            max_seq = seq;
+        // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
+        if relay.poll() {
+            reasm.restart();
         }
+        let (n, from_link) = match relay.next_from_link() {
+            Some(p) if p.len() <= buf.len() => {
+                buf[..p.len()].copy_from_slice(&p);
+                (p.len(), true)
+            }
+            _ => match sock.recv(&mut buf, Duration::from_millis(2))? {
+                Some((n, _)) => (n, false),
+                None => continue,
+            },
+        };
+        // Vídeo del grupo (para reenviar): con su clave; a mis seguidores, tal cual.
+        let group_pkt = buf.get(1) == Some(&kind::VIDEO_G);
+        if from_link && !group_pkt {
+            continue;
+        }
+        let (k, payload) = if group_pkt {
+            if !from_link {
+                relay.forward(&buf[..n]);
+            }
+            let max = relay.g_max_seq;
+            let Some((seq, p)) = relay.open(&mut buf[..n]) else { continue };
+            if seq > max {
+                if max > 0 {
+                    let gap = (seq - max - 1).min(10_000) as u32;
+                    fb_lost += gap;
+                    fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
+                    sec_lost += gap as u64;
+                }
+                relay.g_max_seq = seq;
+            }
+            (kind::VIDEO, p)
+        } else {
+            let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
+            // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
+            let seq = rx.last_seq;
+            if seq > max_seq {
+                if max_seq > 0 {
+                    let gap = (seq - max_seq - 1).min(10_000) as u32;
+                    fb_lost += gap;
+                    fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
+                    sec_lost += gap as u64;
+                }
+                max_seq = seq;
+            }
+            // (con el vídeo llegando por otro invitado, el directo que aún quede se ignora)
+            if k == kind::VIDEO && relay.via_link() {
+                continue;
+            }
+            (k, payload)
+        };
         fb_recv += 1;
         sec_recv += 1;
         fb_bytes = fb_bytes.saturating_add(n as u32);
@@ -1225,6 +1276,7 @@ fn net_loop(
                         reasm = Reassembler::default();
                         let _ = render.send(RenderMsg::Config(cfg.clone()));
                     }
+                    reasm.rfi = cfg.rfi;
                     configured = Some(cfg);
                 }
             }
@@ -1244,14 +1296,15 @@ fn net_loop(
                 }
                 Reassembled::Loss => {
                     stats.lost.store(reasm.frames_lost, Ordering::Relaxed);
-                    if last_idr.elapsed() > Duration::from_millis(100) {
-                        tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
-                        let _ = sock.send(&out);
-                        last_idr = Instant::now();
-                    }
+                    ask_recovery(&mut recovery, &mut reasm, &tx, &sock, &mut out);
                 }
                 Reassembled::Nothing => {}
             },
+            kind::RELAY => {
+                if relay.on_msg(payload, &tx, &sock) {
+                    reasm.restart();
+                }
+            }
             kind::PONG if payload.len() >= 16 => {
                 let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 let t_host = u64::from_le_bytes(payload[8..16].try_into().unwrap());
@@ -1388,8 +1441,7 @@ fn net_loop(
                 }
             }
             kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
-                if let Some(crate::library::Blob::Done(_, d)) = clip_asm.push(payload) {
-                    let t = String::from_utf8_lossy(&d).into_owned();
+                if let Some(t) = clip.recv(payload) {
                     if t != clip_last {
                         win::clipboard::set_text(&t);
                         clip_seq = win::clipboard::seq();
@@ -1398,11 +1450,7 @@ fn net_loop(
                 }
             }
             kind::FILE_ACK if payload.len() >= 8 => {
-                if let Some((id, atx)) = &file_acks {
-                    if u32::from_le_bytes(payload[0..4].try_into().unwrap()) == *id {
-                        let _ = atx.send(payload.to_vec());
-                    }
-                }
+                files.ack(payload);
             }
             kind::PROFILE => match profile_asm.push(payload) {
                 Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),
@@ -1477,6 +1525,7 @@ fn net_loop(
                         g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());
                     } else {
                         g.error = Some(stats.host_error.lock().unwrap().clone().unwrap_or_else(|| "el otro PC cerró la conexión".into()));
+                        g.host_ended = true;
                     }
                     g.quit = true;
                 }
@@ -1555,6 +1604,23 @@ impl CoverFetcher {
             self.current = None;
         }
         sh.lock().unwrap().covers.insert(id, data);
+    }
+}
+
+/// Tras perder vídeo: pide al host recuperar sin keyframe (RFI) o un keyframe, sin saturar.
+fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, tx: &Mutex<Crypto>, sock: &Transport, out: &mut Vec<u8>) {
+    match rec.poll(reasm, net::mono_us() / 1000) {
+        net::Ask::Rfi(first, attempt) => {
+            let mut p = first.to_le_bytes().to_vec();
+            p.push(attempt);
+            tx.lock().unwrap().seal(kind::RFI_REQ, &p, out);
+            let _ = sock.send(out);
+        }
+        net::Ask::Idr => {
+            tx.lock().unwrap().seal(kind::IDR_REQ, &[], out);
+            let _ = sock.send(out);
+        }
+        net::Ask::Nothing => {}
     }
 }
 

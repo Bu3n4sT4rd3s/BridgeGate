@@ -92,10 +92,11 @@ pub fn run(c: Ctx) -> Result<()> {
     }
     // Portapapeles compartido (si está activado para este PC).
     let mut clip_board = super::portapapeles::Clip::new();
-    let mut clip_asm = crate::library::BlobAssembler::default();
+    let mut clip = crate::library::ClipSync::default();
+    // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
+    let mut room_asm = crate::library::BlobAssembler::default();
     let mut clip_at = Instant::now();
-    // Archivo enviándose: (id, acuses).
-    let mut file_acks: Option<(u32, mpsc::Sender<Vec<u8>>)> = None;
+    let mut files = crate::archivos::Envios::default();
     // Calidad automática (según el juego; con batería, la del ahorro).
     let mut quality_sent = crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 };
     let mut quality_at = Instant::now();
@@ -127,6 +128,7 @@ pub fn run(c: Ctx) -> Result<()> {
     let mut fb_t = Instant::now();
     let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
     let mut max_seq = 0u64;
+    let mut fb_burst = 0u16;
     let mut frames_lost_sent = 0u64;
     let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
     let mut last_rx = Instant::now();
@@ -171,6 +173,7 @@ pub fn run(c: Ctx) -> Result<()> {
                 bytes: fb_bytes,
                 queue_delay_us: 0,
                 frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
+                burst: std::mem::take(&mut fb_burst),
             };
             frames_lost_sent = reasm.frames_lost;
             out.send(kind::FEEDBACK, &fb.encode());
@@ -208,14 +211,7 @@ pub fn run(c: Ctx) -> Result<()> {
                 match c {
                     Cmd::Chat(t) => out.send(kind::CHAT, t.as_bytes()),
                     Cmd::Room(rc) => out.send(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default()),
-                    Cmd::SendFile(path) => {
-                        if let Some(sh) = &shared {
-                            let (atx, arx) = mpsc::channel();
-                            let id: u32 = rand::random::<u32>() & 0x7fff_ffff;
-                            file_acks = Some((id, atx));
-                            crate::archivos::spawn_file_sender(path, id, sock.clone(), tx.clone(), arx, sh.clone());
-                        }
-                    }
+                    Cmd::SendFile(path) => files.add(path),
                     c => lib.command(c, now),
                 }
             }
@@ -227,15 +223,19 @@ pub fn run(c: Ctx) -> Result<()> {
                 controls_sent = (game, now);
             }
         }
+        if let Some(sh) = &shared {
+            files.tick(&sock, &tx, sh);
+        }
         // Portapapeles: lo copiado aquí va al PC2.
         if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) && now - clip_at > Duration::from_millis(500) {
             clip_at = now;
             if let Some(t) = clip_board.changed() {
-                for p in crate::library::split_blob("c", t.as_bytes()) {
-                    out.send(kind::CLIPBOARD, &p);
-                    crate::xp::funcion("portapapeles");
-                }
+                crate::xp::funcion("portapapeles");
+                clip.send(&t, now);
             }
+        }
+        for p in clip.due(now) {
+            out.send(kind::CLIPBOARD, p);
         }
         // Calidad automática: según el juego (competitivo / tranquilo) y la batería.
         if now - quality_check > Duration::from_secs(2) {
@@ -300,6 +300,7 @@ pub fn run(c: Ctx) -> Result<()> {
             if max_seq > 0 {
                 let gap = (seq - max_seq - 1).min(10_000) as u32;
                 fb_lost += gap;
+                fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
                 sec_lost += gap as u64;
             }
             max_seq = seq;
@@ -360,16 +361,12 @@ pub fn run(c: Ctx) -> Result<()> {
                 let _ = rumble_tx.send([payload[0], payload[1], payload[2]]);
             }
             kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
-                if let Some(crate::library::Blob::Done(_, d)) = clip_asm.push(payload) {
-                    clip_board.set(&String::from_utf8_lossy(&d));
+                if let Some(t) = clip.recv(payload) {
+                    clip_board.set(&t);
                 }
             }
             kind::FILE_ACK if payload.len() >= 8 => {
-                if let Some((id, atx)) = &file_acks {
-                    if u32::from_le_bytes(payload[0..4].try_into().unwrap()) == *id {
-                        let _ = atx.send(payload.to_vec());
-                    }
-                }
+                files.ack(payload);
             }
             kind::VOICE if payload.len() > 4 => {
                 let from = u32::from_le_bytes(payload[0..4].try_into().unwrap());
@@ -389,8 +386,16 @@ pub fn run(c: Ctx) -> Result<()> {
                     sh.lock().unwrap().games = lib.games.clone();
                 }
             }
-            kind::ROOM => {
-                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(payload)) {
+            kind::ROOM | kind::ROOM_PART => {
+                let whole = if k == kind::ROOM_PART {
+                    match room_asm.push(payload) {
+                        Some(crate::library::Blob::Done(_, d)) => d,
+                        _ => continue,
+                    }
+                } else {
+                    payload.to_vec()
+                };
+                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(&whole)) {
                     super::ROOM.lock().unwrap().replace(v.clone());
                     sh.lock().unwrap().room = Some(v);
                 }

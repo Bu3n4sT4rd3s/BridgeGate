@@ -58,6 +58,19 @@ pub fn run() -> String {
                                         Ok(e) => r.line(Some(!e.name.starts_with("lib") && !e.name.ends_with("_mf")), &format!("Codificador {codec}"), &e.name),
                                         Err(e) => r.line(Some(false), &format!("Codificador {codec}"), format!("{e:#}")),
                                     }
+                                    // codificar → decodificar de verdad (y la recuperación sin keyframe)
+                                    match super::diag_video::roundtrip(&dev, &ctx, &hw, codec) {
+                                        Ok((name, basic, rfi)) => {
+                                            r.line(Some(true), &format!("Vídeo de punta a punta {codec}"), format!("{name}: {basic}"));
+                                            if let Some(rfi) = rfi {
+                                                match rfi {
+                                                    Ok(t) => r.line(Some(true), "Recuperar sin keyframe (RFI)", t),
+                                                    Err(e) => r.line(Some(false), "Recuperar sin keyframe (RFI)", format!("{e:#}")),
+                                                }
+                                            }
+                                        }
+                                        Err(e) => r.line(Some(false), &format!("Vídeo de punta a punta {codec}"), format!("{e:#}")),
+                                    }
                                 }
                             }
                             Err(e) => r.line(Some(false), "Codificación por GPU", format!("{e:#}")),

@@ -549,6 +549,41 @@ pub struct RoomRec {
     /// Quién estuvo («usuario» o «usuario-PC»).
     pub players: Vec<String>,
     pub games: Vec<String>,
+    /// Segundos con un juego abierto (None = partida guardada por una versión que no lo medía).
+    #[serde(default)]
+    pub played: Option<u64>,
+}
+
+impl RoomRec {
+    pub fn played_secs(&self) -> u64 {
+        self.played.unwrap_or(self.end.saturating_sub(self.start))
+    }
+}
+
+/// Cuenta solo el rato con un juego abierto (esperar en la sala no es jugar).
+#[derive(Default)]
+pub struct PlayClock {
+    total: std::time::Duration,
+    at: Option<std::time::Instant>,
+}
+
+impl PlayClock {
+    /// Llamar a menudo con si ahora hay un juego abierto.
+    pub fn tick(&mut self, playing: bool) {
+        self.tick_at(playing, std::time::Instant::now());
+    }
+
+    fn tick_at(&mut self, playing: bool, now: std::time::Instant) {
+        if let Some(t) = self.at {
+            self.total += now.saturating_duration_since(t);
+        }
+        self.at = playing.then_some(now);
+    }
+
+    /// Segundos jugados hasta ahora.
+    pub fn secs(&self) -> u64 {
+        (self.total + self.at.map(|t| t.elapsed()).unwrap_or_default()).as_secs()
+    }
 }
 
 static ROOM_HIST: std::sync::Mutex<Option<(std::time::Instant, Vec<RoomRec>)>> = std::sync::Mutex::new(None);
@@ -567,7 +602,7 @@ pub fn room_history() -> Vec<RoomRec> {
 }
 
 pub fn add_room_history(r: RoomRec) {
-    crate::xp::partida("anfitrion", r.start, r.end, &r.players, "", false);
+    crate::xp::partida("anfitrion", r.start, r.played_secs(), &r.players, "", false);
     let mut h = room_history();
     h.push(r);
     let n = h.len();
@@ -588,6 +623,15 @@ pub struct PlayRec {
     pub games: Vec<String>,
     /// Con quién (los demás de la partida).
     pub players: Vec<String>,
+    /// Segundos con un juego abierto (None = partida guardada por una versión que no lo medía).
+    #[serde(default)]
+    pub played: Option<u64>,
+}
+
+impl PlayRec {
+    pub fn played_secs(&self) -> u64 {
+        self.played.unwrap_or(self.end.saturating_sub(self.start))
+    }
 }
 
 pub fn play_history() -> Vec<PlayRec> {
@@ -595,7 +639,7 @@ pub fn play_history() -> Vec<PlayRec> {
 }
 
 pub fn add_play_history(r: PlayRec) {
-    crate::xp::partida("jugar", r.start, r.end, &r.players, &r.pc, false);
+    crate::xp::partida("jugar", r.start, r.played_secs(), &r.players, &r.pc, false);
     let mut h = play_history();
     h.push(r);
     let n = h.len();
@@ -608,10 +652,11 @@ pub fn add_play_history(r: PlayRec) {
 /// Todas mis partidas (en otro PC y en este), las más nuevas primero:
 /// (inicio, duración en s, dónde — vacío = este PC —, juegos, con quién).
 pub fn my_sessions(me: &str) -> Vec<(u64, u64, String, Vec<String>, Vec<String>)> {
-    let mut v: Vec<_> = play_history().into_iter().map(|r| (r.start, r.end.saturating_sub(r.start), r.pc, r.games, r.players)).collect();
+    let mut v: Vec<_> = play_history().into_iter().map(|r| (r.start, r.played_secs(), r.pc.clone(), r.games.clone(), r.players.clone())).collect();
     for r in room_history() {
+        let secs = r.played_secs();
         let others: Vec<String> = r.players.into_iter().filter(|p| !p.split(['-', ' ']).next().unwrap_or(p).eq_ignore_ascii_case(me) && p != crate::room::LOCAL_KEY).collect();
-        v.push((r.start, r.end.saturating_sub(r.start), String::new(), r.games, others));
+        v.push((r.start, secs, String::new(), r.games, others));
     }
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v
@@ -1293,6 +1338,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn esperar_en_la_sala_no_es_jugar() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
+        let mut c = PlayClock::default();
+        c.tick_at(false, at(0));
+        c.tick_at(false, at(3600)); // una hora en la sala
+        assert_eq!(c.secs(), 0);
+        c.tick_at(true, at(3600));
+        c.tick_at(true, at(3900));
+        c.tick_at(false, at(4200)); // 10 min de juego
+        c.tick_at(false, at(9000));
+        assert_eq!(c.secs(), 600);
+        // las partidas guardadas por versiones de antes se siguen leyendo, con su duración
+        let r: RoomRec = serde_json::from_str(r#"{"start":100,"end":160,"players":[],"games":[]}"#).unwrap();
+        assert_eq!(r.played_secs(), 60);
+    }
+
+    #[test]
     fn ficha() {
         let w = "{{Infobox video game\n| title = Fortnite\n| image = FortniteLogo.svg\n| developer = Epic\n}}";
         assert_eq!(infobox_field(w, &["image", "cover", "logo"]).unwrap(), "FortniteLogo.svg");
@@ -1657,6 +1721,28 @@ pub fn effective(p: &Profile, level: Level, user: &str) -> Option<Perms> {
     Some(e)
 }
 
+/// Permisos de un invitado que no es amigo: las excepciones del nombre que dice solo le quitan cosas.
+/// `by_invite` = entra con una invitación de la partida (ver `invited`).
+pub fn unverified(p: &Profile, says: &str, by_invite: bool) -> Option<Perms> {
+    let f = if by_invite { invited } else { effective };
+    let mut e = f(p, Level::Guest, "")?;
+    let o = f(p, Level::Guest, says)?;
+    e.desktop &= o.desktop;
+    e.locked &= o.locked;
+    e.multi &= o.multi;
+    e.multi_max = e.multi_max.min(o.multi_max);
+    e.power &= o.power;
+    e.clipboard &= o.clipboard;
+    e.files &= o.files;
+    e.ask |= o.ask;
+    for d in o.denied {
+        if !e.denied.contains(&d) {
+            e.denied.push(d);
+        }
+    }
+    Some(e)
+}
+
 /// Permisos de alguien que entra con una invitación de la partida en curso: basta la invitación
 /// (aunque su nivel no tenga «entrar» o «unirse»), pero solo para jugar en esa partida: sin
 /// escritorio, sin PC bloqueado, sin apagar, sin portapapeles ni archivos y sin horario (quien
@@ -1679,6 +1765,19 @@ pub fn invited(p: &Profile, level: Level, user: &str) -> Option<Perms> {
 #[cfg(test)]
 mod tests_accesos {
     use super::*;
+
+    #[test]
+    fn decir_que_eres_otro_no_da_permisos() {
+        let mut p = Profile::default();
+        p.access_ex.insert("ana".into(), PermsOver { desktop: Some(true), power: Some(true), files: Some(true), denied: Some(vec!["Juego X".into()]), ..Default::default() });
+        p.access_ex.insert("pepe".into(), PermsOver { blocked: true, ..Default::default() });
+        assert!(effective(&p, Level::Friend, "ana").unwrap().desktop);
+        let a = unverified(&p, "ana", false).unwrap();
+        assert!(!a.desktop && !a.power && !a.files);
+        assert_eq!(a.denied, vec!["Juego X".to_string()], "lo que quita, sí");
+        assert!(unverified(&p, "pepe", false).is_none() && unverified(&p, "pepe", true).is_none(), "un bloqueo sí vale");
+        assert_eq!(unverified(&p, "nadie", false), effective(&p, Level::Guest, "nadie"));
+    }
 
     #[test]
     fn invitacion_basta_solo_para_jugar() {
@@ -1859,7 +1958,7 @@ pub fn stats_json(me: &str) -> serde_json::Value {
     // uniéndome a la de otro; horas con Bridge;Gate: lo que han durado esas sesiones
     let plays = play_history();
     let sessions: usize = h.iter().map(|r| r.games.len()).sum::<usize>() + plays.iter().map(|r| r.games.len()).sum::<usize>();
-    let bg_secs: u64 = h.iter().filter(|r| !r.games.is_empty()).map(|r| r.end.saturating_sub(r.start)).sum::<u64>() + plays.iter().filter(|r| !r.games.is_empty()).map(|r| r.end.saturating_sub(r.start)).sum::<u64>();
+    let bg_secs: u64 = h.iter().filter(|r| !r.games.is_empty()).map(|r| r.played_secs()).sum::<u64>() + plays.iter().filter(|r| !r.games.is_empty()).map(|r| r.played_secs()).sum::<u64>();
     // juegos: los de mi biblioteca (instalados + de mis cuentas), si la interfaz ya los ha contado
     let lib = LIBRARY_COUNT.load(std::sync::atomic::Ordering::Relaxed);
     serde_json::json!({ "hours": secs / 3600, "games": if lib > 0 { lib } else { games }, "sessions": sessions, "bg_hours": bg_secs / 3600, "partners": top.into_iter().take(3).map(|t| t.0).collect::<Vec<_>>() })

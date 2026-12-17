@@ -1,11 +1,203 @@
 [
   {
+    "fecha": "16.12",
+    "build": 475,
+    "items": [
+      [
+        "seguridad",
+        "Al compartir un juego ya no se puede confundir otro programa abierto (como un chat) con el juego"
+      ],
+      [
+        "arreglo",
+        "El tiempo de partida y la XP cuentan solo con un juego abierto, no mientras se espera en la sala"
+      ],
+      [
+        "arreglo",
+        "Al compartir un juego, los demás ya no oyen el resto del PC mientras no hay ninguno abierto"
+      ],
+      [
+        "arreglo",
+        "El botón de iniciar abre el juego aunque Bridge;Gate creyera que ya estaba abierto"
+      ]
+    ]
+  },
+  {
+    "fecha": "15.12",
+    "build": 474,
+    "items": [
+      [
+        "seguridad",
+        "Comprobación reforzada de la identidad de los invitados"
+      ],
+      [
+        "seguridad",
+        "Un PC que quitas de tu cuenta pierde el acceso sin tener que reiniciar Bridge;Gate"
+      ],
+      [
+        "seguridad",
+        "Si el dueño se desconecta, quien entró con un código no pasa a ser admin; si hay un amigo, hace de admin hasta que el dueño vuelve"
+      ],
+      [
+        "seguridad",
+        "Más límites a lo que puede enviar un invitado y bloqueos de la partida más difíciles de esquivar"
+      ],
+      [
+        "arreglo",
+        "Si se corta la conexión con una tecla o un botón del ratón pulsados, ya no se quedan pulsados en el otro PC"
+      ],
+      [
+        "arreglo",
+        "Mac, Linux y Android: la lista de jugadores se actualiza también en las partidas grandes"
+      ],
+      [
+        "arreglo",
+        "Portapapeles compartido: llega también con mala conexión"
+      ],
+      [
+        "arreglo",
+        "Enviar archivos: puedes escoger varios seguidos (van de uno en uno), los grandes gastan mucha menos memoria y no quedan archivos a medias si se corta"
+      ],
+      [
+        "arreglo",
+        "Corregido un posible cierre de Bridge;Gate con el PC recién encendido"
+      ],
+      [
+        "arreglo",
+        "Si falla la red durante una partida, la ventana se cierra y vuelve a conectar, en vez de quedarse congelada"
+      ]
+    ]
+  },
+  {
+    "fecha": "14.12",
+    "build": 473,
+    "items": [
+      [
+        "rendimiento",
+        "El codificador de las tarjetas NVIDIA ya funciona con drivers desde la versión 570 (antes hacía falta la 610 o más nueva; con una anterior se usaba el de Windows, con peor imagen)"
+      ]
+    ]
+  },
+  {
+    "fecha": "14.12",
+    "build": 472,
+    "items": [
+      [
+        "nuevo",
+        "Aviso cuando hay invitados con mando en un juego de Steam que tiene Steam Input activado (puede esconder mandos o cambiar el orden de los jugadores), con los pasos para quitarlo"
+      ],
+      [
+        "arreglo",
+        "Discord: el botón «Descargar Bridge;Gate» lleva a la portada del proyecto"
+      ],
+      [
+        "arreglo",
+        "Resumen de la sesión (tiempo, con quién y XP ganada) también cuando el otro PC termina la sesión y al acabar una sesión en tu propio PC"
+      ],
+      [
+        "arreglo",
+        "Al compartir un juego solo se manda el sonido de ese juego, no el de todo el PC (música, avisos, otros programas)"
+      ],
+      [
+        "rendimiento",
+        "Mejor con mala red: muchos menos congelados con Wi-Fi inestable (pérdidas en ráfaga) o cuando baja de golpe la velocidad, y ya no se baja la resolución por pérdidas sueltas de la Wi-Fi"
+      ],
+      [
+        "arreglo",
+        "Los paquetes de reparación ya no se suman encima del bitrate (con mala red se enviaba hasta un 50 % más de lo que cabía)"
+      ],
+      [
+        "nuevo",
+        "Si la imagen llega más pequeña que tu pantalla, las gráficas NVIDIA RTX e Intel la agrandan con su reescalado inteligente en vez de solo estirarla"
+      ],
+      [
+        "nuevo",
+        "Codificador NVIDIA propio: funciona con drivers más antiguos (522 o más nuevo) y, si se pierde una imagen por la red, sigue desde la última buena sin mandar una imagen completa (con HEVC). Si falla, se vuelve solo al de antes"
+      ],
+      [
+        "rendimiento",
+        "Jugar juntos: los invitados que ven el mismo juego comparten una sola captura y codificación (menos carga para la gráfica del PC que comparte). Si uno va mucho peor por su red, tiene la suya aparte para no bajar la calidad a los demás"
+      ],
+      [
+        "rendimiento",
+        "Jugar juntos con poca subida: si tu conexión no da para mandar el vídeo a todos, un invitado lo reenvía a los demás (cifrado). Si a alguien le va peor así, vuelve solo a recibirlo directo"
+      ]
+    ]
+  },
+  {
+    "fecha": "12.12",
+    "build": 455,
+    "items": [
+      [
+        "rendimiento",
+        "Solo el juego en Windows 10: si no se puede recortar el monitor ya no se reintenta cada medio segundo (el vídeo iba a tirones)"
+      ],
+      [
+        "arreglo",
+        "Mandos: el registro apunta qué mandos ve Windows al enchufar cada uno, para encontrar por qué un juego no ve al 3.º"
+      ]
+    ]
+  },
+  {
+    "fecha": "12.12",
+    "build": 453,
+    "items": [
+      [
+        "arreglo",
+        "Discord: en el menú ya no sale «Bridge;Gate» repetido debajo, y con Bridge;Gate en segundo plano ya no aparece (jugando sí)"
+      ],
+      [
+        "arreglo",
+        "Mandos: en la sesión local ya no aparece un jugador de más (el J2 movía al J3); los mandos del PC cuentan para quien juega delante"
+      ]
+    ]
+  },
+  {
+    "fecha": "12.12",
+    "build": 452,
+    "items": [
+      [
+        "seguridad",
+        "Mientras el juego se abre, los demás ya no pueden ver el escritorio ni otras ventanas del PC (pasaba sobre todo en Windows 10)"
+      ],
+      [
+        "arreglo",
+        "Mandos: si J2 pulsa antes que J1, el juego ya no le da el mando de J1 (se enchufan siempre en orden J1, J2, J3…)"
+      ],
+      [
+        "arreglo",
+        "El botón SFX apagado también silencia el chat y los avisos"
+      ],
+      [
+        "nuevo",
+        "Discord: Bridge;Gate sale en tu perfil también mientras estás en el menú («En el menú»), no solo jugando"
+      ],
+      [
+        "arreglo",
+        "Avisos: al abrirlos desde cualquier pantalla, detrás se ve esa pantalla y no el Inicio"
+      ]
+    ]
+  },
+  {
+    "fecha": "12.12",
+    "build": 451,
+    "items": [
+      [
+        "nuevo",
+        "Discord: en tu estado salen los botones «Descargar Bridge;Gate» y «Qué es Bridge;Gate» (los ven los demás), y al pulsar «Jugando a…» en tu actividad de Discord se abre la página de Bridge;Gate en GitHub"
+      ],
+      [
+        "arreglo",
+        "Mac: si macOS no deja actualizar la app, se abren los Avisos explicando qué hacer (moverla a Aplicaciones o darle permiso de «Gestión de apps»)"
+      ]
+    ]
+  },
+  {
     "build": 450,
     "fecha": "12.12",
     "items": [
       [
         "nuevo",
-        "Beta de Bridge;Gate para Android y PS Vita: se descargan en GitHub (Releases › Latest), junto con Windows y Mac"
+        "Bridge;Gate se ha porteado a Android y PS Vita (beta): se descargan en GitHub (Releases › Latest), junto con Windows y Mac"
       ],
       [
         "arreglo",

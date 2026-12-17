@@ -329,7 +329,7 @@ impl App {
                 ui.label(RichText::new(tx!("Todavía no ha jugado aquí.", "Hasn't played here yet.")).weak());
             }
             for r in h.iter().rev().take(15) {
-                ui.label(RichText::new(format!("{} · {} · {}", profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.games.join(", "))).small());
+                ui.label(RichText::new(format!("{} · {} · {}", profile::ago(r.start), profile::duration_text(r.played_secs().max(60)), r.games.join(", "))).small());
             }
         });
         if !o.is_empty() && ui.button(tx!("Quitar sus excepciones", "Remove their exceptions")).clicked() {
@@ -659,7 +659,7 @@ impl App {
             add("clear", Row::Button { title: t("Quitar sus excepciones", "Remove their exceptions"), help: t("Vuelve a seguir su nivel en todo.", "Back to following their level in everything."), label: t("QUITAR", "REMOVE") });
         }
         let changes = [o.multi, o.desktop, o.locked, o.power, o.clipboard, o.files, o.ask].iter().filter(|x| x.is_some()).count() + o.multi_max.is_some() as usize + (o.schedule.is_some() || o.week.is_some()) as usize + o.daily_min.is_some() as usize + o.denied.is_some() as usize;
-        let history: Vec<(String, String, String)> = profile::room_history().into_iter().filter(|r| r.players.iter().any(|p| p.contains(user))).rev().take(8).map(|r| (profile::ago(r.start), profile::duration_text(r.end.saturating_sub(r.start).max(60)), r.games.join(", "))).collect();
+        let history: Vec<(String, String, String)> = profile::room_history().into_iter().filter(|r| r.players.iter().any(|p| p.contains(user))).rev().take(8).map(|r| (profile::ago(r.start), profile::duration_text(r.played_secs().max(60)), r.games.join(", "))).collect();
         let avatar = self.user_avatar_tex(&ctx, user).map(|t| t.id());
         let banner = self.user_banner_tex(&ctx, user).or_else(|| self.muestra_banner(&ctx, user));
         let data = super::p5::persona::Data { user: user.to_string(), level: if friend { t("Amigos", "Friends") } else { t("Con código", "With a code") }, blocked: o.blocked, changes, history, avatar, banner, notices: self.notice_count() };

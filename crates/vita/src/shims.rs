@@ -12,6 +12,9 @@ pub mod profile {
         pub card: Card,
         pub last_build: u32,
     }
+    /// (lo usa la sala del anfitrión, que en la Vita no existe)
+    #[derive(Default)]
+    pub struct PlayClock;
     pub fn profile() -> Profile {
         Profile { name: crate::store::computer_name(), card: Card::default(), last_build: 0 }
     }
