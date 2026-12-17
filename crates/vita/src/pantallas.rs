@@ -553,7 +553,7 @@ impl App {
                 add("", Row::Group(t("ACTUALIZACIONES", "UPDATES")));
                 add("avisar_ver", Row::Switch { title: t("Avisar cuando haya versión nueva", "Tell me when there's a new version"), help: t("Nunca se instala sola ni durante una partida.", "It never installs by itself or during a game."), on: c.avisar_versiones });
                 match crate::actualizar::ofrecida() {
-                    Some(b) => add("act_inst", Row::Button { title: format!("{} {b}", t("Instalar la versión", "Install version")), help: t("Se descarga, se instala y Bridge;Gate se vuelve a abrir.", "It downloads, installs and Bridge;Gate opens again."), label: t("INSTALAR", "INSTALL") }),
+                    Some(b) => add("act_inst", Row::Button { title: format!("{} {b}", t("Instalar la versión", "Install version")), help: if cfg!(target_os = "android") { t("Se descarga y se abre el instalador de Android.", "It downloads and opens the Android installer.") } else { t("Se descarga, se instala y Bridge;Gate se vuelve a abrir.", "It downloads, installs and Bridge;Gate opens again.") }, label: t("INSTALAR", "INSTALL") }),
                     None => add("act_mirar", Row::Button { title: t("Buscar versión nueva", "Check for a new version"), help: String::new(), label: t("BUSCAR", "CHECK") }),
                 }
             }
