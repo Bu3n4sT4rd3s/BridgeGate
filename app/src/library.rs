@@ -20,6 +20,10 @@ pub struct Game {
     pub played: u64,
     #[serde(default)]
     pub last: u64,
+    /// Juegos de emulador: los emuladores de este PC que pueden abrirlo (si hay más de uno, se
+    /// elige en los ajustes del juego; `source` es el que se usa).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emus: Vec<String>,
 }
 
 /// Programas personales: nunca se toman por el juego que se está abriendo.

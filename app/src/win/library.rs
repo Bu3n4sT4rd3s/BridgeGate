@@ -801,7 +801,8 @@ fn emulators() -> Vec<Entry> {
     // 3) los juegos de cada emulador
     let appdata = env("APPDATA");
     let documents = env("USERPROFILE").map(|h| h.join("Documents"));
-    let mut out = Vec::new();
+    let mut out: Vec<Entry> = Vec::new();
+    let mut alts: std::collections::HashMap<String, Vec<EmuAlt>> = std::collections::HashMap::new();
     for exe in exes {
         let Some(e) = emu::by_exe(&exe) else { continue };
         let Some(exe_dir) = exe.parent().map(Path::to_path_buf) else { continue };
@@ -827,7 +828,7 @@ fn emulators() -> Vec<Entry> {
                     .into_iter()
                     .filter(|(rel, size)| {
                         let l = rel.to_lowercase();
-                        *size > 64 * 1024 && e.exts.iter().any(|x| l.ends_with(&format!(".{x}")))
+                        *size > 64 * 1024 && e.exts.iter().any(|x| l.ends_with(&format!(".{x}"))) && !emu::is_switch_extra(&l)
                     })
                     .map(|(rel, _)| d.join(rel))
                     .collect()
@@ -842,18 +843,69 @@ fn emulators() -> Vec<Entry> {
                     continue;
                 }
                 use sha2::{Digest, Sha256};
-                let h = Sha256::digest(rom.to_string_lossy().to_lowercase().as_bytes());
-                out.push(Entry {
-                    game: Game { id: format!("emu:{}", data_encoding::HEXLOWER.encode(&h[..6])), name, source: e.name.into(), ..Default::default() },
-                    launch: Launch::Exe { path: exe.clone(), args: emu::launch_args(e.kind, &rom) },
-                    dir: Some(exe_dir.clone()),
-                });
+                // (la misma ROM vista por dos emuladores —uno con «/» y otro con «\\»— es el mismo juego)
+                let key = rom.to_string_lossy().to_lowercase().replace('/', "\\");
+                let h = Sha256::digest(key.as_bytes());
+                let id = format!("emu:{}", data_encoding::HEXLOWER.encode(&h[..6]));
+                let launch = Launch::Exe { path: exe.clone(), args: emu::launch_args(e.kind, &rom) };
+                let alt = EmuAlt { emulator: e.name.into(), launch: launch.clone(), dir: exe_dir.clone() };
+                match out.iter().position(|x: &Entry| x.game.id == id) {
+                    Some(i) => {
+                        if !out[i].game.emus.iter().any(|n| n == e.name) {
+                            out[i].game.emus.push(e.name.into());
+                            alts.entry(id).or_default().push(alt);
+                        }
+                    }
+                    None => {
+                        alts.insert(id.clone(), vec![alt]);
+                        out.push(Entry {
+                            game: Game { id, name, source: e.name.into(), emus: vec![e.name.into()], ..Default::default() },
+                            launch,
+                            dir: Some(exe_dir.clone()),
+                        });
+                    }
+                }
                 found += 1;
             }
         }
         info!("emulador {}: {} juegos ({})", e.name, found, exe.display());
     }
+    // (con un solo emulador no hay nada que elegir)
+    for g in out.iter_mut() {
+        if g.game.emus.len() < 2 {
+            g.game.emus.clear();
+        }
+    }
+    alts.retain(|_, v| v.len() > 1);
+    *EMU_ALTS.lock().unwrap() = Some(alts);
     out
+}
+
+/// Un emulador que puede abrir un juego (cuando lo encuentran varios).
+#[derive(Clone, Debug)]
+struct EmuAlt {
+    emulator: String,
+    launch: Launch,
+    dir: PathBuf,
+}
+
+/// Juegos que encuentran varios emuladores: id → con qué se puede abrir.
+static EMU_ALTS: Mutex<Option<std::collections::HashMap<String, Vec<EmuAlt>>>> = Mutex::new(None);
+
+/// Aplica el emulador elegido en los ajustes de cada juego (si no, el primero que lo encontró).
+fn apply_emu_choice(all: &mut [Entry]) {
+    let g = EMU_ALTS.lock().unwrap();
+    let Some(alts) = g.as_ref().filter(|a| !a.is_empty()) else { return };
+    let cfg = crate::profile::games_cfg();
+    for e in all.iter_mut() {
+        let Some(list) = alts.get(&e.game.id) else { continue };
+        let want = cfg.get(&e.game.id).and_then(|c| c.emulator.as_deref());
+        if let Some(a) = want.and_then(|w| list.iter().find(|a| a.emulator == w)) {
+            e.game.source = a.emulator.clone();
+            e.launch = a.launch.clone();
+            e.dir = Some(a.dir.clone());
+        }
+    }
 }
 
 // ---------------------------------------------------------------- lista (en caché)
@@ -894,7 +946,9 @@ fn no_juegos() {
 fn entries() -> (u32, Vec<Entry>) {
     let mut c = CACHE.lock().unwrap();
     if let Some(c) = c.as_ref().filter(|c| c.at.is_some_and(|t| t.elapsed() < Duration::from_secs(300))) {
-        return (c.version, c.entries.clone());
+        let mut all = c.entries.clone();
+        apply_emu_choice(&mut all);
+        return (c.version ^ emu_choice_hash(&all), all);
     }
     let t = Instant::now();
     let mut all: Vec<Entry> = Vec::new();
@@ -917,7 +971,18 @@ fn entries() -> (u32, Vec<Entry>) {
         info!("biblioteca: {} juegos: {}", all.len(), names.join(" · "));
     }
     *c = Some(Cache { at: Some(Instant::now()), entries: all.clone(), version });
-    (version, all)
+    apply_emu_choice(&mut all);
+    (version ^ emu_choice_hash(&all), all)
+}
+
+/// Cambia la versión de la lista si cambia el emulador elegido (para que se vuelva a mandar).
+fn emu_choice_hash(all: &[Entry]) -> u32 {
+    use sha2::{Digest, Sha256};
+    let s: String = all.iter().filter(|e| !e.game.emus.is_empty()).map(|e| format!("{}={};", e.game.id, e.game.source)).collect();
+    if s.is_empty() {
+        return 0;
+    }
+    u32::from_le_bytes(Sha256::digest(s.as_bytes())[..4].try_into().unwrap())
 }
 
 /// Carátula de un juego: la elegida por el usuario, la de la caché de Steam o, si no, la de la

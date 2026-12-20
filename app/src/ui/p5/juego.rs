@@ -18,6 +18,8 @@ pub struct Data<'a> {
     pub pc_sel: usize,
     /// Dónde está instalado (t_juego #ruta); vacío si no se sabe.
     pub path: String,
+    /// Juego de emulador que encuentran varios: con cuál se abre (zz23 «SE ABRE CON …»).
+    pub opens_with: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,7 +111,10 @@ impl Juego {
         app.add(Shape::convex_polygon(pq, B, Stroke::NONE));
         text(&app, &l, 245.0, 929.0, Align2::LEFT_CENTER, "▶", bc(), 34.0, 0.0, N);
         let gj = text(&app, &l, 288.0, 931.0, Align2::LEFT_CENTER, &tx("JUGAR", "PLAY"), bc(), 44.0, 0.0, N);
-        text(&app, &l, l.inv(gj.right_center()).x + 18.0, 942.0, Align2::LEFT_CENTER, &tx("ENTER EN LA CARÁTULA", "ENTER ON THE COVER"), mono(), 13.0, 3.0, G3);
+        text(&app, &l, l.inv(gj.right_center()).x + 18.0, 942.0, Align2::LEFT_CENTER, &match &d.opens_with {
+                Some(e) => format!("{} {}", tx("SE ABRE CON", "OPENS WITH"), e.to_uppercase()),
+                None => tx("ENTER EN LA CARÁTULA", "ENTER ON THE COVER").to_string(),
+            }, mono(), 13.0, 3.0, G3);
         let rp = ui.interact(pr, ui.id().with("juego_jugar"), egui::Sense::click());
         if rp.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);

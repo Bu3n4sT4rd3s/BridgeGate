@@ -218,6 +218,22 @@ pub fn launch_args(kind: Kind, rom: &Path) -> String {
     }
 }
 
+/// ¿Es una actualización o un DLC de Switch (no se abre solo: no es un juego)? Por el ID del
+/// título (los juegos base acaban en «000»; las actualizaciones en «800», los DLC en otra cosa)
+/// o, si no lo lleva, por las palabras «update», «upd» o «dlc» en el nombre.
+pub fn is_switch_extra(file: &str) -> bool {
+    let l = file.to_lowercase();
+    if !(l.ends_with(".nsp") || l.ends_with(".nsz") || l.ends_with(".xci") || l.ends_with(".xcz")) {
+        return false;
+    }
+    let ids: Vec<&str> = l.split(|c: char| !c.is_ascii_hexdigit()).filter(|w| w.len() == 16 && w.starts_with("01")).collect();
+    if let Some(id) = ids.first() {
+        return !id.ends_with("000");
+    }
+    let stem = l.rsplit_once('.').map_or(l.as_str(), |(a, _)| a);
+    stem.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "update" | "upd" | "dlc"))
+}
+
 /// «Mario Kart 8 Deluxe [0100152000022000][v0] (EU).nsp» → «Mario Kart 8 Deluxe».
 pub fn clean_name(file: &str) -> String {
     let stem = Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
@@ -305,6 +321,12 @@ mod tests {
         assert_eq!(clean_name("Donkey Kong Country Returns Base NSP.nsp"), "Donkey Kong Country Returns");
         assert_eq!(clean_name("Super Mario Odyssey v1.3.0 Update.nsp"), "Super Mario Odyssey");
         assert_eq!(clean_name("Tetris 99.nsp"), "Tetris 99");
+        assert!(is_switch_extra("Super Mario Party Jamboree update v[131072].nsp"));
+        assert!(is_switch_extra("Mario Kart 8 Deluxe [0100152000022800][v1966080].nsp"));
+        assert!(is_switch_extra("Mario Kart 8 Deluxe [0100152000023001][DLC].nsp"));
+        assert!(!is_switch_extra("Mario Kart 8 Deluxe [0100152000022000][v0] (EU).nsp"));
+        assert!(!is_switch_extra("Super Mario Party Jamboree.nsp"));
+        assert!(!is_switch_extra("Updater Quest.iso"));
         assert_eq!(launch_args(Kind::YuzuLike, Path::new("C:/a b.nsp")), "-f -g \"C:/a b.nsp\"");
         assert!(by_exe(Path::new("C:/Emus/Eden/eden.exe")).is_some_and(|e| e.name == "Eden"));
     }

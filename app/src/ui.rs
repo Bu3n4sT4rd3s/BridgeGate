@@ -5893,7 +5893,7 @@ pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
 impl App {
     /// Datos de ejemplo (PCs, conexiones, juegos) para las capturas.
     fn fake_data(&mut self) {
-        let g = |id: &str, name: &str, played: u64| Game { id: id.into(), name: name.into(), source: "Steam".into(), fav: false, played, last: crate::store::now_secs().saturating_sub(86400 * 2) };
+        let g = |id: &str, name: &str, played: u64| Game { id: id.into(), name: name.into(), source: "Steam".into(), fav: false, played, last: crate::store::now_secs().saturating_sub(86400 * 2), emus: vec![] };
         let games = vec![g("custom:10", "Neon Drift", 123 * 3600), g("custom:11", "Hollow Peaks", 40 * 3600), g("custom:12", "Grid Zero", 300 * 3600), g("custom:13", "Star Courier", 0), g("custom:14", "Paper Moon", 15 * 3600)];
         self.local = games.clone();
         self.prof.name = "Nova".into();

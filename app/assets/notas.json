@@ -1,6 +1,24 @@
 [
   {
     "fecha": "20.12",
+    "build": 477,
+    "items": [
+      [
+        "arreglo",
+        "Un juego que encuentran varios emuladores sale una sola vez en la biblioteca"
+      ],
+      [
+        "arreglo",
+        "Las actualizaciones y DLC de Switch ya no salen como juegos"
+      ],
+      [
+        "nuevo",
+        "En los ajustes de un juego de emulador se puede elegir con qué emulador se abre"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
     "build": 476,
     "items": [
       [

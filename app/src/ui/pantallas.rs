@@ -1107,7 +1107,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let found = self.local_all.iter().find(|(g, _)| g.id == id).cloned().or_else(|| {
             // (muestra para capturas de prueba)
-            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| (Game { id: id.into(), name: "Iron Tide".into(), source: "Steam".into(), fav: true, played: 42 * 3600, last: 0 }, profile::GameCfg { favorite: true, ..Default::default() }))
+            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| (Game { id: id.into(), name: "Iron Tide".into(), source: "Steam".into(), fav: true, played: 42 * 3600, last: 0, emus: vec![] }, profile::GameCfg { favorite: true, ..Default::default() }))
         });
         let Some((g, c)) = found else {
             self.screen = Screen::Home;
@@ -1185,7 +1185,22 @@ impl App {
             rows.push(Row::Note { title: t(&format!("Ajustes del juego en {}", pcs[sel].0), &format!("Game settings on {}", pcs[sel].0)), help: t("El nombre, la carátula y lo avanzado se cambian en ese PC. Desde aquí: controles y calidad. «Jugar» se conecta a ese PC y abre el juego.", "Name, cover and advanced settings are changed on that PC. From here: controls and quality. «Play» connects to that PC and opens the game.") });
             rows.extend(full.into_iter().skip(6).take(5));
         }
-        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices, pcs: pcs.iter().map(|(a, b, c, _)| (a.clone(), b.clone(), *c)).collect(), pc_sel: sel, path: if sel == 0 { path } else { String::new() } };
+        // (zz23: juego de emulador que encuentran varios → «Emulador» detrás de «Oculto», solo en este PC;
+        // en `map` va como EMU_ROW para no mover los índices de las demás filas)
+        const EMU_ROW: usize = usize::MAX - 1;
+        let mut map = map;
+        let emu_cur = g.emus.iter().position(|e| *e == g.source).unwrap_or(0);
+        if sel == 0 && g.emus.len() > 1 {
+            let n = g.emus.len();
+            rows.insert(6, Row::Chips {
+                title: t("Emulador", "Emulator"),
+                help: t(&format!("Con cuál se abre este juego. Lo encuentran {n} emuladores; se recuerda para este juego."), &format!("Which one opens this game. {n} emulators find it; it's remembered for this game.")),
+                opts: g.emus.iter().map(|e| e.to_uppercase()).collect(),
+                cur: emu_cur,
+            });
+            map.insert(6, EMU_ROW);
+        }
+        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices, pcs: pcs.iter().map(|(a, b, c, _)| (a.clone(), b.clone(), *c)).collect(), pc_sel: sel, path: if sel == 0 { path } else { String::new() }, opens_with: (sel == 0 && g.emus.len() > 1).then(|| g.source.clone()) };
         let (act, ev) = jg.ui(ui, &data, &mut rows, input);
         let mut nc = c.clone();
         let mut cover_changed = false;
@@ -1204,6 +1219,11 @@ impl App {
                     if c.cover {
                         let _ = profile::clear_own_cover(&g.id);
                         cover_changed = true;
+                    }
+                }
+                (Row::Chips { cur, .. }, _) if i == EMU_ROW => {
+                    if let Some(e) = g.emus.get(*cur) {
+                        nc.emulator = Some(e.clone());
                     }
                 }
                 (Row::Switch { on, .. }, _) if i == 4 => nc.favorite = *on,
@@ -1229,7 +1249,12 @@ impl App {
             if let Some(row) = self.local_all.iter_mut().find(|(x, _)| x.id == g.id) {
                 row.1 = nc.clone();
             }
-            if nc.hidden != c.hidden || nc.favorite != c.favorite || nc.name != c.name {
+            if nc.emulator != c.emulator {
+                if let Some(j) = self.p5_juego.as_mut() {
+                    j.path = None; // (la ruta del subtítulo es la del emulador elegido)
+                }
+            }
+            if nc.hidden != c.hidden || nc.favorite != c.favorite || nc.name != c.name || nc.emulator != c.emulator {
                 self.reload_local();
             }
         }
