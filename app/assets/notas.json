@@ -1,6 +1,20 @@
 [
   {
     "fecha": "20.12",
+    "build": 479,
+    "items": [
+      [
+        "arreglo",
+        "Los atajos del dueño (Ctrl+Mayús+O y Ctrl+Mayús+B) funcionan aunque otro programa del PC ya los tenga cogidos"
+      ],
+      [
+        "rendimiento",
+        "Preparado, desactivado por ahora, un método experimental para que las redes malas no congelen la imagen: una versión pequeña de cada imagen que llega siempre y se enseña si la normal se retrasa"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
     "build": 478,
     "items": [
       [

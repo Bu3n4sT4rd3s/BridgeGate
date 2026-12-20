@@ -19,6 +19,14 @@ on:
         description: "Por internet: los PCs se coordinan por el servidor (el PC1 puede estar fuera de casa, p. ej. con datos del móvil)"
         type: boolean
         default: false
+      esqueleto:
+        description: "Prototipo «Esqueleto y Detalle»: el PC1 pide el esqueleto y mide 15 s sin pintarlo y 15 s pintándolo"
+        type: boolean
+        default: false
+      perdidas:
+        description: "Pérdidas provocadas en el vídeo del PC1: «probabilidad de ráfaga,longitud» (p. ej. 0.004,6; vacío = ninguna)"
+        type: string
+        default: ""
 
 defaults:
   run:
@@ -112,6 +120,7 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
           CRUZADA_CLAVE: ${{ secrets.CRUZADA_CLAVE }}
+          PERDIDAS: ${{ inputs.perdidas }}
         run: |
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
@@ -134,6 +143,9 @@ jobs:
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
           $extra = @()
           if ("${{ inputs.mac }}" -eq "true") { $extra = @("mac"); Write-Host "PC1 con el cliente de Mac (simulado)" }
+          if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; Write-Host "PC1 con el esqueleto (prototipo)" }
+          $perd = "$env:PERDIDAS"
+          if ($perd -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_DETALLE = $perd; Write-Host "PC1 con pérdidas provocadas: $perd" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow
           if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force

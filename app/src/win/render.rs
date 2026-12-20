@@ -40,6 +40,20 @@ pub struct Renderer {
     sw_tex: Option<(ID3D11Texture2D, (u32, u32))>,
     sws: *mut ff::SwsContext,
     sw_buf: Vec<u8>,
+    /// Lo mismo para el esqueleto (otra resolución: con su propio procesador, para no recrear el
+    /// del detalle cada vez que se alternan).
+    skel: SkelLane,
+}
+
+#[derive(Default)]
+struct SkelLane {
+    vproc: Option<VideoProc>,
+    sw_tex: Option<(ID3D11Texture2D, (u32, u32))>,
+    sws: Option<*mut ff::SwsContext>,
+    sw_buf: Vec<u8>,
+    // (las vistas dependen del procesador con que se crearon: cada carril, las suyas)
+    in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
+    out_views: HashMap<usize, ID3D11VideoProcessorOutputView>,
 }
 
 unsafe impl Send for Renderer {}
@@ -107,6 +121,7 @@ impl Renderer {
                 sw_tex: None,
                 sws: std::ptr::null_mut(),
                 sw_buf: Vec::new(),
+                skel: SkelLane::default(),
             })
         }
     }
@@ -120,6 +135,7 @@ impl Renderer {
         let size = client_size(self.hwnd);
         if size != self.size {
             self.out_views.clear();
+            self.skel.out_views.clear();
             let flags = if self.tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32 } else { 0 };
             unsafe {
                 self.swap
@@ -129,6 +145,24 @@ impl Renderer {
             self.size = size;
         }
         Ok(())
+    }
+
+    /// Pinta una imagen del esqueleto (decodificada por CPU), ampliada como el detalle.
+    pub fn render_skel(&mut self, frame: &ff::AVFrame) -> Result<()> {
+        self.swap_lane();
+        let r = self.render(frame);
+        self.swap_lane();
+        r
+    }
+
+    fn swap_lane(&mut self) {
+        std::mem::swap(&mut self.vproc, &mut self.skel.vproc);
+        std::mem::swap(&mut self.sw_tex, &mut self.skel.sw_tex);
+        std::mem::swap(&mut self.sw_buf, &mut self.skel.sw_buf);
+        std::mem::swap(&mut self.in_views, &mut self.skel.in_views);
+        std::mem::swap(&mut self.out_views, &mut self.skel.out_views);
+        let other = self.skel.sws.unwrap_or(std::ptr::null_mut());
+        self.skel.sws = Some(std::mem::replace(&mut self.sws, other));
     }
 
     pub fn render(&mut self, frame: &ff::AVFrame) -> Result<()> {
@@ -335,7 +369,12 @@ impl Renderer {
 
 impl Drop for Renderer {
     fn drop(&mut self) {
-        unsafe { ff::sws_freeContext(self.sws) }
+        unsafe {
+            ff::sws_freeContext(self.sws);
+            if let Some(s) = self.skel.sws {
+                ff::sws_freeContext(s);
+            }
+        }
     }
 }
 

@@ -92,6 +92,8 @@ struct Shared {
     has_keyboard: AtomicBool,
     /// Petición de recuperación sin keyframe del PC1: (primer frame perdido, intento).
     rfi: Mutex<Option<(u32, u8)>>,
+    /// El PC1 perdió la cadena del esqueleto: la siguiente imagen del esqueleto, clave.
+    skel_key: AtomicBool,
     /// Número del último frame enviado a este invitado (sigue aunque cambie de captura).
     frame_id: AtomicU32,
     /// Mensajes del reenvío entre invitados que manda este cliente (para la captura).
@@ -1670,6 +1672,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     stop: AtomicBool::new(false),
                     idr: AtomicBool::new(false),
                     rfi: Mutex::new(None),
+                    skel_key: AtomicBool::new(false),
                     frame_id: AtomicU32::new(0),
                     relay_in: Mutex::new(Vec::new()),
                     draw_cursor: AtomicBool::new(true),
@@ -1867,6 +1870,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
             }
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
+            kind::SKEL_KEY => s.shared.skel_key.store(true, Ordering::SeqCst),
             kind::RFI_REQ if payload.len() >= 5 => {
                 let first = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 *s.shared.rfi.lock().unwrap() = Some((first, payload[4]));
@@ -2754,10 +2758,21 @@ impl Drop for GroupGuard {
     }
 }
 
+/// Caudal para el codificador del detalle: lo del control de congestión sin la paridad del FEC
+/// ni el esqueleto.
+fn det_kbps(d: &cc::Decision, skel_kbps: u32) -> u32 {
+    d.video_kbps().saturating_sub(skel_kbps).max(300)
+}
+
 fn announce(sinks: &[Sink], cfg: &Config) -> Result<()> {
-    let json = serde_json::to_vec(cfg)?;
     for s in sinks {
-        *s.shared.config.lock().unwrap() = Some(cfg.clone());
+        // (el esqueleto, solo a quien lo pidió y le llega directo)
+        let mut c = cfg.clone();
+        if !s.hello.skel || s.relayed {
+            c.skel_kbps = 0;
+        }
+        let json = serde_json::to_vec(&c)?;
+        *s.shared.config.lock().unwrap() = Some(c);
         send(&s.transport, &s.tx, kind::CONFIG, &json);
     }
     Ok(())
@@ -3143,7 +3158,22 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let mut enc_base = base_out;
     let mut cur_max_kbps = max_kbps;
     let mut decision = sinks[0].decision;
-    let kbps = decision.video_kbps();
+    // Esqueleto (prototipo): solo si algún invitado directo lo pide y hay vídeo por GPU. Su caudal
+    // sale del del detalle.
+    let mut skel: Option<win::esqueleto::SkelEnc> = None;
+    let mut skel_k = 0u32;
+    let mut skel_tried = false;
+    if let Some(h) = hw.as_ref().filter(|_| sinks.iter().any(|s| s.hello.skel && !s.relayed)) {
+        skel_tried = true;
+        match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
+            Ok(e) => {
+                skel_k = e.kbps;
+                skel = Some(e);
+            }
+            Err(e) => warn!("esqueleto: no se pudo abrir el codificador ({e:#}): sin esqueleto"),
+        }
+    }
+    let kbps = det_kbps(&decision, skel_k);
     let mut out = base_out;
     let mut enc = None;
     for codec in hello.codecs.iter().map(String::as_str).chain(["h264"]) {
@@ -3156,8 +3186,9 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         }
     }
     let mut enc = enc.context("no se pudo abrir ningún codificador")?;
-    let config = |enc: &Encoder, out: (u32, u32), kbps: u32, fps: u32| Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps, version: net::PROTO_VERSION, rfi: enc.rfi() };
+    let config = |enc: &Encoder, out: (u32, u32), kbps: u32, fps: u32| Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps, version: net::PROTO_VERSION, rfi: enc.rfi(), skel_kbps: 0 };
     let mut cfg = config(&enc, out, kbps, fps);
+    cfg.skel_kbps = skel_k;
     announce(sinks, &cfg)?;
     let mut was_shared = false;
     let mut relaying = Relaying::default();
@@ -3184,6 +3215,17 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         // ---- Invitados que entran en esta captura (ven lo mismo) y los que se van.
         for s in std::mem::take(&mut *group.joining.lock().unwrap()) {
             info!("captura compartida: entra otro invitado ({} en total)", sinks.len() + 1);
+            if let Some(h) = hw.as_ref().filter(|_| !skel_tried && s.hello.skel) {
+                skel_tried = true;
+                match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
+                    Ok(e) => {
+                        skel_k = e.kbps;
+                        cfg.skel_kbps = skel_k;
+                        skel = Some(e);
+                    }
+                    Err(e) => warn!("esqueleto: no se pudo abrir el codificador ({e:#}): sin esqueleto"),
+                }
+            }
             announce(std::slice::from_ref(&s), &cfg)?;
             s.shared.idr.store(true, Ordering::SeqCst); // (empieza con keyframe; lo ven todos)
             sinks.push(s);
@@ -3248,10 +3290,11 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 let codec = enc.codec.clone();
                 drop(enc);
                 out = cc::level_size(enc_base, decision.level);
-                enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, decision.video_kbps())?;
+                enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, det_kbps(&decision, skel_k))?;
                 clear_sent(sinks); // (el codificador nuevo empieza de cero)
                 vp = None;
                 cfg = config(&enc, out, decision.kbps, fps);
+                cfg.skel_kbps = skel_k;
                 announce(sinks, &cfg)?;
                 first = true;
                 dirty = true;
@@ -3306,20 +3349,21 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                     info!("red: resolución {}x{} → {}x{} ({} kbps)", out.0, out.1, size.0, size.1, d.kbps);
                     let codec = enc.codec.clone();
                     drop(enc);
-                    enc = Encoder::open_any(hw.as_ref(), &codec, size, fps, d.video_kbps())?;
+                    enc = Encoder::open_any(hw.as_ref(), &codec, size, fps, det_kbps(&d, skel_k))?;
                     clear_sent(sinks); // (el codificador nuevo empieza de cero)
                     out = size;
                     vp = None;
                     cfg = config(&enc, out, d.kbps, fps);
+                    cfg.skel_kbps = skel_k;
                     announce(sinks, &cfg)?;
                     first = true;
-                } else if d.video_kbps().abs_diff(decision.video_kbps()) * 100 > decision.video_kbps() * 3 && !enc.set_bitrate(d.video_kbps(), fps) {
+                } else if d.video_kbps().abs_diff(decision.video_kbps()) * 100 > decision.video_kbps() * 3 && !enc.set_bitrate(det_kbps(&d, skel_k), fps) {
                     // (al codificador, el bitrate sin la paridad del FEC: lo que sale por la red es d.kbps)
                     // Este codificador no cambia el bitrate en caliente: se reabre (solo si el cambio es notable).
                     if d.video_kbps().abs_diff(decision.video_kbps()) * 100 > decision.video_kbps() * 15 {
                         let codec = enc.codec.clone();
                         drop(enc);
-                        enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, d.video_kbps())?;
+                        enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, det_kbps(&d, skel_k))?;
                         clear_sent(sinks); // (el codificador nuevo empieza de cero)
                         vp = None;
                         first = true;
@@ -3333,6 +3377,10 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 }
                 enc.pts_step = d.fps_div as i64;
                 decision = d;
+                if let Some(sk) = skel.as_mut() {
+                    sk.set_kbps(win::esqueleto::kbps_for(d.kbps));
+                    skel_k = sk.kbps;
+                }
             }
         }
 
@@ -3620,6 +3668,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
 
         // (Re)crear el conversor si cambió la resolución capturada (p. ej. el juego pasa a 1440x1080).
         let mut cpu_packets = None;
+        let mut skel_frame: Option<net::SkelFrame> = None;
         if hw.is_none() {
             // ruta CPU: estirado a todo el vídeo, sin procesador de vídeo de la GPU
             if picture.right == 0 {
@@ -3693,6 +3742,21 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };
+            // esqueleto de la misma captura (mismo capture_us: así el PC1 los empareja)
+            if let Some(sk) = skel.as_mut() {
+                let mut key = false;
+                for s in sinks.iter() {
+                    key |= s.shared.skel_key.swap(false, Ordering::SeqCst);
+                }
+                match sk.encode(&device, &ctx, &src_tex, cap_size, picture, out, capture_us, key) {
+                    Ok(f) => skel_frame = f,
+                    Err(e) => {
+                        warn!("esqueleto: {e:#}: se deja de enviar");
+                        skel = None;
+                        skel_k = 0;
+                    }
+                }
+            }
             dirty = false;
             first = false;
             (packets, enc_us, capture_us)
@@ -3743,6 +3807,16 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 sk.sent_bytes += relay_bytes;
             }
         }
+        // El esqueleto, directo (fuera del pacer: es un paquete por imagen y tiene prioridad).
+        if let (Some(f), Some(se)) = (skel_frame.take(), skel.as_mut()) {
+            let pkts = se.packets(f);
+            for sk in sinks.iter_mut().filter(|s| s.hello.skel && !s.relayed) {
+                for p in &pkts {
+                    send(&sk.transport, &sk.tx, kind::SKEL, p);
+                    sk.sent_bytes += p.len() as u64;
+                }
+            }
+        }
         n_frames += 1;
         enc_us_sum += enc_us as u64;
         // (huecos entre imágenes enviadas: si hay tirones aquí, no son de la red)
@@ -3772,6 +3846,15 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64,
                 if sinks.len() > 1 { format!(" · {} invitados con la misma codificación", sinks.len()) } else { String::new() }
             );
+            if let Some(sk) = skel.as_mut() {
+                info!(
+                    "esqueleto: {:.0} kbps reales (objetivo {}) · codificación {:.1} ms",
+                    sk.bytes as f64 * 8.0 / secs / 1000.0,
+                    sk.kbps,
+                    sk.enc_us as f64 / sk.frames.max(1) as f64 / 1000.0
+                );
+                (sk.bytes, sk.enc_us, sk.frames) = (0, 0, 0);
+            }
             // (¿el juego está delante? muchos bajan los fps o se paran si no tienen el foco)
             let front = {
                 let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };

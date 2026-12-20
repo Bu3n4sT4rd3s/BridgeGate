@@ -152,12 +152,27 @@ impl Encoder {
         r
     }
 
+    /// Como `open`, pero sin NVENC directo (para el esqueleto: si fallara, no debe dejar marcado
+    /// NVENC directo como roto para el vídeo principal).
+    pub fn open_ffmpeg(hw: &HwDevice, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        let frames = unsafe { make_frames(hw, size)? };
+        let r = Self::open_with_opts(hw, frames, codec, size, fps, kbps, false);
+        let mut f = frames;
+        unsafe { ff::av_buffer_unref(&mut f) };
+        r
+    }
+
     fn open_with(hw: &HwDevice, frames: *mut ff::AVBufferRef, codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        Self::open_with_opts(hw, frames, codec, size, fps, kbps, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_with_opts(hw: &HwDevice, frames: *mut ff::AVBufferRef, codec: &str, size: (u32, u32), fps: u32, kbps: u32, direct: bool) -> Result<Self> {
         let mut errors = Vec::new();
         // Primero NVENC directo (recupera pérdidas sin keyframe y no exige el driver más nuevo);
         // en cualquier otra gráfica falla al momento (no hay nvEncodeAPI64.dll) y se sigue con FFmpeg.
         let dev = hw.d3d_device_raw();
-        if !dev.is_null() && !frames.is_null() {
+        if direct && !dev.is_null() && !frames.is_null() {
             match super::nvenc::NvEnc::open(dev, codec, size, fps, kbps) {
                 Ok(nv) => {
                     info!("codificador: NVENC directo ({codec}) {}x{} {fps} fps {kbps} kbps", size.0, size.1);

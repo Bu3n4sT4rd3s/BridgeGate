@@ -69,6 +69,8 @@ pub mod kind {
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const RELAY: u8 = 43; // los dos sentidos: reenvío de vídeo entre invitados (JSON net::RelayMsg)
     pub const VIDEO_G: u8 = 44; // host → reenviador → seguidores: vídeo cifrado con la clave del grupo
+    pub const SKEL: u8 = 45; // host → cliente: esqueleto (imagen pequeña) de una captura + copia del anterior (net::Skel)
+    pub const SKEL_KEY: u8 = 46; // cliente → host: se rompió la cadena del esqueleto: mandar una imagen clave
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 
@@ -273,6 +275,9 @@ pub struct Hello {
     /// Sabe reenviar el vídeo a otros invitados (y recibirlo de ellos).
     #[serde(default)]
     pub relay: bool,
+    /// Sabe recibir el esqueleto (prototipo «Esqueleto y Detalle», opción oculta).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skel: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -289,6 +294,132 @@ pub struct Config {
     /// El host sabe recuperar pérdidas sin keyframe (RFI_REQ).
     #[serde(default)]
     pub rfi: bool,
+    /// Caudal del esqueleto que se manda a este cliente (0 = sin esqueleto).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skel_kbps: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+// ---------------------------------------------------------------- esqueleto
+
+/// Una imagen del esqueleto: la versión pequeña (≈480×270) de una captura, codificada aparte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkelFrame {
+    /// Momento de captura (reloj del host): es el mismo que lleva el detalle de esa captura, y así
+    /// se emparejan.
+    pub capture_us: u64,
+    /// Numeración propia del esqueleto (para ver si falta alguno).
+    pub id: u32,
+    pub key: bool,
+    pub data: Vec<u8>,
+}
+
+const SKEL_HEAD: usize = 8 + 4 + 1 + 2;
+
+impl SkelFrame {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.capture_us.to_le_bytes());
+        out.extend_from_slice(&self.id.to_le_bytes());
+        out.push(self.key as u8);
+        out.extend_from_slice(&(self.data.len() as u16).to_le_bytes());
+        out.extend_from_slice(&self.data);
+    }
+
+    fn get(b: &[u8]) -> Option<(Self, usize)> {
+        let h = b.get(..SKEL_HEAD)?;
+        let len = u16::from_le_bytes([h[13], h[14]]) as usize;
+        let data = b.get(SKEL_HEAD..SKEL_HEAD + len)?.to_vec();
+        let f = SkelFrame {
+            capture_us: u64::from_le_bytes(h[..8].try_into().ok()?),
+            id: u32::from_le_bytes(h[8..12].try_into().ok()?),
+            key: h[12] != 0,
+            data,
+        };
+        Some((f, SKEL_HEAD + len))
+    }
+}
+
+/// Paquetes `kind::SKEL` de una imagen del esqueleto: normalmente uno, `[0][SkelFrame][copia]`,
+/// con la copia de la anterior detrás si cabe (así perder un paquete suelto no deja hueco). Si la
+/// imagen no cabe en un paquete (imágenes clave), va troceada sin copia:
+/// `[1][id u32][trozo u8][de u8][trozo del SkelFrame]`.
+pub fn skel_packets(cur: &SkelFrame, prev: Option<&SkelFrame>) -> Vec<Vec<u8>> {
+    let mut one = Vec::with_capacity(MAX_PAYLOAD);
+    one.push(0);
+    cur.put(&mut one);
+    if one.len() <= MAX_PAYLOAD {
+        if let Some(p) = prev
+            && one.len() + SKEL_HEAD + p.data.len() <= MAX_PAYLOAD
+        {
+            p.put(&mut one);
+        }
+        return vec![one];
+    }
+    let body = &one[1..];
+    let chunk = MAX_PAYLOAD - 7;
+    let n = body.len().div_ceil(chunk);
+    body.chunks(chunk)
+        .enumerate()
+        .map(|(i, c)| {
+            let mut p = vec![1];
+            p.extend_from_slice(&cur.id.to_le_bytes());
+            p.extend_from_slice(&[i as u8, n as u8]);
+            p.extend_from_slice(c);
+            p
+        })
+        .collect()
+}
+
+/// Junta los paquetes del esqueleto (el anfitrión manda las imágenes clave troceadas).
+#[derive(Default)]
+pub struct SkelReceiver {
+    parts: Vec<Option<Vec<u8>>>,
+    parts_id: u32,
+    last_id: Option<u32>,
+}
+
+impl SkelReceiver {
+    /// Imágenes nuevas que trae el paquete, de la más vieja a la más nueva (sin repetidas).
+    pub fn push(&mut self, payload: &[u8]) -> Vec<SkelFrame> {
+        let mut found = Vec::new();
+        if payload.first() == Some(&1) && payload.len() > 7 {
+            let id = u32::from_le_bytes(payload[1..5].try_into().unwrap());
+            let (i, n) = (payload[5] as usize, payload[6] as usize);
+            if self.parts.len() != n || self.parts_id != id {
+                self.parts = vec![None; n];
+                self.parts_id = id;
+            }
+            if i < n {
+                self.parts[i] = Some(payload[7..].to_vec());
+            }
+            if !self.parts.is_empty() && self.parts.iter().all(|p| p.is_some()) {
+                let all: Vec<u8> = self.parts.drain(..).flatten().flatten().collect();
+                if let Some((f, _)) = SkelFrame::get(&all) {
+                    found.push(f);
+                }
+            }
+        } else if payload.first() == Some(&0) {
+            let mut at = 1;
+            while let Some((f, used)) = payload.get(at..).and_then(SkelFrame::get) {
+                found.push(f);
+                at += used;
+            }
+            found.reverse(); // (la copia del anterior va detrás)
+        }
+        found.retain(|f| self.last_id.is_none_or(|l| f.id.wrapping_sub(l) as i32 > 0));
+        if let Some(f) = found.last() {
+            self.last_id = Some(f.id);
+        }
+        found
+    }
+
+    /// Última imagen recibida (para saber si falta alguna).
+    pub fn last_id(&self) -> Option<u32> {
+        self.last_id
+    }
 }
 
 /// Estado completo de un mando (formato Xbox/XInput). Se manda entero en cada cambio y cada
@@ -1026,6 +1157,38 @@ impl InputReceiver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn esqueleto_paquetes() {
+        use super::*;
+        let f = |id: u32, n: usize| SkelFrame { capture_us: 1000 + id as u64, id, key: false, data: vec![id as u8; n] };
+        // normal: uno solo con la copia del anterior; la copia rellena un hueco y no se repite
+        let mut r = SkelReceiver::default();
+        assert_eq!(r.push(&skel_packets(&f(1, 400), None)[0]), vec![f(1, 400)]);
+        let p3 = skel_packets(&f(3, 400), Some(&f(2, 400)));
+        assert_eq!(p3.len(), 1);
+        assert_eq!(r.push(&p3[0]), vec![f(2, 400), f(3, 400)]);
+        assert_eq!(r.push(&p3[0]), vec![]); // repetido
+        assert_eq!(r.last_id(), Some(3));
+        // la copia no cabe: va sola
+        let p = skel_packets(&f(4, 900), Some(&f(3, 400)));
+        assert_eq!(r.push(&p[0]), vec![f(4, 900)]);
+        // imagen clave grande: troceada; un trozo de otra imagen no se mezcla
+        let mut k = f(5, 3000);
+        k.key = true;
+        let ps = skel_packets(&k, Some(&f(4, 900)));
+        assert_eq!(ps.len(), 3);
+        assert!(ps.iter().all(|p| p.len() <= MAX_PAYLOAD));
+        let otra = skel_packets(&SkelFrame { id: 9, ..k.clone() }, None);
+        assert_eq!(r.push(&ps[0]), vec![]);
+        assert_eq!(r.push(&otra[1]), vec![]);
+        assert_eq!(r.push(&ps[0]), vec![]);
+        assert_eq!(r.push(&ps[2]), vec![]);
+        assert_eq!(r.push(&ps[1]), vec![k.clone()]);
+        // basura: nada
+        assert_eq!(r.push(&[7, 1, 2]), vec![]);
+        assert_eq!(r.push(&[0, 1, 2]), vec![]);
+    }
+
     #[test]
     fn video_meter_percentiles_y_tirones() {
         let mut m = super::VideoMeter::default();

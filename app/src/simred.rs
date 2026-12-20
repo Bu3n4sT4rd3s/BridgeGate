@@ -62,6 +62,8 @@ pub struct Report {
     pub lat_p95: f64,
     pub fec_avg: f64,
     pub frames_lost: u64,
+    /// Cada imagen que se pudo enseñar: (captura, llegada) en µs (para simmetodo y su imagen).
+    pub frames: Vec<(u64, u64)>,
 }
 
 struct Pkt {
@@ -122,6 +124,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
     let mut delay = crate::net::QueueDelay::default();
     let mut last_shown: Option<u64> = None;
     let mut shown = 0u64;
+    let mut shown_frames: Vec<(u64, u64)> = Vec::new();
     let mut stalls = 0u32;
     let mut frozen_us = 0u64;
     let mut lats: Vec<f64> = Vec::new();
@@ -208,6 +211,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
                         shown += 1;
+                        shown_frames.push((f.capture_us, p.arrive_us));
                         lats.push((p.arrive_us - f.capture_us) as f64 / 1000.0);
                         if let Some(prev) = last_shown {
                             let gap = p.arrive_us - prev;
@@ -299,6 +303,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
         lat_p95: pct(0.95),
         fec_avg: fec_sum / frames_sent.max(1) as f64,
         frames_lost: reasm.frames_lost,
+        frames: shown_frames,
     }
 }
 

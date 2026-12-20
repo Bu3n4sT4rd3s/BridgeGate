@@ -18,8 +18,11 @@ mod atajos;
 mod auth;
 mod calidad;
 mod cc;
+mod esqueleto;
 #[cfg(test)]
 mod simred;
+#[cfg(test)]
+mod simmetodo;
 mod connect;
 mod ice;
 mod controls;

@@ -12,6 +12,7 @@ pub mod crash;
 pub mod desktop;
 pub mod diag;
 pub mod encode;
+pub mod esqueleto;
 pub mod nvenc;
 mod diag_video;
 mod nvenc_sys;

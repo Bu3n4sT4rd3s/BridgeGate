@@ -689,11 +689,28 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
         if round == 1 && ratio.is_some() && !portable() {
             // Medida del vídeo de verdad (en la prueba cruzada, por la red real entre los dos PCs).
+            // (tras 4 s: al abrir el juego el PC2 cambia a capturar solo su ventana y hay un hueco
+            // de arranque que no es de la red; ese ya lo cuenta su registro «envío: hueco máx…»)
+            std::thread::sleep(Duration::from_secs(4));
+            // (con el esqueleto del prototipo: primero sin pintarlo y luego pintándolo, en la misma conexión)
+            let ab = crate::client::skel_wanted();
+            if ab {
+                crate::client::test_skel_paint(false);
+            }
             crate::client::test_measure_start();
             std::thread::sleep(Duration::from_secs(15));
             let m = crate::client::test_measure_stop();
             let frames = m.as_ref().map_or(0, |m| m.frames());
-            c.check("vídeo medido (15 s)", frames > 0, m.map(|m| m.report()).unwrap_or_default());
+            c.check(if ab { "vídeo medido (15 s, sin pintar el esqueleto)" } else { "vídeo medido (15 s)" }, frames > 0, m.map(|m| m.report()).unwrap_or_default());
+            if ab {
+                crate::client::test_skel_paint(true);
+                crate::client::test_measure_start();
+                std::thread::sleep(Duration::from_secs(15));
+                let sk = crate::client::test_skel_measured();
+                let m = crate::client::test_measure_stop();
+                let frames = m.as_ref().map_or(0, |m| m.frames());
+                c.check("vídeo medido (15 s, con esqueleto)", frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
+            }
         }
         let before = game_log_lines(out).len();
         std::thread::sleep(Duration::from_millis(500));
