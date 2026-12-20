@@ -98,7 +98,7 @@ jobs:
     runs-on: [puente-pc1]
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write   # (la Release de la actualización está en borrador: con «read» da 404)
     steps:
       - name: Prueba
         env:
