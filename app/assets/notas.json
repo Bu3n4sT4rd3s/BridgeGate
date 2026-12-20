@@ -1,5 +1,19 @@
 [
   {
+    "fecha": "20.12",
+    "build": 476,
+    "items": [
+      [
+        "rendimiento",
+        "En Mac y Android la imagen se adapta antes a redes lentas: el PC2 ve cuándo se acumula retraso y baja la calidad a tiempo (en pruebas, hasta 4 veces menos latencia en conexiones de 3-6 Mbps)"
+      ],
+      [
+        "nuevo",
+        "La prueba automática mide la latencia y los tirones del vídeo real entre dos PCs"
+      ]
+    ]
+  },
+  {
     "fecha": "16.12",
     "build": 475,
     "items": [

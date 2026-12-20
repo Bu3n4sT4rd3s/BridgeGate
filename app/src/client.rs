@@ -932,7 +932,7 @@ fn net_loop(
     let mut relay = crate::relevo::Relay::default();
     let mut fb_burst = 0u16;
     let mut frames_lost_sent = 0u64;
-    let mut delay = QueueDelay::default();
+    let mut delay = net::QueueDelay::default();
     let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
 
     while running.load(Ordering::Relaxed) {
@@ -1281,9 +1281,7 @@ fn net_loop(
                 }
             }
             kind::VIDEO if configured.is_some() => match {
-                if let Some((h, _)) = net::FragHeader::read(payload) {
-                    delay.on_packet(net::mono_us(), h.send_us);
-                }
+                delay.on_video(net::mono_us(), payload);
                 reasm.push(payload)
             } {
                 Reassembled::Frame => {
@@ -1624,47 +1622,6 @@ fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, tx: &Mutex<Cry
     }
 }
 
-/// Retraso de cola: cuánto más tardan ahora los frames que el mínimo de los últimos ~10 s.
-/// (No hace falta sincronizar relojes: el desfase entre PCs es constante y se cancela.)
-#[derive(Default)]
-struct QueueDelay {
-    min_cur: Option<i64>,
-    min_prev: Option<i64>,
-    window_start: Option<Instant>,
-    sum: i64,
-    n: i64,
-}
-
-impl QueueDelay {
-    /// Cada paquete: llegada (reloj del cliente) − salida real (reloj del host). Mide solo la red.
-    fn on_packet(&mut self, now_client_us: u64, sent_host_us: u64) {
-        let rel = now_client_us as i64 - sent_host_us as i64;
-        if self.window_start.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
-            self.min_prev = self.min_cur;
-            self.min_cur = None;
-            self.window_start = Some(Instant::now());
-        }
-        self.min_cur = Some(self.min_cur.map_or(rel, |m| m.min(rel)));
-        self.sum += rel;
-        self.n += 1;
-    }
-
-    fn take_queue_delay_us(&mut self) -> u32 {
-        let base = match (self.min_cur, self.min_prev) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            _ => return 0,
-        };
-        if self.n == 0 {
-            return 0;
-        }
-        let avg = self.sum / self.n;
-        self.sum = 0;
-        self.n = 0;
-        (avg - base).clamp(0, u32::MAX as i64) as u32
-    }
-}
-
 enum AnyRenderer {
     Gpu(Renderer),
     Gdi(win::render::GdiRenderer),
@@ -1768,6 +1725,11 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             stats.e2e_n.fetch_add(1, Ordering::Relaxed);
                         }
                         stats.presented.fetch_add(1, Ordering::Relaxed);
+                        if MEASURING.load(Ordering::Relaxed) {
+                            if let Some(m) = MEASURE.lock().unwrap().as_mut() {
+                                m.frame(win::now_us(), Some(e2e));
+                            }
+                        }
                         // (huecos entre imágenes: los tirones que se notan)
                         let now = win::now_us();
                         let prev = LAST_PRESENT_US.swap(now, Ordering::Relaxed);
@@ -2607,6 +2569,20 @@ pub fn test_input(ev: InputEvent) {
     if let Some(i) = INPUT.get() {
         i.lock().unwrap().push(ev);
     }
+}
+
+/// Autoprueba: medida del vídeo presentado (latencia por percentiles y tirones).
+static MEASURING: AtomicBool = AtomicBool::new(false);
+static MEASURE: Mutex<Option<net::VideoMeter>> = Mutex::new(None);
+
+pub fn test_measure_start() {
+    *MEASURE.lock().unwrap() = Some(net::VideoMeter::default());
+    MEASURING.store(true, Ordering::SeqCst);
+}
+
+pub fn test_measure_stop() -> Option<net::VideoMeter> {
+    MEASURING.store(false, Ordering::SeqCst);
+    MEASURE.lock().unwrap().take()
 }
 
 /// Autoprueba: guarda en PNG lo que se ve en la ventana de vídeo y devuelve la fracción de píxeles

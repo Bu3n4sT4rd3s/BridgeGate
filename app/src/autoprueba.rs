@@ -683,6 +683,14 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let ratio = wait_for(Duration::from_secs(20), || t_shot(&shot).filter(|&r| r > 0.25));
         let last = t_shot(&shot).unwrap_or(0.0);
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
+        if round == 1 && ratio.is_some() && !portable() {
+            // Medida del vídeo de verdad (en la prueba cruzada, por la red real entre los dos PCs).
+            crate::client::test_measure_start();
+            std::thread::sleep(Duration::from_secs(15));
+            let m = crate::client::test_measure_stop();
+            let frames = m.as_ref().map_or(0, |m| m.frames());
+            c.check("vídeo medido (15 s)", frames > 0, m.map(|m| m.report()).unwrap_or_default());
+        }
         let before = game_log_lines(out).len();
         std::thread::sleep(Duration::from_millis(500));
         t_input(InputEvent::Key { scancode: 0x1E, down: true });

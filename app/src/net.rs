@@ -384,6 +384,127 @@ pub fn mono_us() -> u64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
 }
+/// Retraso de cola visto por el cliente: cuánto más tardan ahora los paquetes que el mínimo
+/// de los últimos ~10-20 s. No hace falta sincronizar relojes: el desfase entre PCs es
+/// constante y se cancela. Lo usan todos los clientes (y el simulador) para el control de ritmo.
+#[derive(Default)]
+pub struct QueueDelay {
+    min_cur: Option<i64>,
+    min_prev: Option<i64>,
+    window_start_us: Option<u64>,
+    sum: i64,
+    n: i64,
+}
+
+impl QueueDelay {
+    const WINDOW_US: u64 = 10_000_000;
+
+    /// Cada paquete de vídeo: llegada (reloj del cliente) y salida real (reloj del host, `send_us`).
+    pub fn on_packet(&mut self, now_client_us: u64, sent_host_us: u64) {
+        if sent_host_us == 0 {
+            return; // trozo sin hora de salida (no pasó por el pacer)
+        }
+        let rel = now_client_us as i64 - sent_host_us as i64;
+        if self.window_start_us.is_none_or(|t| now_client_us.saturating_sub(t) > Self::WINDOW_US) {
+            self.min_prev = self.min_cur;
+            self.min_cur = None;
+            self.window_start_us = Some(now_client_us);
+        }
+        self.min_cur = Some(self.min_cur.map_or(rel, |m| m.min(rel)));
+        self.sum += rel;
+        self.n += 1;
+    }
+
+    /// Atajo: lee `send_us` de un paquete de vídeo y lo apunta.
+    pub fn on_video(&mut self, now_client_us: u64, payload: &[u8]) {
+        if let Some((h, _)) = FragHeader::read(payload) {
+            self.on_packet(now_client_us, h.send_us);
+        }
+    }
+
+    /// Media del intervalo menos el mínimo reciente, en µs (y reinicia la media).
+    pub fn take_queue_delay_us(&mut self) -> u32 {
+        let base = match (self.min_cur, self.min_prev) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            _ => return 0,
+        };
+        if self.n == 0 {
+            return 0;
+        }
+        let avg = self.sum / self.n;
+        self.sum = 0;
+        self.n = 0;
+        (avg - base).clamp(0, u32::MAX as i64) as u32
+    }
+}
+
+/// Medida del vídeo que se ve de verdad (autoprueba / prueba cruzada): latencia captura→pantalla
+/// por percentiles y tirones (huecos > 100 ms entre imágenes, como en el banco de simred).
+#[derive(Default)]
+pub struct VideoMeter {
+    lat_us: Vec<u32>,
+    first_us: Option<u64>,
+    last_us: Option<u64>,
+    frames: u64,
+    stalls: u32,
+    frozen_us: u64,
+    max_gap_us: u64,
+}
+
+impl VideoMeter {
+    /// Una imagen presentada: ahora (reloj local) y su latencia captura→pantalla si se sabe.
+    pub fn frame(&mut self, now_us: u64, e2e_us: Option<i64>) {
+        if let Some(prev) = self.last_us {
+            let gap = now_us.saturating_sub(prev);
+            self.max_gap_us = self.max_gap_us.max(gap);
+            if gap > 100_000 {
+                self.stalls += 1;
+                self.frozen_us += gap;
+            }
+        }
+        self.first_us.get_or_insert(now_us);
+        self.last_us = Some(now_us);
+        self.frames += 1;
+        if let Some(l) = e2e_us.filter(|l| (0..2_000_000).contains(l)) {
+            self.lat_us.push(l as u32);
+        }
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Percentil (0..1) de la latencia en ms.
+    pub fn lat_ms(&self, q: f64) -> Option<f64> {
+        if self.lat_us.is_empty() {
+            return None;
+        }
+        let mut v = self.lat_us.clone();
+        v.sort_unstable();
+        let i = ((v.len() - 1) as f64 * q).round() as usize;
+        Some(v[i] as f64 / 1000.0)
+    }
+
+    pub fn report(&self) -> String {
+        let secs = match (self.first_us, self.last_us) {
+            (Some(a), Some(b)) if b > a => (b - a) as f64 / 1e6,
+            _ => 0.0,
+        };
+        let fps = if secs > 0.0 { (self.frames.saturating_sub(1)) as f64 / secs } else { 0.0 };
+        let lat = match (self.lat_ms(0.5), self.lat_ms(0.95), self.lat_ms(0.99)) {
+            (Some(a), Some(b), Some(c)) => format!("latencia p50 {a:.0} · p95 {b:.0} · p99 {c:.0} ms"),
+            _ => "latencia sin medir".into(),
+        };
+        format!(
+            "{secs:.0} s · {fps:.1} fps · {lat} · {} tirones (>100 ms), congelado {:.1} s · hueco máx {:.0} ms",
+            self.stalls,
+            self.frozen_us as f64 / 1e6,
+            self.max_gap_us as f64 / 1000.0
+        )
+    }
+}
+
 /// Tamaño de cada trozo (Reed-Solomon exige un tamaño par e igual para todos).
 pub const SHARD: usize = (MAX_PAYLOAD - FRAG_HEADER) & !1;
 pub const FLAG_KEY: u8 = 1;
@@ -905,6 +1026,40 @@ impl InputReceiver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn video_meter_percentiles_y_tirones() {
+        let mut m = super::VideoMeter::default();
+        assert!(m.report().contains("sin medir"));
+        let mut t = 0u64;
+        for i in 0..100u64 {
+            t += if i == 50 { 300_000 } else { 16_000 };
+            m.frame(t, Some((20_000 + i * 100) as i64));
+        }
+        m.frame(t + 16_000, Some(-5)); // fuera de rango: no cuenta como latencia
+        assert_eq!(m.stalls, 1);
+        assert_eq!(m.frozen_us, 300_000);
+        assert_eq!(m.lat_ms(0.0), Some(20.0));
+        assert_eq!(m.lat_ms(1.0), Some(29.9));
+        assert!(m.report().contains("1 tirones"));
+    }
+
+    #[test]
+    fn queue_delay_mide_sobre_el_minimo() {
+        let mut q = super::QueueDelay::default();
+        assert_eq!(q.take_queue_delay_us(), 0);
+        // desfase de relojes enorme (+5 s): debe cancelarse
+        for i in 0..10u64 {
+            q.on_packet(5_000_000 + i * 1000 + 20_000, i * 1000 + 1);
+        }
+        assert_eq!(q.take_queue_delay_us(), 0);
+        for i in 10..20u64 {
+            q.on_packet(5_000_000 + i * 1000 + 20_000 + 30_000, i * 1000 + 1);
+        }
+        assert_eq!(q.take_queue_delay_us(), 30_000);
+        q.on_packet(9_000_000, 0); // sin hora de salida: se ignora
+        assert_eq!(q.take_queue_delay_us(), 0);
+    }
+
     use super::*;
 
     #[test]

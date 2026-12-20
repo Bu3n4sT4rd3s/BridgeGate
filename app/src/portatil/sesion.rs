@@ -134,6 +134,7 @@ pub fn run(c: Ctx) -> Result<()> {
     let mut last_rx = Instant::now();
     let mut got_any = false;
     let mut host_error: Option<String> = None;
+    let mut delay = net::QueueDelay::default();
 
     while running.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -171,7 +172,7 @@ pub fn run(c: Ctx) -> Result<()> {
                 received: fb_recv,
                 lost: fb_lost,
                 bytes: fb_bytes,
-                queue_delay_us: 0,
+                queue_delay_us: delay.take_queue_delay_us(),
                 frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
                 burst: std::mem::take(&mut fb_burst),
             };
@@ -333,7 +334,10 @@ pub fn run(c: Ctx) -> Result<()> {
                     configured = Some(cfg);
                 }
             }
-            kind::VIDEO if configured.is_some() => match reasm.push(payload) {
+            kind::VIDEO if configured.is_some() => match {
+                delay.on_video(net::mono_us(), payload);
+                reasm.push(payload)
+            } {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
                         crate::clip::push_video(f.key, &f.data);

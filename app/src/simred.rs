@@ -119,8 +119,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
     let mut max_seq_seen = 0u64;
     let mut fb_burst = 0u16;
     let mut seen = 0u64;
-    let mut qd_min: Option<i64> = None;
-    let (mut qd_sum, mut qd_n) = (0i64, 0i64);
+    let mut delay = crate::net::QueueDelay::default();
     let mut last_shown: Option<u64> = None;
     let mut shown = 0u64;
     let mut stalls = 0u32;
@@ -204,10 +203,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
             }
             fb_recv += 1;
             fb_bytes += p.data.len() as u32;
-            let rel = p.arrive_us as i64 - p.send_us as i64;
-            qd_min = Some(qd_min.map_or(rel, |m| m.min(rel)));
-            qd_sum += rel;
-            qd_n += 1;
+            delay.on_packet(p.arrive_us, p.send_us);
             match reasm.push(&p.data) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
@@ -236,9 +232,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
         if now >= next_fb {
             fb_lost = (max_seq_seen.saturating_sub(seen)) as u32;
             seen = max_seq_seen;
-            let base = qd_min.unwrap_or(0);
-            let qd = if qd_n > 0 { (qd_sum / qd_n - base).max(0) as u32 } else { 0 };
-            (qd_sum, qd_n) = (0, 0);
+            let qd = delay.take_queue_delay_us();
             let fb = Feedback { interval_ms: 100, received: fb_recv, lost: fb_lost, bytes: fb_bytes, queue_delay_us: qd, frames_lost: (reasm.frames_lost - frames_lost_sent) as u16, burst: fb_burst };
             fb_burst = 0;
             frames_lost_sent = reasm.frames_lost;
