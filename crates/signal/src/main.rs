@@ -29,6 +29,7 @@ use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
 use hmac::{KeyInit, Mac};
 mod accounts;
+mod cruzada;
 mod tickets;
 mod categorias;
 mod plataformas;
@@ -185,6 +186,7 @@ async fn main() {
     let app = Router::new()
         .route("/v1/ws", get(ws_handler))
         .route("/v1/registro/{name}", axum::routing::post(log_upload).layer(axum::extract::DefaultBodyLimit::max(1_100_000)))
+        .route("/v1/cruzada", axum::routing::post(cruzada_req).layer(axum::extract::DefaultBodyLimit::max(6_100_000)))
         .route("/health", get(|| async { "ok" }))
         .with_state(state);
     // Actualizaciones de Puente (paquetes firmados por GitHub; el servidor solo los sirve).
@@ -550,6 +552,12 @@ async fn handle_msg(
 
 /// Logs de diagnóstico: solo de los PCs listados en `PUENTE_LOGS/permitidos.txt` (un ID por
 /// línea); se guardan en `PUENTE_LOGS/<ID>/<nombre>`.
+/// Buzón de la prueba cruzada por internet (ver cruzada.rs).
+async fn cruzada_req(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> (axum::http::StatusCode, Vec<u8>) {
+    let secret = std::env::var("PUENTE_CRUZADA").ok();
+    cruzada::handle(secret.as_deref(), &headers, &body)
+}
+
 async fn log_upload(axum::extract::Path(name): axum::extract::Path<String>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::http::StatusCode {
     use axum::http::StatusCode;
     let Ok(dir) = std::env::var("PUENTE_LOGS") else { return StatusCode::NOT_FOUND };

@@ -15,6 +15,10 @@ on:
         description: "El PC1 usa el cliente de Mac (simulado en Windows); los otros jugadores, en Windows"
         type: boolean
         default: false
+      internet:
+        description: "Por internet: los PCs se coordinan por el servidor (el PC1 puede estar fuera de casa, p. ej. con datos del móvil)"
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -60,12 +64,15 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      CRUZADA_CLAVE: ${{ secrets.CRUZADA_CLAVE }}
     steps:
       - name: Prueba
         run: |
           $env:Path = "C:\Program Files\GitHub CLI;$env:Path"
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
+          # (por internet: «CAJA.CLAVE» del buzón del servidor; GitHub oculta la clave en los registros)
+          if ("${{ inputs.internet }}" -eq "true") { $key = "$key.$env:CRUZADA_CLAVE" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           # (un Puente de una prueba anterior cancelada que siga abierto bloquea sus archivos)
           Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$base*" } | Stop-Process -Force
@@ -104,9 +111,12 @@ jobs:
       - name: Prueba
         env:
           TOKEN: ${{ github.token }}
+          CRUZADA_CLAVE: ${{ secrets.CRUZADA_CLAVE }}
         run: |
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
+          # (por internet: «CAJA.CLAVE» del buzón del servidor; GitHub oculta la clave en los registros)
+          if ("${{ inputs.internet }}" -eq "true") { $key = "$key.$env:CRUZADA_CLAVE" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           # (un Puente de una prueba anterior cancelada que siga abierto bloquea sus archivos)
           Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$base*" } | Stop-Process -Force
@@ -124,7 +134,7 @@ jobs:
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
           $extra = @()
           if ("${{ inputs.mac }}" -eq "true") { $extra = @("mac"); Write-Host "PC1 con el cliente de Mac (simulado)" }
-          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", "${{ needs.preparar.outputs.ip }}", $key) + $extra) -PassThru -NoNewWindow
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow
           if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null

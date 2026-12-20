@@ -1,6 +1,16 @@
 [
   {
     "fecha": "20.12",
+    "build": 478,
+    "items": [
+      [
+        "nuevo",
+        "La prueba automática entre dos PCs también funciona por internet, para medir redes reales como los datos del móvil"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
     "build": 477,
     "items": [
       [
