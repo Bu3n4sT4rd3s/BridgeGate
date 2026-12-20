@@ -113,7 +113,8 @@ jobs:
           Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           $h = @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
-          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ needs.preparar.outputs.tag }}" -Headers $h
+          # (las de actualización están en borrador: «releases/tags/…» no las ve; hay que listarlas)
+          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=40" -Headers $h | Where-Object { $_.tag_name -eq "${{ needs.preparar.outputs.tag }}" } | Select-Object -First 1
           $a = $rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
           Invoke-WebRequest -UseBasicParsing $a.url -Headers @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/octet-stream" } -OutFile "$base\p.zip"
           Expand-Archive "$base\p.zip" -DestinationPath "$base\bin" -Force
