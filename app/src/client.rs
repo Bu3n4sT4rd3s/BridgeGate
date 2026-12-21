@@ -1813,13 +1813,16 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let mut smoother = crate::esqueleto::Smoother::default();
     let mut held: std::collections::VecDeque<(u64, OwnedFrame, u64)> = Default::default();
     let mut painted_cap = 0u64;
+    // Imágenes adivinadas (prototipo, C): cuándo se pintó la última de verdad, si era detalle, el
+    // intervalo normal entre capturas y cuántas se han adivinado desde entonces.
+    let (mut real_us, mut real_detail, mut guesses) = (0u64, false, 0u32);
+    let (mut iv_us, mut prev_cap) = (33_000u64, 0u64);
 
     while running.load(Ordering::Relaxed) {
         let now = win::now_us().max(0) as u64;
-        let deadline = match (presenter.deadline(), held.front().map(|h| h.0)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        let guess_on = GUESS.load(Ordering::Relaxed) && skel_dec.is_some() && !SKEL_OFF.load(Ordering::Relaxed) && real_detail && guesses < 3;
+        let guess_at = guess_on.then(|| real_us + iv_us * (guesses as u64 + 1) + iv_us / 2);
+        let deadline = [presenter.deadline(), held.front().map(|h| h.0), guess_at].into_iter().flatten().min();
         let wait = if waiting.is_some() { 2_000 } else { deadline.map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000)) };
         let mut msgs = match rx.recv_timeout(Duration::from_micros(wait)) {
             Ok(m) => vec![m],
@@ -1905,6 +1908,10 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     if win::now_us() - t0 >= 100_000 {
                         warn!("decodificar: {} ms (imagen {}{})", (win::now_us() - t0) / 1000, f.id, if f.key { ", clave" } else { "" });
                     }
+                    if prev_cap > 0 && f.capture_us > prev_cap {
+                        iv_us = (iv_us * 7 + (f.capture_us - prev_cap).clamp(8_000, 70_000)) / 8;
+                    }
+                    prev_cap = prev_cap.max(f.capture_us);
                     // Hay que decodificar todos (los P-frames dependen de los anteriores), pero
                     // solo se presenta el último: si nos retrasamos, se salta imagen, no se acumula retraso.
                     // (y no si ya se pintó el esqueleto de una captura más nueva)
@@ -1960,6 +1967,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                 Some(f) => match renderer.render_detail(f.get(), cap) {
                     Ok(()) => {
                         painted_cap = painted_cap.max(cap);
+                        (real_us, real_detail, guesses) = (win::now_us().max(0) as u64, true, 0);
                         presented(&stats, cap, tr)
                     }
                     Err(e) => warn!("render: {e:#}"),
@@ -1977,12 +1985,46 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                                     SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
                                 }
                                 painted_cap = painted_cap.max(*c);
+                                (real_us, real_detail, guesses) = (win::now_us().max(0) as u64, false, 0);
                                 presented(&stats, *c, tr);
                             }
                             Err(e) => warn!("render del esqueleto: {e:#}"),
                         }
                     }
                 }
+            }
+        }
+        // nada nuevo que pintar y ya toca otra imagen: adivinarla (la última buena, movida)
+        if waiting.is_none()
+            && held.is_empty()
+            && guess_at.is_some()
+            // (otra vez con lo de ahora: en esta vuelta se puede haber pintado una de verdad)
+            && GUESS.load(Ordering::Relaxed)
+            && real_detail
+            && guesses < 3
+            && !SKEL_OFF.load(Ordering::Relaxed)
+            && win::now_us().max(0) as u64 >= real_us + iv_us * (guesses as u64 + 1) + iv_us / 2
+            && !OPENING.load(Ordering::SeqCst)
+            && let AnyRenderer::Gpu(r) = &mut renderer
+            && r.ready()
+            && let Some((_, img)) = skel_img.as_ref()
+        {
+            let now = win::now_us().max(0) as u64;
+            let k = (now.saturating_sub(real_us)) as f32 / iv_us as f32;
+            guesses += 1;
+            match r.render_guess(img.get(), k.min(4.0)) {
+                Ok(true) => {
+                    GUESS_SHOWN.fetch_add(1, Ordering::Relaxed);
+                    if MEASURING.load(Ordering::Relaxed) {
+                        GUESS_MEASURED.fetch_add(1, Ordering::Relaxed);
+                        if let Some(m) = MEASURE.lock().unwrap().as_mut() {
+                            m.frame(win::now_us(), None);
+                        }
+                    }
+                    LAST_PRESENT_US.store(win::now_us(), Ordering::Relaxed);
+                }
+                Ok(false) => guesses = 3, // (no se puede: hasta la próxima imagen de verdad)
+                Err(e) => warn!("imagen adivinada: {e:#}"),
             }
         }
     }
@@ -2684,6 +2726,10 @@ static COLCHON: std::sync::LazyLock<AtomicBool> = std::sync::LazyLock::new(|| At
 static COLCHON_US: AtomicU64 = AtomicU64::new(0);
 /// Esqueletos pintados durante la medida de la prueba.
 static SKEL_MEASURED: AtomicU64 = AtomicU64::new(0);
+/// Imágenes adivinadas (C): `PUENTE_ESQUELETO_ADIVINAR=0` lo apaga.
+static GUESS: std::sync::LazyLock<AtomicBool> = std::sync::LazyLock::new(|| AtomicBool::new(!std::env::var("PUENTE_ESQUELETO_ADIVINAR").is_ok_and(|v| v == "0")));
+static GUESS_SHOWN: AtomicU64 = AtomicU64::new(0);
+static GUESS_MEASURED: AtomicU64 = AtomicU64::new(0);
 
 fn update_title(hwnd: HWND) {
     static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));
@@ -2866,6 +2912,7 @@ static MEASURE: Mutex<Option<net::VideoMeter>> = Mutex::new(None);
 pub fn test_measure_start() {
     *MEASURE.lock().unwrap() = Some(net::VideoMeter::default());
     SKEL_MEASURED.store(0, Ordering::SeqCst);
+    GUESS_MEASURED.store(0, Ordering::SeqCst);
     MEASURING.store(true, Ordering::SeqCst);
 }
 
@@ -2883,6 +2930,10 @@ pub fn test_skel_paint(on: bool) {
 }
 
 /// Esqueletos pintados en la medida en curso.
+pub fn test_guess_measured() -> u64 {
+    GUESS_MEASURED.load(Ordering::SeqCst)
+}
+
 pub fn test_skel_measured() -> u64 {
     SKEL_MEASURED.load(Ordering::SeqCst)
 }

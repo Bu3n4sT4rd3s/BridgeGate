@@ -32,7 +32,7 @@ cbuffer C : register(b0) {
     float4 zsrc;   // parte del esqueleto que se ve (zoom), en 0..1: x0, y0, x1, y1
     float4 texel;  // 1/ancho, 1/alto del esqueleto, umbrales
     float4 win;    // ancho, alto de la ventana, ancho, alto del esqueleto
-    float4 opt;    // x: arrastrar (1) o no (0)
+    float4 opt;    // x: arrastrar (1) o no (0); y: cuánto se arrastra (1 = hasta ahora); z: adivinando (1)
 };
 Texture2D det : register(t0);   // última imagen buena, tamaño ventana
 Texture2D now : register(t1);   // esqueleto de ahora
@@ -91,18 +91,20 @@ float4 ps(V i) : SV_Target {
     float a = smoothstep(texel.z, texel.w, m);
     // quieto: la imagen buena (con el cambio de luz suave que diga el esqueleto); se mueve: el esqueleto
     float3 r = refs.Sample(smp, uv).rgb;
-    float3 still = saturate(d.rgb + (n - r) * 0.5);
-    float3 moving = n;
+    // (adivinando: la imagen buena ES la de ahora; el esqueleto no dice nada nuevo)
+    float3 still = opt.z > 0.5 ? d.rgb : saturate(d.rgb + (n - r) * 0.5);
+    float3 moving = opt.z > 0.5 ? d.rgb : n;
     if (opt.x > 0.5 && a > 0) {
         // la imagen buena, desde donde estaba esta zona (con la corrección suave del esqueleto)
         float4 fl = flow.Load(int3(clamp(int2(uv * win.zw), int2(0, 0), int2(win.zw) - 1), 0));
-        float2 uv2 = uv + fl.xy * texel.xy;
+        float2 uv2 = uv + fl.xy * opt.y * texel.xy;
         float2 p2 = rect.xy + (uv2 - zsrc.xy) / (zsrc.zw - zsrc.xy) * (rect.zw - rect.xy);
         float inside = (p2.x >= rect.x && p2.y >= rect.y && p2.x < rect.z && p2.y < rect.w) ? 1 : 0;
         float3 dw = det.Sample(smp, p2 / win.xy).rgb;
         float3 rw = refs.Sample(smp, uv2).rgb;
         // (corrección de luz acotada: en los bordes, el esqueleto borroso daría una línea oscura)
-        moving = lerp(n, saturate(dw + clamp(n - rw, -0.08, 0.08) * 0.5), fl.z * inside);
+        float3 w = opt.z > 0.5 ? dw : saturate(dw + clamp(n - rw, -0.08, 0.08) * 0.5);
+        moving = lerp(opt.z > 0.5 ? d.rgb : n, w, fl.z * inside);
     }
     return float4(lerp(still, moving, a), 1);
 }
@@ -202,6 +204,7 @@ pub struct Zonas {
     /// Última imagen buena (copia del back buffer) y su tamaño.
     det: Option<(Tex, (u32, u32))>,
     det_ok: bool,
+    det_cap: u64,
     /// Imágenes pintadas con zonas (para el registro).
     pub painted: u64,
 }
@@ -250,6 +253,7 @@ impl Zonas {
                 ref_ok: false,
                 det: None,
                 det_ok: false,
+                det_cap: 0,
                 painted: 0,
             })
         }
@@ -291,6 +295,7 @@ impl Zonas {
         }
         unsafe { self.ctx.CopyResource(&self.det.as_ref().unwrap().0.tex, back) };
         self.det_ok = true;
+        self.det_cap = capture_us;
         // su esqueleto, para saber luego qué se ha movido desde entonces
         self.ref_ok = false;
         if let Some(i) = self.find(capture_us) {
@@ -318,10 +323,34 @@ impl Zonas {
     /// (falta la imagen buena o algún esqueleto): entonces se pinta el esqueleto tal cual.
     pub fn paint(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, zsrc: RECT, capture_us: u64) -> Result<bool> {
         let Some(i) = self.find(capture_us) else { return Ok(false) };
-        let (Some(det), Some(reference)) = (self.det.as_ref(), self.reference.as_ref()) else { return Ok(false) };
-        if !self.det_ok || !self.ref_ok || det.1 != win {
+        let Some(reference) = self.reference.as_ref().map(|r| r.srv.clone()) else { return Ok(false) };
+        if !self.det_ok || !self.ref_ok || self.det.as_ref().is_none_or(|d| d.1 != win) {
             return Ok(false);
         }
+        self.draw(rtv, win, rect, zsrc, i, reference, 1.0, false)?;
+        self.painted += 1;
+        Ok(true)
+    }
+
+    /// No llega nada (ni detalle ni esqueleto): adivina la imagen siguiente moviendo la última
+    /// imagen buena (la de `det_cap`) lo que se movía entre su esqueleto y el anterior, `k` veces
+    /// (k = cuántos intervalos de imagen han pasado). `false` si no se puede.
+    pub fn paint_guess(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, zsrc: RECT, k: f32) -> Result<bool> {
+        if !self.det_ok || self.det.as_ref().is_none_or(|d| d.1 != win) || !self.use_flow {
+            return Ok(false);
+        }
+        let Some(i) = self.find(self.det_cap) else { return Ok(false) };
+        let Some(j) = self.ring.iter().enumerate().filter(|(_, r)| r.0 < self.det_cap && r.0 != 0).max_by_key(|(_, r)| r.0).map(|(j, _)| j) else {
+            return Ok(false);
+        };
+        let prev = self.ring[j].1.srv.clone();
+        self.draw(rtv, win, rect, zsrc, i, prev, k, true)?;
+        Ok(true)
+    }
+
+    /// Las dos pasadas: `now_i` = esqueleto de ahora (del anillo), `refs` = el de la imagen buena.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, zsrc: RECT, i: usize, reference: ID3D11ShaderResourceView, factor: f32, guess: bool) -> Result<()> {
         let (sw, sh) = (self.skel_size.0 as f32, self.skel_size.1 as f32);
         if self.use_flow && self.flow.is_none() {
             self.flow = Some(flow_texture(&self.device, self.skel_size)?);
@@ -344,10 +373,11 @@ impl Zonas {
             sw,
             sh,
             self.use_flow as u8 as f32,
-            0.0,
-            0.0,
+            factor,
+            guess as u8 as f32,
             0.0,
         ];
+        let det = self.det.as_ref().unwrap();
         unsafe {
             let c = &self.ctx;
             c.UpdateSubresource(&self.cb, 0, None, cb.as_ptr() as *const _, 0, 0);
@@ -362,7 +392,7 @@ impl Zonas {
                 c.OMSetRenderTargets(Some(&[Some(f.2.clone())]), None);
                 c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: sw, Height: sh, MinDepth: 0.0, MaxDepth: 1.0 }]));
                 c.PSSetShader(&self.pf, None);
-                c.PSSetShaderResources(0, Some(&[None, Some(self.ring[i].1.srv.clone()), Some(reference.srv.clone()), None]));
+                c.PSSetShaderResources(0, Some(&[None, Some(self.ring[i].1.srv.clone()), Some(reference.clone()), None]));
                 c.Draw(4, 0);
                 c.PSSetShaderResources(0, Some(&[None, None, None, None]));
             }
@@ -370,12 +400,11 @@ impl Zonas {
             c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: win.0 as f32, Height: win.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
             c.PSSetShader(&self.ps, None);
             let fsrv = self.flow.as_ref().map(|f| f.1.clone());
-            c.PSSetShaderResources(0, Some(&[Some(det.0.srv.clone()), Some(self.ring[i].1.srv.clone()), Some(reference.srv.clone()), fsrv]));
+            c.PSSetShaderResources(0, Some(&[Some(det.0.srv.clone()), Some(self.ring[i].1.srv.clone()), Some(reference), fsrv]));
             c.Draw(4, 0);
             c.PSSetShaderResources(0, Some(&[None, None, None, None]));
             c.OMSetRenderTargets(None, None);
         }
-        self.painted += 1;
-        Ok(true)
+        Ok(())
     }
 }

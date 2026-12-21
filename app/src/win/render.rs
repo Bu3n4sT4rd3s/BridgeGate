@@ -63,6 +63,7 @@ pub struct Renderer {
     no_present: bool,
     /// Fotos de comparación ya guardadas.
     shots: u32,
+    guess_shots: u32,
 }
 
 #[derive(Default)]
@@ -157,6 +158,7 @@ impl Renderer {
                 det_fsize: (0, 0),
                 no_present: false,
                 shots: 0,
+                guess_shots: 0,
             })
         }
     }
@@ -304,6 +306,37 @@ impl Renderer {
             }
         }
         self.render_skel(frame)
+    }
+
+    /// No llega nada: adivina la imagen siguiente a partir de la última buena y del movimiento entre
+    /// los dos últimos esqueletos (`k` intervalos de imagen hacia delante). `false` si no se puede.
+    pub fn render_guess(&mut self, skel: &ff::AVFrame, k: f32) -> Result<bool> {
+        if self.zonas.is_none() || self.det_fsize.0 == 0 {
+            return Ok(false);
+        }
+        self.ensure_size()?;
+        let back: ID3D11Texture2D = unsafe { self.swap.GetBuffer(0)? };
+        let mut rtv = None;
+        unsafe { self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
+        let rtv = rtv.context("vista del back buffer")?;
+        let rect = letterbox(self.det_fsize, self.size);
+        let zsrc = super::vproc::zoom_src((skel.width as u32, skel.height as u32));
+        let size = self.size;
+        // (prueba: fotos de las 3 primeras adivinadas, con la imagen buena de la que salen)
+        let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.guess_shots < 3;
+        let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+        if shot && let Some(det) = self.zonas.as_ref().and_then(|z| z.det_texture()) {
+            let _ = self.read_back(&det, dir.join(format!("adiv-{}-a-buena.png", self.guess_shots)));
+        }
+        if !self.zonas.as_mut().unwrap().paint_guess(&rtv, size, rect, zsrc, k)? {
+            return Ok(false);
+        }
+        if shot {
+            let _ = self.read_back(&back, dir.join(format!("adiv-{}-b-adivinada.png", self.guess_shots)));
+            self.guess_shots += 1;
+        }
+        self.present_now()?;
+        Ok(true)
     }
 
     fn present_now(&mut self) -> Result<()> {

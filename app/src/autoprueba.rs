@@ -729,9 +729,10 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
                 crate::client::test_measure_start();
                 std::thread::sleep(Duration::from_secs(secs));
                 let sk = crate::client::test_skel_measured();
+                let gs = crate::client::test_guess_measured();
                 let m = crate::client::test_measure_stop();
                 let frames = m.as_ref().map_or(0, |m| m.frames());
-                c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
+                c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces · adivinadas {gs}", m.map(|m| m.report()).unwrap_or_default()));
             }
             // (y con el colchón adaptable, sin esqueleto: `PUENTE_PRUEBA_COLCHON=1`)
             if std::env::var("PUENTE_PRUEBA_COLCHON").is_ok_and(|v| v == "1") {
@@ -1601,7 +1602,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("fallo-") || (n.starts_with("esq-") && n.ends_with(".png")) {
+                if n.starts_with("fallo-") || ((n.starts_with("esq-") || n.starts_with("adiv-")) && n.ends_with(".png")) {
                     link.put_file(&format!("pc1-{n}"), &e.path());
                 }
             }
