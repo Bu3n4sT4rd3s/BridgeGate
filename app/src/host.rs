@@ -3209,6 +3209,8 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
     // (diagnóstico: imágenes de recuperación sin clave y claves en los últimos 5 s)
     let (mut n_rec, mut n_idr) = (0u64, 0u64);
+    // (por qué: arranque, pedida por un invitado, pérdida demasiado vieja, invalidar falló; RFI recibidas y descartadas)
+    let mut why = [0u64; 6];
     let (mut send_last_us, mut send_gap_max, mut send_freezes) = (0u64, 0u64, 0u32);
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
@@ -3617,8 +3619,11 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             continue;
         }
         let mut idr = first;
+        why[0] += first as u64;
         for sk in sinks.iter() {
-            idr |= sk.shared.idr.swap(false, Ordering::SeqCst);
+            let asked = sk.shared.idr.swap(false, Ordering::SeqCst);
+            why[1] += (asked && !idr) as u64;
+            idr |= asked;
         }
         // Recuperación sin keyframe: que NVENC deje de usar el frame perdido (y lo que salió de él)
         // y el siguiente se apoye en uno que el PC1 sí tiene. Si es demasiado viejo, keyframe.
@@ -3632,6 +3637,10 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         let relay_i = relay.as_ref().and_then(|(r, _)| sinks.iter().position(|s| s.id == *r));
         for k in 0..sinks.len() {
             let rfi_req = sinks[k].shared.rfi.lock().unwrap().take();
+            why[4] += rfi_req.is_some() as u64;
+            if rfi_req.is_some() && idr {
+                why[5] += 1;
+            }
             if let Some((lost, attempt)) = rfi_req
                 && !idr
                 // (repetida, o de una pérdida anterior ya resuelta: nada)
@@ -3645,6 +3654,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                         invalid.extend(sent_ts.iter().skip(i).map(|&(_, t)| t));
                     }
                     _ => {
+                        why[2] += !idr as u64;
                         idr = true;
                         info!("red: pérdida demasiado vieja para recuperarla sin keyframe (frame {lost})");
                     }
@@ -3657,6 +3667,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             if enc.invalidate(&invalid) {
                 recovery = true;
             } else {
+                why[3] += 1;
                 idr = true;
             }
         }
@@ -3876,9 +3887,13 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             send_gap_max = 0;
             send_freezes = 0;
             stats_t = Instant::now();
-            if n_rec + n_idr > 0 {
-                info!("recuperación (5 s): {n_rec} imágenes sin clave · {n_idr} claves");
+            if n_rec + n_idr + why[4] > 0 {
+                info!(
+                    "recuperación (5 s): {n_rec} imágenes sin clave · {n_idr} claves (arranque {} · pedidas {} · pérdida vieja {} · invalidar falló {}) · RFI recibidas {} (ya con clave {})",
+                    why[0], why[1], why[2], why[3], why[4], why[5]
+                );
             }
+            why = [0; 6];
             (n_frames, n_bytes, enc_us_sum) = (0, 0, 0);
             (n_rec, n_idr) = (0, 0);
             (net_qd_max, net_recv, net_lost) = (0, 0, 0);
