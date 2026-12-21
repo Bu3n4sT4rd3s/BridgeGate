@@ -3782,7 +3782,14 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         out_kbps = out_kbps * 0.9 + 0.1 * (frame_bits as f64 * (fps / decision.fps_div) as f64 / 1000.0);
         for p in packets {
             n_bytes += p.data.len() as u64;
-            let flags = if p.key { net::FLAG_KEY } else if std::mem::take(&mut recovery) { net::FLAG_RECOVERY } else { 0 };
+            let flags = if p.key {
+                net::FLAG_KEY
+            } else if std::mem::take(&mut recovery) {
+                n_rec += 1;
+                net::FLAG_RECOVERY
+            } else {
+                0
+            };
             // (FEC de la cadena de reenvío: lo que necesite el peor de ella)
             let chain_fec = relay.as_ref().map(|(r, _)| {
                 sinks.iter().filter(|s| s.id == *r || s.relayed).fold((0, 0), |a, s| (a.0.max(s.decision.fec_pct), a.1.max(s.decision.fec_min)))
@@ -3831,7 +3838,6 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             }
         }
         n_frames += 1;
-        n_rec += recovery as u64;
         n_idr += idr as u64;
         enc_us_sum += enc_us as u64;
         // (huecos entre imágenes enviadas: si hay tirones aquí, no son de la red)
