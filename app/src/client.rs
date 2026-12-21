@@ -1693,9 +1693,16 @@ impl AnyRenderer {
         }
     }
 
-    fn render_skel(&mut self, f: &ffmpeg_sys_next::AVFrame) -> Result<()> {
+    fn render_skel(&mut self, f: &ffmpeg_sys_next::AVFrame, cap: u64) -> Result<()> {
         match self {
-            Self::Gpu(r) => r.render_skel(f),
+            Self::Gpu(r) => r.render_skel_at(f, cap),
+            Self::Gdi(r) => r.render(f),
+        }
+    }
+
+    fn render_detail(&mut self, f: &ffmpeg_sys_next::AVFrame, cap: u64) -> Result<()> {
+        match self {
+            Self::Gpu(r) => r.render_detail(f, cap),
             Self::Gdi(r) => r.render(f),
         }
     }
@@ -1832,6 +1839,11 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             Ok(d) => {
                                 info!("esqueleto: {} kbps", cfg.skel_kbps);
                                 skel_dec = Some(d);
+                                if let AnyRenderer::Gpu(r) = &mut renderer
+                                    && !std::env::var("PUENTE_ESQUELETO_ZONAS").is_ok_and(|v| v == "0")
+                                {
+                                    r.enable_zonas();
+                                }
                             }
                             Err(e) => warn!("esqueleto: sin decodificador ({e:#})"),
                         }
@@ -1847,6 +1859,9 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     match r {
                         Ok(Some(frame)) => {
                             diag(&SKEL_DIAG[2]);
+                            if let AnyRenderer::Gpu(r) = &mut renderer {
+                                r.stash_skel(frame, f.capture_us);
+                            }
                             if let Some(own) = OwnedFrame::clone_of(frame) {
                                 skel_img = Some((f.capture_us, own));
                                 presenter.on_skel(f.capture_us, win::now_us().max(0) as u64);
@@ -1906,16 +1921,19 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             let (img, cap) = waiting.take().unwrap();
             let tr = win::now_us();
             match img {
-                Some(f) => match renderer.render(f.get()) {
+                Some(f) => match renderer.render_detail(f.get(), cap) {
                     Ok(()) => presented(&stats, cap, tr),
                     Err(e) => warn!("render: {e:#}"),
                 },
                 None => {
                     if let Some((c, img)) = skel_img.as_ref().filter(|(c, _)| *c >= cap) {
-                        match renderer.render_skel(img.get()) {
+                        match renderer.render_skel(img.get(), *c) {
                             Ok(()) => {
                                 SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
                                 diag(&SKEL_DIAG[6]);
+                                if let AnyRenderer::Gpu(r) = &mut renderer {
+                                    SKEL_DIAG[7].fetch_add(r.take_zonas_painted(), Ordering::Relaxed);
+                                }
                                 if MEASURING.load(Ordering::Relaxed) {
                                     SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
                                 }
@@ -2610,7 +2628,7 @@ static MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
 static FREEZES: AtomicU64 = AtomicU64::new(0);
 /// Diagnóstico del esqueleto (cada 10 s al registro): recibidas, saltadas por la cadena,
 /// decodificadas, sin salida del decodificador, puestas en espera, vencidas, pintadas.
-static SKEL_DIAG: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static SKEL_DIAG: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 /// Recuperaciones del vídeo tras una pérdida: cuántas, la más larga (ms), RFI e IDR pedidos.
 static RECOV: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 fn diag(a: &AtomicU64) {
@@ -2759,8 +2777,8 @@ fn update_title(hwnd: HWND) {
         if cfg.as_ref().is_some_and(|c| c.skel_kbps > 0) {
             let d: Vec<u64> = SKEL_DIAG.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
             info!(
-                "esqueleto (10 s): recibidas {} · saltadas por la cadena {} · decodificadas {} (sin salida {}) · en espera {} · vencidas {} · pintadas {}",
-                d[0], d[1], d[2], d[3], d[4], d[5], d[6]
+                "esqueleto (10 s): recibidas {} · saltadas por la cadena {} · decodificadas {} (sin salida {}) · en espera {} · vencidas {} · pintadas {} (por zonas {})",
+                d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
             );
         }
         let r: Vec<u64> = RECOV.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();

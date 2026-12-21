@@ -53,6 +53,16 @@ pub struct Renderer {
     /// Lo mismo para el esqueleto (otra resolución: con su propio procesador, para no recrear el
     /// del detalle cada vez que se alternan).
     skel: SkelLane,
+    /// Reconstrucción por zonas del esqueleto (F3), si la gráfica puede.
+    zonas: Option<super::zonas::Zonas>,
+    /// Captura de la imagen de detalle que se está pintando (para guardarla como «imagen buena»).
+    detail_cap: Option<u64>,
+    /// Tamaño de la última imagen de detalle (su sitio en la ventana).
+    det_fsize: (u32, u32),
+    /// Pintar sin presentar (para las fotos de comparación de la prueba).
+    no_present: bool,
+    /// Fotos de comparación ya guardadas.
+    shots: u32,
 }
 
 #[derive(Default)]
@@ -142,6 +152,11 @@ impl Renderer {
                 sws: std::ptr::null_mut(),
                 sw_buf: Vec::new(),
                 skel: SkelLane::default(),
+                zonas: None,
+                detail_cap: None,
+                det_fsize: (0, 0),
+                no_present: false,
+                shots: 0,
             })
         }
     }
@@ -154,6 +169,9 @@ impl Renderer {
     fn ensure_size(&mut self) -> Result<()> {
         let size = client_size(self.hwnd);
         if size != self.size {
+            if let Some(z) = self.zonas.as_mut() {
+                z.reset();
+            }
             self.out_views.clear();
             self.skel.out_views.clear();
             let flags = swap_flags(self.tearing);
@@ -211,7 +229,92 @@ impl Renderer {
         );
     }
 
-    /// Pinta una imagen del esqueleto (decodificada por CPU), ampliada como el detalle.
+    /// Activa la reconstrucción por zonas (si falla, el esqueleto se pinta tal cual).
+    pub fn enable_zonas(&mut self) {
+        if self.zonas.is_none() {
+            match super::zonas::Zonas::new(&self.device, &self.ctx) {
+                Ok(z) => {
+                    tracing::info!("esqueleto: reconstrucción por zonas activa");
+                    self.zonas = Some(z);
+                }
+                Err(e) => tracing::warn!("esqueleto: sin reconstrucción por zonas ({e:#})"),
+            }
+        }
+    }
+
+    /// Imágenes pintadas por zonas desde la última vez.
+    pub fn take_zonas_painted(&mut self) -> u64 {
+        self.zonas.as_mut().map_or(0, |z| std::mem::take(&mut z.painted))
+    }
+
+    /// Guarda un esqueleto recién decodificado (solo si viene de la gráfica).
+    pub fn stash_skel(&mut self, frame: &ff::AVFrame, capture_us: u64) {
+        let Some(z) = self.zonas.as_mut() else { return };
+        if !Decoder::is_hardware(frame) {
+            return;
+        }
+        let raw = frame.data[0] as *mut std::ffi::c_void;
+        let Some(tex) = (unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }) else { return };
+        if let Err(e) = z.stash(tex, frame.data[1] as usize as u32, (frame.width as u32, frame.height as u32), capture_us) {
+            tracing::warn!("esqueleto: zonas: {e:#}");
+            self.zonas = None;
+        }
+    }
+
+    /// Pinta una imagen de detalle de la captura `capture_us`.
+    pub fn render_detail(&mut self, frame: &ff::AVFrame, capture_us: u64) -> Result<()> {
+        self.detail_cap = Some(capture_us);
+        self.det_fsize = (frame.width as u32, frame.height as u32);
+        let r = self.render(frame);
+        self.detail_cap = None;
+        r
+    }
+
+    /// Pinta el esqueleto de la captura `capture_us`: por zonas si se puede; si no, ampliado tal cual.
+    pub fn render_skel_at(&mut self, frame: &ff::AVFrame, capture_us: u64) -> Result<()> {
+        if self.zonas.is_some() && self.det_fsize.0 > 0 {
+            self.ensure_size()?;
+            let back: ID3D11Texture2D = unsafe { self.swap.GetBuffer(0)? };
+            let mut rtv = None;
+            unsafe { self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
+            let rtv = rtv.context("vista del back buffer")?;
+            let rect = letterbox(self.det_fsize, self.size);
+            let zsrc = super::vproc::zoom_src((frame.width as u32, frame.height as u32));
+            let size = self.size;
+            // (prueba: fotos de comparación de las 3 primeras: imagen buena, esqueleto tal cual y por zonas)
+            let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.shots < 3;
+            if shot {
+                let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+                let n = self.shots;
+                if let Some(det) = self.zonas.as_ref().and_then(|z| z.det_texture()) {
+                    let _ = self.read_back(&det, dir.join(format!("esq-{n}-a-detalle.png")));
+                }
+                self.no_present = true;
+                let _ = self.render_skel(frame);
+                self.no_present = false;
+                let _ = self.read_back(&back, dir.join(format!("esq-{n}-b-esqueleto.png")));
+            }
+            if self.zonas.as_mut().unwrap().paint(&rtv, size, rect, zsrc, capture_us)? {
+                if shot {
+                    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+                    let _ = self.read_back(&back, dir.join(format!("esq-{}-c-zonas.png", self.shots)));
+                    self.shots += 1;
+                }
+                return self.present_now();
+            }
+        }
+        self.render_skel(frame)
+    }
+
+    fn present_now(&mut self) -> Result<()> {
+        let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
+        self.granted = false;
+        let hr = unsafe { self.swap.Present(0, flags) };
+        self.last_present = hr.0;
+        hr.ok().context("Present")
+    }
+
+    /// Pinta una imagen del esqueleto, ampliada como el detalle.
     pub fn render_skel(&mut self, frame: &ff::AVFrame) -> Result<()> {
         self.swap_lane();
         let r = self.render(frame);
@@ -305,12 +408,18 @@ impl Renderer {
                 tracing::debug!("fondo del overlay: {e:#}");
             }
         }
+        // (imagen buena para la reconstrucción por zonas)
+        if let (Some(cap), Some(z)) = (self.detail_cap, self.zonas.as_mut()) {
+            if let Err(e) = z.on_detail(&back, self.size, cap) {
+                tracing::warn!("esqueleto: zonas: {e:#}");
+                self.zonas = None;
+            }
+        }
         let t_extra = t0.elapsed();
-        let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
-        self.granted = false;
-        let hr = unsafe { self.swap.Present(0, flags) };
-        self.last_present = hr.0;
-        hr.ok().context("Present")?;
+        if self.no_present {
+            return Ok(());
+        }
+        self.present_now()?;
         // (diagnóstico de los parones al pintar: qué paso se lleva el tiempo)
         let total = t0.elapsed();
         if total.as_millis() >= 100 {

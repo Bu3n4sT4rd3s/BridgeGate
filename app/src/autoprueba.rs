@@ -1566,7 +1566,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("fallo-") {
+                if n.starts_with("fallo-") || (n.starts_with("esq-") && n.ends_with(".png")) {
                     link.put_file(&format!("pc1-{n}"), &e.path());
                 }
             }
