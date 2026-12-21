@@ -699,11 +699,14 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let ratio = wait_for(Duration::from_secs(20), || t_shot(&shot).filter(|&r| r > 0.25));
         let last = t_shot(&shot).unwrap_or(0.0);
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
-        if round == 1 && ratio.is_some() && !portable() {
+        // (con un juego de verdad en el anfitrión no hay fondo de color que reconocer: se mide igual,
+        // tras dejarle 20 s para cargar)
+        let real = std::env::var("PUENTE_MEDIR_SIEMPRE").is_ok_and(|v| v == "1");
+        if round == 1 && (ratio.is_some() || real) && !portable() {
             // Medida del vídeo de verdad (en la prueba cruzada, por la red real entre los dos PCs).
             // (tras 4 s: al abrir el juego el PC2 cambia a capturar solo su ventana y hay un hueco
             // de arranque que no es de la red; ese ya lo cuenta su registro «envío: hueco máx…»)
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(Duration::from_secs(if real { 20 } else { 4 }));
             // (con el esqueleto del prototipo: primero sin pintarlo y luego pintándolo, en la misma conexión)
             let ab = crate::client::skel_wanted();
             if ab {
