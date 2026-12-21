@@ -317,9 +317,9 @@ impl Renderer {
         self.render_skel(frame)
     }
 
-    /// No llega nada: adivina la imagen siguiente a partir de la última buena y del movimiento entre
-    /// los dos últimos esqueletos (`k` intervalos de imagen hacia delante). `false` si no se puede.
-    pub fn render_guess(&mut self, skel: &ff::AVFrame, k: f32) -> Result<bool> {
+    /// No llega nada: adivina la imagen siguiente a partir del movimiento entre las dos últimas
+    /// buenas, `ahead_us` por delante de la última. `false` si no se puede.
+    pub fn render_guess(&mut self, ahead_us: u64) -> Result<bool> {
         if self.zonas.is_none() || self.det_fsize.0 == 0 {
             return Ok(false);
         }
@@ -329,7 +329,6 @@ impl Renderer {
         unsafe { self.device.CreateRenderTargetView(&back, None, Some(&mut rtv))? };
         let rtv = rtv.context("vista del back buffer")?;
         let rect = letterbox(self.det_fsize, self.size);
-        let zsrc = super::vproc::zoom_src((skel.width as u32, skel.height as u32));
         let size = self.size;
         // (prueba: fotos de 6 adivinadas, con la imagen buena de la que salen; de la 10.ª en adelante:
         // las primeras salen al arrancar, con la pantalla aún en negro)
@@ -340,14 +339,15 @@ impl Renderer {
         if shot && let Some(det) = self.zonas.as_ref().and_then(|z| z.det_texture()) {
             let _ = self.read_back(&det, dir.join(format!("adiv-{}-a-buena.png", n)));
         }
-        if !self.zonas.as_mut().unwrap().paint_guess(&rtv, size, rect, zsrc, k)? {
+        let tg = std::time::Instant::now();
+        if !self.zonas.as_mut().unwrap().paint_guess(&rtv, size, rect, ahead_us)? {
             return Ok(false);
         }
         if shot {
             let _ = self.read_back(&back, dir.join(format!("adiv-{}-b-adivinada.png", n)));
             GUESS_SHOTS.fetch_add(1, Relaxed);
             self.guess_real = Some(n);
-            tracing::info!("prueba: adivinada {n}: {k:.2} intervalos por delante de la captura {}", self.zonas.as_ref().map_or(0, |z| z.det_cap()));
+            tracing::info!("prueba: adivinada {n}: {ahead_us} us por delante de la captura {} · {:.1} ms con la gráfica y la foto", self.zonas.as_ref().map_or(0, |z| z.det_cap()), tg.elapsed().as_secs_f64() * 1000.0);
         }
         self.present_now()?;
         Ok(true)

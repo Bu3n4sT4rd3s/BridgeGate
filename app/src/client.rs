@@ -2007,19 +2007,17 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             && !OPENING.load(Ordering::SeqCst)
             && let AnyRenderer::Gpu(r) = &mut renderer
             && r.ready()
-            && let Some((_, img)) = skel_img.as_ref()
         {
-            let now = win::now_us().max(0) as u64;
-            let k = (now.saturating_sub(real_us)) as f32 / iv_us as f32;
             guesses += 1;
-            match r.render_guess(img.get(), k.min(4.0)) {
+            let tg = win::now_us();
+            // (la que tocaría: tantas imágenes por delante como van adivinadas)
+            match r.render_guess(iv_us * guesses as u64) {
                 Ok(true) => {
                     GUESS_SHOWN.fetch_add(1, Ordering::Relaxed);
                     if MEASURING.load(Ordering::Relaxed) {
                         GUESS_MEASURED.fetch_add(1, Ordering::Relaxed);
-                        if let Some(m) = MEASURE.lock().unwrap().as_mut() {
-                            m.frame(win::now_us(), None);
-                        }
+                        // (no cuentan como imagen: los tirones medidos son de lo que llega de verdad)
+                        GUESS_MAX_US.fetch_max((win::now_us() - tg).max(0) as u64, Ordering::Relaxed);
                     }
                     LAST_PRESENT_US.store(win::now_us(), Ordering::Relaxed);
                 }
@@ -2730,6 +2728,8 @@ static SKEL_MEASURED: AtomicU64 = AtomicU64::new(0);
 static GUESS: std::sync::LazyLock<AtomicBool> = std::sync::LazyLock::new(|| AtomicBool::new(!std::env::var("PUENTE_ESQUELETO_ADIVINAR").is_ok_and(|v| v == "0")));
 static GUESS_SHOWN: AtomicU64 = AtomicU64::new(0);
 static GUESS_MEASURED: AtomicU64 = AtomicU64::new(0);
+/// Lo que más ha tardado en pintarse una adivinada (en la CPU).
+pub static GUESS_MAX_US: AtomicU64 = AtomicU64::new(0);
 
 fn update_title(hwnd: HWND) {
     static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));

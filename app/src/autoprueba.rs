@@ -732,7 +732,7 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
                 let gs = crate::client::test_guess_measured();
                 let m = crate::client::test_measure_stop();
                 let frames = m.as_ref().map_or(0, |m| m.frames());
-                c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces · adivinadas {gs}", m.map(|m| m.report()).unwrap_or_default()));
+                c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces · adivinadas {gs} (aparte; máx {:.1} ms)", m.map(|m| m.report()).unwrap_or_default(), crate::client::GUESS_MAX_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0));
             }
             // (y con el colchón adaptable, sin esqueleto: `PUENTE_PRUEBA_COLCHON=1`)
             if std::env::var("PUENTE_PRUEBA_COLCHON").is_ok_and(|v| v == "1") {
