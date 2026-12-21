@@ -35,6 +35,9 @@ pub struct Renderer {
     granted: bool,
     /// Desde cuándo no está lista (si se atasca del todo, se presenta igualmente).
     not_ready_since: Option<std::time::Instant>,
+    stall_logged: bool,
+    /// Lo que devolvió el último Present (p. ej. «tapada»).
+    last_present: i32,
     size: (u32, u32),
     vproc: Option<VideoProc>,
     in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
@@ -126,6 +129,8 @@ impl Renderer {
                 waitable,
                 granted: false,
                 not_ready_since: None,
+                stall_logged: false,
+                last_present: 0,
                 size,
                 vproc: None,
                 in_views: HashMap::new(),
@@ -172,16 +177,38 @@ impl Renderer {
         let ok = unsafe { windows::Win32::System::Threading::WaitForSingleObjectEx(h, 0, true) } == windows::Win32::Foundation::WAIT_OBJECT_0;
         if ok {
             self.granted = true;
-            self.not_ready_since = None;
+            if let Some(t) = self.not_ready_since.take()
+                && t.elapsed().as_millis() >= 100
+            {
+                tracing::warn!("pantalla: Windows no aceptó imagen durante {} ms", t.elapsed().as_millis());
+            }
+            self.stall_logged = false;
             return true;
         }
         let since = *self.not_ready_since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() >= std::time::Duration::from_millis(100) && !self.stall_logged {
+            self.stall_logged = true;
+            self.stall_report(since);
+        }
         if since.elapsed() >= std::time::Duration::from_secs(1) {
             // (no llega el aviso: se pinta igualmente, aunque espere)
             self.not_ready_since = None;
             return true;
         }
         false
+    }
+
+    /// Diagnóstico de un parón de la pantalla: ¿la ventana está tapada, minimizada o sin foco?
+    fn stall_report(&self, since: std::time::Instant) {
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+        let (fg, icon, vis) = unsafe { (GetForegroundWindow() == self.hwnd, IsIconic(self.hwnd).as_bool(), IsWindowVisible(self.hwnd).as_bool()) };
+        let mut st = DXGI_FRAME_STATISTICS::default();
+        let stats = unsafe { self.swap.GetFrameStatistics(&mut st) }.map(|_| format!("presentaciones {} · refrescos {}", st.PresentCount, st.PresentRefreshCount)).unwrap_or_else(|e| format!("sin estadísticas ({:#x})", e.code().0));
+        tracing::warn!(
+            "pantalla: {} ms sin poder presentar · delante {fg} · minimizada {icon} · visible {vis} · último Present {:#x} · {stats}",
+            since.elapsed().as_millis(),
+            self.last_present
+        );
     }
 
     /// Pinta una imagen del esqueleto (decodificada por CPU), ampliada como el detalle.
@@ -281,7 +308,9 @@ impl Renderer {
         let t_extra = t0.elapsed();
         let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
         self.granted = false;
-        unsafe { self.swap.Present(0, flags).ok().context("Present")? };
+        let hr = unsafe { self.swap.Present(0, flags) };
+        self.last_present = hr.0;
+        hr.ok().context("Present")?;
         // (diagnóstico de los parones al pintar: qué paso se lleva el tiempo)
         let total = t0.elapsed();
         if total.as_millis() >= 100 {
