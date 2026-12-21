@@ -5,6 +5,12 @@
 //!
 //! Los esqueletos se guardan a su tamaño (480×270, BGRA) en un anillo por captura; la última
 //! imagen buena, a tamaño de ventana (copia del back buffer). Un sombreador compone las tres.
+//!
+//! Lo que se mueve, además, se intenta «arrastrar»: una primera pasada busca, a tamaño de esqueleto,
+//! de dónde viene cada zona que se mueve (búsqueda de bloques entre el esqueleto de ahora y el de la
+//! imagen buena, ±6 puntos del esqueleto = ±24 px en 1080p) y la segunda pinta la imagen buena
+//! desplazada ahí. Si no hay un parecido claro (algo nuevo que aparece), queda el esqueleto.
+//! `PUENTE_ESQUELETO_FLUJO=0` lo desactiva.
 
 use super::vproc::VideoProc;
 use anyhow::{Context, Result};
@@ -14,7 +20,7 @@ use windows::{
         Graphics::{
             Direct3D::{D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, Fxc::D3DCompile, ID3DBlob},
             Direct3D11::*,
-            Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
+            Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC},
         },
     },
     core::{PCSTR, s},
@@ -25,10 +31,13 @@ cbuffer C : register(b0) {
     float4 rect;   // zona del vídeo en la ventana (px): x0, y0, x1, y1
     float4 zsrc;   // parte del esqueleto que se ve (zoom), en 0..1: x0, y0, x1, y1
     float4 texel;  // 1/ancho, 1/alto del esqueleto, umbrales
+    float4 win;    // ancho, alto de la ventana, ancho, alto del esqueleto
+    float4 opt;    // x: arrastrar (1) o no (0)
 };
 Texture2D det : register(t0);   // última imagen buena, tamaño ventana
 Texture2D now : register(t1);   // esqueleto de ahora
 Texture2D refs : register(t2);  // esqueleto de la captura de la imagen buena
+Texture2D flow : register(t3);  // desplazamiento (en puntos del esqueleto) y confianza
 SamplerState smp : register(s0);
 struct V { float4 pos : SV_Position; };
 V vs(uint id : SV_VertexID) {
@@ -38,6 +47,32 @@ V vs(uint id : SV_VertexID) {
     return o;
 }
 float luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+float ln(int2 q) { return luma(now.Load(int3(clamp(q, int2(0, 0), int2(win.zw) - 1), 0)).rgb); }
+float lr(int2 q) { return luma(refs.Load(int3(clamp(q, int2(0, 0), int2(win.zw) - 1), 0)).rgb); }
+// Pasada 1, a tamaño de esqueleto: para cada punto, el desplazamiento o tal que now(p) ≈ refs(p + o)
+// (bloque de 3×3 muestras separadas 2 puntos). Salida: o.x, o.y, confianza (0..1).
+float4 pf(V i) : SV_Target {
+    int2 p = int2(i.pos.xy);
+    float a[9];
+    [unroll] for (int k = 0; k < 9; k++) a[k] = ln(p + int2(k % 3 - 1, k / 3 - 1) * 2);
+    float s0 = 0;
+    [unroll] for (int k2 = 0; k2 < 9; k2++) s0 += abs(a[k2] - lr(p + int2(k2 % 3 - 1, k2 / 3 - 1) * 2));
+    if (s0 < 9 * 0.02) return float4(0, 0, 1, 1); // quieto
+    float best = s0;
+    int2 bo = int2(0, 0);
+    [loop] for (int oy = -6; oy <= 6; oy++) {
+        [loop] for (int ox = -6; ox <= 6; ox++) {
+            int2 o = int2(ox, oy);
+            // (a igualdad, el desplazamiento más corto)
+            float sd = 0.002 * (abs(ox) + abs(oy));
+            [unroll] for (int k3 = 0; k3 < 9; k3++) sd += abs(a[k3] - lr(p + o + int2(k3 % 3 - 1, k3 / 3 - 1) * 2));
+            if (sd < best) { best = sd; bo = o; }
+        }
+    }
+    // confianza: el bloque encontrado se parece de verdad (y bastante más que sin moverlo)
+    float ok = (1 - smoothstep(0.025, 0.06, best / 9)) * step(best, s0 * 0.7);
+    return float4(bo, ok, 1);
+}
 float4 ps(V i) : SV_Target {
     float2 p = i.pos.xy;
     float4 d = det.Load(int3(p, 0));
@@ -57,7 +92,18 @@ float4 ps(V i) : SV_Target {
     // quieto: la imagen buena (con el cambio de luz suave que diga el esqueleto); se mueve: el esqueleto
     float3 r = refs.Sample(smp, uv).rgb;
     float3 still = saturate(d.rgb + (n - r) * 0.5);
-    return float4(lerp(still, n, a), 1);
+    float3 moving = n;
+    if (opt.x > 0.5 && a > 0) {
+        // la imagen buena, desde donde estaba esta zona (con la corrección suave del esqueleto)
+        float4 fl = flow.Load(int3(clamp(int2(uv * win.zw), int2(0, 0), int2(win.zw) - 1), 0));
+        float2 uv2 = uv + fl.xy * texel.xy;
+        float2 p2 = rect.xy + (uv2 - zsrc.xy) / (zsrc.zw - zsrc.xy) * (rect.zw - rect.xy);
+        float inside = (p2.x >= rect.x && p2.y >= rect.y && p2.x < rect.z && p2.y < rect.w) ? 1 : 0;
+        float3 dw = det.Sample(smp, p2 / win.xy).rgb;
+        float3 rw = refs.Sample(smp, uv2).rgb;
+        moving = lerp(n, saturate(dw + (n - rw) * 0.5), fl.z * inside);
+    }
+    return float4(lerp(still, moving, a), 1);
 }
 "#;
 
@@ -108,12 +154,41 @@ fn texture(device: &ID3D11Device, size: (u32, u32)) -> Result<Tex> {
     }
 }
 
+fn flow_texture(device: &ID3D11Device, size: (u32, u32)) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11RenderTargetView)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: size.0,
+        Height: size.1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    unsafe {
+        let mut t = None;
+        device.CreateTexture2D(&desc, None, Some(&mut t))?;
+        let tex = t.context("textura del flujo")?;
+        let mut v = None;
+        device.CreateShaderResourceView(&tex, None, Some(&mut v))?;
+        let mut r = None;
+        device.CreateRenderTargetView(&tex, None, Some(&mut r))?;
+        Ok((tex, v.context("vista")?, r.context("destino")?))
+    }
+}
+
 pub struct Zonas {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
+    pf: ID3D11PixelShader,
     cb: ID3D11Buffer,
+    /// Desplazamientos (pasada 1), a tamaño de esqueleto.
+    flow: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11RenderTargetView)>,
+    use_flow: bool,
     sampler: ID3D11SamplerState,
     /// Esqueletos a su tamaño, por captura (anillo) y su conversor NV12 → BGRA.
     ring: Vec<(u64, Tex, ID3D11VideoProcessorOutputView)>,
@@ -134,13 +209,16 @@ impl Zonas {
     pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<Self> {
         let vsb = compile(s!("vs"), s!("vs_4_0"))?;
         let psb = compile(s!("ps"), s!("ps_4_0"))?;
+        let pfb = compile(s!("pf"), s!("ps_4_0"))?;
         unsafe {
             let mut vs = None;
             device.CreateVertexShader(bytes(&vsb), None, Some(&mut vs))?;
             let mut ps = None;
             device.CreatePixelShader(bytes(&psb), None, Some(&mut ps))?;
+            let mut pf = None;
+            device.CreatePixelShader(bytes(&pfb), None, Some(&mut pf))?;
             let mut cb = None;
-            device.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: 48, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut cb))?;
+            device.CreateBuffer(&D3D11_BUFFER_DESC { ByteWidth: 80, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() }, None, Some(&mut cb))?;
             let mut sampler = None;
             device.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
@@ -158,6 +236,9 @@ impl Zonas {
                 ctx: ctx.clone(),
                 vs: vs.context("vs")?,
                 ps: ps.context("ps")?,
+                pf: pf.context("pf")?,
+                flow: None,
+                use_flow: std::env::var("PUENTE_ESQUELETO_FLUJO").map_or(true, |v| v != "0"),
                 cb: cb.context("cb")?,
                 sampler: sampler.context("sampler")?,
                 ring: Vec::new(),
@@ -178,6 +259,7 @@ impl Zonas {
         if self.skel_size != size || self.vproc.is_none() {
             self.vproc = Some(VideoProc::new(&self.device, &self.ctx, size, size, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)?);
             self.ring.clear();
+            self.flow = None;
             self.reference = None;
             self.ref_ok = false;
             self.skel_size = size;
@@ -240,7 +322,10 @@ impl Zonas {
             return Ok(false);
         }
         let (sw, sh) = (self.skel_size.0 as f32, self.skel_size.1 as f32);
-        let cb: [f32; 12] = [
+        if self.use_flow && self.flow.is_none() {
+            self.flow = Some(flow_texture(&self.device, self.skel_size)?);
+        }
+        let cb: [f32; 20] = [
             rect.left as f32,
             rect.top as f32,
             rect.right as f32,
@@ -253,22 +338,40 @@ impl Zonas {
             1.0 / sh,
             0.025, // por debajo: quieto
             0.07,  // por encima: se mueve
+            win.0 as f32,
+            win.1 as f32,
+            sw,
+            sh,
+            self.use_flow as u8 as f32,
+            0.0,
+            0.0,
+            0.0,
         ];
         unsafe {
             let c = &self.ctx;
             c.UpdateSubresource(&self.cb, 0, None, cb.as_ptr() as *const _, 0, 0);
-            c.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
-            c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: win.0 as f32, Height: win.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
             c.IASetInputLayout(None);
             c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             c.VSSetShader(&self.vs, None);
-            c.PSSetShader(&self.ps, None);
             c.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            c.PSSetShaderResources(0, Some(&[Some(det.0.srv.clone()), Some(self.ring[i].1.srv.clone()), Some(reference.srv.clone())]));
             c.OMSetBlendState(None, None, 0xffff_ffff);
+            // pasada 1: de dónde viene cada zona que se mueve
+            if let Some(f) = &self.flow {
+                c.OMSetRenderTargets(Some(&[Some(f.2.clone())]), None);
+                c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: sw, Height: sh, MinDepth: 0.0, MaxDepth: 1.0 }]));
+                c.PSSetShader(&self.pf, None);
+                c.PSSetShaderResources(0, Some(&[None, Some(self.ring[i].1.srv.clone()), Some(reference.srv.clone()), None]));
+                c.Draw(4, 0);
+                c.PSSetShaderResources(0, Some(&[None, None, None, None]));
+            }
+            c.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+            c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: win.0 as f32, Height: win.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
+            c.PSSetShader(&self.ps, None);
+            let fsrv = self.flow.as_ref().map(|f| f.1.clone());
+            c.PSSetShaderResources(0, Some(&[Some(det.0.srv.clone()), Some(self.ring[i].1.srv.clone()), Some(reference.srv.clone()), fsrv]));
             c.Draw(4, 0);
-            c.PSSetShaderResources(0, Some(&[None, None, None]));
+            c.PSSetShaderResources(0, Some(&[None, None, None, None]));
             c.OMSetRenderTargets(None, None);
         }
         self.painted += 1;
