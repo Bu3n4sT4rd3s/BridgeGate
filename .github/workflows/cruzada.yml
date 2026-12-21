@@ -23,6 +23,10 @@ on:
         description: "Prototipo «Esqueleto y Detalle»: el PC1 pide el esqueleto y mide 15 s sin pintarlo y 15 s pintándolo"
         type: boolean
         default: false
+      sin_pc2:
+        description: "El anfitrión no es el PC2 sino otro PC que se lanza aparte con la misma clave (p. ej. pcvia con un juego de verdad)"
+        type: boolean
+        default: false
       perdidas:
         description: "Pérdidas provocadas en el vídeo del PC1: «probabilidad de ráfaga,longitud» (p. ej. 0.004,6; vacío = ninguna)"
         type: string
@@ -66,6 +70,7 @@ jobs:
   pc2:
     name: PC2 · anfitrión
     needs: preparar
+    if: ${{ !inputs.sin_pc2 }}
     runs-on: [self-hosted, windows, puente]
     timeout-minutes: 20
     permissions:

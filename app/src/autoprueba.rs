@@ -130,8 +130,20 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     // el juego, en su propia carpeta (Puente reconoce el juego por los procesos de su carpeta)
     let game_dir = out.join("juego");
     std::fs::create_dir_all(&game_dir)?;
-    let game_exe_copy = game_dir.join("juego-prueba.exe");
-    std::fs::copy(game_exe, &game_exe_copy).context("no encuentro juego-prueba.exe")?;
+    // (prueba con un juego de verdad: `PUENTE_PRUEBA_JUEGO_REAL=ruta\del\juego.exe`, en su carpeta;
+    // las comprobaciones que dependen del juego de prueba —teclas, segundo juego— fallarán)
+    let real = std::env::var("PUENTE_PRUEBA_JUEGO_REAL").ok().map(std::path::PathBuf::from).filter(|p| p.is_file());
+    let game_exe_copy = match real {
+        Some(p) => {
+            info!("autoprueba: con un juego de verdad: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            p
+        }
+        None => {
+            let c = game_dir.join("juego-prueba.exe");
+            std::fs::copy(game_exe, &c).context("no encuentro juego-prueba.exe")?;
+            c
+        }
+    };
     // capturas de todas las pantallas de la ventana (datos de ejemplo)
     let mut steps = Vec::new();
     if let Some(key) = cross {
