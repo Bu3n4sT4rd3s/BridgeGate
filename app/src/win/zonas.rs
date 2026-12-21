@@ -110,20 +110,25 @@ float4 ps(V i) : SV_Target {
 "#;
 
 // Imágenes adivinadas: el movimiento se mide entre las dos últimas imágenes BUENAS (el esqueleto,
-// comprimido, da vectores con mucho ruido) y se sigue `opt.y` veces hacia delante. Pasadas: brillo a
-// 480×270 de las dos, vectores en una rejilla de 120×68, mediana (dos veces), afinado a 480×270 y
-// pintado. Estudio y simulación: investigacion/sim-metodo/adivinadas.
+// comprimido, da vectores con mucho ruido) y se sigue `opt.y` veces hacia delante. Por niveles, de
+// grueso a fino, para que una gráfica integrada llegue: buscarlo todo a 480×270 eran 120 millones de
+// lecturas y 140 ms en un portátil; así son unos 7. Pasadas: brillo a 480×270, 240×135 y 120×68;
+// búsqueda en 60×34, mediana, afinado en 120×68, mediana, afinado en 240×135 y pintado. Las
+// posiciones y los vectores van siempre en puntos de 480×270. Simulación:
+// investigacion/sim-metodo/adivinadas/sim4.py.
 const HLSL_GUESS: &str = r#"
 cbuffer C : register(b0) { float4 rect; float4 zsrc; float4 texel; float4 win; float4 opt; };
 Texture2D det : register(t0);
-Texture2D now : register(t1);   // brillo de la última imagen buena
+Texture2D now : register(t1);   // brillo de la última imagen buena (al nivel de la pasada)
 Texture2D refs : register(t2);  // brillo de la anterior
 Texture2D vec : register(t3);   // vectores
 SamplerState smp : register(s0);
 static const float2 LS = float2(480, 270);
 float ln(float2 q) { return now.SampleLevel(smp, q / LS, 0).r; }
 float lr(float2 q) { return refs.SampleLevel(smp, q / LS, 0).r; }
+float2 k3(int k) { return float2(k % 3 - 1, k / 3 - 1); }
 float2 k5(int k) { return float2(k % 5 - 2, k / 5 - 2); }
+float2 vdim() { uint w, h; vec.GetDimensions(w, h); return float2(w, h); }
 float4 pl(float4 pos : SV_Position) : SV_Target {
     float l = 0;
     [unroll] for (int k = 0; k < 4; k++) {
@@ -132,45 +137,64 @@ float4 pl(float4 pos : SV_Position) : SV_Target {
     }
     return float4(l / 4, 0, 0, 1);
 }
+// mitad de tamaño
+float4 pd1(float4 pos : SV_Position) : SV_Target { return now.SampleLevel(smp, pos.xy / float2(240, 135), 0); }
+float4 pd2(float4 pos : SV_Position) : SV_Target { return now.SampleLevel(smp, pos.xy / float2(120, 68), 0); }
 float4 pg(float4 pos : SV_Position) : SV_Target {
-    float2 c = floor(pos.xy) * 4 + 2;
-    float a[25];
+    float2 c = pos.xy * LS / float2(60, 34);
+    float a[9];
     float s0 = 0;
-    [unroll] for (int k = 0; k < 25; k++) { a[k] = ln(c + k5(k) * 4); s0 += abs(a[k] - lr(c + k5(k) * 4)); }
-    float best = s0 - 0.1;
+    [unroll] for (int k = 0; k < 9; k++) { a[k] = ln(c + k3(k) * 8); s0 += abs(a[k] - lr(c + k3(k) * 8)); }
+    float best = s0 - 0.036;
     float2 bo = float2(0, 0);
-    [loop] for (int oy = -10; oy <= 10; oy++) {
-        [loop] for (int ox = -10; ox <= 10; ox++) {
-            float2 o = float2(ox, oy) * 2;
-            float sd = 0.005 * (abs(ox) + abs(oy));
-            [unroll] for (int k2 = 0; k2 < 25; k2++) sd += abs(a[k2] - lr(c + o + k5(k2) * 4));
+    [loop] for (int oy = -5; oy <= 5; oy++) {
+        [loop] for (int ox = -5; ox <= 5; ox++) {
+            float2 o = float2(ox, oy) * 4;
+            float sd = 0.0036 * (abs(ox) + abs(oy));
+            [unroll] for (int k2 = 0; k2 < 9; k2++) sd += abs(a[k2] - lr(c + o + k3(k2) * 8));
             if (sd < best) { best = sd; bo = o; }
         }
     }
     return float4(bo, 0, 1);
 }
 float4 pm(float4 pos : SV_Position) : SV_Target {
+    int2 top = int2(vdim()) - 1;
     float2 v[9];
-    [unroll] for (int k = 0; k < 9; k++) v[k] = vec.Load(int3(clamp(int2(pos.xy) + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), int2(119, 67)), 0)).xy;
+    [unroll] for (int k = 0; k < 9; k++) v[k] = vec.Load(int3(clamp(int2(pos.xy) + int2(k3(k)), int2(0, 0), top), 0)).xy;
     [unroll] for (int i = 0; i < 5; i++) {
         [unroll] for (int j = i + 1; j < 9; j++) { float2 lo = min(v[i], v[j]); v[j] = max(v[i], v[j]); v[i] = lo; }
     }
     return float4(v[4], 0, 1);
 }
-float4 pr(float4 pos : SV_Position) : SV_Target {
-    float2 p = pos.xy;
-    float2 e = vec.Load(int3(min(int2(p) / 4, int2(119, 67)), 0)).xy;
+float4 pq(float4 pos : SV_Position) : SV_Target {
+    float2 c = pos.xy * LS / float2(120, 68);
+    float2 e = vec.Load(int3(int2(pos.xy) / 2, 0)).xy;
     float a[25];
-    float s0 = 0;
-    [unroll] for (int k = 0; k < 25; k++) { a[k] = ln(p + k5(k) * 2); s0 += abs(a[k] - lr(p + k5(k) * 2)); }
-    s0 /= 25;
-    float best = 9;
-    float2 bo = float2(0, 0);
+    [unroll] for (int k = 0; k < 25; k++) a[k] = ln(c + k5(k) * 4);
+    float best = 1000;
+    float2 bo = e;
     [loop] for (int n = 0; n < 9; n++) {
-        float2 o = float2(n % 3 - 1, n / 3 - 1);
+        float2 o = k3(n) * 2;
+        float sd = 0.005 * (abs(o.x) + abs(o.y));
+        [unroll] for (int k2 = 0; k2 < 25; k2++) sd += abs(a[k2] - lr(c + e + o + k5(k2) * 4));
+        if (sd < best) { best = sd; bo = e + o; }
+    }
+    return float4(bo, 0, 1);
+}
+float4 pr(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy * 2;
+    float2 e = vec.Load(int3(pos.xy / float2(240, 135) * vdim(), 0)).xy;
+    float a[9];
+    float s0 = 0;
+    [unroll] for (int k = 0; k < 9; k++) { a[k] = ln(p + k3(k) * 3); s0 += abs(a[k] - lr(p + k3(k) * 3)); }
+    s0 /= 9;
+    float best = 9;
+    float2 bo = e;
+    [loop] for (int n = 0; n < 9; n++) {
+        float2 o = k3(n);
         float sd = 0;
-        [unroll] for (int k2 = 0; k2 < 25; k2++) sd += abs(a[k2] - lr(p + e + o + k5(k2) * 2));
-        sd = sd / 25 + 0.0005 * (abs(o.x) + abs(o.y));
+        [unroll] for (int k2 = 0; k2 < 9; k2++) sd += abs(a[k2] - lr(p + e + o + k3(k2) * 3));
+        sd = sd / 9 + 0.0005 * (abs(o.x) + abs(o.y));
         if (sd < best) { best = sd; bo = e + o; }
     }
     if (s0 <= best + 0.004) return float4(0, 0, 1, 1); // quieto
@@ -181,52 +205,117 @@ float4 pw(float4 pos : SV_Position) : SV_Target {
     float2 p = pos.xy;
     float4 d = det.Load(int3(p, 0));
     if (p.x < rect.x || p.y < rect.y || p.x >= rect.z || p.y >= rect.w) return d;
-    float2 q = (p - rect.xy) / (rect.zw - rect.xy) * LS;
-    float3 v = vec.Load(int3(min(int2(q), int2(479, 269)), 0)).xyz;
+    float2 f = (p - rect.xy) / (rect.zw - rect.xy);
+    float3 v = vec.Load(int3(f * float2(240, 135), 0)).xyz;
     float2 p2 = clamp(p + v.xy * opt.y * (rect.zw - rect.xy) / LS, rect.xy + 0.5, rect.zw - 0.5);
     return float4(lerp(d.rgb, det.SampleLevel(smp, p2 / win.xy, 0).rgb, v.z), 1);
 }
 "#;
-const LUMA: (u32, u32) = (480, 270);
-const GRID: (u32, u32) = (120, 68);
+const L0: (u32, u32) = (480, 270);
+const L1: (u32, u32) = (240, 135);
+const L2: (u32, u32) = (120, 68);
+const L3: (u32, u32) = (60, 34);
+/// Lo que puede tardar la gráfica en medir el movimiento; si se pasa dos veces, no se adivina más.
+const GUESS_MAX_MS: f64 = 12.0;
 
 type FlowTex = (ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11RenderTargetView);
 
+/// Cuánto tarda la gráfica (sin esperarla: se lee cuando ya está).
+struct GpuTimer {
+    dis: ID3D11Query,
+    a: ID3D11Query,
+    b: ID3D11Query,
+    pending: bool,
+}
+
+impl GpuTimer {
+    fn new(device: &ID3D11Device) -> Result<Self> {
+        let q = |k: D3D11_QUERY| -> Result<ID3D11Query> {
+            let mut q = None;
+            unsafe { device.CreateQuery(&D3D11_QUERY_DESC { Query: k, MiscFlags: 0 }, Some(&mut q))? };
+            q.context("consulta")
+        };
+        Ok(Self { dis: q(D3D11_QUERY_TIMESTAMP_DISJOINT)?, a: q(D3D11_QUERY_TIMESTAMP)?, b: q(D3D11_QUERY_TIMESTAMP)?, pending: false })
+    }
+
+    fn start(&self, c: &ID3D11DeviceContext) {
+        unsafe {
+            c.Begin(&self.dis);
+            c.End(&self.a);
+        }
+    }
+
+    fn stop(&mut self, c: &ID3D11DeviceContext) {
+        unsafe {
+            c.End(&self.b);
+            c.End(&self.dis);
+        }
+        self.pending = true;
+    }
+
+    /// Los milisegundos, si ya se saben. (Mientras no están, GetData no toca los valores: a cero.)
+    fn read(&mut self, c: &ID3D11DeviceContext) -> Option<f64> {
+        if !self.pending {
+            return None;
+        }
+        let mut d = D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default();
+        let (mut a, mut b) = (0u64, 0u64);
+        let fl = D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32;
+        unsafe {
+            let _ = c.GetData(&self.dis, Some(&mut d as *mut _ as *mut _), std::mem::size_of_val(&d) as u32, fl);
+            let _ = c.GetData(&self.a, Some(&mut a as *mut _ as *mut _), 8, fl);
+            let _ = c.GetData(&self.b, Some(&mut b as *mut _ as *mut _), 8, fl);
+        }
+        if d.Frequency == 0 || a == 0 || b == 0 {
+            return None;
+        }
+        self.pending = false;
+        (!d.Disjoint.as_bool() && b >= a).then(|| (b - a) as f64 * 1000.0 / d.Frequency as f64)
+    }
+}
+
 /// Lo que hace falta para adivinar (sombreadores y texturas de las pasadas).
 struct Guess {
-    luma: ID3D11PixelShader,
-    grid: ID3D11PixelShader,
-    median: ID3D11PixelShader,
-    refine: ID3D11PixelShader,
-    warp: ID3D11PixelShader,
-    l_now: FlowTex,
-    l_prev: FlowTex,
-    g: [FlowTex; 2],
+    /// En el orden de `PASSES`.
+    ps: Vec<ID3D11PixelShader>,
+    now: [FlowTex; 3],
+    prev: [FlowTex; 3],
+    g3: [FlowTex; 2],
+    g2: [FlowTex; 2],
     flow: FlowTex,
     /// Captura de la imagen buena de la que son los vectores (para no medirlos otra vez).
     done: u64,
+    timer: GpuTimer,
+    slow: u32,
+    times: u32,
 }
 
+const PASSES: [PCSTR; 8] = [s!("pl"), s!("pd1"), s!("pd2"), s!("pg"), s!("pm"), s!("pq"), s!("pr"), s!("pw")];
+
 impl Guess {
-    fn new(device: &ID3D11Device) -> Result<Self> {
-        let ps = |e: PCSTR| -> Result<ID3D11PixelShader> {
-            let b = compile(HLSL_GUESS, e, s!("ps_4_0"))?;
-            let mut p = None;
-            unsafe { device.CreatePixelShader(bytes(&b), None, Some(&mut p))? };
-            p.context("sombreador")
-        };
-        Ok(Self {
-            luma: ps(s!("pl"))?,
-            grid: ps(s!("pg"))?,
-            median: ps(s!("pm"))?,
-            refine: ps(s!("pr"))?,
-            warp: ps(s!("pw"))?,
-            l_now: flow_texture(device, LUMA)?,
-            l_prev: flow_texture(device, LUMA)?,
-            g: [flow_texture(device, GRID)?, flow_texture(device, GRID)?],
-            flow: flow_texture(device, LUMA)?,
-            done: 0,
-        })
+    /// Compila los sombreadores en otro hilo (tarda: en el arranque retrasaba la primera imagen).
+    fn compile_async() -> std::sync::mpsc::Receiver<Result<Vec<Vec<u8>>>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            let r = PASSES.iter().map(|&e| compile(HLSL_GUESS, e, s!("ps_4_0")).map(|b| bytes(&b).to_vec())).collect::<Result<Vec<_>>>();
+            tracing::debug!("esqueleto: sombreadores de adivinar compilados en {} ms", t.elapsed().as_millis());
+            let _ = tx.send(r);
+        });
+        rx
+    }
+
+    fn new(device: &ID3D11Device, code: &[Vec<u8>]) -> Result<Self> {
+        let ps = code
+            .iter()
+            .map(|b| {
+                let mut p = None;
+                unsafe { device.CreatePixelShader(b, None, Some(&mut p))? };
+                p.context("sombreador")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let t = |s| flow_texture(device, s);
+        Ok(Self { ps, now: [t(L0)?, t(L1)?, t(L2)?], prev: [t(L0)?, t(L1)?, t(L2)?], g3: [t(L3)?, t(L3)?], g2: [t(L2)?, t(L2)?], flow: t(L1)?, done: 0, timer: GpuTimer::new(device)?, slow: 0, times: 0 })
     }
 }
 
@@ -329,6 +418,8 @@ pub struct Zonas {
     prev: Option<(Tex, (u32, u32))>,
     prev_cap: u64,
     guess: Option<Guess>,
+    /// Los sombreadores de adivinar, compilándose.
+    guess_rx: Option<std::sync::mpsc::Receiver<Result<Vec<Vec<u8>>>>>,
     /// Imágenes pintadas con zonas (para el registro).
     pub painted: u64,
 }
@@ -380,16 +471,8 @@ impl Zonas {
                 det_cap: 0,
                 prev: None,
                 prev_cap: 0,
-                guess: match Guess::new(device) {
-                    Ok(g) => {
-                        tracing::info!("esqueleto: imágenes adivinadas listas");
-                        Some(g)
-                    }
-                    Err(e) => {
-                        tracing::warn!("esqueleto: sin imágenes adivinadas ({e:#})");
-                        None
-                    }
-                },
+                guess: None,
+                guess_rx: (!std::env::var("PUENTE_ESQUELETO_ADIVINAR").is_ok_and(|v| v == "0")).then(Guess::compile_async),
                 painted: 0,
             })
         }
@@ -481,6 +564,29 @@ impl Zonas {
     /// que había entre las dos últimas imágenes buenas, `ahead_us` por delante de la última.
     /// `false` si no se puede.
     pub fn paint_guess(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, ahead_us: u64) -> Result<bool> {
+        if let Some(r) = self.guess_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.guess_rx = None;
+            match r.and_then(|code| Guess::new(&self.device, &code)) {
+                Ok(g) => {
+                    tracing::info!("esqueleto: imágenes adivinadas listas");
+                    self.guess = Some(g);
+                }
+                Err(e) => tracing::warn!("esqueleto: sin imágenes adivinadas ({e:#})"),
+            }
+        }
+        if let Some(g) = self.guess.as_mut()
+            && let Some(ms) = g.timer.read(&self.ctx)
+        {
+            g.times += 1;
+            g.slow += (ms > GUESS_MAX_MS) as u32;
+            if g.times <= 10 {
+                tracing::info!("esqueleto: medir el movimiento para adivinar: {ms:.1} ms en la gráfica");
+            }
+            if g.slow >= 2 {
+                tracing::warn!("esqueleto: la gráfica no llega a adivinar ({ms:.1} ms): se deja de hacer");
+                self.guess = None;
+            }
+        }
         let gap = self.det_cap.saturating_sub(self.prev_cap);
         // (dos imágenes buenas seguidas: con un hueco grande en medio, el movimiento ya no se parece)
         if !self.det_ok || self.prev_cap == 0 || !(4_000..=120_000).contains(&gap) {
@@ -512,16 +618,28 @@ impl Zonas {
                 c.PSSetShaderResources(0, Some(&[None, None, None, None]));
                 c.OMSetRenderTargets(None, None);
             };
+            let ps = &g.ps;
             if g.done != self.det_cap {
-                pass(&g.luma, &g.l_now.2, LUMA, [Some(&det.0.srv), None, None, None]);
-                pass(&g.luma, &g.l_prev.2, LUMA, [Some(&prev.0.srv), None, None, None]);
-                pass(&g.grid, &g.g[0].2, GRID, [None, Some(&g.l_now.1), Some(&g.l_prev.1), None]);
-                pass(&g.median, &g.g[1].2, GRID, [None, None, None, Some(&g.g[0].1)]);
-                pass(&g.median, &g.g[0].2, GRID, [None, None, None, Some(&g.g[1].1)]);
-                pass(&g.refine, &g.flow.2, LUMA, [None, Some(&g.l_now.1), Some(&g.l_prev.1), Some(&g.g[0].1)]);
+                let timed = !g.timer.pending;
+                if timed {
+                    g.timer.start(c);
+                }
+                for (src, l) in [(&det.0.srv, &g.now), (&prev.0.srv, &g.prev)] {
+                    pass(&ps[0], &l[0].2, L0, [Some(src), None, None, None]);
+                    pass(&ps[1], &l[1].2, L1, [None, Some(&l[0].1), None, None]);
+                    pass(&ps[2], &l[2].2, L2, [None, Some(&l[1].1), None, None]);
+                }
+                pass(&ps[3], &g.g3[0].2, L3, [None, Some(&g.now[2].1), Some(&g.prev[2].1), None]);
+                pass(&ps[4], &g.g3[1].2, L3, [None, None, None, Some(&g.g3[0].1)]);
+                pass(&ps[5], &g.g2[0].2, L2, [None, Some(&g.now[1].1), Some(&g.prev[1].1), Some(&g.g3[1].1)]);
+                pass(&ps[4], &g.g2[1].2, L2, [None, None, None, Some(&g.g2[0].1)]);
+                pass(&ps[6], &g.flow.2, L1, [None, Some(&g.now[0].1), Some(&g.prev[0].1), Some(&g.g2[1].1)]);
+                if timed {
+                    g.timer.stop(c);
+                }
                 g.done = self.det_cap;
             }
-            pass(&g.warp, rtv, win, [Some(&det.0.srv), None, None, Some(&g.flow.1)]);
+            pass(&ps[7], rtv, win, [Some(&det.0.srv), None, None, Some(&g.flow.1)]);
         }
         Ok(true)
     }
