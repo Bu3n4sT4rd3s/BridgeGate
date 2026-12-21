@@ -653,6 +653,49 @@ pub fn client(out: &Path, name: &str) -> Result<()> {
     std::process::exit(0);
 }
 
+/// `PUENTE_PRUEBA_RECONEXIONES=N`: conectar, abrir el juego, verlo y cortar, N veces seguidas (para
+/// cazar un parón que sale de vez en cuando al reconectar). Para en la primera que falle.
+fn many_reconnects(c: &mut Client, out: &Path, st: &Store, host_id: &str) {
+    let n: u32 = std::env::var("PUENTE_PRUEBA_RECONEXIONES").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(40);
+    let mut good = 0;
+    let mut why = String::new();
+    for i in 0..n {
+        let Some(join) = wait_for(Duration::from_secs(20), || crate::account::my_pcs().into_iter().find(|p| p.id == host_id).and_then(|p| p.join)) else {
+            why = "no se ve el PC2".into();
+            break;
+        };
+        let conn = match crate::connect::connect_owner(st, &crate::connect::ServerInfo::default(), &join) {
+            Ok(x) => x,
+            Err(e) => {
+                why = format!("conectar: {e:#}");
+                break;
+            }
+        };
+        let s = run_session(conn);
+        let game = wait_for(Duration::from_secs(15), || s.shared.lock().unwrap().games.iter().find(|g| g.name == GAME_NAME).cloned());
+        if let Some(g) = &game {
+            let _ = s.cmds.send(Cmd::LaunchId(g.id.clone()));
+        }
+        let shot = out.join("pc1a-reconexion.png");
+        let seen = game.is_some() && wait_for(Duration::from_secs(15), || t_shot(&shot).filter(|&r| r > 0.25)).is_some();
+        if !seen {
+            why = format!("en la {}.ª no se ve el juego · {}", i + 1, t_stats());
+            // (que al vigía del PC2 le dé tiempo a anotar dónde está)
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        s.shared.lock().unwrap().quit = true;
+        wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
+        std::thread::sleep(Duration::from_secs(2));
+        if !seen {
+            break;
+        }
+        good += 1;
+    }
+    if n > 0 {
+        c.check("reconectar muchas veces", good == n, format!("{good} de {n} {why}"));
+    }
+}
+
 /// pc1a: pide vincularse a la cuenta del PC2, la cuenta lo acepta y se conecta a «su» PC2.
 fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
     let h = user_name(out, 'h');
@@ -779,6 +822,8 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             c.check("desconectar cierra el juego", closed.is_some(), "");
             wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
             std::thread::sleep(Duration::from_secs(2));
+            drop(s);
+            many_reconnects(c, out, &st, &host_id);
         } else {
             let q_before = game_log_lines(out).iter().filter(|x| *x == "Q").count();
             let _ = s.cmds.send(Cmd::Close);
@@ -1582,7 +1627,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         let _ = std::fs::write(out.join("sync").join("pc1-mac"), "1");
     }
     let mut child = c.spawn().context("no se pudo abrir el pc1a")?;
-    let done = wait_for(Duration::from_secs(420), || child.try_wait().ok().flatten());
+    let done = wait_for(Duration::from_secs(if std::env::var_os("PUENTE_PRUEBA_RECONEXIONES").is_some() { 660 } else { 420 }), || child.try_wait().ok().flatten());
     if done.is_none() {
         let _ = child.kill();
     }

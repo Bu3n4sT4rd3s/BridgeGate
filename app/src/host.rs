@@ -3087,10 +3087,53 @@ fn stream(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>
 }
 
 /// Captura → conversión → codificación → envío a sus invitados.
+/// Vigía del bucle de vídeo: si deja de dar vueltas, anota en qué paso se ha quedado. (Una vez, tras
+/// reconectar, se quedó esperando algo en la primera imagen, sin ningún error en el registro.)
+struct Vigia {
+    last: Arc<std::sync::atomic::AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Vigia {
+    fn new() -> Self {
+        let last = Arc::new(std::sync::atomic::AtomicU64::new(win::now_us()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (l, s) = (last.clone(), stop.clone());
+        let _ = std::thread::Builder::new().name("vigia-video".into()).spawn(move || {
+            let mut told = false;
+            while !s.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                let ms = win::now_us().saturating_sub(l.load(Ordering::Relaxed)) / 1000;
+                if ms > 2000 && !told {
+                    warn!("vídeo: el bucle lleva {ms} ms parado (paso: {})", win::step_name());
+                    told = true;
+                } else if ms <= 2000 && told {
+                    info!("vídeo: el bucle vuelve a andar");
+                    told = false;
+                }
+            }
+        });
+        Self { last, stop }
+    }
+
+    fn beat(&self) {
+        self.last.store(win::now_us(), Ordering::Relaxed);
+        win::step(0);
+    }
+}
+
+impl Drop for Vigia {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
+    win::step(1);
+    let vigia = Vigia::new();
     let hello = sinks[0].hello.clone();
     let shared = sinks[0].shared.clone(); // (solo para arrancar: luego cada invitado tiene lo suyo)
     let mut fps = hello.fps.clamp(10, 240);
@@ -3217,6 +3260,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
 
     loop {
+        vigia.beat();
         // ---- Invitados que entran en esta captura (ven lo mismo) y los que se van.
         for s in std::mem::take(&mut *group.joining.lock().unwrap()) {
             info!("captura compartida: entra otro invitado ({} en total)", sinks.len() + 1);
@@ -3730,6 +3774,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         } else {
             let v = vp.as_ref().unwrap();
 
+            win::step(11);
             // Cursor del host encima de la imagen (solo en modo juego).
             let src_tex = match painter.as_mut() {
                 Some(p) if sinks.iter().any(|s| s.shared.draw_cursor.load(Ordering::Relaxed)) => p.compose(&src_tex, cap_size, cap.cursor())?,
@@ -3742,6 +3787,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
 
             let t0 = win::now_us();
             last_encode = t0;
+            win::step(2);
             let surface = enc.surface()?;
             let key = (windows::core::Interface::as_raw(&surface.texture) as usize, surface.slice);
             let ov = match out_views.get(&key) {
@@ -3752,13 +3798,16 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 }
             };
             let src = RECT { left: 0, top: 0, right: cap_size.0 as i32, bottom: cap_size.1 as i32 };
+            win::step(3);
             v.blt(&in_views[&in_key], ov, src, picture)?;
+            win::step(4);
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };
             // esqueleto de la misma captura (mismo capture_us: así el PC1 los empareja)
             if let Some(sk) = skel.as_mut() {
                 // (prueba: ¿se captura negro?)
+                win::step(8);
                 if let Some(p) = src_probe.as_mut()
                     && let Ok(c) = p.center(&device, &ctx, &src_tex, 0, cap_size)
                     && p.changed(c.iter().all(|&v| v <= 16))
@@ -3769,6 +3818,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 for s in sinks.iter() {
                     key |= s.shared.skel_key.swap(false, Ordering::SeqCst);
                 }
+                win::step(9);
                 match sk.encode(&device, &ctx, &src_tex, cap_size, picture, out, capture_us, key) {
                     Ok(f) => skel_frame = f,
                     Err(e) => {
@@ -3783,6 +3833,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             (packets, enc_us, capture_us)
         };
 
+        win::step(10);
         // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
         // Ritmo de envío: 2,5× lo que de verdad sale del codificador (que a veces se pasa del objetivo)
         // para que el pacer nunca sea el cuello de botella. Keyframes al doble.

@@ -35,6 +35,10 @@ on:
         description: "Medir también con el colchón adaptable (prueba)"
         type: boolean
         default: false
+      reconexiones:
+        description: "Conectar, abrir el juego y cortar N veces seguidas (0-40)"
+        type: string
+        default: ""
       medir_s:
         description: "Segundos de cada tramo medido (5-300)"
         type: string
@@ -165,6 +169,7 @@ jobs:
           $perd = "$env:PERDIDAS"
           if ("${{ inputs.perdidas_esq }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ESQUELETO = "${{ inputs.perdidas_esq }}" }
           if ("${{ inputs.colchon }}" -eq "true") { $env:PUENTE_PRUEBA_COLCHON = "1" }
+          if ("${{ inputs.reconexiones }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_RECONEXIONES = "${{ inputs.reconexiones }}" }
           if ("${{ inputs.medir_s }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_MEDIR_S = "${{ inputs.medir_s }}" }
           if ($perd -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_DETALLE = $perd; Write-Host "PC1 con pérdidas provocadas: $perd" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow

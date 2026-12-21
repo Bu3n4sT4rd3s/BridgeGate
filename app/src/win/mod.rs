@@ -210,3 +210,28 @@ pub fn av_err(code: i32) -> String {
 
 /// EAGAIN de FFmpeg (AVERROR(EAGAIN)) sin depender de constantes de libc.
 pub const AVERROR_EAGAIN: i32 = -11;
+
+/// Paso por el que va el bucle de vídeo (para el vigía de host.rs).
+static STEP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn step(n: u8) {
+    STEP.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn step_name() -> &'static str {
+    match STEP.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => "esperar imagen o cambiar de captura",
+        1 => "preparar",
+        2 => "pedir superficie",
+        3 => "convertir",
+        4 => "NVENC: registrar",
+        5 => "NVENC: codificar",
+        6 => "NVENC: recoger",
+        7 => "NVENC: soltar",
+        8 => "sonda de la prueba",
+        9 => "esqueleto",
+        10 => "enviar",
+        11 => "cursor",
+        _ => "?",
+    }
+}
