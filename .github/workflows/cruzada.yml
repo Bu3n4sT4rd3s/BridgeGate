@@ -27,6 +27,10 @@ on:
         description: "El anfitrión no es el PC2 sino otro PC que se lanza aparte con la misma clave (p. ej. pcvia con un juego de verdad)"
         type: boolean
         default: false
+      medir_s:
+        description: "Segundos de cada tramo medido (5-300)"
+        type: string
+        default: "15"
       perdidas:
         description: "Pérdidas provocadas en el vídeo del PC1: «probabilidad de ráfaga,longitud» (p. ej. 0.004,6; vacío = ninguna)"
         type: string
@@ -151,6 +155,7 @@ jobs:
           if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; $env:PUENTE_PRUEBA_DELANTE = "1"; $env:PUENTE_PRUEBA_FOTOS_ESQ = "1"; Write-Host "PC1 con el esqueleto (prototipo), ventana delante" }
           if ("${{ inputs.sin_pc2 }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; Write-Host "anfitrión aparte (juego de verdad): se mide aunque no se reconozca el juego" }
           $perd = "$env:PERDIDAS"
+          if ("${{ inputs.medir_s }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_MEDIR_S = "${{ inputs.medir_s }}" }
           if ($perd -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_DETALLE = $perd; Write-Host "PC1 con pérdidas provocadas: $perd" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow
           if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }

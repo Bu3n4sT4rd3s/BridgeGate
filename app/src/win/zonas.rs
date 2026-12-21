@@ -101,7 +101,8 @@ float4 ps(V i) : SV_Target {
         float inside = (p2.x >= rect.x && p2.y >= rect.y && p2.x < rect.z && p2.y < rect.w) ? 1 : 0;
         float3 dw = det.Sample(smp, p2 / win.xy).rgb;
         float3 rw = refs.Sample(smp, uv2).rgb;
-        moving = lerp(n, saturate(dw + (n - rw) * 0.5), fl.z * inside);
+        // (corrección de luz acotada: en los bordes, el esqueleto borroso daría una línea oscura)
+        moving = lerp(n, saturate(dw + clamp(n - rw, -0.08, 0.08) * 0.5), fl.z * inside);
     }
     return float4(lerp(still, moving, a), 1);
 }

@@ -714,6 +714,8 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             std::thread::sleep(Duration::from_secs(if real { 20 } else { 4 }));
             // (con el esqueleto del prototipo: primero sin pintarlo y luego pintándolo, en la misma conexión)
             let ab = crate::client::skel_wanted();
+            // (cuánto dura cada tramo: `PUENTE_PRUEBA_MEDIR_S`, 15 s si no)
+            let secs: u64 = std::env::var("PUENTE_PRUEBA_MEDIR_S").ok().and_then(|v| v.parse().ok()).filter(|&v| (5..=300).contains(&v)).unwrap_or(15);
             if ab {
                 crate::client::test_skel_paint(false);
             }
