@@ -3207,6 +3207,8 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let mut first = true;
     let mut stats_t = Instant::now();
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
+    // (diagnóstico: imágenes de recuperación sin clave y claves en los últimos 5 s)
+    let (mut n_rec, mut n_idr) = (0u64, 0u64);
     let (mut send_last_us, mut send_gap_max, mut send_freezes) = (0u64, 0u64, 0u32);
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
@@ -3818,6 +3820,8 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             }
         }
         n_frames += 1;
+        n_rec += recovery as u64;
+        n_idr += idr as u64;
         enc_us_sum += enc_us as u64;
         // (huecos entre imágenes enviadas: si hay tirones aquí, no son de la red)
         {
@@ -3872,7 +3876,11 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             send_gap_max = 0;
             send_freezes = 0;
             stats_t = Instant::now();
+            if n_rec + n_idr > 0 {
+                info!("recuperación (5 s): {n_rec} imágenes sin clave · {n_idr} claves");
+            }
             (n_frames, n_bytes, enc_us_sum) = (0, 0, 0);
+            (n_rec, n_idr) = (0, 0);
             (net_qd_max, net_recv, net_lost) = (0, 0, 0);
         }
     }

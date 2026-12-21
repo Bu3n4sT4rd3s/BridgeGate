@@ -921,6 +921,7 @@ fn net_loop(
     // esqueleto (prototipo): paquetes, cadena y pérdidas provocadas para probar
     let mut skel_rx = net::SkelReceiver::default();
     let mut skel_chain = crate::esqueleto::Chain::default();
+    let mut recov_since: Option<std::time::Instant> = None;
     let mut loss_sim = crate::esqueleto::LossSim::from_env();
     if loss_sim.is_some() {
         warn!("prueba: se tiran a propósito paquetes del vídeo (PUENTE_PERDIDA_DETALLE)");
@@ -1296,7 +1297,18 @@ fn net_loop(
             }
             kind::VIDEO if configured.is_some() => match {
                 delay.on_video(net::mono_us(), payload);
-                reasm.push(payload)
+                let r = reasm.push(payload);
+                // (diagnóstico: cuánto dura cada espera tras una pérdida)
+                match (reasm.waiting_key(), recov_since) {
+                    (true, None) => recov_since = Some(std::time::Instant::now()),
+                    (false, Some(t)) => {
+                        diag(&RECOV[0]);
+                        RECOV[1].fetch_max(t.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        recov_since = None;
+                    }
+                    _ => {}
+                }
+                r
             } {
                 Reassembled::Frame => {
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
@@ -1314,11 +1326,13 @@ fn net_loop(
             },
             kind::SKEL if configured.as_ref().is_some_and(|c| c.skel_kbps > 0) => {
                 for f in skel_rx.push(payload) {
+                    diag(&SKEL_DIAG[0]);
                     match skel_chain.push(f.id, f.key, net::mono_us()) {
                         crate::esqueleto::Step::Decode => {
                             let _ = render.send(RenderMsg::Skel(f));
                         }
                         crate::esqueleto::Step::Skip { ask } => {
+                            diag(&SKEL_DIAG[1]);
                             if ask {
                                 tx.lock().unwrap().seal(kind::SKEL_KEY, &[], &mut out);
                                 let _ = sock.send(&out);
@@ -1638,12 +1652,14 @@ impl CoverFetcher {
 fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, tx: &Mutex<Crypto>, sock: &Transport, out: &mut Vec<u8>) {
     match rec.poll(reasm, net::mono_us() / 1000) {
         net::Ask::Rfi(first, attempt) => {
+            diag(&RECOV[2]);
             let mut p = first.to_le_bytes().to_vec();
             p.push(attempt);
             tx.lock().unwrap().seal(kind::RFI_REQ, &p, out);
             let _ = sock.send(out);
         }
         net::Ask::Idr => {
+            diag(&RECOV[3]);
             tx.lock().unwrap().seal(kind::IDR_REQ, &[], out);
             let _ = sock.send(out);
         }
@@ -1811,13 +1827,17 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     }
                     match r {
                         Ok(Some(frame)) => {
+                            diag(&SKEL_DIAG[2]);
                             if let Some(own) = OwnedFrame::clone_of(frame) {
                                 skel_img = Some((f.capture_us, own));
                                 presenter.on_skel(f.capture_us, win::now_us().max(0) as u64);
+                                if presenter.deadline().is_some() {
+                                    diag(&SKEL_DIAG[4]);
+                                }
                             }
                         }
-                        Ok(None) => {}
-                        Err(e) => debug!("esqueleto: {e:#}"),
+                        Ok(None) => diag(&SKEL_DIAG[3]),
+                        Err(e) => warn!("esqueleto: {e:#}"),
                     }
                 }
                 RenderMsg::Frame(f) => {
@@ -1859,6 +1879,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             && !SKEL_OFF.load(Ordering::Relaxed)
         {
             let _ = img;
+            diag(&SKEL_DIAG[5]);
             waiting = Some((None, cap));
         }
         // pintar lo último que toca, si Windows puede cogerlo ya (si no, se prueba en 2 ms)
@@ -1875,6 +1896,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                         match renderer.render_skel(img.get()) {
                             Ok(()) => {
                                 SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
+                                diag(&SKEL_DIAG[6]);
                                 if MEASURING.load(Ordering::Relaxed) {
                                     SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
                                 }
@@ -2557,6 +2579,14 @@ static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static RENDER_MAX_US: AtomicU64 = AtomicU64::new(0);
 static MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
 static FREEZES: AtomicU64 = AtomicU64::new(0);
+/// Diagnóstico del esqueleto (cada 10 s al registro): recibidas, saltadas por la cadena,
+/// decodificadas, sin salida del decodificador, puestas en espera, vencidas, pintadas.
+static SKEL_DIAG: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+/// Recuperaciones del vídeo tras una pérdida: cuántas, la más larga (ms), RFI e IDR pedidos.
+static RECOV: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+fn diag(a: &AtomicU64) {
+    a.fetch_add(1, Ordering::Relaxed);
+}
 /// Imágenes del esqueleto pintadas (prototipo).
 static SKEL_SHOWN: AtomicU64 = AtomicU64::new(0);
 /// Prueba: no pintar el esqueleto aunque llegue (para comparar con y sin en la misma conexión).
@@ -2697,6 +2727,17 @@ fn update_title(hwnd: HWND) {
             RENDER_MAX_US.swap(0, Ordering::Relaxed) as f64 / 1000.0,
             if on_battery() { "sí" } else { "no" }
         );
+        if cfg.as_ref().is_some_and(|c| c.skel_kbps > 0) {
+            let d: Vec<u64> = SKEL_DIAG.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+            info!(
+                "esqueleto (10 s): recibidas {} · saltadas por la cadena {} · decodificadas {} (sin salida {}) · en espera {} · vencidas {} · pintadas {}",
+                d[0], d[1], d[2], d[3], d[4], d[5], d[6]
+            );
+        }
+        let r: Vec<u64> = RECOV.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
+        if r[0] + r[2] + r[3] > 0 {
+            info!("recuperaciones (10 s): {} · la más larga {} ms · RFI pedidos {} · claves pedidas {}", r[0], r[1], r[2], r[3]);
+        }
     }
 }
 
