@@ -720,18 +720,18 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
                 crate::client::test_skel_paint(false);
             }
             crate::client::test_measure_start();
-            std::thread::sleep(Duration::from_secs(15));
+            std::thread::sleep(Duration::from_secs(secs));
             let m = crate::client::test_measure_stop();
             let frames = m.as_ref().map_or(0, |m| m.frames());
-            c.check(if ab { "vídeo medido (15 s, sin pintar el esqueleto)" } else { "vídeo medido (15 s)" }, frames > 0, m.map(|m| m.report()).unwrap_or_default());
+            c.check(&if ab { format!("vídeo medido ({secs} s, sin pintar el esqueleto)") } else { format!("vídeo medido ({secs} s)") }, frames > 0, m.map(|m| m.report()).unwrap_or_default());
             if ab {
                 crate::client::test_skel_paint(true);
                 crate::client::test_measure_start();
-                std::thread::sleep(Duration::from_secs(15));
+                std::thread::sleep(Duration::from_secs(secs));
                 let sk = crate::client::test_skel_measured();
                 let m = crate::client::test_measure_stop();
                 let frames = m.as_ref().map_or(0, |m| m.frames());
-                c.check("vídeo medido (15 s, con esqueleto)", frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
+                c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
             }
         }
         let before = game_log_lines(out).len();
