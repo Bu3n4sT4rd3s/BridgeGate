@@ -64,6 +64,7 @@ pub struct Renderer {
     /// Fotos de comparación ya guardadas.
     shots: u32,
     guess_shots: u32,
+    guesses: u32,
 }
 
 #[derive(Default)]
@@ -159,6 +160,7 @@ impl Renderer {
                 no_present: false,
                 shots: 0,
                 guess_shots: 0,
+                guesses: 0,
             })
         }
     }
@@ -322,8 +324,10 @@ impl Renderer {
         let rect = letterbox(self.det_fsize, self.size);
         let zsrc = super::vproc::zoom_src((skel.width as u32, skel.height as u32));
         let size = self.size;
-        // (prueba: fotos de las 3 primeras adivinadas, con la imagen buena de la que salen)
-        let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.guess_shots < 3;
+        // (prueba: fotos de 3 adivinadas, con la imagen buena de la que salen; de la 10.ª en adelante:
+        // las primeras salen al arrancar, con la pantalla aún en negro)
+        self.guesses += 1;
+        let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.guesses >= 10 && self.guess_shots < 3;
         let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
         if shot && let Some(det) = self.zonas.as_ref().and_then(|z| z.det_texture()) {
             let _ = self.read_back(&det, dir.join(format!("adiv-{}-a-buena.png", self.guess_shots)));
