@@ -40,6 +40,20 @@ pub fn is_user_app(exe: &str, parent: &str) -> bool {
     parent == "explorer.exe" || USER_APPS.contains(&exe)
 }
 
+/// Lanzadores en los que puede hacer falta iniciar sesión o aceptar algo para que el juego se abra.
+const LAUNCHERS: &[&str] = &[
+    "steam.exe", "steamwebhelper.exe", "eadesktop.exe", "ealauncher.exe", "origin.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
+    "battle.net.exe", "upc.exe", "ubisoftconnect.exe", "ubisoftgamelauncher.exe", "uplaywebcore.exe", "galaxyclient.exe", "galaxyclient helper.exe",
+    "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe", "riot client.exe", "launcher.exe", "socialclubhelper.exe", "minecraftlauncher.exe", "xboxpcapp.exe",
+];
+
+/// Mientras un juego se abre, ¿se puede enseñar a los demás esta ventana del frente? Solo la de un
+/// lanzador conocido y que no estuviera ya a la vista al abrir el juego: antes valía cualquiera, y
+/// se veían los chats o el navegador del dueño hasta que salía el juego.
+pub fn shareable_launcher(exe: &str, visible_before: bool) -> bool {
+    !visible_before && LAUNCHERS.contains(&exe)
+}
+
 /// Orden de la biblioteca: favoritos primero y luego por nombre, recientes o más jugados.
 pub fn sort_games(games: &mut [Game], by: u8) {
     games.sort_by(|a, b| {
@@ -1035,6 +1049,17 @@ impl LibClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn al_abrir_un_juego_solo_se_ensena_su_lanzador() {
+        assert!(shareable_launcher("eadesktop.exe", false));
+        assert!(shareable_launcher("steamwebhelper.exe", false));
+        // lo que el dueño ya tenía a la vista, no (ni la ventana de chats de Steam)
+        assert!(!shareable_launcher("steamwebhelper.exe", true));
+        for e in ["telegram.exe", "chrome.exe", "msedge.exe", "discord.exe", "explorer.exe", "cualquiera.exe", ""] {
+            assert!(!shareable_launcher(e, false), "{e}");
+        }
+    }
 
     #[test]
     fn un_programa_del_usuario_no_es_el_juego() {

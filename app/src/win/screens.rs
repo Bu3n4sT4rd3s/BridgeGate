@@ -241,6 +241,11 @@ impl Screens {
                 return Ok(false);
             }
             let c = self.crop.as_mut().unwrap();
+            // (algo se ha puesto delante del juego: el recorte lo enseñaría. Se queda la última imagen;
+            // el bucle de la sesión mira cada medio segundo si hay que dejar de recortar)
+            if unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } != c.hwnd {
+                return Ok(false);
+            }
             let wr = super::wgc::window_rect(c.hwnd);
             let m = c.monitor;
             let (l, t) = (wr.left.max(m.left), wr.top.max(m.top));
