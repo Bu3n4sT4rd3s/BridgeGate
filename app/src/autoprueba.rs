@@ -733,6 +733,19 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
                 let frames = m.as_ref().map_or(0, |m| m.frames());
                 c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
             }
+            // (y con el colchón adaptable, sin esqueleto: `PUENTE_PRUEBA_COLCHON=1`)
+            if std::env::var("PUENTE_PRUEBA_COLCHON").is_ok_and(|v| v == "1") {
+                crate::client::test_skel_paint(false);
+                crate::client::test_colchon(true);
+                std::thread::sleep(Duration::from_secs(3)); // (que aprenda cómo tiembla la red)
+                crate::client::test_measure_start();
+                std::thread::sleep(Duration::from_secs(secs));
+                let m = crate::client::test_measure_stop();
+                let frames = m.as_ref().map_or(0, |m| m.frames());
+                c.check(&format!("vídeo medido ({secs} s, con colchón)"), frames > 0, format!("{} · colchón {} ms al final", m.map(|m| m.report()).unwrap_or_default(), crate::client::colchon_ms()));
+                crate::client::test_colchon(false);
+                crate::client::test_skel_paint(true);
+            }
         }
         let before = game_log_lines(out).len();
         std::thread::sleep(Duration::from_millis(500));

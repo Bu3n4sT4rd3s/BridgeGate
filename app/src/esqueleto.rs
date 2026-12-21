@@ -249,3 +249,95 @@ mod tests {
         assert!((0.5..3.5).contains(&pct), "{pct} %");
     }
 }
+
+/// Colchón adaptable (prueba): cuando la red «tiembla» (las imágenes llegan con retrasos que van y
+/// vienen, típico del móvil), retrasa un poco cada imagen para pintarlas a un ritmo regular en vez
+/// de a trompicones. Con la red estable no retrasa nada.
+///
+/// Para cada imagen: d = llegada − captura (relojes distintos: solo valen las diferencias). La base
+/// es el d más pequeño de los últimos 3 s (la imagen que llegó más deprisa); lo que pasa de la base
+/// es el temblor. Se pinta en captura + base + colchón, con colchón = el temblor del 90 % de las
+/// imágenes (si pasa de 12 ms; como mucho 60 ms). Sube enseguida y baja despacio.
+#[derive(Default)]
+pub struct Smoother {
+    samples: VecDeque<(u64, i64)>,
+    pub hold_us: u64,
+}
+
+pub const HOLD_MIN_US: u64 = 12_000;
+pub const HOLD_MAX_US: u64 = 60_000;
+
+impl Smoother {
+    /// Llega (decodificada) la imagen de la captura `cap` en `now` (reloj de aquí). Devuelve cuándo
+    /// pintarla (nunca antes de `now`).
+    pub fn on_arrival(&mut self, cap: u64, now: u64) -> u64 {
+        let d = now as i64 - cap as i64;
+        self.samples.push_back((now, d));
+        while self.samples.front().is_some_and(|s| now.saturating_sub(s.0) > 3_000_000) || self.samples.len() > 400 {
+            self.samples.pop_front();
+        }
+        let base = self.samples.iter().map(|s| s.1).min().unwrap_or(d);
+        let target = if self.samples.len() >= 20 {
+            let mut ex: Vec<u64> = self.samples.iter().map(|s| (s.1 - base) as u64).collect();
+            ex.sort_unstable();
+            let p90 = ex[ex.len() * 9 / 10];
+            if p90 > HOLD_MIN_US { p90.min(HOLD_MAX_US) } else { 0 }
+        } else {
+            0
+        };
+        // (sube enseguida; baja poco a poco: un rato tranquilo no quita el colchón de golpe)
+        self.hold_us = if target >= self.hold_us { target } else { self.hold_us - (self.hold_us - target) / 60 };
+        if self.hold_us < 2_000 {
+            self.hold_us = 0;
+        }
+        let at = cap as i64 + base + self.hold_us as i64;
+        (at.max(now as i64)) as u64
+    }
+}
+
+#[cfg(test)]
+mod tests_colchon {
+    use super::*;
+
+    fn gaps(times: &[u64]) -> (u64, usize) {
+        let g: Vec<u64> = times.windows(2).map(|w| w[1].saturating_sub(w[0])).collect();
+        (*g.iter().max().unwrap(), g.iter().filter(|&&x| x > 100_000).count())
+    }
+
+    #[test]
+    fn colchon_suaviza_una_red_que_tiembla() {
+        // 30 fps; llegada = captura + 70 ms + temblor (0-50 ms, a veces 90 ms)
+        let mut s = Smoother::default();
+        let mut rng = 0x1234_5678u64;
+        let (mut arr, mut shown) = (Vec::new(), Vec::new());
+        for i in 0..900u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let j = if rng % 25 == 0 { 90_000 } else { rng % 50_000 };
+            let cap = 1_000_000 + i * 33_333;
+            let now = cap + 70_000 + j;
+            arr.push(now);
+            shown.push(s.on_arrival(cap, now));
+        }
+        // (se pintan en orden de llegada; lo que importa es el ritmo)
+        shown.sort_unstable();
+        arr.sort_unstable();
+        let (ga, sa) = gaps(&arr[100..]);
+        let (gs, ss) = gaps(&shown[100..]);
+        assert!(s.hold_us >= 30_000 && s.hold_us <= HOLD_MAX_US, "{}", s.hold_us);
+        assert!(ss * 3 <= sa.max(1), "tirones: {sa} → {ss}");
+        assert!(gs < ga, "hueco máx {ga} → {gs}");
+    }
+
+    #[test]
+    fn colchon_nada_con_la_red_estable() {
+        let mut s = Smoother::default();
+        for i in 0..300u64 {
+            let cap = i * 16_667;
+            let now = cap + 20_000 + (i % 3) * 1_000;
+            assert_eq!(s.on_arrival(cap, now), now);
+        }
+        assert_eq!(s.hold_us, 0);
+    }
+}

@@ -1809,10 +1809,18 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let mut presenter = crate::esqueleto::Presenter::default();
     // Imagen esperando a que Windows pueda cogerla (sin bloquearse en Present): (detalle o esqueleto, captura)
     let mut waiting: Option<(Option<OwnedFrame>, u64)> = None;
+    // Colchón adaptable (prueba, `PUENTE_COLCHON=1`): imágenes esperando su hora (cuándo, imagen, captura)
+    let mut smoother = crate::esqueleto::Smoother::default();
+    let mut held: std::collections::VecDeque<(u64, OwnedFrame, u64)> = Default::default();
+    let mut painted_cap = 0u64;
 
     while running.load(Ordering::Relaxed) {
         let now = win::now_us().max(0) as u64;
-        let wait = if waiting.is_some() { 2_000 } else { presenter.deadline().map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000)) };
+        let deadline = match (presenter.deadline(), held.front().map(|h| h.0)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let wait = if waiting.is_some() { 2_000 } else { deadline.map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000)) };
         let mut msgs = match rx.recv_timeout(Duration::from_micros(wait)) {
             Ok(m) => vec![m],
             Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
@@ -1907,10 +1915,30 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             continue;
                         }
                         if let Some(own) = OwnedFrame::clone_of(frame) {
-                            waiting = Some((Some(own), f.capture_us));
+                            let now = win::now_us().max(0) as u64;
+                            let at = if COLCHON.load(Ordering::Relaxed) { smoother.on_arrival(f.capture_us, now) } else { now };
+                            COLCHON_US.store(smoother.hold_us, Ordering::Relaxed);
+                            if at <= now + 1_000 && held.is_empty() {
+                                waiting = Some((Some(own), f.capture_us));
+                            } else {
+                                // (como mucho 2 esperando: el decodificador tiene pocas imágenes de sobra)
+                                if held.len() >= 2 {
+                                    let (_, img, c) = held.pop_front().unwrap();
+                                    waiting = Some((Some(img), c));
+                                }
+                                held.push_back((at, own, f.capture_us));
+                            }
                         }
                     }
                 }
+            }
+        }
+        // imágenes del colchón a las que ya les toca (la más nueva)
+        let now = win::now_us().max(0) as u64;
+        while held.front().is_some_and(|h| h.0 <= now) {
+            let (_, img, c) = held.pop_front().unwrap();
+            if c >= painted_cap {
+                waiting = Some((Some(img), c));
             }
         }
         // ¿el detalle no ha llegado a tiempo? el esqueleto
@@ -1930,7 +1958,10 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             let tr = win::now_us();
             match img {
                 Some(f) => match renderer.render_detail(f.get(), cap) {
-                    Ok(()) => presented(&stats, cap, tr),
+                    Ok(()) => {
+                        painted_cap = painted_cap.max(cap);
+                        presented(&stats, cap, tr)
+                    }
                     Err(e) => warn!("render: {e:#}"),
                 },
                 None => {
@@ -1945,6 +1976,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                                 if MEASURING.load(Ordering::Relaxed) {
                                     SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
                                 }
+                                painted_cap = painted_cap.max(*c);
                                 presented(&stats, *c, tr);
                             }
                             Err(e) => warn!("render del esqueleto: {e:#}"),
@@ -2646,6 +2678,10 @@ fn diag(a: &AtomicU64) {
 static SKEL_SHOWN: AtomicU64 = AtomicU64::new(0);
 /// Prueba: no pintar el esqueleto aunque llegue (para comparar con y sin en la misma conexión).
 static SKEL_OFF: AtomicBool = AtomicBool::new(false);
+/// Colchón adaptable (prueba): encendido con `PUENTE_COLCHON=1` o desde la autoprueba.
+static COLCHON: std::sync::LazyLock<AtomicBool> = std::sync::LazyLock::new(|| AtomicBool::new(std::env::var("PUENTE_COLCHON").is_ok_and(|v| v == "1")));
+/// Colchón actual (µs), para el registro y la medida.
+static COLCHON_US: AtomicU64 = AtomicU64::new(0);
 /// Esqueletos pintados durante la medida de la prueba.
 static SKEL_MEASURED: AtomicU64 = AtomicU64::new(0);
 
@@ -2834,6 +2870,14 @@ pub fn test_measure_start() {
 }
 
 /// Prueba: pintar o no el esqueleto (se sigue recibiendo igual).
+pub fn test_colchon(on: bool) {
+    COLCHON.store(on, Ordering::SeqCst);
+}
+
+pub fn colchon_ms() -> u64 {
+    COLCHON_US.load(Ordering::Relaxed) / 1000
+}
+
 pub fn test_skel_paint(on: bool) {
     SKEL_OFF.store(!on, Ordering::SeqCst);
 }
