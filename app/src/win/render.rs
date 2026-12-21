@@ -64,6 +64,8 @@ pub struct Renderer {
     /// Fotos de comparación ya guardadas.
     shots: u32,
     guess_shots: u32,
+    /// (prueba) sondas de color: carril del detalle y del esqueleto.
+    probes: Option<Box<[super::vproc::Probe; 2]>>,
     guesses: u32,
 }
 
@@ -160,6 +162,7 @@ impl Renderer {
                 no_present: false,
                 shots: 0,
                 guess_shots: 0,
+                probes: std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1").then(Default::default),
                 guesses: 0,
             })
         }
@@ -433,6 +436,10 @@ impl Renderer {
         let src = super::vproc::zoom_src(fsize);
         let t_views = t0.elapsed();
         vproc.blt(&input, &output, src, letterbox(fsize, self.size))?;
+        if let Some(mut pr) = self.probes.take() {
+            self.probe_frame(&mut pr, frame, &back);
+            self.probes = Some(pr);
+        }
         let t_blt = t0.elapsed();
         // ¿se pidió una captura? lo que se va a ver, tal cual (antes de presentarlo)
         if let Some(path) = super::clip::take_shot() {
@@ -522,6 +529,32 @@ impl Renderer {
         unsafe { self.ctx.CopyResource(st, back) };
         self.bd_pending = true;
         Ok(())
+    }
+
+    /// (prueba) ¿Se ha puesto negra la imagen? Lo pintado y lo que dio el decodificador.
+    fn probe_frame(&self, pr: &mut [super::vproc::Probe; 2], frame: &ff::AVFrame, back: &ID3D11Texture2D) {
+        let lane = self.detail_cap.is_none() as usize;
+        let Ok(c) = pr[lane].center(&self.device, &self.ctx, back, 0, self.size) else { return };
+        if !pr[lane].changed(c.iter().all(|&v| v <= 16)) {
+            return;
+        }
+        let raw = frame.data[0] as *mut std::ffi::c_void;
+        let slice = frame.data[1] as usize as u32;
+        let dec = match unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) } {
+            Some(t) if Decoder::is_hardware(frame) => super::vproc::Probe::default().center(&self.device, &self.ctx, t, slice, (frame.width as u32, frame.height as u32)).map_err(|e| e.to_string()),
+            _ => Err("no es de la gráfica".into()),
+        };
+        tracing::info!(
+            "sonda {}: pintado bgr {c:?} · decodificado yuv {dec:?} · {}x{} en {}x{} · captura {:?} · textura {raw:p}/{slice} · marcas {:#x} · errores {:#x}",
+            ["detalle", "esqueleto"][lane],
+            frame.width,
+            frame.height,
+            self.size.0,
+            self.size.1,
+            self.detail_cap,
+            frame.flags,
+            frame.decode_error_flags
+        );
     }
 
     /// Copia el back buffer (BGRA) a memoria y lo guarda en PNG.

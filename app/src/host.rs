@@ -3162,6 +3162,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     // sale del del detalle.
     let mut skel: Option<win::esqueleto::SkelEnc> = None;
     let mut skel_k = 0u32;
+    let mut src_probe = std::env::var_os("PUENTE_PRUEBA").map(|_| win::vproc::Probe::default());
     let mut skel_tried = false;
     if let Some(h) = hw.as_ref().filter(|_| sinks.iter().any(|s| s.hello.skel && !s.relayed)) {
         skel_tried = true;
@@ -3757,6 +3758,13 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             let capture_us = if dirty { captured_at } else { t0 };
             // esqueleto de la misma captura (mismo capture_us: así el PC1 los empareja)
             if let Some(sk) = skel.as_mut() {
+                // (prueba: ¿se captura negro?)
+                if let Some(p) = src_probe.as_mut()
+                    && let Ok(c) = p.center(&device, &ctx, &src_tex, 0, cap_size)
+                    && p.changed(c.iter().all(|&v| v <= 16))
+                {
+                    info!("sonda captura: bgr {c:?} · {}x{} · captura {capture_us}", cap_size.0, cap_size.1);
+                }
                 let mut key = false;
                 for s in sinks.iter() {
                     key |= s.shared.skel_key.swap(false, Ordering::SeqCst);
