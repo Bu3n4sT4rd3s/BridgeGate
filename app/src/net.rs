@@ -342,20 +342,35 @@ impl SkelFrame {
     }
 }
 
-/// Paquetes `kind::SKEL` de una imagen del esqueleto: normalmente uno, `[0][SkelFrame][copia]`,
-/// con la copia de la anterior detrás si cabe (así perder un paquete suelto no deja hueco). Si la
-/// imagen no cabe en un paquete (imágenes clave), va troceada sin copia:
-/// `[1][id u32][trozo u8][de u8][trozo del SkelFrame]`.
+/// Paquetes `kind::SKEL` de una imagen del esqueleto: `[0][SkelFrame][copia]`, con la copia de la
+/// anterior detrás si cabe (así perder un paquete suelto no deja hueco). Si la imagen no cabe en un
+/// paquete (imágenes clave), va troceada: `[1][id u32][trozo u8][de u8][trozo del SkelFrame]`.
+///
+/// Si la copia de la anterior no cabe, va aparte y ANTES (entera o troceada): cada imagen viaja dos
+/// veces, separadas una imagen en el tiempo (una racha corta de pérdidas no se lleva las dos). Va
+/// antes para no mezclar sus trozos con los de la actual en el receptor.
 pub fn skel_packets(cur: &SkelFrame, prev: Option<&SkelFrame>) -> Vec<Vec<u8>> {
     let mut one = Vec::with_capacity(MAX_PAYLOAD);
     one.push(0);
     cur.put(&mut one);
+    if one.len() <= MAX_PAYLOAD
+        && let Some(p) = prev
+        && one.len() + SKEL_HEAD + p.data.len() <= MAX_PAYLOAD
+    {
+        p.put(&mut one);
+        return vec![one];
+    }
+    let mut out = prev.map(|p| skel_alone(p)).unwrap_or_default();
+    out.extend(skel_alone(cur));
+    out
+}
+
+/// Una imagen sola: en un paquete si cabe; si no, troceada.
+fn skel_alone(cur: &SkelFrame) -> Vec<Vec<u8>> {
+    let mut one = Vec::with_capacity(MAX_PAYLOAD);
+    one.push(0);
+    cur.put(&mut one);
     if one.len() <= MAX_PAYLOAD {
-        if let Some(p) = prev
-            && one.len() + SKEL_HEAD + p.data.len() <= MAX_PAYLOAD
-        {
-            p.put(&mut one);
-        }
         return vec![one];
     }
     let body = &one[1..];
@@ -1169,16 +1184,26 @@ mod tests {
         assert_eq!(r.push(&p3[0]), vec![f(2, 400), f(3, 400)]);
         assert_eq!(r.push(&p3[0]), vec![]); // repetido
         assert_eq!(r.last_id(), Some(3));
-        // la copia no cabe: va sola
+        // la copia no cabe: va aparte y antes (repetida: no sale otra vez)
         let p = skel_packets(&f(4, 900), Some(&f(3, 400)));
-        assert_eq!(r.push(&p[0]), vec![f(4, 900)]);
+        assert_eq!(p.len(), 2);
+        assert_eq!(r.push(&p[0]), vec![]);
+        assert_eq!(r.push(&p[1]), vec![f(4, 900)]);
+        // si se pierde el de la 5, la copia que va con la 6 la trae
+        let p5 = skel_packets(&f(5, 900), Some(&f(4, 900)));
+        let p6 = skel_packets(&f(6, 900), Some(&f(5, 900)));
+        let _ = p5;
+        assert_eq!(r.push(&p6[0]), vec![f(5, 900)]);
+        assert_eq!(r.push(&p6[1]), vec![f(6, 900)]);
         // imagen clave grande: troceada; un trozo de otra imagen no se mezcla
-        let mut k = f(5, 3000);
+        let mut k = f(7, 3000);
         k.key = true;
-        let ps = skel_packets(&k, Some(&f(4, 900)));
+        let ps = skel_packets(&k, None);
         assert_eq!(ps.len(), 3);
         assert!(ps.iter().all(|p| p.len() <= MAX_PAYLOAD));
         let otra = skel_packets(&SkelFrame { id: 9, ..k.clone() }, None);
+        // (la clave también viaja dos veces: con la siguiente, troceada otra vez y delante)
+        assert_eq!(skel_packets(&f(8, 400), Some(&k)).len(), 4);
         assert_eq!(r.push(&ps[0]), vec![]);
         assert_eq!(r.push(&otra[1]), vec![]);
         assert_eq!(r.push(&ps[0]), vec![]);

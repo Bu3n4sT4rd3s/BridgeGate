@@ -926,6 +926,11 @@ fn net_loop(
     if loss_sim.is_some() {
         warn!("prueba: se tiran a propósito paquetes del vídeo (PUENTE_PERDIDA_DETALLE)");
     }
+    // (y del esqueleto, por separado: `PUENTE_PERDIDA_ESQUELETO`, mismo formato)
+    let mut skel_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ESQUELETO", 0x2545_F491_4F6C_DD1D);
+    if skel_loss.is_some() {
+        warn!("prueba: se tiran a propósito paquetes del esqueleto (PUENTE_PERDIDA_ESQUELETO)");
+    }
     let mut last_hello = Instant::now() - Duration::from_secs(1);
     let mut last_ping = Instant::now() - Duration::from_secs(1);
     // Pérdidas de vídeo: recuperar sin keyframe si el host sabe; si no, pedir keyframe.
@@ -1237,6 +1242,9 @@ fn net_loop(
             let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
             // (prueba: pérdidas provocadas en el detalle; cuentan como pérdidas de la red)
             if k == kind::VIDEO && loss_sim.as_mut().is_some_and(|l| l.drop_packet()) {
+                continue;
+            }
+            if k == kind::SKEL && skel_loss.as_mut().is_some_and(|l| l.drop_packet()) {
                 continue;
             }
             // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
