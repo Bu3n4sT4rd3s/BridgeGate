@@ -1670,6 +1670,13 @@ impl AnyRenderer {
         }
     }
 
+    fn ready(&mut self) -> bool {
+        match self {
+            Self::Gpu(r) => r.ready(),
+            Self::Gdi(_) => true,
+        }
+    }
+
     fn render_skel(&mut self, f: &ffmpeg_sys_next::AVFrame) -> Result<()> {
         match self {
             Self::Gpu(r) => r.render_skel(f),
@@ -1750,10 +1757,12 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let mut skel_dec: Option<Decoder> = None;
     let mut skel_img: Option<(u64, OwnedFrame)> = None;
     let mut presenter = crate::esqueleto::Presenter::default();
+    // Imagen esperando a que Windows pueda cogerla (sin bloquearse en Present): (detalle o esqueleto, captura)
+    let mut waiting: Option<(Option<OwnedFrame>, u64)> = None;
 
     while running.load(Ordering::Relaxed) {
         let now = win::now_us().max(0) as u64;
-        let wait = presenter.deadline().map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000));
+        let wait = if waiting.is_some() { 2_000 } else { presenter.deadline().map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000)) };
         let mut msgs = match rx.recv_timeout(Duration::from_micros(wait)) {
             Ok(m) => vec![m],
             Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
@@ -1832,15 +1841,12 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     // (el orden por captura solo con el esqueleto: sin él, todo como siempre)
                     if Some(i) == last_frame && (skel_dec.is_none() || presenter.on_detail(f.capture_us, win::now_us().max(0) as u64)) {
                         stats.hw_decode.store(Decoder::is_hardware(frame), Ordering::Relaxed);
-                        let tr = win::now_us();
                         if OPENING.load(Ordering::SeqCst) {
                             continue;
                         }
-                        if let Err(e) = renderer.render(frame) {
-                            warn!("render: {e:#}");
-                            continue;
+                        if let Some(own) = OwnedFrame::clone_of(frame) {
+                            waiting = Some((Some(own), f.capture_us));
                         }
-                        presented(&stats, f.capture_us, tr);
                     }
                 }
             }
@@ -1852,16 +1858,32 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             && !OPENING.load(Ordering::SeqCst)
             && !SKEL_OFF.load(Ordering::Relaxed)
         {
+            let _ = img;
+            waiting = Some((None, cap));
+        }
+        // pintar lo último que toca, si Windows puede cogerlo ya (si no, se prueba en 2 ms)
+        if waiting.is_some() && !OPENING.load(Ordering::SeqCst) && renderer.ready() {
+            let (img, cap) = waiting.take().unwrap();
             let tr = win::now_us();
-            match renderer.render_skel(img.get()) {
-                Ok(()) => {
-                    SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
-                    if MEASURING.load(Ordering::Relaxed) {
-                        SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
+            match img {
+                Some(f) => match renderer.render(f.get()) {
+                    Ok(()) => presented(&stats, cap, tr),
+                    Err(e) => warn!("render: {e:#}"),
+                },
+                None => {
+                    if let Some((c, img)) = skel_img.as_ref().filter(|(c, _)| *c >= cap) {
+                        match renderer.render_skel(img.get()) {
+                            Ok(()) => {
+                                SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
+                                if MEASURING.load(Ordering::Relaxed) {
+                                    SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
+                                }
+                                presented(&stats, *c, tr);
+                            }
+                            Err(e) => warn!("render del esqueleto: {e:#}"),
+                        }
                     }
-                    presented(&stats, cap, tr);
                 }
-                Err(e) => warn!("render del esqueleto: {e:#}"),
             }
         }
     }

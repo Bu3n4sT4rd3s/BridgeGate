@@ -28,6 +28,13 @@ pub struct Renderer {
     hwnd: HWND,
     swap: IDXGISwapChain1,
     tearing: bool,
+    /// Se avisa cuando Windows puede coger otra imagen (así no se espera dentro de Present: en
+    /// algún portátil se quedaba ~470 ms bloqueado ahí cada pocos segundos, sin poder pintar nada).
+    waitable: Option<windows::Win32::Foundation::HANDLE>,
+    /// Ya se ha cogido el aviso y falta presentar.
+    granted: bool,
+    /// Desde cuándo no está lista (si se atasca del todo, se presenta igualmente).
+    not_ready_since: Option<std::time::Instant>,
     size: (u32, u32),
     vproc: Option<VideoProc>,
     in_views: HashMap<(usize, u32), ID3D11VideoProcessorInputView>,
@@ -98,19 +105,27 @@ impl Renderer {
                 Scaling: DXGI_SCALING_STRETCH,
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                Flags: if tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32 } else { 0 },
+                Flags: swap_flags(tearing),
             };
             let swap = factory
                 .CreateSwapChainForHwnd(device, hwnd, &desc, None, None)
                 .context("CreateSwapChainForHwnd")?;
             // Alt+Enter lo gestionamos nosotros (pantalla completa sin bordes, sin cambio de modo).
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+            let waitable = swap.cast::<IDXGISwapChain2>().ok().and_then(|s2| {
+                let _ = s2.SetMaximumFrameLatency(1);
+                let h = s2.GetFrameLatencyWaitableObject();
+                (!h.is_invalid()).then_some(h)
+            });
             Ok(Self {
                 device: device.clone(),
                 ctx: ctx.clone(),
                 hwnd,
                 swap,
                 tearing,
+                waitable,
+                granted: false,
+                not_ready_since: None,
                 size,
                 vproc: None,
                 in_views: HashMap::new(),
@@ -136,7 +151,7 @@ impl Renderer {
         if size != self.size {
             self.out_views.clear();
             self.skel.out_views.clear();
-            let flags = if self.tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32 } else { 0 };
+            let flags = swap_flags(self.tearing);
             unsafe {
                 self.swap
                     .ResizeBuffers(0, size.0, size.1, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(flags as i32))
@@ -145,6 +160,28 @@ impl Renderer {
             self.size = size;
         }
         Ok(())
+    }
+
+    /// ¿Se puede pintar ya sin quedarse esperando en Present? Si no, mejor guardar la imagen y
+    /// probar en un momento (mientras, se siguen recibiendo y decodificando las siguientes).
+    pub fn ready(&mut self) -> bool {
+        let Some(h) = self.waitable else { return true };
+        if self.granted {
+            return true;
+        }
+        let ok = unsafe { windows::Win32::System::Threading::WaitForSingleObjectEx(h, 0, true) } == windows::Win32::Foundation::WAIT_OBJECT_0;
+        if ok {
+            self.granted = true;
+            self.not_ready_since = None;
+            return true;
+        }
+        let since = *self.not_ready_since.get_or_insert_with(std::time::Instant::now);
+        if since.elapsed() >= std::time::Duration::from_secs(1) {
+            // (no llega el aviso: se pinta igualmente, aunque espere)
+            self.not_ready_since = None;
+            return true;
+        }
+        false
     }
 
     /// Pinta una imagen del esqueleto (decodificada por CPU), ampliada como el detalle.
@@ -243,6 +280,7 @@ impl Renderer {
         }
         let t_extra = t0.elapsed();
         let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
+        self.granted = false;
         unsafe { self.swap.Present(0, flags).ok().context("Present")? };
         // (diagnóstico de los parones al pintar: qué paso se lleva el tiempo)
         let total = t0.elapsed();
@@ -387,9 +425,16 @@ impl Renderer {
     }
 }
 
+fn swap_flags(tearing: bool) -> u32 {
+    (if tearing { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0 as u32 } else { 0 }) | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 as u32
+}
+
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            if let Some(h) = self.waitable {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+            }
             ff::sws_freeContext(self.sws);
             if let Some(s) = self.skel.sws {
                 ff::sws_freeContext(s);
