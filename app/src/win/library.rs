@@ -1366,6 +1366,24 @@ fn windows_of(pids: &[u32]) -> Vec<HWND> {
     ctx.out.into_iter().map(|(_, h)| h).collect()
 }
 
+/// Las ventanas que están a la vista ahora mismo (ni ocultas ni minimizadas).
+fn visible_windows() -> Vec<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                (*(lp.0 as *mut Vec<isize>)).push(hwnd.0 as isize);
+            }
+            BOOL(1)
+        }
+    }
+    let mut out: Vec<isize> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut Vec<isize> as isize));
+    }
+    out
+}
+
 /// Ventana visible de Steam pidiendo reparar o instalar su servicio («Steam Service Error», «Steam
 /// Client Service», «Servicio de Steam»…).
 fn steam_service_window() -> Option<HWND> {
@@ -1410,6 +1428,8 @@ struct Running {
     remote: bool,
     /// Procesos que ya estaban al abrirlo (no son el juego).
     before: Vec<u32>,
+    /// Ventanas que ya estaban a la vista al abrirlo: nunca se enseñan como «el lanzador».
+    before_wins: Vec<isize>,
     /// Procesos del juego fuera de su carpeta (número y ruta): a veces el juego de verdad lo abre
     /// otro programa (EA app, un selector…) desde otro sitio.
     extra: Vec<(u32, String)>,
@@ -1636,6 +1656,7 @@ pub fn launch_from(id: &str, remote: bool) {
     set_status(&mut st, "abriendo", &e.game.name, "");
     drop(st);
     let before: Vec<u32> = processes().into_iter().map(|(p, _)| p).collect();
+    let before_wins = visible_windows();
     // Opciones del juego (perfil): argumentos, administrador, pantalla virtual.
     let cfg = crate::profile::games_cfg().remove(&e.game.id).unwrap_or_default();
     let vdisp = if cfg.virtual_display {
@@ -1680,7 +1701,7 @@ pub fn launch_from(id: &str, remote: bool) {
         }
     }
     crate::profile::mark_played(&e.game.id);
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, had_window: false, adopted: false, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, before_wins, extra: Vec::new(), shown: false, had_window: false, adopted: false, last_fg: Instant::now() });
     set_status(&mut st, "abriendo", &name, "");
 }
 
@@ -1983,26 +2004,28 @@ fn adopt_foreground(st: &mut State) {
     let (Some(e), None) = (found.next(), found.next()) else { return };
     let name = e.game.name.clone();
     info!("juego: {name} estaba abierto fuera de Puente (se trata como abierto)");
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, had_window: true, adopted: true, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), before_wins: Vec::new(), extra: Vec::new(), shown: true, had_window: true, adopted: true, last_fg: Instant::now() });
     set_status(st, "jugando", &name, "");
 }
 
-/// Mientras el juego se abre (aún sin ventana suya): la ventana del frente si es de otro programa
-/// grande (el lanzador o el inicio de sesión), para que quien tiene el teclado pueda usarla.
+/// Mientras el juego se abre (aún sin ventana suya): la ventana del frente si es de un lanzador
+/// conocido y ha salido ahora (inicio de sesión, aviso…), para que quien tiene el teclado pueda
+/// usarla. Nunca otra cosa: la ven todos los que están en la partida.
 pub fn launcher_window() -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    {
+    let front = unsafe { GetForegroundWindow() };
+    let visible_before = {
         let st = STATE.lock().unwrap();
         let r = st.running.as_ref()?;
         if r.shown || r.closing.is_some() {
             return None;
         }
-    }
+        r.before_wins.contains(&(front.0 as isize))
+    };
     let (h, pid) = unsafe {
-        let h = GetForegroundWindow();
         let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        (h, pid)
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        (front, pid)
     };
     if pid == 0 || pid == std::process::id() {
         return None;
@@ -2022,12 +2045,7 @@ pub fn launcher_window() -> Option<HWND> {
         let _ = CloseHandle(p);
         ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))?
     };
-    // (el escritorio y la barra de tareas no)
-    let f = exe_file(&exe);
-    if matches!(f.as_str(), "explorer.exe" | "searchhost.exe" | "startmenuexperiencehost.exe" | "shellexperiencehost.exe" | "lockapp.exe") {
-        return None;
-    }
-    Some(h)
+    crate::library::shareable_launcher(&exe_file(&exe), visible_before).then_some(h)
 }
 
 /// Ventana principal del juego en marcha (para capturar su monitor).

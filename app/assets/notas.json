@@ -1,5 +1,15 @@
 [
   {
+    "fecha": "22.12",
+    "build": 515,
+    "items": [
+      [
+        "seguridad",
+        "Al abrir un juego compartido ya no se ve la ventana que tuvieras delante (chats, navegador…): solo el lanzador, si pide algo, y el juego"
+      ]
+    ]
+  },
+  {
     "fecha": "20.12",
     "build": 479,
     "items": [
