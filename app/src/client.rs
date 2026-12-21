@@ -1701,6 +1701,24 @@ impl AnyRenderer {
     }
 }
 
+/// Que Windows no ralentice Puente aunque su ventana no tenga el foco («modo eficiencia» de los
+/// portátiles): con ella detrás, la pantalla dejaba de aceptar imágenes ~460 ms cada pocos segundos.
+fn no_throttling() {
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
+    };
+    let st = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    let r = unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st as *const _ as *const _, std::mem::size_of_val(&st) as u32) };
+    if let Err(e) = r {
+        warn!("no se pudo quitar el modo eficiencia: {e:#}");
+    }
+}
+
 /// Copia propia de una imagen decodificada (el decodificador reutiliza la suya en la siguiente).
 struct OwnedFrame(*mut ffmpeg_sys_next::AVFrame);
 
@@ -1750,6 +1768,7 @@ fn presented(stats: &Stats, capture_us: u64, tr: u64) {
 }
 
 fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, running: Arc<AtomicBool>) -> Result<()> {
+    no_throttling();
     let (device, ctx) = win::create_device(None)?;
     // Sin decodificación por GPU (no hay o no deja): CPU + GDI, más lento pero funciona.
     let hw = match HwDevice::new(&device) {
