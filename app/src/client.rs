@@ -1783,7 +1783,8 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     skel_dec = None;
                     skel_img = None;
                     if cfg.skel_kbps > 0 {
-                        match Decoder::new(None, "h264") {
+                        // (con la gráfica, como el detalle; si no, por CPU)
+                        match Decoder::new(hw.as_ref(), "h264").or_else(|_| Decoder::new(None, "h264")) {
                             Ok(d) => {
                                 info!("esqueleto: {} kbps", cfg.skel_kbps);
                                 skel_dec = Some(d);

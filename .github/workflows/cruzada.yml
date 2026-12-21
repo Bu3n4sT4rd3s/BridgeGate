@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       build:
-        description: "Compilación a probar (vacío = la última publicada)"
+        description: "Compilación a probar: número publicado, «prueba-N» de la rama pruebas (sin publicar) o vacío = la última publicada"
         type: string
         default: ""
       mac:
@@ -58,7 +58,7 @@ jobs:
           if (-not $ip) { $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(192\.168|10\.|172\.)' } | Select-Object -First 1).IPAddress }
           if (-not $ip) { Get-NetIPConfiguration | Format-List | Out-String | Write-Host; Write-Host "::error::no encuentro la IP del PC2"; exit 1 }
           $b = "$env:BUILD_IN"
-          if ($b) { $tag = "upd-$b" } else { $tag = (gh release list --repo "${{ github.repository }}" --limit 40 --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'upd-*' } | Select-Object -First 1) }
+          if ($b -match '^prueba-[0-9]+$') { $tag = $b } elseif ($b) { $tag = "upd-$b" } else { $tag = (gh release list --repo "${{ github.repository }}" --limit 40 --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'upd-*' } | Select-Object -First 1) }
           Write-Host "PC2: $ip · $tag"
           "ip=$ip" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
