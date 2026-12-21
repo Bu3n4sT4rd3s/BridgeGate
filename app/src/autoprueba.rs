@@ -450,7 +450,12 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     let _ = std::fs::create_dir_all(out.join("juego2"));
     let _ = std::fs::copy(game_exe, &game2);
     crate::win::library::save_customs(&[
-        crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) },
+        // (un juego de verdad no sabe qué hacer con el registro del juego de prueba: sin argumentos)
+        crate::win::library::Custom {
+            name: GAME_NAME.into(),
+            exe: game_exe.display().to_string(),
+            args: if std::env::var_os("PUENTE_PRUEBA_JUEGO_REAL").is_some() { String::new() } else { format!("\"{}\"", game_log.display()) },
+        },
         crate::win::library::Custom { name: GAME_NAME_2.into(), exe: game2.display().to_string(), args: format!("\"{}\"", game_log.display()) },
     ])?;
     // un emulador de mentira (el juego de prueba con el nombre de Eden), su configuración y una ROM
