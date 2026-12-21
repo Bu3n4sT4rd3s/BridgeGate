@@ -313,6 +313,11 @@ impl Zonas {
         self.det.as_ref().filter(|_| self.det_ok).map(|d| d.0.tex.clone())
     }
 
+    /// Captura de la última imagen buena.
+    pub fn det_cap(&self) -> u64 {
+        self.det_cap
+    }
+
     /// Olvida la imagen buena (cambio de tamaño, de vídeo…).
     pub fn reset(&mut self) {
         self.det_ok = false;

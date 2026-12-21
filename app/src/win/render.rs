@@ -17,6 +17,12 @@ use windows::{
     core::Interface,
 };
 
+/// (prueba) Fotos ya hechas, de todas las conexiones de este proceso: la autoprueba se conecta dos
+/// veces y las de la segunda, con el juego ya cerrado (negras), pisaban las buenas.
+static SHOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GUESS_SHOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+use std::sync::atomic::Ordering::Relaxed;
+
 /// El overlay pide una copia de lo que se ve (su fondo, por si la transparencia de la ventana falla).
 pub static BACKDROP_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// La última copia: ancho, alto y RGBA (a la mitad de tamaño).
@@ -61,9 +67,8 @@ pub struct Renderer {
     det_fsize: (u32, u32),
     /// Pintar sin presentar (para las fotos de comparación de la prueba).
     no_present: bool,
-    /// Fotos de comparación ya guardadas.
-    shots: u32,
-    guess_shots: u32,
+    /// (prueba) foto pendiente de la imagen de verdad que llega tras la adivinada n.
+    guess_real: Option<u32>,
     /// (prueba) sondas de color: carril del detalle y del esqueleto.
     probes: Option<Box<[super::vproc::Probe; 2]>>,
     guesses: u32,
@@ -160,8 +165,7 @@ impl Renderer {
                 detail_cap: None,
                 det_fsize: (0, 0),
                 no_present: false,
-                shots: 0,
-                guess_shots: 0,
+                guess_real: None,
                 probes: std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1").then(Default::default),
                 guesses: 0,
             })
@@ -289,10 +293,10 @@ impl Renderer {
             let zsrc = super::vproc::zoom_src((frame.width as u32, frame.height as u32));
             let size = self.size;
             // (prueba: fotos de comparación de las 3 primeras: imagen buena, esqueleto tal cual y por zonas)
-            let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.shots < 3;
+            let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && SHOTS.load(Relaxed) < 3;
             if shot {
                 let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
-                let n = self.shots;
+                let n = SHOTS.load(Relaxed);
                 if let Some(det) = self.zonas.as_ref().and_then(|z| z.det_texture()) {
                     let _ = self.read_back(&det, dir.join(format!("esq-{n}-a-detalle.png")));
                 }
@@ -304,8 +308,8 @@ impl Renderer {
             if self.zonas.as_mut().unwrap().paint(&rtv, size, rect, zsrc, capture_us)? {
                 if shot {
                     let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
-                    let _ = self.read_back(&back, dir.join(format!("esq-{}-c-zonas.png", self.shots)));
-                    self.shots += 1;
+                    let _ = self.read_back(&back, dir.join(format!("esq-{}-c-zonas.png", SHOTS.load(Relaxed))));
+                    SHOTS.fetch_add(1, Relaxed);
                 }
                 return self.present_now();
             }
@@ -327,20 +331,23 @@ impl Renderer {
         let rect = letterbox(self.det_fsize, self.size);
         let zsrc = super::vproc::zoom_src((skel.width as u32, skel.height as u32));
         let size = self.size;
-        // (prueba: fotos de 3 adivinadas, con la imagen buena de la que salen; de la 10.ª en adelante:
+        // (prueba: fotos de 6 adivinadas, con la imagen buena de la que salen; de la 10.ª en adelante:
         // las primeras salen al arrancar, con la pantalla aún en negro)
         self.guesses += 1;
-        let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.guesses >= 10 && self.guess_shots < 3;
+        let shot = std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1") && self.guesses >= 10 && GUESS_SHOTS.load(Relaxed) < 6 && self.guess_real.is_none();
+        let n = GUESS_SHOTS.load(Relaxed);
         let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
         if shot && let Some(det) = self.zonas.as_ref().and_then(|z| z.det_texture()) {
-            let _ = self.read_back(&det, dir.join(format!("adiv-{}-a-buena.png", self.guess_shots)));
+            let _ = self.read_back(&det, dir.join(format!("adiv-{}-a-buena.png", n)));
         }
         if !self.zonas.as_mut().unwrap().paint_guess(&rtv, size, rect, zsrc, k)? {
             return Ok(false);
         }
         if shot {
-            let _ = self.read_back(&back, dir.join(format!("adiv-{}-b-adivinada.png", self.guess_shots)));
-            self.guess_shots += 1;
+            let _ = self.read_back(&back, dir.join(format!("adiv-{}-b-adivinada.png", n)));
+            GUESS_SHOTS.fetch_add(1, Relaxed);
+            self.guess_real = Some(n);
+            tracing::info!("prueba: adivinada {n}: {k:.2} intervalos por delante de la captura {}", self.zonas.as_ref().map_or(0, |z| z.det_cap()));
         }
         self.present_now()?;
         Ok(true)
@@ -451,6 +458,14 @@ impl Renderer {
             if let Err(e) = self.read_backdrop(&back) {
                 tracing::debug!("fondo del overlay: {e:#}");
             }
+        }
+        // (prueba: la imagen de verdad que llega tras una adivinada, para compararlas)
+        if self.detail_cap.is_some()
+            && let Some(n) = self.guess_real.take()
+        {
+            let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+            let _ = self.read_back(&back, dir.join(format!("adiv-{n}-c-real.png")));
+            tracing::info!("prueba: tras la adivinada {n}, la de verdad es la captura {}", self.detail_cap.unwrap_or(0));
         }
         // (imagen buena para la reconstrucción por zonas)
         if let (Some(cap), Some(z)) = (self.detail_cap, self.zonas.as_mut()) {
