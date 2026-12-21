@@ -166,6 +166,7 @@ impl Renderer {
     }
 
     pub fn render(&mut self, frame: &ff::AVFrame) -> Result<()> {
+        let t0 = std::time::Instant::now();
         self.ensure_size()?;
         let fsize = (frame.width as u32, frame.height as u32);
         let need_new = self.vproc.as_ref().is_none_or(|v| v.in_size != fsize || v.out_size != self.size);
@@ -191,6 +192,7 @@ impl Renderer {
                 }
             }
         }
+        let t_prep = t0.elapsed();
         let sw_tex = if Decoder::is_hardware(frame) { None } else { Some(self.upload_software(frame)?) };
         let vproc = self.vproc.as_ref().unwrap();
 
@@ -225,7 +227,9 @@ impl Renderer {
             }
         };
         let src = super::vproc::zoom_src(fsize);
+        let t_views = t0.elapsed();
         vproc.blt(&input, &output, src, letterbox(fsize, self.size))?;
+        let t_blt = t0.elapsed();
         // ¿se pidió una captura? lo que se va a ver, tal cual (antes de presentarlo)
         if let Some(path) = super::clip::take_shot() {
             if let Err(e) = self.read_back(&back, path) {
@@ -237,8 +241,24 @@ impl Renderer {
                 tracing::debug!("fondo del overlay: {e:#}");
             }
         }
+        let t_extra = t0.elapsed();
         let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
         unsafe { self.swap.Present(0, flags).ok().context("Present")? };
+        // (diagnóstico de los parones al pintar: qué paso se lleva el tiempo)
+        let total = t0.elapsed();
+        if total.as_millis() >= 100 {
+            let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+            tracing::warn!(
+                "pintar: {:.0} ms (preparar {:.0} · vistas {:.0} · blt {:.0} · captura/fondo {:.0} · Present {:.0}){}",
+                ms(total),
+                ms(t_prep),
+                ms(t_views - t_prep),
+                ms(t_blt - t_views),
+                ms(t_extra - t_blt),
+                ms(total - t_extra),
+                if need_new { " · procesador nuevo" } else { "" }
+            );
+        }
         Ok(())
     }
 

@@ -1795,7 +1795,12 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                 }
                 RenderMsg::Skel(f) => {
                     let Some(dec) = skel_dec.as_mut() else { continue };
-                    match dec.decode(&f.data) {
+                    let ts = win::now_us();
+                    let r = dec.decode(&f.data);
+                    if win::now_us() - ts >= 100_000 {
+                        warn!("decodificar el esqueleto: {} ms", (win::now_us() - ts) / 1000);
+                    }
+                    match r {
                         Ok(Some(frame)) => {
                             if let Some(own) = OwnedFrame::clone_of(frame) {
                                 skel_img = Some((f.capture_us, own));
@@ -1818,6 +1823,9 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     };
                     let Some(frame) = out else { continue };
                     stats.dec_sum.fetch_add(win::now_us() - t0, Ordering::Relaxed);
+                    if win::now_us() - t0 >= 100_000 {
+                        warn!("decodificar: {} ms (imagen {}{})", (win::now_us() - t0) / 1000, f.id, if f.key { ", clave" } else { "" });
+                    }
                     // Hay que decodificar todos (los P-frames dependen de los anteriores), pero
                     // solo se presenta el último: si nos retrasamos, se salta imagen, no se acumula retraso.
                     // (y no si ya se pintó el esqueleto de una captura más nueva)
