@@ -2321,6 +2321,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let (w, h) = (480, 270);
                     let _ = SetWindowPos(hwnd, None, (sw - w).max(0), (k * h).min((sh - h).max(0)), w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                    // (prueba: la ventana delante, como al jugar; para ver si los parones de la
+                    // pantalla vienen de no tener el foco)
+                    if std::env::var("PUENTE_PRUEBA_DELANTE").is_ok_and(|v| v == "1") {
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU};
+                        // (Windows solo deja pasar al frente a quien acaba de recibir una tecla)
+                        let key = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } } };
+                        SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32);
+                        let _ = SetForegroundWindow(hwnd);
+                        info!("prueba: ventana del vídeo delante ({})", GetForegroundWindow() == hwnd);
+                    }
                 } else if wparam.0 == 1 {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     if FULLSCREEN.lock().unwrap().is_none() {
