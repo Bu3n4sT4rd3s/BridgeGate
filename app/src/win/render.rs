@@ -23,6 +23,52 @@ static SHOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 static GUESS_SHOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 use std::sync::atomic::Ordering::Relaxed;
 
+/// (prueba, `PUENTE_PRUEBA_FILM=1`) Grabando lo que se pinta: JPEG seguidos en «film-N.mjpeg» (trozos
+/// de menos de 5 MB, 15 MB en total: van por el buzón de la prueba) y «film.csv» con hora, clase
+/// (d = buena, s = esqueleto, g = adivinada) y trozo.
+pub static FILMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+type FilmMsg = (u64, char, u32, u32, Vec<u8>);
+
+fn film_push(us: u64, kind: char, w: u32, h: u32, bgra: Vec<u8>) {
+    static TX: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<FilmMsg>>> = std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<FilmMsg>();
+        std::thread::spawn(move || film_writer(rx));
+        std::sync::Mutex::new(tx)
+    });
+    let _ = tx.lock().unwrap().send((us, kind, w, h, bgra));
+}
+
+fn film_writer(rx: std::sync::mpsc::Receiver<FilmMsg>) {
+    use std::io::Write;
+    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    let Ok(mut csv) = std::fs::File::create(dir.join("film.csv")) else { return };
+    let (mut part, mut used, mut total) = (0, 0usize, 0usize);
+    let mut file = None;
+    for (us, kind, w, h, bgra) in rx {
+        if total > 15_000_000 {
+            FILMING.store(false, Relaxed);
+            continue;
+        }
+        let rgb: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        let mut jpg = Vec::new();
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 82).encode(&rgb, w, h, image::ExtendedColorType::Rgb8).is_err() {
+            continue;
+        }
+        if file.is_none() || used + jpg.len() > 5_000_000 {
+            part += file.is_some() as u32;
+            used = 0;
+            file = std::fs::File::create(dir.join(format!("film-{part}.mjpeg"))).ok();
+        }
+        if let Some(f) = file.as_mut() {
+            let _ = f.write_all(&jpg);
+            let _ = writeln!(csv, "{us},{kind},{part},{}", jpg.len());
+        }
+        used += jpg.len();
+        total += jpg.len();
+    }
+}
+
 /// El overlay pide una copia de lo que se ve (su fondo, por si la transparencia de la ventana falla).
 pub static BACKDROP_REQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// La última copia: ancho, alto y RGBA (a la mitad de tamaño).
@@ -311,7 +357,7 @@ impl Renderer {
                     let _ = self.read_back(&back, dir.join(format!("esq-{}-c-zonas.png", SHOTS.load(Relaxed))));
                     SHOTS.fetch_add(1, Relaxed);
                 }
-                return self.present_now();
+                return self.present_now('s');
             }
         }
         self.render_skel(frame)
@@ -349,11 +395,18 @@ impl Renderer {
             self.guess_real = Some(n);
             tracing::info!("prueba: adivinada {n}: {ahead_us} us por delante de la captura {} · {:.1} ms con la gráfica y la foto", self.zonas.as_ref().map_or(0, |z| z.det_cap()), tg.elapsed().as_secs_f64() * 1000.0);
         }
-        self.present_now()?;
+        self.present_now('g')?;
         Ok(true)
     }
 
-    fn present_now(&mut self) -> Result<()> {
+    fn present_now(&mut self, kind: char) -> Result<()> {
+        // (prueba: grabar lo que se pinta, imagen a imagen, con su hora y de qué clase es)
+        if FILMING.load(Relaxed)
+            && let Ok(back) = unsafe { self.swap.GetBuffer::<ID3D11Texture2D>(0) }
+            && let Ok((w, h, bgra)) = self.read_pixels(&back)
+        {
+            film_push(super::now_us(), kind, w, h, bgra);
+        }
         let flags = if self.tearing { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) };
         self.granted = false;
         let hr = unsafe { self.swap.Present(0, flags) };
@@ -478,7 +531,7 @@ impl Renderer {
         if self.no_present {
             return Ok(());
         }
-        self.present_now()?;
+        self.present_now(if self.detail_cap.is_some() { 'd' } else { 's' })?;
         // (diagnóstico de los parones al pintar: qué paso se lleva el tiempo)
         let total = t0.elapsed();
         if total.as_millis() >= 100 {
@@ -570,6 +623,27 @@ impl Renderer {
             frame.flags,
             frame.decode_error_flags
         );
+    }
+
+    /// (prueba) Los píxeles de una textura BGRA, sin relleno al final de cada fila.
+    fn read_pixels(&self, tex: &ID3D11Texture2D) -> Result<(u32, u32, Vec<u8>)> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut d) };
+        let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+        let mut st = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut st))? };
+        let st = st.context("textura de lectura")?;
+        let mut out = Vec::with_capacity((d.Width * d.Height * 4) as usize);
+        unsafe {
+            self.ctx.CopyResource(&st, tex);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            for y in 0..d.Height as usize {
+                out.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), d.Width as usize * 4));
+            }
+            self.ctx.Unmap(&st, 0);
+        }
+        Ok((d.Width, d.Height, out))
     }
 
     /// Copia el back buffer (BGRA) a memoria y lo guarda en PNG.

@@ -773,7 +773,10 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             if ab {
                 crate::client::test_skel_paint(true);
                 crate::client::test_measure_start();
+                let film = std::env::var_os("PUENTE_PRUEBA_FILM").is_some();
+                crate::win::render::FILMING.store(film, std::sync::atomic::Ordering::SeqCst);
                 std::thread::sleep(Duration::from_secs(secs));
+                crate::win::render::FILMING.store(false, std::sync::atomic::Ordering::SeqCst);
                 let sk = crate::client::test_skel_measured();
                 let gs = crate::client::test_guess_measured();
                 let m = crate::client::test_measure_stop();
@@ -1650,7 +1653,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("fallo-") || ((n.starts_with("esq-") || n.starts_with("adiv-")) && n.ends_with(".png")) {
+                if n.starts_with("fallo-") || ((n.starts_with("esq-") || n.starts_with("adiv-")) && n.ends_with(".png")) || n.starts_with("film") {
                     link.put_file(&format!("pc1-{n}"), &e.path());
                 }
             }
