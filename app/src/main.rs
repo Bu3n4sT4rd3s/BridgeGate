@@ -13,6 +13,7 @@
 mod account;
 mod archivos;
 mod clip;
+mod recodifica;
 mod pads;
 mod atajos;
 mod auth;

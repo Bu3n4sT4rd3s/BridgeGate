@@ -1,7 +1,9 @@
 //! Capturas y clips en el PC1.
 //! - Captura: el fotograma que se está viendo, en PNG (lo saca el propio renderizador).
 //! - Clip: los últimos segundos tal como llegan del PC2 (vídeo H.264/HEVC y sonido Opus, sin volver
-//!   a comprimir), guardados como MP4 empezando en un fotograma completo.
+//!   a comprimir), guardados como MP4 empezando en un fotograma completo. Si en ese rato cambió la
+//!   resolución (mala red), se vuelve a comprimir todo a la mayor: muchos reproductores no aceptan
+//!   un vídeo que cambia de tamaño (recodifica.rs).
 
 use anyhow::{Context, Result, bail};
 use ffmpeg_sys_next as ff;
@@ -13,12 +15,23 @@ use std::{
     time::Instant,
 };
 
+/// Códec y tamaño del vídeo.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Format {
+    pub codec: String,
+    pub size: (u32, u32),
+}
+
+/// Fotograma: µs, ¿completo?, datos (Annex B).
+pub type Frame = (i64, bool, Vec<u8>);
+
 /// Lo que se guarda del flujo (tiempo de llegada en µs desde `t0`).
 struct Buffer {
     t0: Option<Instant>,
-    codec: String,
-    size: (u32, u32),
-    video: VecDeque<(i64, bool, Vec<u8>)>,
+    /// Lo que ha dicho el PC2 que manda ahora, y desde cuándo hay cada formato en `video`.
+    now: Format,
+    formats: VecDeque<(i64, Format)>,
+    video: VecDeque<Frame>,
     audio: VecDeque<(i64, Vec<u8>)>,
     bytes: usize,
     /// Cuándo llegaron los fotogramas completos que hay en `video`, y la última petición de uno.
@@ -32,17 +45,20 @@ pub const CLIP_SECS: i64 = 30;
 /// Más de esto sin un fotograma completo: se pide uno (el clip dura, como mucho, esto más `CLIP_SECS`).
 const KEY_US: i64 = 60_000_000;
 const MAX_BYTES: usize = 160 * 1024 * 1024;
+/// Tanto rato sin imagen: es otra partida (o se cortó); un clip no junta las dos.
+const GAP_US: i64 = 10_000_000;
 
 fn now_us(b: &mut Buffer) -> i64 {
     b.t0.get_or_insert_with(Instant::now).elapsed().as_micros() as i64
 }
 
-/// (sesión) cambia el códec o la resolución: lo anterior ya no sirve.
+/// (sesión) formato del vídeo que llega. Al cambiar se conserva lo anterior: el clip sigue entero.
 pub fn configure(codec: &str, size: (u32, u32)) {
+    let now = Format { codec: codec.to_string(), size };
     let mut g = BUF.lock().unwrap();
-    let same = g.as_ref().is_some_and(|b| b.codec == codec && b.size == size);
-    if !same {
-        *g = Some(Buffer { t0: None, codec: codec.to_string(), size, video: VecDeque::new(), audio: VecDeque::new(), bytes: 0, keys: VecDeque::new(), asked: None });
+    match g.as_mut() {
+        Some(b) => b.now = now,
+        None => *g = Some(Buffer::new(now)),
     }
 }
 
@@ -57,9 +73,27 @@ pub fn push_video(key: bool, data: &[u8]) -> bool {
 }
 
 impl Buffer {
+    fn new(now: Format) -> Self {
+        Buffer { t0: None, now, formats: VecDeque::new(), video: VecDeque::new(), audio: VecDeque::new(), bytes: 0, keys: VecDeque::new(), asked: None }
+    }
+
+    fn clear(&mut self) {
+        self.video.clear();
+        self.keys.clear();
+        self.formats.clear();
+        self.bytes = 0;
+    }
+
     fn push(&mut self, t: i64, key: bool, data: &[u8]) -> bool {
-        if self.video.is_empty() && !key {
-            return self.ask(t); // (empieza en un fotograma completo)
+        if self.video.back().is_some_and(|f| t - f.0 > GAP_US) {
+            self.clear();
+        }
+        // (cada formato empieza en un fotograma completo)
+        if self.formats.back().is_none_or(|f| f.1 != self.now) {
+            if !key {
+                return self.ask(t);
+            }
+            self.formats.push_back((t, self.now.clone()));
         }
         self.bytes += data.len();
         self.video.push_back((t, key, data.to_vec()));
@@ -73,12 +107,13 @@ impl Buffer {
             while self.video.front().is_some_and(|f| f.0 < self.keys[0]) {
                 self.bytes -= self.video.pop_front().unwrap().2.len();
             }
+            while self.formats.get(1).is_some_and(|f| f.0 <= self.keys[0]) {
+                self.formats.pop_front();
+            }
         }
         if self.bytes > MAX_BYTES {
             // (ni un fotograma completo en 160 MB: se empieza de cero con el que se pide)
-            self.video.clear();
-            self.keys.clear();
-            self.bytes = 0;
+            self.clear();
         }
         let first = self.video.front().map(|f| f.0).unwrap_or(t);
         while self.audio.front().is_some_and(|a| a.0 < first) {
@@ -149,19 +184,59 @@ pub(crate) fn chrono_like() -> String {
 
 /// Guarda los últimos `CLIP_SECS` segundos en `path` (MP4). Devuelve los segundos guardados.
 pub fn save(path: &Path) -> Result<f32> {
-    let (codec, size, video, audio) = {
-        let g = BUF.lock().unwrap();
-        let b = g.as_ref().context("todavía no hay vídeo")?;
-        let last = b.video.back().map(|f| f.0).context("todavía no hay vídeo")?;
+    let (parts, audio) = BUF.lock().unwrap().as_ref().context("todavía no hay vídeo")?.last_seconds()?;
+    write_parts(path, parts, audio)
+}
+
+/// Un trozo del vídeo con un solo formato (empieza en un fotograma completo).
+pub type Part = (Format, Vec<Frame>);
+
+impl Buffer {
+    /// Lo que entra en el clip, por trozos de un mismo formato, y su sonido.
+    fn last_seconds(&self) -> Result<(Vec<Part>, Vec<(i64, Vec<u8>)>)> {
+        let last = self.video.back().map(|f| f.0).context("todavía no hay vídeo")?;
         let want = last - CLIP_SECS * 1_000_000;
         // el último fotograma completo antes del inicio deseado (o el primero que haya)
-        let start = b.video.iter().filter(|f| f.1 && f.0 <= want).map(|f| f.0).last().or_else(|| b.video.iter().find(|f| f.1).map(|f| f.0)).context("sin fotogramas completos")?;
-        let video: Vec<(i64, bool, Vec<u8>)> = b.video.iter().filter(|f| f.0 >= start).cloned().collect();
-        let audio: Vec<(i64, Vec<u8>)> = b.audio.iter().filter(|a| a.0 >= start).cloned().collect();
-        (b.codec.clone(), b.size, video, audio)
+        let start = self.keys.iter().rev().find(|&&k| k <= want).or(self.keys.front()).copied().context("sin fotogramas completos")?;
+        let mut parts: Vec<Part> = Vec::new();
+        for (i, (from, fmt)) in self.formats.iter().enumerate() {
+            let to = self.formats.get(i + 1).map_or(i64::MAX, |f| f.0);
+            let v: Vec<Frame> = self.video.iter().filter(|f| f.0 >= start.max(*from) && f.0 < to).cloned().collect();
+            if !v.is_empty() {
+                parts.push((fmt.clone(), v));
+            }
+        }
+        anyhow::ensure!(!parts.is_empty(), "todavía no hay vídeo");
+        Ok((parts, self.audio.iter().filter(|a| a.0 >= start).cloned().collect()))
+    }
+}
+
+fn write_parts(path: &Path, mut parts: Vec<Part>, mut audio: Vec<(i64, Vec<u8>)>) -> Result<f32> {
+    let same = parts.iter().all(|p| p.0 == parts[0].0);
+    let (fmt, video) = if same {
+        (parts[0].0.clone(), parts.into_iter().flat_map(|p| p.1).collect::<Vec<_>>())
+    } else {
+        let t = Instant::now();
+        let n = parts.len();
+        match crate::recodifica::unify(&parts) {
+            Ok(r) => {
+                tracing::info!("clip: {n} trozos de distinto tamaño, juntados a {}x{} en {:.1} s", r.0.size.0, r.0.size.1, t.elapsed().as_secs_f32());
+                r
+            }
+            Err(e) => {
+                if cfg!(test) {
+                    panic!("{e:#}");
+                }
+                // (como antes: desde el último cambio)
+                tracing::warn!("clip: no se pudieron juntar {n} trozos ({e:#}): se guarda el último");
+                let p = parts.pop().unwrap();
+                audio.retain(|a| a.0 >= p.1[0].0);
+                p
+            }
+        }
     };
     let secs = (video.last().unwrap().0 - video[0].0) as f32 / 1e6;
-    write_mp4(path, &codec, size, &video, &audio)?;
+    write_mp4(path, &fmt.codec, fmt.size, &video, &audio)?;
     Ok(secs)
 }
 
@@ -203,7 +278,7 @@ unsafe fn set_extradata(par: *mut ff::AVCodecParameters, data: &[u8]) {
     }
 }
 
-fn write_mp4(path: &Path, codec: &str, size: (u32, u32), video: &[(i64, bool, Vec<u8>)], audio: &[(i64, Vec<u8>)]) -> Result<()> {
+fn write_mp4(path: &Path, codec: &str, size: (u32, u32), video: &[Frame], audio: &[(i64, Vec<u8>)]) -> Result<()> {
     let cpath = CString::new(path.to_string_lossy().as_bytes())?;
     let fmt = CString::new("mp4")?;
     let t_start = video[0].0;
@@ -292,7 +367,8 @@ fn write_mp4(path: &Path, codec: &str, size: (u32, u32), video: &[(i64, bool, Ve
             let ts = ff::av_rescale_q(t, us, tb);
             (*pkt).pts = ts;
             (*pkt).dts = ts;
-            (*pkt).duration = if is_video { 0 } else { 480 };
+            // (el último también dura algo: con 0, los reproductores se lo saltan)
+            (*pkt).duration = if !is_video { 480 } else if t == last_v { 90_000 / 60 } else { 0 };
             (*pkt).stream_index = idx;
             if key {
                 (*pkt).flags |= ff::AV_PKT_FLAG_KEY as i32;
@@ -359,8 +435,12 @@ pub fn save_bgra_png(path: PathBuf, w: u32, h: u32, pitch: usize, data: Vec<u8>)
 mod tests {
     use super::*;
 
+    fn fmt(codec: &str, size: (u32, u32)) -> Format {
+        Format { codec: codec.into(), size }
+    }
+
     fn buf() -> Buffer {
-        Buffer { t0: None, codec: "hevc".into(), size: (1280, 720), video: VecDeque::new(), audio: VecDeque::new(), bytes: 0, keys: VecDeque::new(), asked: None }
+        Buffer::new(fmt("hevc", (1280, 720)))
     }
 
     /// 30 fps durante `secs`; el PC2 manda uno completo cuando se le pide (si `answers`).
@@ -395,5 +475,50 @@ mod tests {
         // 50 Mbps: 160 MB son unos 26 s
         let (_, spans) = run(&mut buf(), 120, 208_000, true);
         assert!(spans[30 * 30..].iter().all(|&s| s >= 10), "{:?}", spans[30 * 30..].iter().min());
+    }
+
+    #[test]
+    fn el_cambio_de_resolucion_no_borra_lo_anterior() {
+        let mut b = buf();
+        let f = |s: i64| s * 1_000_000;
+        assert!(b.push(0, false, b"x")); // nada hasta uno completo (y se pide)
+        b.push(f(1), true, b"a");
+        b.push(f(2), false, b"b");
+        b.now = fmt("hevc", (640, 360));
+        b.push(f(3), false, b"viejo"); // uno que venía de camino con el tamaño de antes: fuera
+        b.push(f(4), true, b"c");
+        b.push(f(5), false, b"d");
+        let (p, _) = b.last_seconds().unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[0].0.size, p[0].1.len(), p[1].0.size, p[1].1.len()), ((1280, 720), 2, (640, 360), 2));
+        // pasados 30 s del cambio, lo de antes ya no hace falta
+        for s in 6..40 {
+            b.push(f(s), s % 5 == 0, b"e");
+        }
+        assert_eq!(b.formats.len(), 1);
+        assert_eq!(b.last_seconds().unwrap().0.len(), 1);
+        // otra partida después de un rato: no se mezclan
+        b.push(f(100), true, b"z");
+        assert_eq!(b.last_seconds().unwrap().0[0].1.len(), 1);
+        assert_eq!(b.bytes, 1);
+    }
+
+    /// De verdad: dos tamaños y dos códecs → un MP4 de un solo tamaño, con todos los fotogramas.
+    #[test]
+    fn junta_trozos_de_distinto_tamano() {
+        let mut parts = Vec::new();
+        for (i, (codec, enc, size)) in [("h264", "libx264", (640u32, 360u32)), ("hevc", "libx265", (426, 240)), ("h264", "libx264", (320, 240))].into_iter().enumerate() {
+            let v = crate::recodifica::sample(enc, size, 30, i as i64 * 1_000_000).unwrap();
+            assert_eq!(v.len(), 30);
+            parts.push((fmt(codec, size), v));
+        }
+        let path = std::env::temp_dir().join(format!("puente-clip-{}.mp4", std::process::id()));
+        let secs = write_parts(&path, parts, vec![(0, vec![0xFC, 0xFF, 0xFE])]).unwrap();
+        assert!((2.9..3.0).contains(&secs), "{secs}");
+        let (size, n) = crate::recodifica::probe(&path).unwrap();
+        if std::env::var_os("PUENTE_GUARDA_CLIP").is_none() {
+            let _ = std::fs::remove_file(&path);
+        }
+        assert_eq!((size, n), ((640, 360), 90));
     }
 }
