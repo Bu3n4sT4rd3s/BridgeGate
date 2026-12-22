@@ -1911,6 +1911,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     if sharp_wanted()
                         && let AnyRenderer::Gpu(r) = &mut renderer
                     {
+                        r.fps = cfg.fps;
                         r.enable_nitidez(asked_h);
                     }
                     if cfg.skel_kbps > 0 {

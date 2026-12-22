@@ -120,6 +120,8 @@ pub struct Renderer {
     guesses: u32,
     /// Prototipo de nitidez: estirado bicúbico y realce, y el alto que se pidió al conectar.
     nitidez: Option<(super::nitidez::Nitidez, u32)>,
+    /// Imágenes por segundo del vídeo (lo que puede tardar la gráfica en cada una).
+    pub fps: u32,
     /// La gráfica ya reescala con su propia red (RTX): mejor que lo nuestro.
     driver_sr: bool,
 }
@@ -219,6 +221,7 @@ impl Renderer {
                 probes: std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1").then(Default::default),
                 guesses: 0,
                 nitidez: None,
+                fps: 60,
                 driver_sr: false,
             })
         }
@@ -527,7 +530,7 @@ impl Renderer {
         {
             let raw = frame.data[0] as *mut std::ffi::c_void;
             let force = super::nitidez::strength(*asked, fsize.1);
-            let r = unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }.context("textura nula").and_then(|t| n.paint(t, frame.data[1] as usize as u32, fsize, src, &back, self.size, rect, force));
+            let r = unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }.context("textura nula").and_then(|t| n.paint(t, frame.data[1] as usize as u32, fsize, src, &back, self.size, rect, force, self.fps));
             match r {
                 Ok(()) => done = true,
                 Err(e) => {

@@ -18,43 +18,36 @@ cbuffer C : register(b0) { float4 rect; float4 src; float4 dim; float4 opt; };
 Texture2D t : register(t0);
 SamplerState smp : register(s0);
 float4 vs(uint i : SV_VertexID) : SV_Position { return float4(float2(i & 1, i >> 1) * float2(4, -4) + float2(-1, 1), 0, 1); }
-// bicúbico (a = -0,75) con 9 lecturas bilineales: las dos centrales de cada eje, juntas
+// bicúbico (a = -0,75) con 5 lecturas bilineales: las dos centrales de cada eje juntas y sin las
+// esquinas (casi no pesan). Con 9 más el realce de 18, un portátil a pantalla completa no llegaba, y en
+// la simulación se ve prácticamente igual (sim-metodo/nitidez/ligero.py)
 float4 pc(float4 pos : SV_Position) : SV_Target {
     float2 p = pos.xy;
     if (p.x < rect.x || p.y < rect.y || p.x >= rect.z || p.y >= rect.w) return float4(0, 0, 0, 1);
     float2 q = (src.xy + (p - rect.xy) / (rect.zw - rect.xy) * (src.zw - src.xy)) * dim.xy;
-    float2 c = floor(q - 0.5) + 0.5, f = q - c;
-    float2 w0 = -0.75 * f * (1 - f) * (1 - f);
-    float2 w3 = -0.75 * f * f * (1 - f);
-    float2 g = 1 - f;
-    float2 w1 = 1.25 * f * f * f - 2.25 * f * f + 1;
+    float2 c = floor(q - 0.5) + 0.5, f = q - c, g = 1 - f;
+    float2 w0 = -0.75 * f * g * g, w3 = -0.75 * f * f * g;
     float2 w2 = 1.25 * g * g * g - 2.25 * g * g + 1;
-    float2 w12 = w1 + w2, o12 = c + w2 / w12;
+    float2 w12 = 1 - w0 - w3;
     float2 lo = 0.5, hi = dim.xy - 0.5;
-    float2 a = clamp(c - 1, lo, hi) / dim.xy, b = clamp(o12, lo, hi) / dim.xy, d = clamp(c + 2, lo, hi) / dim.xy;
-    float3 r = 0;
-    r += (t.SampleLevel(smp, float2(a.x, a.y), 0).rgb * w0.x + t.SampleLevel(smp, float2(b.x, a.y), 0).rgb * w12.x + t.SampleLevel(smp, float2(d.x, a.y), 0).rgb * w3.x) * w0.y;
-    r += (t.SampleLevel(smp, float2(a.x, b.y), 0).rgb * w0.x + t.SampleLevel(smp, float2(b.x, b.y), 0).rgb * w12.x + t.SampleLevel(smp, float2(d.x, b.y), 0).rgb * w3.x) * w12.y;
-    r += (t.SampleLevel(smp, float2(a.x, d.y), 0).rgb * w0.x + t.SampleLevel(smp, float2(b.x, d.y), 0).rgb * w12.x + t.SampleLevel(smp, float2(d.x, d.y), 0).rgb * w3.x) * w3.y;
-    return float4(saturate(r), 1);
+    float2 a = clamp(c - 1, lo, hi) / dim.xy, b = clamp(c + w2 / w12, lo, hi) / dim.xy, d = clamp(c + 2, lo, hi) / dim.xy;
+    float4 w = float4(w12.x * w0.y, w0.x * w12.y, w3.x * w12.y, w12.x * w3.y);
+    float m = w12.x * w12.y;
+    float3 r = t.SampleLevel(smp, b, 0).rgb * m
+        + t.SampleLevel(smp, float2(b.x, a.y), 0).rgb * w.x + t.SampleLevel(smp, float2(a.x, b.y), 0).rgb * w.y
+        + t.SampleLevel(smp, float2(d.x, b.y), 0).rgb * w.z + t.SampleLevel(smp, float2(b.x, d.y), 0).rgb * w.w;
+    return float4(saturate(r / (m + dot(w, 1))), 1);
 }
-// realce: lo que se aparta del desenfoque (gaussiano de 1,2 puntos), sin salirse de lo que hay alrededor
+// realce: lo que se aparta de sus cuatro vecinos, sin salirse de lo que hay alrededor
 float4 pr(float4 pos : SV_Position) : SV_Target {
     int2 p = int2(pos.xy);
     float3 c = t.Load(int3(p, 0)).rgb;
     if (pos.x < rect.x || pos.y < rect.y || pos.x >= rect.z || pos.y >= rect.w) return float4(c, 1);
     int2 lo = int2(rect.xy), hi = int2(rect.zw) - 1;
-    float3 mn = c, mx = c, m = 0;
-    [unroll] for (int j = -1; j <= 1; j++) {
-        [unroll] for (int i = -1; i <= 1; i++) {
-            float3 v = t.Load(int3(clamp(p + int2(i, j), lo, hi), 0)).rgb;
-            mn = min(mn, v); mx = max(mx, v);
-            float2 w = float2(i == 0 ? 0.3434 : 0.3283, j == 0 ? 0.3434 : 0.3283);
-            m += t.SampleLevel(smp, clamp(pos.xy + float2(i, j) * 1.2607, rect.xy + 0.5, rect.zw - 0.5) / dim.zw, 0).rgb * w.x * w.y;
-        }
-    }
-    float3 o = clamp(c + (c - m) * opt.x, mn - 0.0235, mx + 0.0235);
-    return float4(saturate(o), 1);
+    float3 n = t.Load(int3(p.x, max(p.y - 1, lo.y), 0)).rgb, s = t.Load(int3(p.x, min(p.y + 1, hi.y), 0)).rgb;
+    float3 o = t.Load(int3(max(p.x - 1, lo.x), p.y, 0)).rgb, e = t.Load(int3(min(p.x + 1, hi.x), p.y, 0)).rgb;
+    float3 mn = min(c, min(min(n, s), min(o, e))), mx = max(c, max(max(n, s), max(o, e)));
+    return float4(saturate(clamp(c + (c - (n + s + o + e) * 0.25) * opt.x, mn - 0.0235, mx + 0.0235)), 1);
 }
 "#;
 
@@ -62,8 +55,8 @@ float4 pr(float4 pos : SV_Position) : SV_Target {
 pub fn strength(asked: u32, got: u32) -> f32 {
     match asked as f32 / got.max(1) as f32 {
         r if r < 1.1 => 0.0,
-        r if r < 1.35 => 0.5,
-        _ => 0.8,
+        r if r < 1.35 => 0.75,
+        _ => 1.2,
     }
 }
 
@@ -139,10 +132,11 @@ impl Nitidez {
 
     /// Pinta en `back` la imagen NV12 `tex` (de tamaño `size`). Err si esta gráfica no llega o no puede.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&mut self, tex: &ID3D11Texture2D, slice: u32, size: (u32, u32), zsrc: RECT, back: &ID3D11Texture2D, win: (u32, u32), rect: RECT, force: f32) -> Result<()> {
+    pub fn paint(&mut self, tex: &ID3D11Texture2D, slice: u32, size: (u32, u32), zsrc: RECT, back: &ID3D11Texture2D, win: (u32, u32), rect: RECT, force: f32, fps: u32) -> Result<()> {
         if let Some(ms) = self.timer.read(&self.ctx) {
             self.worst = self.worst.max(ms);
-            self.slow = if ms > 6.0 { self.slow + 1 } else { 0 };
+            // (casi medio intervalo entre imágenes: a la gráfica le queda el resto para decodificar y el esqueleto)
+            self.slow = if ms > 450.0 / fps.clamp(30, 144) as f64 { self.slow + 1 } else { 0 };
             anyhow::ensure!(self.slow < 5, "la gráfica no llega ({ms:.1} ms)");
         }
         self.n += 1;
