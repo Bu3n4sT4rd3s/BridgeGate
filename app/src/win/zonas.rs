@@ -208,7 +208,11 @@ float4 pw(float4 pos : SV_Position) : SV_Target {
     float2 f = (p - rect.xy) / (rect.zw - rect.xy);
     float3 v = vec.Load(int3(f * float2(240, 135), 0)).xyz;
     float2 p2 = clamp(p + v.xy * opt.y * (rect.zw - rect.xy) / LS, rect.xy + 0.5, rect.zw - 0.5);
-    return float4(lerp(d.rgb, det.SampleLevel(smp, p2 / win.xy, 0).rgb, v.z), 1);
+    // (si de donde se copia no se mueve igual —el marcador, una barra negra, la mano—, no es lo mismo:
+    // mejor lo que había aquí; si no, se arrastraban trozos de lo que está quieto)
+    float2 v2 = vec.Load(int3((p2 - rect.xy) / (rect.zw - rect.xy) * float2(240, 135), 0)).xy;
+    float same = dot(abs(v2 - v.xy), 1) <= max(3, dot(abs(v.xy), 1) * 0.5) ? 1 : 0;
+    return float4(lerp(d.rgb, det.SampleLevel(smp, p2 / win.xy, 0).rgb, v.z * same), 1);
 }
 // ---- Esqueleto: los vectores van del esqueleto de ahora al de la imagen buena.
 // ¿encaja de verdad lo movido? (en color, en un entorno de 5×5) → confianza
