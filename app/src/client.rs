@@ -931,6 +931,10 @@ fn net_loop(
     if skel_loss.is_some() {
         warn!("prueba: se tiran a propósito paquetes del esqueleto (PUENTE_PERDIDA_ESQUELETO)");
     }
+    let fake_pauses = std::env::var("PUENTE_PRUEBA_PAUSAS").is_ok_and(|v| v == "1");
+    if fake_pauses {
+        warn!("prueba: pausas de la radio provocadas (PUENTE_PRUEBA_PAUSAS)");
+    }
     let mut last_hello = Instant::now() - Duration::from_secs(1);
     let mut last_ping = Instant::now() - Duration::from_secs(1);
     // Pérdidas de vídeo: recuperar sin keyframe si el host sabe; si no, pedir keyframe.
@@ -1204,6 +1208,15 @@ fn net_loop(
             }
         }
 
+        // (prueba, `PUENTE_PRUEBA_PAUSAS=1`: como el punto de acceso de un móvil en una mala racha, 3 s de
+        // cada 10 con 150 ms de cada 180 sin recibir nada; lo retenido espera en Windows y sale de golpe)
+        if fake_pauses {
+            let t = win::now_us();
+            let part = t % 180_000;
+            if (5_000_000..8_000_000).contains(&(t % 10_000_000)) && part < 150_000 {
+                std::thread::sleep(Duration::from_micros(150_000 - part));
+            }
+        }
         // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
         if relay.poll() {
             reasm.restart();

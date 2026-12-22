@@ -39,6 +39,10 @@ on:
         description: "El juego de prueba pone un vídeo de verdad (borrador «escena-prueba») y el PC1 graba lo que pinta"
         type: boolean
         default: false
+      pausas:
+        description: "Provocar pausas de la radio en el PC1, como un móvil en mala racha"
+        type: boolean
+        default: false
       latido:
         description: "Medir tramos alternos con un «latido» cada N ms (2-100) y apuntar cada paquete (red.csv)"
         type: string
@@ -184,6 +188,7 @@ jobs:
           $perd = "$env:PERDIDAS"
           if ("${{ inputs.perdidas_esq }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ESQUELETO = "${{ inputs.perdidas_esq }}" }
           if ("${{ inputs.colchon }}" -eq "true") { $env:PUENTE_PRUEBA_COLCHON = "1" }
+          if ("${{ inputs.pausas }}" -eq "true") { $env:PUENTE_PRUEBA_PAUSAS = "1" }
           if ("${{ inputs.latido }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_LATIDO = "${{ inputs.latido }}" }
           if ("${{ inputs.reconexiones }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_RECONEXIONES = "${{ inputs.reconexiones }}" }
           if ("${{ inputs.medir_s }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_MEDIR_S = "${{ inputs.medir_s }}" }
