@@ -1,6 +1,36 @@
 [
   {
     "fecha": "22.12",
+    "build": 535,
+    "items": [
+      [
+        "arreglo",
+        "Guardar los últimos segundos en vídeo: con buena conexión, a partir de un rato no se guardaba nada. Ahora el vídeo dura entre 30 y 90 segundos"
+      ],
+      [
+        "arreglo",
+        "Jugando solo con el mando, Windows ya no entra en ahorro de energía a los 3 minutos (la imagen se paraba medio segundo una y otra vez)"
+      ],
+      [
+        "arreglo",
+        "Cuando entra otro invitado, la calidad ya no baja para los demás"
+      ],
+      [
+        "arreglo",
+        "Si la gráfica del PC que comparte se queda bloqueada, la imagen vuelve sola en unos segundos en vez de quedarse parada"
+      ],
+      [
+        "arreglo",
+        "Al cambiar los FPS o la resolución a mitad de partida, el otro PC se entera siempre, aunque la red pierda el aviso"
+      ],
+      [
+        "rendimiento",
+        "Con datos del móvil, las pausas cortas de la conexión ya no bajan la calidad de la imagen"
+      ]
+    ]
+  },
+  {
+    "fecha": "22.12",
     "build": 515,
     "items": [
       [
