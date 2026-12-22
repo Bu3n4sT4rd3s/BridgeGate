@@ -2974,6 +2974,13 @@ pub fn test_net_log(on: bool) {
     NET_LOG_ON.store(on, Ordering::SeqCst);
 }
 
+/// Un aviso del Wi-Fi de Windows (clase 255), entre los paquetes.
+pub fn test_net_event(source: u64, code: u64) {
+    if let Some(l) = NET_LOG.lock().unwrap().as_mut() {
+        l.push((win::now_us(), 255, 0, source, code));
+    }
+}
+
 /// Una marca en el registro de paquetes (clase 0): qué tramo empieza.
 pub fn test_net_mark(what: u64) {
     if let Some(l) = NET_LOG.lock().unwrap().as_mut() {
