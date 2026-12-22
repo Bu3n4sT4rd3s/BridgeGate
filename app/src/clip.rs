@@ -21,12 +21,16 @@ struct Buffer {
     video: VecDeque<(i64, bool, Vec<u8>)>,
     audio: VecDeque<(i64, Vec<u8>)>,
     bytes: usize,
+    /// Cuándo llegaron los fotogramas completos que hay en `video`, y la última petición de uno.
+    keys: VecDeque<i64>,
+    asked: Option<i64>,
 }
 
 static BUF: Mutex<Option<Buffer>> = Mutex::new(None);
 /// Segundos que dura un clip.
 pub const CLIP_SECS: i64 = 30;
-const KEEP_US: i64 = (CLIP_SECS + 12) * 1_000_000;
+/// Más de esto sin un fotograma completo: se pide uno (el clip dura, como mucho, esto más `CLIP_SECS`).
+const KEY_US: i64 = 60_000_000;
 const MAX_BYTES: usize = 160 * 1024 * 1024;
 
 fn now_us(b: &mut Buffer) -> i64 {
@@ -38,31 +42,60 @@ pub fn configure(codec: &str, size: (u32, u32)) {
     let mut g = BUF.lock().unwrap();
     let same = g.as_ref().is_some_and(|b| b.codec == codec && b.size == size);
     if !same {
-        *g = Some(Buffer { t0: None, codec: codec.to_string(), size, video: VecDeque::new(), audio: VecDeque::new(), bytes: 0 });
+        *g = Some(Buffer { t0: None, codec: codec.to_string(), size, video: VecDeque::new(), audio: VecDeque::new(), bytes: 0, keys: VecDeque::new(), asked: None });
     }
 }
 
-pub fn push_video(key: bool, data: &[u8]) {
+/// Guarda un fotograma. Devuelve true si conviene pedirle al PC2 uno completo: las pérdidas se
+/// arreglan sin ellos, así que en una red buena pueden pasar minutos sin ninguno, y un clip solo
+/// puede empezar ahí.
+pub fn push_video(key: bool, data: &[u8]) -> bool {
     let mut g = BUF.lock().unwrap();
-    let Some(b) = g.as_mut() else { return };
-    if b.video.is_empty() && !key {
-        return; // (empieza en un fotograma completo)
-    }
+    let Some(b) = g.as_mut() else { return false };
     let t = now_us(b);
-    b.bytes += data.len();
-    b.video.push_back((t, key, data.to_vec()));
-    // fuera lo viejo, pero siempre empezando en un fotograma completo
-    while b.video.front().is_some_and(|f| t - f.0 > KEEP_US) || b.bytes > MAX_BYTES {
-        let Some(old) = b.video.pop_front() else { break };
-        b.bytes -= old.2.len();
-        while b.video.front().is_some_and(|f| !f.1) {
-            let x = b.video.pop_front().unwrap();
-            b.bytes -= x.2.len();
+    b.push(t, key, data)
+}
+
+impl Buffer {
+    fn push(&mut self, t: i64, key: bool, data: &[u8]) -> bool {
+        if self.video.is_empty() && !key {
+            return self.ask(t); // (empieza en un fotograma completo)
         }
+        self.bytes += data.len();
+        self.video.push_back((t, key, data.to_vec()));
+        if key {
+            self.keys.push_back(t);
+        }
+        // Fuera lo viejo, de fotograma completo en completo, y solo si lo que queda da para un clip
+        // entero (antes, sin ninguno más reciente, se vaciaba todo y no había nada que guardar).
+        while self.keys.get(1).is_some_and(|&k| t - k >= CLIP_SECS * 1_000_000 || self.bytes > MAX_BYTES) {
+            self.keys.pop_front();
+            while self.video.front().is_some_and(|f| f.0 < self.keys[0]) {
+                self.bytes -= self.video.pop_front().unwrap().2.len();
+            }
+        }
+        if self.bytes > MAX_BYTES {
+            // (ni un fotograma completo en 160 MB: se empieza de cero con el que se pide)
+            self.video.clear();
+            self.keys.clear();
+            self.bytes = 0;
+        }
+        let first = self.video.front().map(|f| f.0).unwrap_or(t);
+        while self.audio.front().is_some_and(|a| a.0 < first) {
+            self.audio.pop_front();
+        }
+        let old = self.keys.back().is_none_or(|&k| t - k > KEY_US);
+        // (lo que va desde el último completo ya es media memoria: vídeo de mucha calidad)
+        (old || (self.keys.len() == 1 && self.bytes > MAX_BYTES / 2)) && self.ask(t)
     }
-    let first = b.video.front().map(|f| f.0).unwrap_or(t);
-    while b.audio.front().is_some_and(|a| a.0 < first) {
-        b.audio.pop_front();
+
+    /// Como mucho una petición cada 10 s.
+    fn ask(&mut self, t: i64) -> bool {
+        let yes = self.asked.is_none_or(|a| t - a > 10_000_000);
+        if yes {
+            self.asked = Some(t);
+        }
+        yes
     }
 }
 
@@ -320,4 +353,47 @@ pub fn save_bgra_png(path: PathBuf, w: u32, h: u32, pitch: usize, data: Vec<u8>)
             other => set_result(format!("no se pudo guardar la captura: {other:?}"), false),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buf() -> Buffer {
+        Buffer { t0: None, codec: "hevc".into(), size: (1280, 720), video: VecDeque::new(), audio: VecDeque::new(), bytes: 0, keys: VecDeque::new(), asked: None }
+    }
+
+    /// 30 fps durante `secs`; el PC2 manda uno completo cuando se le pide (si `answers`).
+    fn run(b: &mut Buffer, secs: i64, size: usize, answers: bool) -> (usize, Vec<i64>) {
+        let (mut want, mut asks, mut spans) = (true, 0, Vec::new());
+        for i in 0..secs * 30 {
+            let t = i * 1_000_000 / 30;
+            let key = i == 0 || (want && answers);
+            want = b.push(t, key, &vec![0u8; size]);
+            asks += want as usize;
+            assert!(b.bytes <= MAX_BYTES && b.bytes == b.video.iter().map(|f| f.2.len()).sum::<usize>());
+            assert!(b.video.front().is_none_or(|f| f.1 && Some(&f.0) == b.keys.front()));
+            spans.push(b.video.front().map_or(0, |f| t - f.0) / 1_000_000);
+        }
+        (asks, spans)
+    }
+
+    #[test]
+    fn sin_fotogramas_completos_sigue_habiendo_clip() {
+        // 5 min de red buena: nunca menos de 30 s guardados (pasado el principio) ni mucho más de 90
+        let (asks, spans) = run(&mut buf(), 300, 100, true);
+        assert!(spans[31 * 30..].iter().all(|s| (30..=91).contains(s)), "{:?}", spans.iter().max());
+        assert!(asks <= 5, "{asks}");
+        // el PC2 no contesta: no se pierde nada y no se le agobia
+        let (asks, spans) = run(&mut buf(), 300, 100, false);
+        assert_eq!(*spans.last().unwrap(), 299);
+        assert!(asks <= 25, "{asks}");
+    }
+
+    #[test]
+    fn mucha_calidad_no_pasa_de_la_memoria() {
+        // 50 Mbps: 160 MB son unos 26 s
+        let (_, spans) = run(&mut buf(), 120, 208_000, true);
+        assert!(spans[30 * 30..].iter().all(|&s| s >= 10), "{:?}", spans[30 * 30..].iter().min());
+    }
 }

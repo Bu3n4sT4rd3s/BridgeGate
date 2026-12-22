@@ -344,7 +344,9 @@ impl NvEnc {
                 p.encodePicFlags = (_NV_ENC_PIC_FLAGS_NV_ENC_PIC_FLAG_FORCEIDR | _NV_ENC_PIC_FLAGS_NV_ENC_PIC_FLAG_OUTPUT_SPSPPS) as u32;
             }
             let r = (|| -> Result<(Vec<u8>, bool)> {
+                super::step(5);
                 nv!(self, nvEncEncodePicture(self.enc, &mut p));
+                super::step(6);
                 let mut l: NV_ENC_LOCK_BITSTREAM = std::mem::zeroed();
                 l.version = LOCK_BITSTREAM_VER;
                 l.outputBitstream = self.bitstream;
@@ -354,6 +356,7 @@ impl NvEnc {
                 nv!(self, nvEncUnlockBitstream(self.enc, self.bitstream));
                 Ok((data, key))
             })();
+            super::step(7);
             if let Some(unmap) = self.f.nvEncUnmapInputResource {
                 unmap(self.enc, m.mappedResource);
             }

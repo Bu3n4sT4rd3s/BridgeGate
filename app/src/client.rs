@@ -1302,7 +1302,10 @@ fn net_loop(
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
                     while let Some(f) = reasm.ready.pop_front() {
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
-                        crate::win::clip::push_video(f.key, &f.data);
+                        if crate::win::clip::push_video(f.key, &f.data) {
+                            tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
+                            let _ = sock.send(&out);
+                        }
                         let _ = render.send(RenderMsg::Frame(f));
                     }
                 }
@@ -1698,8 +1701,12 @@ impl Drop for OwnedFrame {
     }
 }
 
+/// Última imagen pintada (para `Awake`).
+static SHOWN_US: AtomicU64 = AtomicU64::new(0);
+
 /// Tras pintar una imagen (detalle o esqueleto) de la captura `capture_us`: latencia, medidas y tirones.
 fn presented(stats: &Stats, capture_us: u64, tr: u64) {
+    SHOWN_US.store(win::now_us(), Ordering::Relaxed);
     FIRST_SHOWN.store(true, Ordering::SeqCst);
     RENDER_MAX_US.fetch_max((win::now_us() - tr).max(0) as u64, Ordering::Relaxed);
     let offset = stats.offset_us.load(Ordering::Relaxed);
@@ -1722,6 +1729,34 @@ fn presented(stats: &Stats, capture_us: u64, tr: u64) {
         MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
         if gap > 100_000 {
             FREEZES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Mientras se ve el vídeo, que Windows no apague ni atenúe la pantalla ni se duerma: jugando solo con
+/// el mando no hay teclas ni ratón y, a los 3 min, saltaba el ahorro y cada pintado se quedaba parado
+/// ~0,5 s en la gráfica. (El permiso es del hilo: al acabar la sesión se va solo.)
+#[derive(Default)]
+struct Awake {
+    on: bool,
+    checked_us: u64,
+}
+
+impl Awake {
+    fn tick(&mut self, hwnd: HWND, last_present_us: u64) {
+        use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let now = win::now_us();
+        if now.saturating_sub(self.checked_us) < 2_000_000 {
+            return;
+        }
+        self.checked_us = now;
+        let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        let want = seen && last_present_us > 0 && now.saturating_sub(last_present_us) < 30_000_000;
+        if want != self.on {
+            unsafe { SetThreadExecutionState(if want { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+            info!("pantalla siempre encendida mientras se ve el vídeo: {}", if want { "sí" } else { "no" });
+            self.on = want;
         }
     }
 }
@@ -1751,7 +1786,9 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let mut skel_img: Option<(u64, OwnedFrame)> = None;
     let mut presenter = crate::esqueleto::Presenter::default();
 
+    let mut awake = Awake::default();
     while running.load(Ordering::Relaxed) {
+        awake.tick(hwnd, SHOWN_US.load(Ordering::Relaxed));
         let now = win::now_us().max(0) as u64;
         let wait = presenter.deadline().map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000));
         let mut msgs = match rx.recv_timeout(Duration::from_micros(wait)) {
