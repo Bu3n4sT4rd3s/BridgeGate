@@ -1337,7 +1337,10 @@ fn net_loop(
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
                     while let Some(f) = reasm.ready.pop_front() {
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
-                        crate::win::clip::push_video(f.key, &f.data);
+                        if crate::win::clip::push_video(f.key, &f.data) {
+                            tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
+                            let _ = sock.send(&out);
+                        }
                         let _ = render.send(RenderMsg::Frame(f));
                     }
                 }

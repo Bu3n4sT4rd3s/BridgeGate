@@ -340,7 +340,9 @@ pub fn run(c: Ctx) -> Result<()> {
             } {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
-                        crate::clip::push_video(f.key, &f.data);
+                        if crate::clip::push_video(f.key, &f.data) {
+                            out.send(kind::IDR_REQ, &[]);
+                        }
                         let _ = vtx.try_send(VideoMsg::Frame(f.data));
                     }
                 }
