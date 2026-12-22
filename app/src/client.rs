@@ -957,7 +957,8 @@ fn net_loop(
             let _ = sock.send(&out);
             last_hello = Instant::now();
         }
-        if last_ping.elapsed() > Duration::from_millis(500) {
+        let beat = LATIDO_MS.load(Ordering::Relaxed);
+        if last_ping.elapsed() >= Duration::from_millis(if beat > 0 { beat } else { 500 }) {
             tx.lock().unwrap().seal(kind::PING, &win::now_us().to_le_bytes(), &mut out);
             let _ = sock.send(&out);
             last_ping = Instant::now();
@@ -1240,6 +1241,7 @@ fn net_loop(
             (kind::VIDEO, p)
         } else {
             let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
+            net_log(k, n, payload);
             // (prueba: pérdidas provocadas en el detalle; cuentan como pérdidas de la red)
             if k == kind::VIDEO && loss_sim.as_mut().is_some_and(|l| l.drop_packet()) {
                 continue;
@@ -2934,6 +2936,59 @@ pub fn colchon_ms() -> u64 {
 
 pub fn test_skel_paint(on: bool) {
     SKEL_OFF.store(!on, Ordering::SeqCst);
+}
+
+/// «Latido» (en estudio): un PING cada tantos ms, para que la radio del móvil no se duerma entre
+/// imágenes. 0 = lo normal (cada 500 ms). `PUENTE_LATIDO=10`.
+static LATIDO_MS: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(|| AtomicU64::new(std::env::var("PUENTE_LATIDO").ok().and_then(|v| v.parse().ok()).filter(|&v| (2..=500).contains(&v)).unwrap_or(0)));
+
+pub fn test_latido(ms: u64) {
+    LATIDO_MS.store(ms, Ordering::SeqCst);
+}
+
+/// (prueba) Llegada de cada paquete: hora, clase, tamaño y las horas que lleva dentro.
+static NET_LOG: Mutex<Option<Vec<(u64, u8, u16, u64, u64)>>> = Mutex::new(None);
+static NET_LOG_ON: AtomicBool = AtomicBool::new(false);
+
+fn net_log(k: u8, n: usize, p: &[u8]) {
+    if !NET_LOG_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let at = |i: usize| p.get(i..i + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
+    // (vídeo: su captura y cuándo salió; esqueleto: la suya; PONG: cuándo salió el PING de aquí y cuándo pasó por allí)
+    let (a, b) = match k {
+        kind::VIDEO => (at(15), at(27)),
+        kind::SKEL => (at(0), 0),
+        kind::PONG => (at(0), at(8)),
+        _ => (0, 0),
+    };
+    if let Some(l) = NET_LOG.lock().unwrap().as_mut().filter(|l| l.len() < 150_000) {
+        l.push((win::now_us(), k, n as u16, a, b));
+    }
+}
+
+pub fn test_net_log(on: bool) {
+    if on {
+        NET_LOG.lock().unwrap().get_or_insert_with(Vec::new);
+    }
+    NET_LOG_ON.store(on, Ordering::SeqCst);
+}
+
+/// Una marca en el registro de paquetes (clase 0): qué tramo empieza.
+pub fn test_net_mark(what: u64) {
+    if let Some(l) = NET_LOG.lock().unwrap().as_mut() {
+        l.push((win::now_us(), 0, 0, what, 0));
+    }
+}
+
+pub fn test_net_save(path: &std::path::Path) {
+    use std::fmt::Write;
+    let Some(l) = NET_LOG.lock().unwrap().take() else { return };
+    let mut s = String::new();
+    for (t, k, n, a, b) in l {
+        let _ = writeln!(s, "{t},{k},{n},{a},{b}");
+    }
+    let _ = std::fs::write(path, s);
 }
 
 /// Esqueletos pintados en la medida en curso.

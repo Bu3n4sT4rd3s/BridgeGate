@@ -653,6 +653,30 @@ pub fn client(out: &Path, name: &str) -> Result<()> {
     std::process::exit(0);
 }
 
+/// `PUENTE_PRUEBA_LATIDO=ms`: tramos alternos sin y con el latido (4 de cada), con la llegada de cada
+/// paquete apuntada en «red.csv». Para saber si los parones con datos del móvil son la radio, que se
+/// duerme entre imágenes. (Sin pintar el esqueleto: se mide lo que llega.)
+fn latido_steps(c: &mut Client, secs: u64) {
+    let Some(ms) = std::env::var("PUENTE_PRUEBA_LATIDO").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&v| (2..=100).contains(&v)) else { return };
+    crate::client::test_skel_paint(false);
+    crate::client::test_net_log(true);
+    for i in 0..8u64 {
+        let on = i % 2 == 1;
+        crate::client::test_latido(if on { ms } else { 0 });
+        std::thread::sleep(Duration::from_secs(2));
+        crate::client::test_net_mark(if on { ms } else { 0 });
+        crate::client::test_measure_start();
+        std::thread::sleep(Duration::from_secs(secs));
+        let m = crate::client::test_measure_stop();
+        c.check(&format!("vídeo medido (tramo {}, {})", i + 1, if on { format!("latido {ms} ms") } else { "sin latido".into() }), m.as_ref().map_or(0, |m| m.frames()) > 0, m.map(|m| m.report()).unwrap_or_default());
+    }
+    crate::client::test_latido(0);
+    crate::client::test_net_log(false);
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        crate::client::test_net_save(&d.join("red.csv"));
+    }
+}
+
 /// `PUENTE_PRUEBA_RECONEXIONES=N`: conectar, abrir el juego, verlo y cortar, N veces seguidas (para
 /// cazar un parón que sale de vez en cuando al reconectar). Para en la primera que falle.
 fn many_reconnects(c: &mut Client, out: &Path, st: &Store, host_id: &str) {
@@ -762,6 +786,7 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             let ab = crate::client::skel_wanted();
             // (cuánto dura cada tramo: `PUENTE_PRUEBA_MEDIR_S`, 15 s si no)
             let secs: u64 = std::env::var("PUENTE_PRUEBA_MEDIR_S").ok().and_then(|v| v.parse().ok()).filter(|&v| (5..=300).contains(&v)).unwrap_or(15);
+            latido_steps(c, secs);
             if ab {
                 crate::client::test_skel_paint(false);
             }
@@ -1633,7 +1658,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         let _ = std::fs::write(out.join("sync").join("pc1-mac"), "1");
     }
     let mut child = c.spawn().context("no se pudo abrir el pc1a")?;
-    let done = wait_for(Duration::from_secs(if std::env::var_os("PUENTE_PRUEBA_RECONEXIONES").is_some() { 660 } else { 420 }), || child.try_wait().ok().flatten());
+    let done = wait_for(Duration::from_secs(if std::env::var_os("PUENTE_PRUEBA_RECONEXIONES").is_some() || std::env::var_os("PUENTE_PRUEBA_LATIDO").is_some() { 660 } else { 420 }), || child.try_wait().ok().flatten());
     if done.is_none() {
         let _ = child.kill();
     }
@@ -1653,7 +1678,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("fallo-") || ((n.starts_with("esq-") || n.starts_with("adiv-")) && n.ends_with(".png")) || n.starts_with("film") {
+                if n.starts_with("fallo-") || ((n.starts_with("esq-") || n.starts_with("adiv-")) && n.ends_with(".png")) || n.starts_with("film") || n == "red.csv" {
                     link.put_file(&format!("pc1-{n}"), &e.path());
                 }
             }
