@@ -161,7 +161,7 @@ jobs:
       # un Ubuntu de GitHub: la clave de firma nunca pasa por este PC (el runner es un PC de juego).
       # El servidor (servidor/publicar-actualizacion.sh) espera a tener zip + ultima.txt.
       - name: Empaquetar actualización
-        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/pruebas') && github.event_name == 'push'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
         run: |
           New-Item -ItemType Directory -Force dist\upd | Out-Null
@@ -224,16 +224,6 @@ jobs:
           Compress-Archive -Path "$base\salida\*" -DestinationPath prueba-total.zip -Force
           gh release create "prueba-total-${{ github.run_number }}" prueba-total.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba total ${{ github.run_number }}" --notes "Partes: $env:PRUEBA_TOTAL" --draft
           if ($p.ExitCode -ne 0) { Write-Host "::warning::la prueba total tiene fallos (código $($p.ExitCode))" }
-      # Rama «pruebas»: el mismo paquete, en una Release «prueba-N» sin firmar (sin ultima.txt el
-      # servidor no la publica: solo la usa la prueba cruzada con «build: prueba-N»).
-      - name: Paquete de prueba (Release, sin publicar)
-        if: github.ref == 'refs/heads/pruebas' && github.event_name == 'push' && hashFiles('dist/upd/*.zip') != ''
-        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "prueba-${{ github.run_number }}" (Get-ChildItem dist\upd\*).FullName --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Prueba ${{ github.run_number }}" --notes "Compilación de prueba (no se publica)" --draft
-          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Publicar actualización (Release)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && hashFiles('dist/upd/*.zip') != ''
         shell: powershell -NoProfile -ExecutionPolicy Bypass -Command ". '{0}'"

@@ -60,9 +60,6 @@ pub struct Strategy {
     pub fec_on_top: bool,
     /// Recuperación sin keyframe (NVENC directo con HEVC).
     pub rfi: bool,
-    /// Prototipo de nitidez: imágenes de hasta 3 veces la media (1 de cada 8), repartidas a este
-    /// múltiplo del objetivo (0 = como siempre).
-    pub sharp_pace: f64,
 }
 
 #[derive(Debug, Default)]
@@ -160,9 +157,6 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
             if (next_frame / frame_us) % div == 0 {
                 let video_kbps = if st.fec_on_top { d.kbps as f64 } else { d.video_kbps() as f64 };
                 let mut size = video_kbps * 1000.0 / 8.0 / (fps as f64 / div as f64) * (0.7 + 0.6 * rng.f());
-                if st.sharp_pace > 0.0 {
-                    size *= if rng.f() < 0.125 { 2.0 + rng.f() } else { 0.786 };
-                }
                 let key = std::mem::take(&mut want_key);
                 let rec = std::mem::take(&mut want_recovery) && !key;
                 if key {
@@ -175,7 +169,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
                 level_sum += d.level as f64;
                 fec_sum += d.fec_pct as f64;
                 // pacer a 2,5× el objetivo (el doble con keyframe)
-                let pace_kbps = d.kbps as f64 * if key { 5.0 } else if st.sharp_pace > 0.0 { st.sharp_pace } else { 2.5 };
+                let pace_kbps = d.kbps as f64 * if key { 5.0 } else { 2.5 };
                 let mut t = pacer_free_us.max(now);
                 for mut f in frags {
                     let bytes = f.len() + net::HEADER + net::TAG + 28;
@@ -358,7 +352,7 @@ mod tests {
     #[ignore]
     fn banco_red() {
         let todo = std::env::var_os("BANCO_TODO").is_some();
-        for st in [Strategy { name: "antes", fec_on_top: true, rfi: false, sharp_pace: 0.0 }, Strategy { name: "nuevo", fec_on_top: false, rfi: false, sharp_pace: 0.0 }, Strategy { name: "nuevo + NVENC directo (RFI)", fec_on_top: false, rfi: true, sharp_pace: 0.0 }] {
+        for st in [Strategy { name: "antes", fec_on_top: true, rfi: false }, Strategy { name: "nuevo", fec_on_top: false, rfi: false }, Strategy { name: "nuevo + NVENC directo (RFI)", fec_on_top: false, rfi: true }] {
         if !todo && !st.rfi {
             continue;
         }
@@ -380,7 +374,7 @@ mod tests {
         let which = std::env::var("RED").unwrap_or("5,6,8".into());
         for n in which.split(',').filter_map(|v| v.parse::<usize>().ok()) {
             let hs: Vec<_> = (1..=8u64)
-                .map(|seed| std::thread::spawn(move || run(&links()[n], Strategy { name: "", fec_on_top: false, rfi: true, sharp_pace: 0.0 }, 60.0, 15_000, seed * 7)))
+                .map(|seed| std::thread::spawn(move || run(&links()[n], Strategy { name: "", fec_on_top: false, rfi: true }, 60.0, 15_000, seed * 7)))
                 .collect();
             let r: Vec<Report> = hs.into_iter().map(|h| h.join().unwrap()).collect();
             let m = |f: fn(&Report) -> f64| r.iter().map(f).sum::<f64>() / r.len() as f64;
@@ -390,35 +384,16 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn banco_red_nitidez() {
-        println!("{:<22} {:>5} {:>6} {:>7} {:>8} {:>9} {:>8} {:>8}", "red", "ritmo", "Mbps", "nivel", "tirones", "parado s", "lat p50", "lat p95");
-        let lento = Link { name: "1 Mbps", kbps: |_| 1_000.0, ..links()[2].clone() };
-        let hs: Vec<_> = links().into_iter().chain([lento]).map(|l| std::thread::spawn(move || {
-            let mut out = String::new();
-            for pace in [0.0, 2.5, 1.8, 1.4, 1.2] {
-                let rs: Vec<Report> = (1..=4).map(|s| run(&l, Strategy { name: "", fec_on_top: false, rfi: true, sharp_pace: pace }, 40.0, 15_000, s)).collect();
-                let m = |f: fn(&Report) -> f64| rs.iter().map(f).sum::<f64>() / rs.len() as f64;
-                out += &format!("{:<22} {:>5} {:>6.2} {:>7.2} {:>8.1} {:>9.2} {:>8.0} {:>8.0}\n", l.name, pace, m(|r| r.mbps), m(|r| r.level_avg), m(|r| r.stalls as f64), m(|r| r.frozen_s), m(|r| r.lat_p50), m(|r| r.lat_p95));
-            }
-            out
-        })).collect();
-        for h in hs {
-            print!("{}", h.join().unwrap());
-        }
-    }
-
-    #[test]
-    #[ignore]
     fn banco_red_traza() {
         let n: usize = std::env::var("RED").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
         let l = &links()[n];
         println!("\n== traza: {} ==", l.name);
-        run_trace(l, Strategy { name: "nuevo", fec_on_top: false, rfi: false, sharp_pace: 0.0 }, 45.0, 15_000, 7, true);
+        run_trace(l, Strategy { name: "nuevo", fec_on_top: false, rfi: false }, 45.0, 15_000, 7, true);
     }
 
     #[test]
     fn red_buena_va_fluida() {
-        let r = run(&links()[0], Strategy { name: "nuevo", fec_on_top: false, rfi: false, sharp_pace: 0.0 }, 20.0, 15_000, 3);
+        let r = run(&links()[0], Strategy { name: "nuevo", fec_on_top: false, rfi: false }, 20.0, 15_000, 3);
         assert!(r.shown_pct > 98.0, "{r:?}");
         assert_eq!(r.stalls, 0, "{r:?}");
     }
@@ -427,7 +402,7 @@ mod tests {
     /// ancho de banda, 17 s en 4G): que no vuelva atrás sin darnos cuenta.
     #[test]
     fn redes_malas_no_empeoran() {
-        let st = Strategy { name: "nuevo", fec_on_top: false, rfi: false, sharp_pace: 0.0 };
+        let st = Strategy { name: "nuevo", fec_on_top: false, rfi: false };
         let l = links();
         let r = run(&l[4], st, 30.0, 15_000, 7);
         assert!(r.stalls <= 15 && r.level_avg < 0.5, "ráfagas: {r:?}");

@@ -84,12 +84,8 @@ pub fn handle(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> (Status
             if !valid_path(ruta) || body.len() > MAX_FILE {
                 return (StatusCode::BAD_REQUEST, vec![]);
             }
-            // (lleno: la prueba nueva sustituye a la más vieja; si no, tras 3 pruebas seguidas
-            // las siguientes no podían ni empezar hasta que caducaran, 2 h después)
             if !cajas.contains_key(caja) && cajas.len() >= MAX_BOXES {
-                if let Some(old) = cajas.iter().min_by_key(|(_, c)| c.at).map(|(k, _)| k.clone()) {
-                    cajas.remove(&old);
-                }
+                return (StatusCode::TOO_MANY_REQUESTS, vec![]);
             }
             let c = cajas.entry(caja.to_string()).or_insert_with(|| Caja { at: Instant::now(), files: HashMap::new() });
             let old = c.files.get(ruta).map_or(0, Vec::len);

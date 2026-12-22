@@ -2683,10 +2683,7 @@ struct Sink {
 impl Sink {
     fn new(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>, hello: Hello, exit: Arc<SinkExit>) -> Self {
         let (w, h, fps) = share_key(&hello);
-        let mut rc = RateController::new(hello.bitrate_kbps.clamp(500, 150_000), (w, h), fps, Instant::now());
-        if sharp(&hello) {
-            rc = rc.sharp();
-        }
+        let rc = RateController::new(hello.bitrate_kbps.clamp(500, 150_000), (w, h), fps, Instant::now());
         Self {
             decision: rc.decision(),
             rc,
@@ -2777,18 +2774,6 @@ impl Drop for GroupGuard {
         GROUPS.lock().unwrap().retain(|g| !Arc::ptr_eq(g, &self.0));
         drop(std::mem::take(&mut *self.0.joining.lock().unwrap()));
     }
-}
-
-/// Prototipo de nitidez: si lo pide y puede con HEVC (con H.264 no compensa encoger menos).
-fn sharp(h: &Hello) -> bool {
-    h.sharp && h.codecs.iter().any(|c| c == "hevc")
-}
-
-/// Cuánto puede pesar una imagen: 3 veces la media si todos usan la nitidez y tienen el esqueleto para
-/// tapar la espera. Solo con poca red: con más de 3 Mbps apenas se gana nitidez. (El envío, al ritmo de
-/// siempre: más repartido, la espera se dispara; simred::banco_red_nitidez.)
-fn vbv_frames(sinks: &[Sink], skel: bool, kbps: u32) -> f32 {
-    if skel && kbps <= 3000 && sinks.iter().all(|s| sharp(&s.hello) && s.hello.skel && !s.relayed) { 3.0 } else { 1.0 }
 }
 
 /// Caudal para el codificador del detalle: lo del control de congestión sin la paridad del FEC
@@ -3260,11 +3245,10 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     // sale del del detalle.
     let mut skel: Option<win::esqueleto::SkelEnc> = None;
     let mut skel_k = 0u32;
-    let mut src_probe = std::env::var_os("PUENTE_PRUEBA").map(|_| win::vproc::Probe::default());
     let mut skel_tried = false;
     if let Some(h) = hw.as_ref().filter(|_| sinks.iter().any(|s| s.hello.skel && !s.relayed)) {
         skel_tried = true;
-        match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps, 0)) {
+        match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
             Ok(e) => {
                 skel_k = e.kbps;
                 skel = Some(e);
@@ -3306,10 +3290,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     let mut first = true;
     let mut stats_t = Instant::now();
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
-    // (diagnóstico: imágenes de recuperación sin clave y claves en los últimos 5 s)
-    let (mut n_rec, mut n_idr) = (0u64, 0u64);
-    // (por qué: arranque, pedida por un invitado, pérdida demasiado vieja, invalidar falló; RFI recibidas y descartadas)
-    let mut why = [0u64; 6];
     let (mut send_last_us, mut send_gap_max, mut send_freezes) = (0u64, 0u64, 0u32);
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
@@ -3330,7 +3310,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             info!("captura compartida: entra otro invitado ({} en total) · el vídeo va a {} kbps y este empieza a {}", sinks.len() + 1, decision.kbps, s.decision.kbps);
             if let Some(h) = hw.as_ref().filter(|_| !skel_tried && s.hello.skel) {
                 skel_tried = true;
-                match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps, 0)) {
+                match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
                     Ok(e) => {
                         skel_k = e.kbps;
                         cfg.skel_kbps = skel_k;
@@ -3396,9 +3376,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 info!("calidad pedida por el PC1: {}x{} · {} fps · máx. {} kbps", nb.0, nb.1, nf, nk);
                 (fps, cur_max_kbps, enc_base) = (nf, nk, nb);
                 sinks[0].rc = RateController::new(nk, nb, nf, Instant::now());
-                if sharp(&sinks[0].hello) {
-                    sinks[0].rc = std::mem::replace(&mut sinks[0].rc, RateController::new(nk, nb, nf, Instant::now())).sharp();
-                }
                 sinks[0].decision = sinks[0].rc.decision();
                 decision = sinks[0].decision;
                 base_gap = 1_000_000 / fps as u64 * 9 / 10;
@@ -3495,7 +3472,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 enc.pts_step = d.fps_div as i64;
                 decision = d;
                 if let Some(sk) = skel.as_mut() {
-                    sk.set_kbps(win::esqueleto::kbps_for(d.kbps, sk.kbps));
+                    sk.set_kbps(win::esqueleto::kbps_for(d.kbps));
                     skel_k = sk.kbps;
                 }
             }
@@ -3732,11 +3709,8 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             continue;
         }
         let mut idr = first;
-        why[0] += first as u64;
         for sk in sinks.iter() {
-            let asked = sk.shared.idr.swap(false, Ordering::SeqCst);
-            why[1] += (asked && !idr) as u64;
-            idr |= asked;
+            idr |= sk.shared.idr.swap(false, Ordering::SeqCst);
         }
         // Recuperación sin keyframe: que NVENC deje de usar el frame perdido (y lo que salió de él)
         // y el siguiente se apoye en uno que el PC1 sí tiene. Si es demasiado viejo, keyframe.
@@ -3750,10 +3724,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
         let relay_i = relay.as_ref().and_then(|(r, _)| sinks.iter().position(|s| s.id == *r));
         for k in 0..sinks.len() {
             let rfi_req = sinks[k].shared.rfi.lock().unwrap().take();
-            why[4] += rfi_req.is_some() as u64;
-            if rfi_req.is_some() && idr {
-                why[5] += 1;
-            }
             if let Some((lost, attempt)) = rfi_req
                 && !idr
                 // (repetida, o de una pérdida anterior ya resuelta: nada)
@@ -3767,7 +3737,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                         invalid.extend(sent_ts.iter().skip(i).map(|&(_, t)| t));
                     }
                     _ => {
-                        why[2] += !idr as u64;
                         idr = true;
                         info!("red: pérdida demasiado vieja para recuperarla sin keyframe (frame {lost})");
                     }
@@ -3780,7 +3749,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             if enc.invalidate(&invalid) {
                 recovery = true;
             } else {
-                why[3] += 1;
                 idr = true;
             }
         }
@@ -3837,7 +3805,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             *inject::ABS_MAP.lock().unwrap() =
                 Some(inject::AbsMap { desktop: cap.desktop, out, picture });
         }
-        let enc_vbv = vbv_frames(sinks, skel.is_some(), decision.kbps);
         let (packets, enc_us, capture_us) = if let Some(x) = cpu_packets.take() {
             x
         } else {
@@ -3875,20 +3842,11 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 info!("prueba: clavo el bucle de vídeo 20 s");
                 std::thread::sleep(Duration::from_secs(20));
             }
-            enc.set_vbv(enc_vbv);
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };
             // esqueleto de la misma captura (mismo capture_us: así el PC1 los empareja)
             if let Some(sk) = skel.as_mut() {
-                // (prueba: ¿se captura negro?)
-                win::step(8);
-                if let Some(p) = src_probe.as_mut()
-                    && let Ok(c) = p.center(&device, &ctx, &src_tex, 0, cap_size)
-                    && p.changed(c.iter().all(|&v| v <= 16))
-                {
-                    info!("sonda captura: bgr {c:?} · {}x{} · captura {capture_us}", cap_size.0, cap_size.1);
-                }
                 let mut key = false;
                 for s in sinks.iter() {
                     key |= s.shared.skel_key.swap(false, Ordering::SeqCst);
@@ -3919,14 +3877,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
         out_kbps = out_kbps * 0.9 + 0.1 * (frame_bits as f64 * (fps / decision.fps_div) as f64 / 1000.0);
         for p in packets {
             n_bytes += p.data.len() as u64;
-            let flags = if p.key {
-                net::FLAG_KEY
-            } else if std::mem::take(&mut recovery) {
-                n_rec += 1;
-                net::FLAG_RECOVERY
-            } else {
-                0
-            };
+            let flags = if p.key { net::FLAG_KEY } else if std::mem::take(&mut recovery) { net::FLAG_RECOVERY } else { 0 };
             // (FEC de la cadena de reenvío: lo que necesite el peor de ella)
             let chain_fec = relay.as_ref().map(|(r, _)| {
                 sinks.iter().filter(|s| s.id == *r || s.relayed).fold((0, 0), |a, s| (a.0.max(s.decision.fec_pct), a.1.max(s.decision.fec_min)))
@@ -3975,7 +3926,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             }
         }
         n_frames += 1;
-        n_idr += idr as u64;
         enc_us_sum += enc_us as u64;
         // (huecos entre imágenes enviadas: si hay tirones aquí, no son de la red)
         {
@@ -4030,15 +3980,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             send_gap_max = 0;
             send_freezes = 0;
             stats_t = Instant::now();
-            if n_rec + n_idr + why[4] > 0 {
-                info!(
-                    "recuperación (5 s): {n_rec} imágenes sin clave · {n_idr} claves (arranque {} · pedidas {} · pérdida vieja {} · invalidar falló {}) · RFI recibidas {} (ya con clave {})",
-                    why[0], why[1], why[2], why[3], why[4], why[5]
-                );
-            }
-            why = [0; 6];
             (n_frames, n_bytes, enc_us_sum) = (0, 0, 0);
-            (n_rec, n_idr) = (0, 0);
             (net_qd_max, net_recv, net_lost) = (0, 0, 0);
         }
     }

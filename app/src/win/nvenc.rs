@@ -84,8 +84,6 @@ pub struct NvEnc {
     size: (u32, u32),
     fps: u32,
     rate_div: u32,
-    /// Cuánto puede pesar una imagen, en veces la media.
-    vbv: f32,
     ts: u64,
     pub hevc: bool,
     pub dpb: u32,
@@ -135,7 +133,6 @@ impl NvEnc {
                 size,
                 fps: fps.max(1),
                 rate_div: 1,
-                vbv: 1.0,
                 ts: 0,
                 hevc,
                 dpb: dpb_for(size),
@@ -248,8 +245,7 @@ impl NvEnc {
         rc.averageBitRate = kbps.saturating_mul(1000);
         rc.maxBitRate = rc.averageBitRate;
         // VBV de ~1 frame: ningún frame puede atascar la red con un pico de tamaño
-        // (con el prototipo de nitidez, hasta 3: esa tarda más en llegar y lo tapa el esqueleto)
-        rc.vbvBufferSize = (rc.averageBitRate as f32 / fps as f32 * self.vbv) as u32;
+        rc.vbvBufferSize = rc.averageBitRate / fps;
         rc.vbvInitialDelay = rc.vbvBufferSize;
     }
 
@@ -273,18 +269,6 @@ impl NvEnc {
             Err(e) => {
                 tracing::warn!("NVENC: {e:#}");
                 false
-            }
-        }
-    }
-
-    /// Cuánto puede pesar una imagen, en veces la media (1 = como siempre).
-    pub fn set_vbv(&mut self, frames: f32) {
-        if frames != self.vbv {
-            let kbps = self.config.rcParams.averageBitRate / 1000;
-            self.vbv = frames;
-            self.set_rate(kbps);
-            if let Err(e) = self.reconfigure() {
-                tracing::warn!("NVENC: {e:#}");
             }
         }
     }
