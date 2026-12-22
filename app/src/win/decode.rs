@@ -65,8 +65,7 @@ impl Decoder {
             if let Some(hw) = hw {
                 c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
                 c.get_format = Some(pick_d3d11);
-                // (2 para presentar sin bloquear + 2 que puede retener el colchón adaptable)
-                c.extra_hw_frames = 4;
+                c.extra_hw_frames = 2;
             }
             c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
             c.flags2 |= ff::AV_CODEC_FLAG2_FAST as i32;

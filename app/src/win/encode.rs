@@ -304,13 +304,6 @@ impl Encoder {
         true
     }
 
-    /// Cuánto puede pesar una imagen, en veces la media (solo NVENC directo).
-    pub fn set_vbv(&mut self, frames: f32) {
-        if let Some(nv) = &mut self.nv {
-            nv.set_vbv(frames);
-        }
-    }
-
     /// Pide una superficie libre del pool para escribir el siguiente frame.
     pub fn surface(&mut self) -> Result<Surface> {
         unsafe {

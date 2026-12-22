@@ -1,8 +1,6 @@
 //! Juego de prueba de la autoprueba: ventana 800x600 con un patrón de colores distinto en cada zona
 //! (para medir desplazamientos en las capturas) y una barra blanca que se mueve arriba (para ver
 //! que el vídeo está vivo). Con JUEGO_MODO=borde: sin bordes y tapando el monitor entero.
-//! Con un «juego-video.mjpeg» en su carpeta o en una de encima: pone ese vídeo (ida y vuelta sin fin),
-//! para probar con movimiento como el de un juego de verdad.
 //! Anota en el archivo del primer argumento:
 //!   K <vk>  tecla pulsada · C <botón>  clic · M <dx> <dy>  movimiento (raw input) · F  primer frame
 
@@ -30,61 +28,6 @@ mod win {
         core::w,
     };
 
-    /// Las imágenes del vídeo (JPEG sueltos) y cuándo empezó.
-    static VIDEO: std::sync::OnceLock<Option<(Vec<Vec<u8>>, std::time::Instant)>> = std::sync::OnceLock::new();
-
-    fn video() -> Option<&'static (Vec<Vec<u8>>, std::time::Instant)> {
-        VIDEO
-            .get_or_init(|| {
-                let exe = std::env::current_exe().ok()?;
-                let data = exe.ancestors().skip(1).find_map(|d| std::fs::read(d.join("juego-video.mjpeg")).ok())?;
-                // (cada JPEG: de FF D8 FF a FF D9)
-                let mut out = Vec::new();
-                let mut start = None;
-                for i in 0..data.len().saturating_sub(1) {
-                    match (data[i], data[i + 1]) {
-                        (0xFF, 0xD8) if start.is_none() => start = Some(i),
-                        (0xFF, 0xD9) => {
-                            if let Some(s) = start.take() {
-                                out.push(data[s..i + 2].to_vec());
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                (!out.is_empty()).then(|| (out, std::time::Instant::now()))
-            })
-            .as_ref()
-    }
-
-    /// JPEG → píxeles BGRX.
-    fn decode(jpg: &[u8]) -> windows::core::Result<(i32, i32, Vec<u8>)> {
-        use windows::Win32::{
-            Graphics::Imaging::{CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGR, IWICImagingFactory, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand},
-            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-        };
-        thread_local!(static F: std::cell::OnceCell<IWICImagingFactory> = const { std::cell::OnceCell::new() });
-        unsafe {
-            let f = F.with(|c| -> windows::core::Result<IWICImagingFactory> {
-                if let Some(f) = c.get() {
-                    return Ok(f.clone());
-                }
-                let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-                let _ = c.set(f.clone());
-                Ok(f)
-            })?;
-            let st = f.CreateStream()?;
-            st.InitializeFromMemory(jpg)?;
-            let dec = f.CreateDecoderFromStream(&st, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-            let src = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGR, &dec.GetFrame(0)?)?;
-            let (mut w, mut h) = (0u32, 0u32);
-            src.GetSize(&mut w, &mut h)?;
-            let mut px = vec![0u8; (w * h * 4) as usize];
-            src.CopyPixels(std::ptr::null(), w * 4, &mut px)?;
-            Ok((w as i32, h as i32, px))
-        }
-    }
-
     static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
     static TICK: Mutex<i32> = Mutex::new(0);
 
@@ -103,16 +46,6 @@ mod win {
                     let hdc = BeginPaint(hwnd, &mut ps);
                     let mut r = RECT::default();
                     let _ = GetClientRect(hwnd, &mut r);
-                    if let Some((frames, t0)) = video() {
-                        // (a 30 por segundo)
-                        let n = (t0.elapsed().as_millis() as usize * 30 / 1000) % frames.len();
-                        if let Ok((w, h, px)) = decode(&frames[n]) {
-                            let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-                            StretchDIBits(hdc, 0, 0, r.right, r.bottom, 0, 0, w, h, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
-                        }
-                        let _ = EndPaint(hwnd, &ps);
-                        return LRESULT(0);
-                    }
                     // magenta (la autoprueba mide cuánto del vídeo es magenta) o, en la prueba del overlay
                     // (JUEGO_MODO puesto), un patrón: un color distinto en cada píxel (claros: con el
                     // overlay encima, oscurecidos, se distinguen de sus paneles)
@@ -192,7 +125,6 @@ mod win {
         *LOG.lock().unwrap() = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
         log("S");
         unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
             let inst = GetModuleHandleW(None).unwrap();
             let class = w!("PuenteJuegoPrueba");
             let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
@@ -202,11 +134,11 @@ mod win {
                 let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
                 CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_POPUP | WS_VISIBLE, 0, 0, sw, sh, None, None, Some(inst.into()), None).unwrap()
             } else {
-                CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, if video().is_some() { 1296 } else { 800 }, if video().is_some() { 759 } else { 600 }, None, None, Some(inst.into()), None).unwrap()
+                CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Juego de prueba"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 150, 800, 600, None, None, Some(inst.into()), None).unwrap()
             };
             let rid = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
             let _ = RegisterRawInputDevices(&[rid], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
-            SetTimer(Some(hwnd), 1, if video().is_some() { 15 } else { 33 }, None);
+            SetTimer(Some(hwnd), 1, 33, None);
             let _ = SetForegroundWindow(hwnd);
             log("F");
             let mut msg = MSG::default();

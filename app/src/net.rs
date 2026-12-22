@@ -280,9 +280,6 @@ pub struct Hello {
     /// Sabe recibir el esqueleto (prototipo «Esqueleto y Detalle», opción oculta).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skel: bool,
-    /// Prototipo «nitidez» (opción oculta): menos encogido con mala red e imágenes de tamaño más libre.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub sharp: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -347,44 +344,20 @@ impl SkelFrame {
     }
 }
 
-/// Paquetes `kind::SKEL` de una imagen del esqueleto: `[0][SkelFrame][copia]`, con la copia de la
-/// anterior detrás si cabe (así perder un paquete suelto no deja hueco). Si la imagen no cabe en un
-/// paquete (imágenes clave), va troceada: `[1][id u32][trozo u8][de u8][trozo del SkelFrame]`.
-///
-/// Si la copia de la anterior no cabe, va aparte y ANTES (entera o troceada): cada imagen viaja dos
-/// veces, separadas una imagen en el tiempo (una racha corta de pérdidas no se lleva las dos). Va
-/// antes para no mezclar sus trozos con los de la actual en el receptor.
+/// Paquetes `kind::SKEL` de una imagen del esqueleto: normalmente uno, `[0][SkelFrame][copia]`,
+/// con la copia de la anterior detrás si cabe (así perder un paquete suelto no deja hueco). Si la
+/// imagen no cabe en un paquete (imágenes clave), va troceada sin copia:
+/// `[1][id u32][trozo u8][de u8][trozo del SkelFrame]`.
 pub fn skel_packets(cur: &SkelFrame, prev: Option<&SkelFrame>) -> Vec<Vec<u8>> {
     let mut one = Vec::with_capacity(MAX_PAYLOAD);
     one.push(0);
     cur.put(&mut one);
-    if one.len() <= MAX_PAYLOAD
-        && let Some(p) = prev
-        && one.len() + SKEL_HEAD + p.data.len() <= MAX_PAYLOAD
-    {
-        p.put(&mut one);
-        return vec![one];
-    }
-    let mut out = prev.map(|p| skel_alone(p)).unwrap_or_default();
-    out.extend(skel_alone(cur));
-    out
-}
-
-/// Caudal que hay que pedirle al codificador del esqueleto para que salgan `kbps` de verdad: él
-/// reparte como si llegaran siempre `fps` imágenes, y un juego a 30 (o la red a media velocidad)
-/// dejaba el esqueleto a la mitad. Tope: que cada imagen quepa en un paquete (su copia, en otro).
-pub fn skel_enc_kbps(kbps: u32, fps: u32, real_fps: f64) -> u32 {
-    let fps = fps.max(1) as f64;
-    let top = (MAX_PAYLOAD - 100) as f64 * 8.0 * fps / 1000.0;
-    (kbps as f64 * fps / real_fps.clamp(5.0, 240.0)).min(top).round() as u32
-}
-
-/// Una imagen sola: en un paquete si cabe; si no, troceada.
-fn skel_alone(cur: &SkelFrame) -> Vec<Vec<u8>> {
-    let mut one = Vec::with_capacity(MAX_PAYLOAD);
-    one.push(0);
-    cur.put(&mut one);
     if one.len() <= MAX_PAYLOAD {
+        if let Some(p) = prev
+            && one.len() + SKEL_HEAD + p.data.len() <= MAX_PAYLOAD
+        {
+            p.put(&mut one);
+        }
         return vec![one];
     }
     let body = &one[1..];
@@ -1212,20 +1185,6 @@ impl InputReceiver {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn caudal_del_esqueleto_segun_los_fps() {
-        assert_eq!(skel_enc_kbps(200, 60, 60.0), 200);
-        assert_eq!(skel_enc_kbps(100, 60, 30.0), 200);
-        assert_eq!(skel_enc_kbps(200, 120, 60.0), 400);
-        // (el PC1 pidió más fps a mitad: el codificador sigue contando 30)
-        assert_eq!(skel_enc_kbps(200, 30, 60.0), 100);
-        // cada imagen cabe siempre en un paquete, por pocos fps que haya
-        for (k, fps, real) in [(200, 60, 30.0), (200, 60, 1.0), (100, 30, 10.0), (200, 144, 20.0), (200, 10, 10.0)] {
-            let per_frame = skel_enc_kbps(k, fps, real) as usize * 1000 / 8 / fps as usize;
-            assert!(1 + SKEL_HEAD + per_frame <= MAX_PAYLOAD, "{k} {fps} {real}: {per_frame}");
-        }
-    }
-
-    #[test]
     fn esqueleto_paquetes() {
         use super::*;
         let f = |id: u32, n: usize| SkelFrame { capture_us: 1000 + id as u64, id, key: false, data: vec![id as u8; n] };
@@ -1237,26 +1196,16 @@ mod tests {
         assert_eq!(r.push(&p3[0]), vec![f(2, 400), f(3, 400)]);
         assert_eq!(r.push(&p3[0]), vec![]); // repetido
         assert_eq!(r.last_id(), Some(3));
-        // la copia no cabe: va aparte y antes (repetida: no sale otra vez)
+        // la copia no cabe: va sola
         let p = skel_packets(&f(4, 900), Some(&f(3, 400)));
-        assert_eq!(p.len(), 2);
-        assert_eq!(r.push(&p[0]), vec![]);
-        assert_eq!(r.push(&p[1]), vec![f(4, 900)]);
-        // si se pierde el de la 5, la copia que va con la 6 la trae
-        let p5 = skel_packets(&f(5, 900), Some(&f(4, 900)));
-        let p6 = skel_packets(&f(6, 900), Some(&f(5, 900)));
-        let _ = p5;
-        assert_eq!(r.push(&p6[0]), vec![f(5, 900)]);
-        assert_eq!(r.push(&p6[1]), vec![f(6, 900)]);
+        assert_eq!(r.push(&p[0]), vec![f(4, 900)]);
         // imagen clave grande: troceada; un trozo de otra imagen no se mezcla
-        let mut k = f(7, 3000);
+        let mut k = f(5, 3000);
         k.key = true;
-        let ps = skel_packets(&k, None);
+        let ps = skel_packets(&k, Some(&f(4, 900)));
         assert_eq!(ps.len(), 3);
         assert!(ps.iter().all(|p| p.len() <= MAX_PAYLOAD));
         let otra = skel_packets(&SkelFrame { id: 9, ..k.clone() }, None);
-        // (la clave también viaja dos veces: con la siguiente, troceada otra vez y delante)
-        assert_eq!(skel_packets(&f(8, 400), Some(&k)).len(), 4);
         assert_eq!(r.push(&ps[0]), vec![]);
         assert_eq!(r.push(&otra[1]), vec![]);
         assert_eq!(r.push(&ps[0]), vec![]);
