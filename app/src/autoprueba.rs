@@ -660,6 +660,8 @@ fn many_reconnects(c: &mut Client, out: &Path, st: &Store, host_id: &str) {
     let mut good = 0;
     let mut why = String::new();
     for i in 0..n {
+        // (el servidor deja pocas conexiones por minuto: una cada 9 s como mucho)
+        let lap = Instant::now();
         let Some(join) = wait_for(Duration::from_secs(20), || crate::account::my_pcs().into_iter().find(|p| p.id == host_id).and_then(|p| p.join)) else {
             why = "no se ve el PC2".into();
             break;
@@ -690,6 +692,7 @@ fn many_reconnects(c: &mut Client, out: &Path, st: &Store, host_id: &str) {
             break;
         }
         good += 1;
+        std::thread::sleep(Duration::from_secs(9).saturating_sub(lap.elapsed()));
     }
     if n > 0 {
         c.check("reconectar muchas veces", good == n, format!("{good} de {n} {why}"));
