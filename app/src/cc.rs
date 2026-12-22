@@ -93,6 +93,13 @@ impl RateController {
         }
     }
 
+    /// Entra en un vídeo que ya va a `kbps` para otros: empieza por ahí (o por su máximo) y no por el
+    /// arranque prudente, que les bajaba la calidad a todos durante varios segundos. Si su red no lo
+    /// aguanta, baja a los 300 ms como siempre.
+    pub fn join(&mut self, kbps: u32) {
+        self.kbps = self.kbps.max(kbps as f64).min(self.max_kbps as f64);
+    }
+
     pub fn decision(&self) -> Decision {
         Decision { kbps: self.kbps.round() as u32, fec_pct: self.fec_pct(), level: self.level, fps_div: self.fps_div, fec_min: self.fec_min() }
     }
@@ -261,6 +268,32 @@ mod tests {
         assert_eq!(d.kbps, 15_000);
         assert_eq!(d.fec_pct, 5);
         assert_eq!(d.level, 0);
+    }
+
+    #[test]
+    fn el_segundo_invitado_no_baja_la_calidad() {
+        let t0 = Instant::now();
+        let ms = |i: u64| t0 + Duration::from_millis(100 * i);
+        // el vídeo va a 15 Mbps; entra otro con la misma red: ni un momento por debajo
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        c.join(15_000);
+        let mut d = c.decision();
+        assert_eq!(d.kbps, 15_000);
+        for i in 1..=100 {
+            d = c.on_feedback(&fb(500, 0, 15_000.0, 2), 15_000.0, ms(i));
+            assert!(d.kbps >= 14_900 && d.level == 0, "{d:?}");
+        }
+        // el vídeo va peor que el arranque prudente, o por encima de su máximo
+        let mut c = RateController::new(10_000, (1920, 1080), 60, t0);
+        c.join(2_000);
+        assert_eq!(c.decision().kbps, 7_000);
+        c.join(40_000);
+        assert_eq!(c.decision().kbps, 10_000);
+        // su red solo da 4 Mbps: baja a lo que da en menos de un segundo
+        for i in 1..=8 {
+            d = c.on_feedback(&fb(340, 60, 4_000.0, 60), d.kbps as f64, ms(i));
+        }
+        assert!(d.kbps <= 4_000, "{d:?}");
     }
 
     #[test]

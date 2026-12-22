@@ -2663,6 +2663,8 @@ struct Sink {
     /// Bytes realmente enviados desde el último informe (para distinguir "red llena" de "nada que enviar").
     sent_bytes: u64,
     sent_t: Instant,
+    /// Cuándo entró.
+    since: Instant,
     /// Desde cuándo va muy por debajo del resto.
     behind: Option<Instant>,
     /// Para el reenvío entre invitados.
@@ -2695,6 +2697,7 @@ impl Sink {
             last_rfi: None,
             sent_bytes: 0,
             sent_t: Instant::now(),
+            since: Instant::now(),
             behind: None,
             id: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -3262,8 +3265,13 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     loop {
         vigia.beat();
         // ---- Invitados que entran en esta captura (ven lo mismo) y los que se van.
-        for s in std::mem::take(&mut *group.joining.lock().unwrap()) {
-            info!("captura compartida: entra otro invitado ({} en total)", sinks.len() + 1);
+        for mut s in std::mem::take(&mut *group.joining.lock().unwrap()) {
+            // (empieza a la calidad que ya llevan los demás: si no, se la bajaba a todos)
+            if !sinks.is_empty() {
+                s.rc.join(decision.kbps);
+                s.decision = s.rc.decision();
+            }
+            info!("captura compartida: entra otro invitado ({} en total) · el vídeo va a {} kbps y este empieza a {}", sinks.len() + 1, decision.kbps, s.decision.kbps);
             if let Some(h) = hw.as_ref().filter(|_| !skel_tried && s.hello.skel) {
                 skel_tried = true;
                 match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
@@ -3368,7 +3376,8 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 sk.decision = sk.rc.on_feedback(fb, sent_kbps, Instant::now());
             }
         }
-        // Uno que va muy por debajo del resto (menos de la mitad, 5 s seguidos) no los arrastra:
+        // Uno que va muy por debajo del resto (menos de la mitad, 5 s seguidos; 2 s si acaba de
+        // entrar) no los arrastra:
         // pasa a tener su propia captura, con su calidad (dos niveles, como el «simulcast»).
         if got_fb && sinks.len() > 1 {
             let best = sinks.iter().map(|s| s.decision.video_kbps()).max().unwrap_or(0);
@@ -3384,7 +3393,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                     sk.behind = None;
                 }
             }
-            if let Some(i) = sinks.iter().position(|s| s.behind.is_some_and(|t| t.elapsed() > Duration::from_secs(5))) {
+            if let Some(i) = sinks.iter().position(|s| s.behind.is_some_and(|t| t.elapsed() > Duration::from_secs(if s.since.elapsed() < Duration::from_secs(15) { 2 } else { 5 }))) {
                 info!("captura compartida: un invitado va muy por debajo del resto ({} de {} kbps): pasa a tener su propia captura", sinks[i].decision.video_kbps(), best);
                 detach(sinks, i);
             }

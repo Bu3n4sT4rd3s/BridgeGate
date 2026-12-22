@@ -365,6 +365,15 @@ pub fn skel_packets(cur: &SkelFrame, prev: Option<&SkelFrame>) -> Vec<Vec<u8>> {
     out
 }
 
+/// Caudal que hay que pedirle al codificador del esqueleto para que salgan `kbps` de verdad: él
+/// reparte como si llegaran siempre `fps` imágenes, y un juego a 30 (o la red a media velocidad)
+/// dejaba el esqueleto a la mitad. Tope: que cada imagen quepa en un paquete con su copia.
+pub fn skel_enc_kbps(kbps: u32, fps: u32, real_fps: f64) -> u32 {
+    let fps = fps.max(1) as f64;
+    let top = (MAX_PAYLOAD / 2 - 60) as f64 * 8.0 * fps / 1000.0;
+    (kbps as f64 * fps / real_fps.clamp(5.0, fps)).min(top.max(kbps as f64)).round() as u32
+}
+
 /// Una imagen sola: en un paquete si cabe; si no, troceada.
 fn skel_alone(cur: &SkelFrame) -> Vec<Vec<u8>> {
     let mut one = Vec::with_capacity(MAX_PAYLOAD);
@@ -1197,6 +1206,18 @@ impl InputReceiver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn caudal_del_esqueleto_segun_los_fps() {
+        assert_eq!(skel_enc_kbps(200, 60, 60.0), 200);
+        assert_eq!(skel_enc_kbps(100, 60, 30.0), 200);
+        assert_eq!(skel_enc_kbps(200, 120, 60.0), 400);
+        // dos imágenes caben siempre en un paquete, por pocos fps que haya
+        for (k, fps, real) in [(200, 60, 30.0), (200, 60, 1.0), (100, 30, 10.0), (200, 144, 20.0)] {
+            let per_frame = skel_enc_kbps(k, fps, real) as usize * 1000 / 8 / fps as usize;
+            assert!(1 + 2 * (SKEL_HEAD + per_frame) <= MAX_PAYLOAD || skel_enc_kbps(k, fps, real) == k, "{k} {fps} {real}: {per_frame}");
+        }
+    }
+
     #[test]
     fn esqueleto_paquetes() {
         use super::*;

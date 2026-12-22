@@ -201,18 +201,43 @@ float4 pr(float4 pos : SV_Position) : SV_Target {
     float ok = saturate((s0 * 0.8 - best) / (s0 * 0.3 + 0.0001)) * saturate((0.09 - best) / 0.04);
     return float4(bo, ok, 1);
 }
+// ---- Bordes de las adivinadas (sim11.py): sin esto, a la tercera seguida se rompían en bloques.
+// mediana de los vectores, con la confianza de cada punto
+float4 px(float4 pos : SV_Position) : SV_Target { return float4(pm(pos).xy, vec.Load(int3(pos.xy, 0)).z, 1); }
+// media con los vecinos que se mueven parecido; lo quieto (el marcador, la mira) ni se toca ni cuenta
+float4 pv(float4 pos : SV_Position) : SV_Target {
+    int2 top = int2(vdim()) - 1;
+    float3 v = vec.Load(int3(pos.xy, 0)).xyz;
+    if (dot(abs(v.xy), 1) < 1) return float4(0, 0, v.z, 1);
+    float3 s = 0;
+    [unroll] for (int k = 0; k < 25; k++) {
+        float3 n = vec.Load(int3(clamp(int2(pos.xy) + int2(k5(k)) * 2, int2(0, 0), top), 0)).xyz;
+        float w = (dot(abs(n.xy - v.xy), 1) <= 4 && dot(abs(n.xy), 1) >= 1) ? n.z + 0.05 : 0;
+        s += float3(n.xy, 1) * w;
+    }
+    return float4(s.xy / s.z, v.z, 1);
+}
+// confianza suavizada. Si de donde se copia no se mueve igual —el marcador, una barra negra, la
+// mano—, no es lo mismo: mejor lo que había aquí (si no, se arrastraban trozos de lo quieto)
+float4 pc(float4 pos : SV_Position) : SV_Target {
+    int2 top = int2(vdim()) - 1;
+    float q = 0;
+    [unroll] for (int k = 0; k < 25; k++) {
+        int2 p = clamp(int2(pos.xy) + int2(k5(k)), int2(0, 0), top);
+        float3 v = vec.Load(int3(p, 0)).xyz;
+        float2 v2 = vec.Load(int3(clamp(int2(p + 0.5 + v.xy * opt.y * 0.5), int2(0, 0), top), 0)).xy;
+        q += dot(abs(v2 - v.xy), 1) <= max(3, dot(abs(v.xy), 1) * 0.5) ? v.z : 0;
+    }
+    return float4(vec.Load(int3(pos.xy, 0)).xy, q / 25, 1);
+}
 float4 pw(float4 pos : SV_Position) : SV_Target {
     float2 p = pos.xy;
     float4 d = det.Load(int3(p, 0));
     if (p.x < rect.x || p.y < rect.y || p.x >= rect.z || p.y >= rect.w) return d;
     float2 f = (p - rect.xy) / (rect.zw - rect.xy);
-    float3 v = vec.Load(int3(f * float2(240, 135), 0)).xyz;
-    float2 p2 = clamp(p + v.xy * opt.y * (rect.zw - rect.xy) / LS, rect.xy + 0.5, rect.zw - 0.5);
-    // (si de donde se copia no se mueve igual —el marcador, una barra negra, la mano—, no es lo mismo:
-    // mejor lo que había aquí; si no, se arrastraban trozos de lo que está quieto)
-    float2 v2 = vec.Load(int3((p2 - rect.xy) / (rect.zw - rect.xy) * float2(240, 135), 0)).xy;
-    float same = dot(abs(v2 - v.xy), 1) <= max(3, dot(abs(v.xy), 1) * 0.5) ? 1 : 0;
-    return float4(lerp(d.rgb, det.SampleLevel(smp, p2 / win.xy, 0).rgb, v.z * same), 1);
+    float2 v = vec.Load(int3(f * float2(240, 135), 0)).xy;
+    float2 p2 = clamp(p + v * opt.y * (rect.zw - rect.xy) / LS, rect.xy + 0.5, rect.zw - 0.5);
+    return float4(lerp(d.rgb, det.SampleLevel(smp, p2 / win.xy, 0).rgb, vec.SampleLevel(smp, f, 0).z), 1);
 }
 // ---- Esqueleto: los vectores van del esqueleto de ahora al de la imagen buena.
 // ¿encaja de verdad lo movido? (en color, en un entorno de 5×5) → confianza
@@ -319,6 +344,8 @@ struct Guess {
     g3: [FlowTex; 2],
     g2: [FlowTex; 2],
     flow: FlowTex,
+    /// Adivinar: vectores con la mediana, promediados y con la confianza suavizada.
+    smooth: [FlowTex; 3],
     /// Esqueleto: vectores con su confianza, y suavizada.
     conf: [FlowTex; 2],
     /// Captura de la imagen buena de la que son los vectores (para no medirlos otra vez).
@@ -328,7 +355,7 @@ struct Guess {
     times: u32,
 }
 
-const PASSES: [PCSTR; 11] = [s!("pl"), s!("pd1"), s!("pd2"), s!("pg"), s!("pm"), s!("pq"), s!("pr"), s!("pw"), s!("pe"), s!("pb"), s!("pz")];
+const PASSES: [PCSTR; 14] = [s!("pl"), s!("pd1"), s!("pd2"), s!("pg"), s!("pm"), s!("pq"), s!("pr"), s!("pw"), s!("pe"), s!("pb"), s!("pz"), s!("px"), s!("pv"), s!("pc")];
 
 /// Una pasada a pantalla completa de `out`.
 #[allow(clippy::too_many_arguments)]
@@ -383,7 +410,7 @@ impl Guess {
             })
             .collect::<Result<Vec<_>>>()?;
         let t = |s| flow_texture(device, s);
-        Ok(Self { ps, now: [t(L0)?, t(L1)?, t(L2)?], prev: [t(L0)?, t(L1)?, t(L2)?], g3: [t(L3)?, t(L3)?], g2: [t(L2)?, t(L2)?], flow: t(L1)?, conf: [t(L0)?, t(L0)?], done: 0, timer: GpuTimer::new(device)?, slow: 0, times: 0 })
+        Ok(Self { ps, now: [t(L0)?, t(L1)?, t(L2)?], prev: [t(L0)?, t(L1)?, t(L2)?], g3: [t(L3)?, t(L3)?], g2: [t(L2)?, t(L2)?], flow: t(L1)?, smooth: [t(L1)?, t(L1)?, t(L1)?], conf: [t(L0)?, t(L0)?], done: 0, timer: GpuTimer::new(device)?, slow: 0, times: 0 })
     }
 }
 
@@ -695,9 +722,13 @@ impl Zonas {
             }
             if g.done != self.det_cap {
                 g.motion(c, &det.0.srv, &prev.0.srv);
+                pass(c, &g.ps[11], &g.smooth[0].2, L1, [None, None, None, Some(&g.flow.1)]);
+                pass(c, &g.ps[12], &g.smooth[1].2, L1, [None, None, None, Some(&g.smooth[0].1)]);
                 g.done = self.det_cap;
             }
-            pass(c, &g.ps[7], rtv, win, [Some(&det.0.srv), None, None, Some(&g.flow.1)]);
+            // (la confianza depende de cuánto se adelanta: cada vez)
+            pass(c, &g.ps[13], &g.smooth[2].2, L1, [None, None, None, Some(&g.smooth[1].1)]);
+            pass(c, &g.ps[7], rtv, win, [Some(&det.0.srv), None, None, Some(&g.smooth[2].1)]);
             if timed {
                 g.timer.stop(c);
             }
