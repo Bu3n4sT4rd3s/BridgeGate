@@ -210,13 +210,45 @@ float4 pw(float4 pos : SV_Position) : SV_Target {
     float2 p2 = clamp(p + v.xy * opt.y * (rect.zw - rect.xy) / LS, rect.xy + 0.5, rect.zw - 0.5);
     return float4(lerp(d.rgb, det.SampleLevel(smp, p2 / win.xy, 0).rgb, v.z), 1);
 }
+// ---- Esqueleto: los vectores van del esqueleto de ahora al de la imagen buena.
+// ¿encaja de verdad lo movido? (en color, en un entorno de 5×5) → confianza
+float4 pe(float4 pos : SV_Position) : SV_Target {
+    float2 v = vec.SampleLevel(smp, pos.xy / LS, 0).xy;
+    float e = 0;
+    [unroll] for (int k = 0; k < 9; k++) {
+        float2 q = pos.xy + k3(k) * 1.5;
+        e += dot(abs(now.SampleLevel(smp, q / LS, 0).rgb - refs.SampleLevel(smp, (q + v) / LS, 0).rgb), 1.0 / 27);
+    }
+    return float4(v, 1 - saturate((e - 0.03) / 0.04), 1);
+}
+// confianza suavizada (sin cortes entre lo nítido y lo borroso)
+float4 pb(float4 pos : SV_Position) : SV_Target {
+    float q = 0;
+    [unroll] for (int k = 0; k < 9; k++) q += vec.SampleLevel(smp, (pos.xy + k3(k) * 2.25) / LS, 0).z;
+    return float4(vec.Load(int3(pos.xy, 0)).xy, q / 9, 1);
+}
+// pintado: la imagen buena, movida y con la luz del esqueleto; donde no encaja, el esqueleto
+float4 pz(float4 pos : SV_Position) : SV_Target {
+    float2 p = pos.xy;
+    if (p.x < rect.x || p.y < rect.y || p.x >= rect.z || p.y >= rect.w) return det.Load(int3(p, 0));
+    float2 uv = zsrc.xy + (p - rect.xy) / (rect.zw - rect.xy) * (zsrc.zw - zsrc.xy);
+    float3 n = now.SampleLevel(smp, uv, 0).rgb;
+    float3 v = vec.SampleLevel(smp, uv, 0).xyz;
+    float2 uv2 = uv + v.xy / LS;
+    float2 p2 = rect.xy + (uv2 - zsrc.xy) / (zsrc.zw - zsrc.xy) * (rect.zw - rect.xy);
+    // (de fuera de la imagen no hay nada que traer)
+    if (p2.x < rect.x || p2.y < rect.y || p2.x >= rect.z || p2.y >= rect.w) return float4(n, 1);
+    float3 w = det.SampleLevel(smp, p2 / win.xy, 0).rgb;
+    w = saturate(w + clamp(n - refs.SampleLevel(smp, uv2, 0).rgb, -0.08, 0.08) * 0.7);
+    return float4(lerp(n, w, v.z), 1);
+}
 "#;
 const L0: (u32, u32) = (480, 270);
 const L1: (u32, u32) = (240, 135);
 const L2: (u32, u32) = (120, 68);
 const L3: (u32, u32) = (60, 34);
 /// Lo que puede tardar la gráfica en medir el movimiento; si se pasa dos veces, no se adivina más.
-const GUESS_MAX_MS: f64 = 12.0;
+const GUESS_MAX_MS: f64 = 14.0;
 
 type FlowTex = (ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11RenderTargetView);
 
@@ -283,6 +315,8 @@ struct Guess {
     g3: [FlowTex; 2],
     g2: [FlowTex; 2],
     flow: FlowTex,
+    /// Esqueleto: vectores con su confianza, y suavizada.
+    conf: [FlowTex; 2],
     /// Captura de la imagen buena de la que son los vectores (para no medirlos otra vez).
     done: u64,
     timer: GpuTimer,
@@ -290,9 +324,39 @@ struct Guess {
     times: u32,
 }
 
-const PASSES: [PCSTR; 8] = [s!("pl"), s!("pd1"), s!("pd2"), s!("pg"), s!("pm"), s!("pq"), s!("pr"), s!("pw")];
+const PASSES: [PCSTR; 11] = [s!("pl"), s!("pd1"), s!("pd2"), s!("pg"), s!("pm"), s!("pq"), s!("pr"), s!("pw"), s!("pe"), s!("pb"), s!("pz")];
+
+/// Una pasada a pantalla completa de `out`.
+#[allow(clippy::too_many_arguments)]
+fn pass(c: &ID3D11DeviceContext, ps: &ID3D11PixelShader, out: &ID3D11RenderTargetView, size: (u32, u32), t: [Option<&ID3D11ShaderResourceView>; 4]) {
+    unsafe {
+        c.OMSetRenderTargets(Some(&[Some(out.clone())]), None);
+        c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: size.0 as f32, Height: size.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
+        c.PSSetShader(ps, None);
+        c.PSSetShaderResources(0, Some(&t.map(|v| v.cloned())));
+        c.Draw(4, 0);
+        c.PSSetShaderResources(0, Some(&[None, None, None, None]));
+        c.OMSetRenderTargets(None, None);
+    }
+}
 
 impl Guess {
+    /// Mide el movimiento entre dos imágenes (de `a` a `b`) y lo deja en `flow`. La zona de cada una
+    /// la dicen las constantes (`rect` y `win`).
+    fn motion(&self, c: &ID3D11DeviceContext, a: &ID3D11ShaderResourceView, b: &ID3D11ShaderResourceView) {
+        let ps = &self.ps;
+        for (src, l) in [(a, &self.now), (b, &self.prev)] {
+            pass(c, &ps[0], &l[0].2, L0, [Some(src), None, None, None]);
+            pass(c, &ps[1], &l[1].2, L1, [None, Some(&l[0].1), None, None]);
+            pass(c, &ps[2], &l[2].2, L2, [None, Some(&l[1].1), None, None]);
+        }
+        pass(c, &ps[3], &self.g3[0].2, L3, [None, Some(&self.now[2].1), Some(&self.prev[2].1), None]);
+        pass(c, &ps[4], &self.g3[1].2, L3, [None, None, None, Some(&self.g3[0].1)]);
+        pass(c, &ps[5], &self.g2[0].2, L2, [None, Some(&self.now[1].1), Some(&self.prev[1].1), Some(&self.g3[1].1)]);
+        pass(c, &ps[4], &self.g2[1].2, L2, [None, None, None, Some(&self.g2[0].1)]);
+        pass(c, &ps[6], &self.flow.2, L1, [None, Some(&self.now[0].1), Some(&self.prev[0].1), Some(&self.g2[1].1)]);
+    }
+
     /// Compila los sombreadores en otro hilo (tarda: en el arranque retrasaba la primera imagen).
     fn compile_async() -> std::sync::mpsc::Receiver<Result<Vec<Vec<u8>>>> {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -315,7 +379,7 @@ impl Guess {
             })
             .collect::<Result<Vec<_>>>()?;
         let t = |s| flow_texture(device, s);
-        Ok(Self { ps, now: [t(L0)?, t(L1)?, t(L2)?], prev: [t(L0)?, t(L1)?, t(L2)?], g3: [t(L3)?, t(L3)?], g2: [t(L2)?, t(L2)?], flow: t(L1)?, done: 0, timer: GpuTimer::new(device)?, slow: 0, times: 0 })
+        Ok(Self { ps, now: [t(L0)?, t(L1)?, t(L2)?], prev: [t(L0)?, t(L1)?, t(L2)?], g3: [t(L3)?, t(L3)?], g2: [t(L2)?, t(L2)?], flow: t(L1)?, conf: [t(L0)?, t(L0)?], done: 0, timer: GpuTimer::new(device)?, slow: 0, times: 0 })
     }
 }
 
@@ -472,7 +536,7 @@ impl Zonas {
                 prev: None,
                 prev_cap: 0,
                 guess: None,
-                guess_rx: (!std::env::var("PUENTE_ESQUELETO_ADIVINAR").is_ok_and(|v| v == "0")).then(Guess::compile_async),
+                guess_rx: Some(Guess::compile_async()),
                 painted: 0,
             })
         }
@@ -555,23 +619,27 @@ impl Zonas {
         if !self.det_ok || !self.ref_ok || self.det.as_ref().is_none_or(|d| d.1 != win) {
             return Ok(false);
         }
-        self.draw(rtv, win, rect, zsrc, i, reference)?;
+        self.poll();
+        if self.guess.is_some() && self.use_flow {
+            self.draw_levels(rtv, win, rect, zsrc, i, &reference);
+        } else {
+            // (aún compilando, o la gráfica no llega: la versión sencilla)
+            self.draw(rtv, win, rect, zsrc, i, reference)?;
+        }
         self.painted += 1;
         Ok(true)
     }
 
-    /// No llega nada (ni detalle ni esqueleto): adivina la imagen siguiente siguiendo el movimiento
-    /// que había entre las dos últimas imágenes buenas, `ahead_us` por delante de la última.
-    /// `false` si no se puede.
-    pub fn paint_guess(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, ahead_us: u64) -> Result<bool> {
+    /// Recoge los sombreadores cuando están y vigila lo que tarda la gráfica.
+    fn poll(&mut self) {
         if let Some(r) = self.guess_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.guess_rx = None;
             match r.and_then(|code| Guess::new(&self.device, &code)) {
                 Ok(g) => {
-                    tracing::info!("esqueleto: imágenes adivinadas listas");
+                    tracing::info!("esqueleto: movimiento por niveles listo");
                     self.guess = Some(g);
                 }
-                Err(e) => tracing::warn!("esqueleto: sin imágenes adivinadas ({e:#})"),
+                Err(e) => tracing::warn!("esqueleto: sin movimiento por niveles ({e:#})"),
             }
         }
         if let Some(g) = self.guess.as_mut()
@@ -579,14 +647,22 @@ impl Zonas {
         {
             g.times += 1;
             g.slow += (ms > GUESS_MAX_MS) as u32;
-            if g.times <= 10 {
-                tracing::info!("esqueleto: medir el movimiento para adivinar: {ms:.1} ms en la gráfica");
+            if g.times <= 10 || g.times % 25 == 0 {
+                tracing::info!("esqueleto: medir el movimiento y pintar: {ms:.1} ms en la gráfica");
             }
             if g.slow >= 2 {
-                tracing::warn!("esqueleto: la gráfica no llega a adivinar ({ms:.1} ms): se deja de hacer");
+                tracing::warn!("esqueleto: la gráfica no llega a medir el movimiento ({ms:.1} ms): se deja de hacer");
                 self.guess = None;
+                self.use_flow = false;
             }
         }
+    }
+
+    /// No llega nada (ni detalle ni esqueleto): adivina la imagen siguiente siguiendo el movimiento
+    /// que había entre las dos últimas imágenes buenas, `ahead_us` por delante de la última.
+    /// `false` si no se puede.
+    pub fn paint_guess(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, ahead_us: u64) -> Result<bool> {
+        self.poll();
         let gap = self.det_cap.saturating_sub(self.prev_cap);
         // (dos imágenes buenas seguidas: con un hueco grande en medio, el movimiento ya no se parece)
         if !self.det_ok || self.prev_cap == 0 || !(4_000..=120_000).contains(&gap) {
@@ -609,39 +685,58 @@ impl Zonas {
             c.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
             c.OMSetBlendState(None, None, 0xffff_ffff);
-            let pass = |ps: &ID3D11PixelShader, out: &ID3D11RenderTargetView, size: (u32, u32), t: [Option<&ID3D11ShaderResourceView>; 4]| {
-                c.OMSetRenderTargets(Some(&[Some(out.clone())]), None);
-                c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: size.0 as f32, Height: size.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
-                c.PSSetShader(ps, None);
-                c.PSSetShaderResources(0, Some(&t.map(|v| v.cloned())));
-                c.Draw(4, 0);
-                c.PSSetShaderResources(0, Some(&[None, None, None, None]));
-                c.OMSetRenderTargets(None, None);
-            };
-            let ps = &g.ps;
+            let timed = !g.timer.pending;
+            if timed {
+                g.timer.start(c);
+            }
             if g.done != self.det_cap {
-                let timed = !g.timer.pending;
-                if timed {
-                    g.timer.start(c);
-                }
-                for (src, l) in [(&det.0.srv, &g.now), (&prev.0.srv, &g.prev)] {
-                    pass(&ps[0], &l[0].2, L0, [Some(src), None, None, None]);
-                    pass(&ps[1], &l[1].2, L1, [None, Some(&l[0].1), None, None]);
-                    pass(&ps[2], &l[2].2, L2, [None, Some(&l[1].1), None, None]);
-                }
-                pass(&ps[3], &g.g3[0].2, L3, [None, Some(&g.now[2].1), Some(&g.prev[2].1), None]);
-                pass(&ps[4], &g.g3[1].2, L3, [None, None, None, Some(&g.g3[0].1)]);
-                pass(&ps[5], &g.g2[0].2, L2, [None, Some(&g.now[1].1), Some(&g.prev[1].1), Some(&g.g3[1].1)]);
-                pass(&ps[4], &g.g2[1].2, L2, [None, None, None, Some(&g.g2[0].1)]);
-                pass(&ps[6], &g.flow.2, L1, [None, Some(&g.now[0].1), Some(&g.prev[0].1), Some(&g.g2[1].1)]);
-                if timed {
-                    g.timer.stop(c);
-                }
+                g.motion(c, &det.0.srv, &prev.0.srv);
                 g.done = self.det_cap;
             }
-            pass(&ps[7], rtv, win, [Some(&det.0.srv), None, None, Some(&g.flow.1)]);
+            pass(c, &g.ps[7], rtv, win, [Some(&det.0.srv), None, None, Some(&g.flow.1)]);
+            if timed {
+                g.timer.stop(c);
+            }
         }
         Ok(true)
+    }
+
+    /// El esqueleto `i` del anillo, por niveles: de dónde viene cada zona, cuánto encaja y pintado.
+    fn draw_levels(&mut self, rtv: &ID3D11RenderTargetView, win: (u32, u32), rect: RECT, zsrc: RECT, i: usize, reference: &ID3D11ShaderResourceView) {
+        let (Some(det), Some(g)) = (self.det.as_ref(), self.guess.as_mut()) else { return };
+        let (sw, sh) = (self.skel_size.0 as f32, self.skel_size.1 as f32);
+        let now = &self.ring[i].1.srv;
+        let c = &self.ctx;
+        let mut cb = [0f32; 20];
+        let mut set = |r: [f32; 4], w: (f32, f32)| {
+            cb[..4].copy_from_slice(&r);
+            cb[4..8].copy_from_slice(&[zsrc.left as f32 / sw, zsrc.top as f32 / sh, zsrc.right as f32 / sw, zsrc.bottom as f32 / sh]);
+            cb[12..14].copy_from_slice(&[w.0, w.1]);
+            unsafe { c.UpdateSubresource(&self.cb, 0, None, cb.as_ptr() as *const _, 0, 0) };
+        };
+        unsafe {
+            c.IASetInputLayout(None);
+            c.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            c.VSSetShader(&self.vs, None);
+            c.PSSetConstantBuffers(0, Some(&[Some(self.cb.clone())]));
+            c.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            c.OMSetBlendState(None, None, 0xffff_ffff);
+        }
+        let timed = !g.timer.pending;
+        if timed {
+            g.timer.start(c);
+        }
+        // (el movimiento, entre los dos esqueletos enteros)
+        set([0.0, 0.0, sw, sh], (sw, sh));
+        g.motion(c, now, reference);
+        g.done = 0; // (los vectores ya no son los de adivinar)
+        pass(c, &g.ps[8], &g.conf[0].2, L0, [None, Some(now), Some(reference), Some(&g.flow.1)]);
+        pass(c, &g.ps[9], &g.conf[1].2, L0, [None, None, None, Some(&g.conf[0].1)]);
+        set([rect.left as f32, rect.top as f32, rect.right as f32, rect.bottom as f32], (win.0 as f32, win.1 as f32));
+        pass(c, &g.ps[10], rtv, win, [Some(&det.0.srv), Some(now), Some(reference), Some(&g.conf[1].1)]);
+        if timed {
+            g.timer.stop(c);
+        }
     }
 
     /// Las dos pasadas: `now_i` = esqueleto de ahora (del anillo), `refs` = el de la imagen buena.

@@ -2417,7 +2417,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let sw = GetSystemMetrics(SM_CXSCREEN);
                     let sh = GetSystemMetrics(SM_CYSCREEN);
                     // (grabando lo que se pinta: más grande, para poder juzgar cómo se ve)
-                    let (w, h) = if std::env::var_os("PUENTE_PRUEBA_FILM").is_some() { (976, 579) } else { (480, 270) };
+                    let (w, h) = if std::env::var_os("PUENTE_PRUEBA_GRANDE").is_some() {
+                        (sw, sh) // (toda la pantalla: para medir lo que cuesta de verdad en la gráfica)
+                    } else if std::env::var_os("PUENTE_PRUEBA_FILM").is_some() {
+                        (976, 579)
+                    } else {
+                        (480, 270)
+                    };
                     let _ = SetWindowPos(hwnd, None, (sw - w).max(0), (k * h).min((sh - h).max(0)), w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                     // (prueba: la ventana delante, como al jugar; para ver si los parones de la
