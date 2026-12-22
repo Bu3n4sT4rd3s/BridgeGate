@@ -355,4 +355,37 @@ mod tests {
         assert_eq!(fit((320, 240), (640, 360)), (80, 0, 480, 360)); // 4:3: bandas a los lados
         assert_eq!(fit((1280, 548), (1280, 720)), (0, 86, 1280, 548)); // 21:9: arriba y abajo
     }
+
+    /// Con vídeo de verdad: PUENTE_TROZOS=a.h265,b.h265… (HEVC Annex B) y PUENTE_JUNTO=salida.h264.
+    #[test]
+    #[ignore = "necesita archivos"]
+    fn de_verdad() {
+        let mut parts = Vec::new();
+        let mut t = 0;
+        for f in std::env::var("PUENTE_TROZOS").unwrap().split(',') {
+            unsafe {
+                let mut fc = std::ptr::null_mut();
+                assert!(ff::avformat_open_input(&mut fc, CString::new(f).unwrap().as_ptr(), std::ptr::null(), std::ptr::null_mut()) >= 0);
+                ff::avformat_find_stream_info(fc, std::ptr::null_mut());
+                let par = (**(*fc).streams).codecpar;
+                let size = ((*par).width as u32, (*par).height as u32);
+                let mut pkt = ff::av_packet_alloc();
+                let mut v = Vec::new();
+                while ff::av_read_frame(fc, pkt) >= 0 {
+                    v.push((t, (*pkt).flags & ff::AV_PKT_FLAG_KEY as i32 != 0, std::slice::from_raw_parts((*pkt).data, (*pkt).size as usize).to_vec()));
+                    t += 1_000_000 / 30;
+                    ff::av_packet_unref(pkt);
+                }
+                ff::av_packet_free(&mut pkt);
+                ff::avformat_close_input(&mut fc);
+                println!("{f}: {size:?}, {} fotogramas", v.len());
+                parts.push((Format { codec: "hevc".into(), size }, v));
+            }
+        }
+        let n: usize = parts.iter().map(|p| p.1.len()).sum();
+        let t0 = std::time::Instant::now();
+        let (fmt, out) = unify(&parts).unwrap();
+        println!("{n} → {} fotogramas, {:?}, {} KB, {:.1} s", out.len(), fmt.size, out.iter().map(|f| f.2.len()).sum::<usize>() / 1024, t0.elapsed().as_secs_f32());
+        std::fs::write(std::env::var("PUENTE_JUNTO").unwrap(), out.iter().flat_map(|f| f.2.clone()).collect::<Vec<u8>>()).unwrap();
+    }
 }
