@@ -43,6 +43,10 @@ on:
         description: "Provocar pausas de la radio en el PC1, como un móvil en mala racha"
         type: boolean
         default: false
+      clavado:
+        description: "El PC2 finge que la gráfica se queda clavada 20 s (debe recuperarse solo en unos 6 s)"
+        type: boolean
+        default: false
       latido:
         description: "Medir tramos alternos con un «latido» cada N ms (2-100) y apuntar cada paquete (red.csv)"
         type: string
@@ -136,6 +140,7 @@ jobs:
             if (-not $v.WaitForExit(120000)) { $v.Kill() }
           }
           Get-NetConnectionProfile | ForEach-Object { Write-Host "red del PC2: $($_.InterfaceAlias) · perfil $($_.NetworkCategory)" }
+          if ("${{ inputs.clavado }}" -eq "true") { $env:PUENTE_PRUEBA_CLAVADO = "1" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc2", "$base\salida", "$base\bin\juego-prueba.exe", $key -PassThru -NoNewWindow
           if (-not $p.WaitForExit(960000)) { $p.Kill(); Write-Host "::warning::la prueba no acaba en 16 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force

@@ -211,15 +211,22 @@ pub fn av_err(code: i32) -> String {
 /// EAGAIN de FFmpeg (AVERROR(EAGAIN)) sin depender de constantes de libc.
 pub const AVERROR_EAGAIN: i32 = -11;
 
-/// Paso por el que va el bucle de vídeo (para el vigía de host.rs).
-static STEP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-pub fn step(n: u8) {
-    STEP.store(n, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    /// Paso por el que va el bucle de vídeo de este hilo (para el vigía de host.rs).
+    static STEP: std::sync::Arc<std::sync::atomic::AtomicU8> = Default::default();
 }
 
-pub fn step_name() -> &'static str {
-    match STEP.load(std::sync::atomic::Ordering::Relaxed) {
+pub fn step(n: u8) {
+    STEP.with(|s| s.store(n, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// El contador de pasos de este hilo, para mirarlo desde otro.
+pub fn step_of_thread() -> std::sync::Arc<std::sync::atomic::AtomicU8> {
+    STEP.with(|s| s.clone())
+}
+
+pub fn step_name(n: u8) -> &'static str {
+    match n {
         0 => "esperar imagen o cambiar de captura",
         1 => "preparar",
         2 => "pedir superficie",

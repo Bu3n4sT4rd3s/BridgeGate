@@ -2731,6 +2731,10 @@ struct Group {
     joining: Mutex<Vec<Sink>>,
     /// Captura aparte de alguien que salió de una compartida: no se le une nadie.
     private: bool,
+    /// Cómo avisar a cada invitado aunque el hilo de la captura no responda.
+    exits: Mutex<Vec<std::sync::Weak<SinkExit>>>,
+    /// El vigía la dio por perdida: si el hilo vuelve, que acabe sin enviar nada.
+    dead: AtomicBool,
 }
 
 static GROUPS: Mutex<Vec<Arc<Group>>> = Mutex::new(Vec::new());
@@ -2738,6 +2742,17 @@ static GROUPS: Mutex<Vec<Arc<Group>>> = Mutex::new(Vec::new());
 impl Group {
     fn set_key(&self, k: Option<(u32, u32, u32, String)>) {
         *self.key.lock().unwrap() = k;
+    }
+
+    /// El hilo se ha quedado clavado en la gráfica: se le deja y cada invitado arranca otra captura.
+    fn abandon(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        // (primero fuera de la lista: así no entra nadie más)
+        GROUPS.lock().unwrap().retain(|g| !std::ptr::eq(Arc::as_ptr(g), self));
+        for e in self.exits.lock().unwrap().drain(..).filter_map(|e| e.upgrade()) {
+            e.set(Exit::Failed("la gráfica no responde: se arranca otra captura".into()));
+        }
+        drop(std::mem::take(&mut *self.joining.lock().unwrap()));
     }
 
     /// Sin invitados: se cierra (y deja de aceptar a nadie) si tampoco hay nadie esperando para entrar.
@@ -3060,11 +3075,12 @@ fn stream(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>
             let fits = |k: &(u32, u32, u32, String)| (k.0, k.1, k.2) == want && hello.codecs.iter().map(String::as_str).chain(["h264"]).any(|c| c == k.3);
             if let Some(g) = groups.iter().find(|g| g.key.lock().unwrap().as_ref().is_some_and(fits)) {
                 info!("captura compartida: este invitado ve lo mismo que otro y usa su codificación");
+                g.exits.lock().unwrap().push(Arc::downgrade(&exit));
                 g.joining.lock().unwrap().push(sink.take().unwrap());
             }
         }
         if let Some(sink) = sink {
-            let g = Arc::new(Group { key: Mutex::new(None), joining: Mutex::new(Vec::new()), private: !share });
+            let g = Arc::new(Group { key: Mutex::new(None), joining: Mutex::new(Vec::new()), private: !share, exits: Mutex::new(vec![Arc::downgrade(&exit)]), dead: AtomicBool::new(false) });
             GROUPS.lock().unwrap().push(g.clone());
             std::thread::Builder::new().name("captura".into()).spawn(move || run_group(g, sink, monitor))?;
         }
@@ -3089,30 +3105,44 @@ fn stream(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>
     }
 }
 
-/// Captura → conversión → codificación → envío a sus invitados.
 /// Vigía del bucle de vídeo: si deja de dar vueltas, anota en qué paso se ha quedado. (Una vez, tras
-/// reconectar, se quedó esperando algo en la primera imagen, sin ningún error en el registro.)
+/// reconectar, se quedó esperando algo en la primera imagen, sin ningún error en el registro.) Si lleva
+/// 5 s dentro de una llamada a la gráfica, no va a volver: se arranca otra captura.
 struct Vigia {
     last: Arc<std::sync::atomic::AtomicU64>,
     stop: Arc<AtomicBool>,
 }
 
 impl Vigia {
-    fn new() -> Self {
+    fn new(group: Arc<Group>) -> Self {
+        /// Capturas abandonadas (cada una deja un hilo y su codificador colgados: con tope).
+        static LOST: AtomicU32 = AtomicU32::new(0);
         let last = Arc::new(std::sync::atomic::AtomicU64::new(win::now_us()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (l, s) = (last.clone(), stop.clone());
+        let (l, s, step) = (last.clone(), stop.clone(), win::step_of_thread());
         let _ = std::thread::Builder::new().name("vigia-video".into()).spawn(move || {
             let mut told = false;
             while !s.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(500));
                 let ms = win::now_us().saturating_sub(l.load(Ordering::Relaxed)) / 1000;
+                let at = step.load(Ordering::Relaxed);
                 if ms > 2000 && !told {
-                    warn!("vídeo: el bucle lleva {ms} ms parado (paso: {})", win::step_name());
+                    warn!("vídeo: el bucle lleva {ms} ms parado (paso: {})", win::step_name(at));
                     told = true;
                 } else if ms <= 2000 && told {
                     info!("vídeo: el bucle vuelve a andar");
                     told = false;
+                }
+                // (2-9: conversión, NVENC y esqueleto; preparar o cambiar de captura sí puede tardar)
+                if ms > 5000 && (2..=9).contains(&at) && !s.load(Ordering::Relaxed) {
+                    let n = LOST.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n > 3 {
+                        warn!("vídeo: la gráfica se ha quedado clavada {n} veces: no se insiste más");
+                    } else {
+                        warn!("vídeo: clavado en «{}»: se deja esa captura y se arranca otra ({n})", win::step_name(at));
+                        group.abandon();
+                    }
+                    return;
                 }
             }
         });
@@ -3131,12 +3161,19 @@ impl Drop for Vigia {
     }
 }
 
-fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
+/// (prueba) `PUENTE_PRUEBA_CLAVADO`: true una sola vez.
+fn test_stuck() -> bool {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    std::env::var("PUENTE_PRUEBA_CLAVADO").is_ok_and(|v| v == "1") && !DONE.swap(true, Ordering::SeqCst)
+}
+
+/// Captura → conversión → codificación → envío a sus invitados.
+fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     win::step(1);
-    let vigia = Vigia::new();
+    let vigia = Vigia::new(group.clone());
     let hello = sinks[0].hello.clone();
     let shared = sinks[0].shared.clone(); // (solo para arrancar: luego cada invitado tiene lo suyo)
     let mut fps = hello.fps.clamp(10, 240);
@@ -3212,7 +3249,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let mut skel_tried = false;
     if let Some(h) = hw.as_ref().filter(|_| sinks.iter().any(|s| s.hello.skel && !s.relayed)) {
         skel_tried = true;
-        match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
+        match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps, 0)) {
             Ok(e) => {
                 skel_k = e.kbps;
                 skel = Some(e);
@@ -3262,7 +3299,11 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
 
+    let loop_t = Instant::now();
     loop {
+        if group.dead.load(Ordering::SeqCst) {
+            return Ok(()); // (el vigía ya arrancó otra)
+        }
         vigia.beat();
         // ---- Invitados que entran en esta captura (ven lo mismo) y los que se van.
         for mut s in std::mem::take(&mut *group.joining.lock().unwrap()) {
@@ -3274,7 +3315,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             info!("captura compartida: entra otro invitado ({} en total) · el vídeo va a {} kbps y este empieza a {}", sinks.len() + 1, decision.kbps, s.decision.kbps);
             if let Some(h) = hw.as_ref().filter(|_| !skel_tried && s.hello.skel) {
                 skel_tried = true;
-                match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
+                match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps, 0)) {
                     Ok(e) => {
                         skel_k = e.kbps;
                         cfg.skel_kbps = skel_k;
@@ -3436,7 +3477,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 enc.pts_step = d.fps_div as i64;
                 decision = d;
                 if let Some(sk) = skel.as_mut() {
-                    sk.set_kbps(win::esqueleto::kbps_for(d.kbps));
+                    sk.set_kbps(win::esqueleto::kbps_for(d.kbps, sk.kbps));
                     skel_k = sk.kbps;
                 }
             }
@@ -3810,6 +3851,11 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             win::step(3);
             v.blt(&in_views[&in_key], ov, src, picture)?;
             win::step(4);
+            // (prueba: a los 8 s, una vez, la gráfica «se clava» 20 s)
+            if loop_t.elapsed() > Duration::from_secs(8) && test_stuck() {
+                info!("prueba: clavo el bucle de vídeo 20 s");
+                std::thread::sleep(Duration::from_secs(20));
+            }
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };
@@ -3842,6 +3888,9 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             (packets, enc_us, capture_us)
         };
 
+        if group.dead.load(Ordering::SeqCst) {
+            return Ok(()); // (volvió tarde: esa imagen ya no es de esta sesión)
+        }
         win::step(10);
         // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
         // Ritmo de envío: 2,5× lo que de verdad sale del codificador (que a veces se pasa del objetivo)

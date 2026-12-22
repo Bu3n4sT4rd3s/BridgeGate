@@ -18,8 +18,9 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_
 pub const WIDTH: u32 = 480;
 
 /// Caudal del esqueleto según lo que da la red: 200 kbps con más de 4 Mbps (menos del 5 %), si no 100.
-pub fn kbps_for(total_kbps: u32) -> u32 {
-    if total_kbps > 4000 { 200 } else { 100 }
+/// `now`: el de ahora (con margen: cerca de 4 Mbps cambiaba varias veces por segundo).
+pub fn kbps_for(total_kbps: u32, now: u32) -> u32 {
+    if total_kbps > if now >= 200 { 3500 } else { 4300 } { 200 } else { 100 }
 }
 
 /// Tamaño del esqueleto para un vídeo de `out` (par, mínimo 64 de alto).
@@ -144,7 +145,7 @@ impl SkelEnc {
         let ps = crate::net::skel_packets(&f, self.prev.as_ref());
         if ps.len() > 1 && f.key {
             // (normal al empezar: la primera es grande)
-        } else if ps.len() > 1 {
+        } else if f.data.len() > crate::net::MAX_PAYLOAD - 20 {
             warn!("esqueleto: imagen de {} bytes (troceada)", f.data.len());
         }
         self.prev = Some(f);
