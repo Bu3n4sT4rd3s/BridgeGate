@@ -27,6 +27,10 @@ on:
         description: "El anfitrión no es el PC2 sino otro PC que se lanza aparte con la misma clave (p. ej. pcvia con un juego de verdad)"
         type: boolean
         default: false
+      build_pc1:
+        description: "Otra compilación solo para el PC1 (p. ej. 535 o prueba-536; vacío = la misma): versiones distintas"
+        type: string
+        default: ""
       perdidas_ord:
         description: "Pérdidas provocadas en las órdenes de la partida y el chat del PC1 (p. ej. 0.5,1; vacío = ninguna)"
         type: string
@@ -193,8 +197,14 @@ jobs:
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           $h = @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
           # (las de actualización están en borrador: «releases/tags/…» no las ve; hay que listarlas)
-          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" -Headers $h | Where-Object { $_.tag_name -eq "${{ needs.preparar.outputs.tag }}" } | Select-Object -First 1
+          $b1 = "${{ inputs.build_pc1 }}"
+          $tag1 = if ($b1 -match '^prueba-[0-9]+$') { $b1 } elseif ($b1 -match '^[0-9]+$') { "upd-$b1" } else { "${{ needs.preparar.outputs.tag }}" }
+          Write-Host "PC1: $tag1"
+          # (con paréntesis: sin ellos, PowerShell 5 pasa la lista entera como un solo elemento y salía siempre la compilación más nueva)
+          $rel = (Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" -Headers $h) | Where-Object { $_.tag_name -eq $tag1 } | Select-Object -First 1
           $a = $rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
+          if (-not $a -or @($rel.tag_name).Count -ne 1) { Write-Host "::error::no encuentro la compilación $tag1"; exit 1 }
+          Write-Host "PC1 descarga: $($rel.tag_name) · $($a.name)"
           Invoke-WebRequest -UseBasicParsing $a.url -Headers @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/octet-stream" } -OutFile "$base\p.zip"
           Expand-Archive "$base\p.zip" -DestinationPath "$base\bin" -Force
           Set-Content "$base\bin\no-actualizar.txt" "prueba cruzada"
