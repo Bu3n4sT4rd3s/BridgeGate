@@ -166,6 +166,11 @@ impl RateController {
             let host_stuck = sent_kbps < self.kbps * 0.5;
             if loss < 0.05 && (isolated || host_stuck) && !(delivered_kbps > 0.0 && delivered_kbps < sent_kbps * 0.8) {
                 next = next.max(self.proven_kbps * 0.6);
+                // (mandando mucho menos de lo permitido, el retraso no lo causa el vídeo: bajar el
+                // máximo no lo arregla y solo estropeaba la resolución)
+                if sent_kbps < self.kbps * 0.3 {
+                    next = next.max(self.kbps * 0.9);
+                }
             }
             self.kbps = next;
             self.last_decrease = Some(now);

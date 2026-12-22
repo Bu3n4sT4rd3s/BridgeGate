@@ -39,6 +39,17 @@ pub struct Link {
     /// Ráfagas (Gilbert-Elliott): probabilidad de entrar en ráfaga por paquete y longitud media.
     pub burst_p: f64,
     pub burst_len: f64,
+    /// Pausas de la radio (punto de acceso del móvil que mira otros canales): si en ese segundo no
+    /// pasa nada, cuándo vuelve. Lo retenido sale de golpe después.
+    pub pause: fn(f64) -> Option<f64>,
+}
+
+/// Rachas como las medidas con el móvil de verdad (pruebas 56 y 57): 3 s de cada 10, pausas de
+/// 150 ms cada 180.
+fn hotspot(t: f64) -> Option<f64> {
+    let (cycle, inside) = ((t % 10.0) / 0.18, (5.0..8.0).contains(&(t % 10.0)));
+    let part = cycle.fract() * 0.18;
+    (inside && part < 0.15).then(|| t + 0.15 - part)
 }
 
 /// Qué hace el emisor/receptor (para comparar variantes).
@@ -168,7 +179,10 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
                     bytes_total += bytes as u64;
                     // enlace: cola del router
                     let cap = (link.kbps)(t as f64 / 1e6).max(50.0);
-                    let start = link_free_us.max(t);
+                    let mut start = link_free_us.max(t);
+                    if let Some(end) = (link.pause)(start as f64 / 1e6) {
+                        start = (end * 1e6) as u64 + 1;
+                    }
                     if (start - t) as f64 / 1000.0 > link.queue_ms {
                         pkt_seq += 1; // no cabe: se tira
                         continue;
@@ -309,7 +323,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
 
 /// Las redes de la prueba.
 pub fn links() -> Vec<Link> {
-    let base = Link { name: "", kbps: |_| 50_000.0, delay_ms: 15.0, jitter_ms: 2.0, queue_ms: 120.0, loss: 0.0, burst_p: 0.0, burst_len: 1.0 };
+    let base = Link { name: "", kbps: |_| 50_000.0, delay_ms: 15.0, jitter_ms: 2.0, queue_ms: 120.0, loss: 0.0, burst_p: 0.0, burst_len: 1.0, pause: |_| None };
     vec![
         Link { name: "buena (50 Mbps)", ..base.clone() },
         Link { name: "6 Mbps", kbps: |_| 6_000.0, ..base.clone() },
@@ -318,12 +332,16 @@ pub fn links() -> Vec<Link> {
         Link { name: "wifi ráfagas", burst_p: 0.004, burst_len: 6.0, jitter_ms: 8.0, ..base.clone() },
         Link { name: "cae 20→4 Mbps", kbps: |t| if (20.0..40.0).contains(&t) { 4_000.0 } else { 20_000.0 }, ..base.clone() },
         Link { name: "móvil 4G", kbps: |t| 5_000.0 + 3_000.0 * (t * 0.7).sin(), delay_ms: 35.0, jitter_ms: 25.0, loss: 0.005, burst_p: 0.002, burst_len: 4.0, ..base.clone() },
-        Link { name: "lejos + ráfagas", delay_ms: 60.0, burst_p: 0.003, burst_len: 8.0, jitter_ms: 10.0, ..base },
+        Link { name: "lejos + ráfagas", delay_ms: 60.0, burst_p: 0.003, burst_len: 8.0, jitter_ms: 10.0, ..base.clone() },
+        Link { name: "móvil con pausas", kbps: |_| 40_000.0, delay_ms: 35.0, jitter_ms: 0.5, queue_ms: 400.0, pause: hotspot, ..base.clone() },
+        Link { name: "pausas y 6 Mbps", kbps: |_| 6_000.0, delay_ms: 35.0, jitter_ms: 0.5, queue_ms: 400.0, pause: hotspot, ..base },
     ]
 }
 
 pub fn table(st: Strategy) -> Vec<(String, Report)> {
-    links().iter().map(|l| (l.name.to_string(), run(l, st, 60.0, 15_000, 7))).collect()
+    // (cada red en su hilo: seguidas tardaban más de 10 min)
+    let hs: Vec<_> = links().into_iter().map(|l| std::thread::spawn(move || (l.name.to_string(), run(&l, st, 60.0, 15_000, 7)))).collect();
+    hs.into_iter().map(|h| h.join().unwrap()).collect()
 }
 
 #[cfg(test)]
@@ -333,7 +351,11 @@ mod tests {
     #[test]
     #[ignore]
     fn banco_red() {
+        let todo = std::env::var_os("BANCO_TODO").is_some();
         for st in [Strategy { name: "antes", fec_on_top: true, rfi: false }, Strategy { name: "nuevo", fec_on_top: false, rfi: false }, Strategy { name: "nuevo + NVENC directo (RFI)", fec_on_top: false, rfi: true }] {
+        if !todo && !st.rfi {
+            continue;
+        }
         println!("\n== {} ==", st.name);
         println!("{:<18} {:>6} {:>5} {:>6} {:>7} {:>7} {:>6} {:>6} {:>5} {:>6}", "red", "Mbps", "nivel", "visto%", "tirones", "congel", "lat50", "lat95", "FEC%", "perd.");
         for (n, r) in table(st) {

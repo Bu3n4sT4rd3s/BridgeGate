@@ -540,10 +540,19 @@ pub struct QueueDelay {
     window_start_us: Option<u64>,
     sum: i64,
     n: i64,
+    /// Último paquete: llegada y salida.
+    last: Option<(u64, u64)>,
+    /// Hasta cuándo lo que llega es lo retenido por una pausa, y el menor retraso de eso.
+    held_until_us: u64,
+    held_low: Option<i64>,
 }
 
 impl QueueDelay {
     const WINDOW_US: u64 = 10_000_000;
+    /// Silencio (de más, sobre lo que tardó el PC2 en mandar) que es una pausa de la radio.
+    const PAUSE_US: i64 = 30_000;
+    /// Lo que se le da para soltar lo retenido.
+    const DRAIN_US: u64 = 60_000;
 
     /// Cada paquete de vídeo: llegada (reloj del cliente) y salida real (reloj del host, `send_us`).
     pub fn on_packet(&mut self, now_client_us: u64, sent_host_us: u64) {
@@ -557,6 +566,21 @@ impl QueueDelay {
             self.window_start_us = Some(now_client_us);
         }
         self.min_cur = Some(self.min_cur.map_or(rel, |m| m.min(rel)));
+        // Pausa de la radio (el punto de acceso de un móvil se va ~150 ms a mirar otros canales, varias
+        // veces seguidas, y luego lo suelta todo de golpe): ni un paquete en un rato aunque el PC2
+        // seguía mandando. No es falta de ancho de banda (con la red saturada siguen llegando, tarde):
+        // de lo retenido solo cuenta el menor retraso, que dice si la cola se ha vaciado. Sin esto se
+        // bajaba de 6 Mbps y 720p a 0,5 y 360p con la red casi vacía.
+        if let Some((arr, sent)) = self.last
+            && (now_client_us as i64 - arr as i64) - (sent_host_us as i64 - sent as i64).max(0) > Self::PAUSE_US
+        {
+            self.held_until_us = now_client_us + Self::DRAIN_US;
+        }
+        self.last = Some((now_client_us, sent_host_us));
+        if now_client_us < self.held_until_us {
+            self.held_low = Some(self.held_low.map_or(rel, |m| m.min(rel)));
+            return;
+        }
         self.sum += rel;
         self.n += 1;
     }
@@ -575,8 +599,9 @@ impl QueueDelay {
             (Some(a), None) => a,
             _ => return 0,
         };
+        let held = self.held_low.take();
         if self.n == 0 {
-            return 0;
+            return held.map_or(0, |h| (h - base).clamp(0, u32::MAX as i64) as u32);
         }
         let avg = self.sum / self.n;
         self.sum = 0;
@@ -1246,6 +1271,37 @@ mod tests {
         assert_eq!(q.take_queue_delay_us(), 30_000);
         q.on_packet(9_000_000, 0); // sin hora de salida: se ignora
         assert_eq!(q.take_queue_delay_us(), 0);
+    }
+
+    /// Un informe cada 100 ms de un vídeo a 30 fps y 4 paquetes por imagen; `arrive` dice cuándo
+    /// llega lo que sale en cada momento. Devuelve el mayor retraso de cola informado (ms).
+    fn worst_queue(arrive: impl Fn(u64) -> u64) -> u32 {
+        let mut q = super::QueueDelay::default();
+        let (mut worst, mut t) = (0, 100_000u64);
+        for i in 0..240u64 {
+            let sent = 1_000 + (i / 4) * 33_000 + (i % 4) * 1_000;
+            let at = arrive(sent) + i % 4;
+            while at >= t {
+                worst = worst.max(q.take_queue_delay_us());
+                t += 100_000;
+            }
+            q.on_packet(at, sent);
+        }
+        worst / 1000
+    }
+
+    #[test]
+    fn una_pausa_de_la_radio_no_es_saturacion() {
+        // 150 ms sin nada de cada 180 y luego todo de golpe (desde 0,5 s)
+        let paused = |s: u64| {
+            let part = s % 180_000;
+            10_000 + if s > 500_000 && part < 150_000 { s - part + 150_000 } else { s }
+        };
+        assert!(worst_queue(paused) < 10, "{}", worst_queue(paused));
+        // una red que se va quedando atrás poco a poco sí se nota
+        assert!(worst_queue(|s| 10_000 + s + s.saturating_sub(500_000) / 10) > 60);
+        // y una pausa tras la que lo retenido sigue llegando tarde, también
+        assert!(worst_queue(|s| if s > 1_000_000 { s + 200_000 } else { s + 10_000 }) > 100);
     }
 
     use super::*;
