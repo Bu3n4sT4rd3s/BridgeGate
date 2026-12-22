@@ -282,15 +282,15 @@ const GUESS_MAX_MS: f64 = 14.0;
 type FlowTex = (ID3D11Texture2D, ID3D11ShaderResourceView, ID3D11RenderTargetView);
 
 /// Cuánto tarda la gráfica (sin esperarla: se lee cuando ya está).
-struct GpuTimer {
+pub(super) struct GpuTimer {
     dis: ID3D11Query,
     a: ID3D11Query,
     b: ID3D11Query,
-    pending: bool,
+    pub(super) pending: bool,
 }
 
 impl GpuTimer {
-    fn new(device: &ID3D11Device) -> Result<Self> {
+    pub(super) fn new(device: &ID3D11Device) -> Result<Self> {
         let q = |k: D3D11_QUERY| -> Result<ID3D11Query> {
             let mut q = None;
             unsafe { device.CreateQuery(&D3D11_QUERY_DESC { Query: k, MiscFlags: 0 }, Some(&mut q))? };
@@ -299,14 +299,14 @@ impl GpuTimer {
         Ok(Self { dis: q(D3D11_QUERY_TIMESTAMP_DISJOINT)?, a: q(D3D11_QUERY_TIMESTAMP)?, b: q(D3D11_QUERY_TIMESTAMP)?, pending: false })
     }
 
-    fn start(&self, c: &ID3D11DeviceContext) {
+    pub(super) fn start(&self, c: &ID3D11DeviceContext) {
         unsafe {
             c.Begin(&self.dis);
             c.End(&self.a);
         }
     }
 
-    fn stop(&mut self, c: &ID3D11DeviceContext) {
+    pub(super) fn stop(&mut self, c: &ID3D11DeviceContext) {
         unsafe {
             c.End(&self.b);
             c.End(&self.dis);
@@ -315,7 +315,7 @@ impl GpuTimer {
     }
 
     /// Los milisegundos, si ya se saben. (Mientras no están, GetData no toca los valores: a cero.)
-    fn read(&mut self, c: &ID3D11DeviceContext) -> Option<f64> {
+    pub(super) fn read(&mut self, c: &ID3D11DeviceContext) -> Option<f64> {
         if !self.pending {
             return None;
         }
@@ -359,7 +359,7 @@ const PASSES: [PCSTR; 14] = [s!("pl"), s!("pd1"), s!("pd2"), s!("pg"), s!("pm"),
 
 /// Una pasada a pantalla completa de `out`.
 #[allow(clippy::too_many_arguments)]
-fn pass(c: &ID3D11DeviceContext, ps: &ID3D11PixelShader, out: &ID3D11RenderTargetView, size: (u32, u32), t: [Option<&ID3D11ShaderResourceView>; 4]) {
+pub(super) fn pass(c: &ID3D11DeviceContext, ps: &ID3D11PixelShader, out: &ID3D11RenderTargetView, size: (u32, u32), t: [Option<&ID3D11ShaderResourceView>; 4]) {
     unsafe {
         c.OMSetRenderTargets(Some(&[Some(out.clone())]), None);
         c.RSSetViewports(Some(&[D3D11_VIEWPORT { TopLeftX: 0.0, TopLeftY: 0.0, Width: size.0 as f32, Height: size.1 as f32, MinDepth: 0.0, MaxDepth: 1.0 }]));
@@ -416,7 +416,7 @@ impl Guess {
 
 const RING: usize = 6;
 
-fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
+pub(super) fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     let mut blob = None;
     let mut err = None;
     let r = unsafe { D3DCompile(src.as_ptr() as *const _, src.len(), None, None, None, entry, target, 0, 0, &mut blob, Some(&mut err)) };
@@ -429,16 +429,16 @@ fn compile(src: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
     blob.context("sombreador vacío")
 }
 
-fn bytes(b: &ID3DBlob) -> &[u8] {
+pub(super) fn bytes(b: &ID3DBlob) -> &[u8] {
     unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
 }
 
-struct Tex {
-    tex: ID3D11Texture2D,
-    srv: ID3D11ShaderResourceView,
+pub(super) struct Tex {
+    pub(super) tex: ID3D11Texture2D,
+    pub(super) srv: ID3D11ShaderResourceView,
 }
 
-fn texture(device: &ID3D11Device, size: (u32, u32)) -> Result<Tex> {
+pub(super) fn texture(device: &ID3D11Device, size: (u32, u32)) -> Result<Tex> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: size.0,
         Height: size.1,

@@ -278,6 +278,9 @@ pub struct Hello {
     /// Sabe recibir el esqueleto (prototipo «Esqueleto y Detalle», opción oculta).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skel: bool,
+    /// Prototipo «nitidez» (opción oculta): menos encogido con mala red e imágenes de tamaño más libre.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharp: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

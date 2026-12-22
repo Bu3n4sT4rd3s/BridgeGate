@@ -47,6 +47,14 @@ on:
         description: "El PC2 finge que la gráfica se queda clavada 20 s (debe recuperarse solo en unos 6 s)"
         type: boolean
         default: false
+      nitidez:
+        description: "Prototipo «nitidez» en el PC1 (con esqueleto=true)"
+        type: boolean
+        default: false
+      kbps_max:
+        description: "Límite de red simulado en el PC1, en kbps (vacío = ninguno)"
+        type: string
+        default: ""
       latido:
         description: "Medir tramos alternos con un «latido» cada N ms (2-100) y apuntar cada paquete (red.csv)"
         type: string
@@ -193,6 +201,8 @@ jobs:
           $perd = "$env:PERDIDAS"
           if ("${{ inputs.perdidas_esq }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ESQUELETO = "${{ inputs.perdidas_esq }}" }
           if ("${{ inputs.colchon }}" -eq "true") { $env:PUENTE_PRUEBA_COLCHON = "1" }
+          if ("${{ inputs.nitidez }}" -eq "true") { $env:PUENTE_NITIDEZ = "1" }
+          if ("${{ inputs.kbps_max }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_KBPS = "${{ inputs.kbps_max }}" }
           if ("${{ inputs.pausas }}" -eq "true") { $env:PUENTE_PRUEBA_PAUSAS = "1" }
           if ("${{ inputs.latido }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_LATIDO = "${{ inputs.latido }}" }
           if ("${{ inputs.reconexiones }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_RECONEXIONES = "${{ inputs.reconexiones }}" }

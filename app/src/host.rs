@@ -2683,7 +2683,10 @@ struct Sink {
 impl Sink {
     fn new(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>, hello: Hello, exit: Arc<SinkExit>) -> Self {
         let (w, h, fps) = share_key(&hello);
-        let rc = RateController::new(hello.bitrate_kbps.clamp(500, 150_000), (w, h), fps, Instant::now());
+        let mut rc = RateController::new(hello.bitrate_kbps.clamp(500, 150_000), (w, h), fps, Instant::now());
+        if sharp(&hello) {
+            rc = rc.sharp();
+        }
         Self {
             decision: rc.decision(),
             rc,
@@ -2774,6 +2777,18 @@ impl Drop for GroupGuard {
         GROUPS.lock().unwrap().retain(|g| !Arc::ptr_eq(g, &self.0));
         drop(std::mem::take(&mut *self.0.joining.lock().unwrap()));
     }
+}
+
+/// Prototipo de nitidez: si lo pide y puede con HEVC (con H.264 no compensa encoger menos).
+fn sharp(h: &Hello) -> bool {
+    h.sharp && h.codecs.iter().any(|c| c == "hevc")
+}
+
+/// Cuánto puede pesar una imagen: 3 veces la media si todos usan la nitidez y tienen el esqueleto para
+/// tapar la espera. Solo con poca red: con más de 3 Mbps apenas se gana nitidez. (El envío, al ritmo de
+/// siempre: más repartido, la espera se dispara; simred::banco_red_nitidez.)
+fn vbv_frames(sinks: &[Sink], skel: bool, kbps: u32) -> f32 {
+    if skel && kbps <= 3000 && sinks.iter().all(|s| sharp(&s.hello) && s.hello.skel && !s.relayed) { 3.0 } else { 1.0 }
 }
 
 /// Caudal para el codificador del detalle: lo del control de congestión sin la paridad del FEC
@@ -3381,6 +3396,9 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 info!("calidad pedida por el PC1: {}x{} · {} fps · máx. {} kbps", nb.0, nb.1, nf, nk);
                 (fps, cur_max_kbps, enc_base) = (nf, nk, nb);
                 sinks[0].rc = RateController::new(nk, nb, nf, Instant::now());
+                if sharp(&sinks[0].hello) {
+                    sinks[0].rc = std::mem::replace(&mut sinks[0].rc, RateController::new(nk, nb, nf, Instant::now())).sharp();
+                }
                 sinks[0].decision = sinks[0].rc.decision();
                 decision = sinks[0].decision;
                 base_gap = 1_000_000 / fps as u64 * 9 / 10;
@@ -3819,6 +3837,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             *inject::ABS_MAP.lock().unwrap() =
                 Some(inject::AbsMap { desktop: cap.desktop, out, picture });
         }
+        let enc_vbv = vbv_frames(sinks, skel.is_some(), decision.kbps);
         let (packets, enc_us, capture_us) = if let Some(x) = cpu_packets.take() {
             x
         } else {
@@ -3856,6 +3875,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 info!("prueba: clavo el bucle de vídeo 20 s");
                 std::thread::sleep(Duration::from_secs(20));
             }
+            enc.set_vbv(enc_vbv);
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };

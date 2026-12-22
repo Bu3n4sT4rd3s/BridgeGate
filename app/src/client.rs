@@ -724,13 +724,16 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         width: res.0,
         height: res.1,
         fps: args.fps,
-        bitrate_kbps: args.mbps * 1000,
+        // (prueba: `PUENTE_PRUEBA_KBPS`, como una red lenta)
+        bitrate_kbps: std::env::var("PUENTE_PRUEBA_KBPS").ok().and_then(|v| v.parse().ok()).unwrap_or(args.mbps * 1000),
         codecs: codecs.clone(),
         build: crate::update::BUILD,
         kbd: crate::win::kbd::current_klid(),
         relay: true,
         skel: skel_wanted(),
+        sharp: sharp_wanted(),
     };
+    ASKED_H.store(res.1, Ordering::Relaxed);
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
 
     let net_thread = {
@@ -1855,6 +1858,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let mut decoder: Option<Decoder> = None;
     // Esqueleto (prototipo): su decodificador (CPU), la última imagen y cuándo pintarla.
     let mut skel_dec: Option<Decoder> = None;
+    let asked_h = ASKED_H.load(Ordering::Relaxed);
     let mut skel_img: Option<(u64, OwnedFrame)> = None;
     let mut presenter = crate::esqueleto::Presenter::default();
     // Imagen esperando a que Windows pueda cogerla (sin bloquearse en Present): (detalle o esqueleto, captura)
@@ -1904,6 +1908,11 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     decoder = Some(Decoder::new(hw.as_ref(), &cfg.codec)?);
                     skel_dec = None;
                     skel_img = None;
+                    if sharp_wanted()
+                        && let AnyRenderer::Gpu(r) = &mut renderer
+                    {
+                        r.enable_nitidez(asked_h);
+                    }
                     if cfg.skel_kbps > 0 {
                         // (con la gráfica, como el detalle; si no, por CPU)
                         match Decoder::new(hw.as_ref(), "h264").or_else(|_| Decoder::new(None, "h264")) {
@@ -2944,6 +2953,14 @@ fn update_title(hwnd: HWND) {
 /// `C:\ProgramData\Puente\esqueleto`.
 pub fn skel_wanted() -> bool {
     std::env::var("PUENTE_ESQUELETO").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("esqueleto").exists())
+}
+
+/// El alto de vídeo pedido al conectar (para saber cuánto se ha encogido).
+static ASKED_H: AtomicU32 = AtomicU32::new(0);
+
+/// Prototipo «nitidez» (opción oculta): `PUENTE_NITIDEZ=1` o el archivo `C:\ProgramData\Puente\nitidez`.
+pub fn sharp_wanted() -> bool {
+    std::env::var("PUENTE_NITIDEZ").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("nitidez").exists())
 }
 
 pub fn test_mode() -> bool {

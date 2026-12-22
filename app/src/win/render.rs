@@ -118,6 +118,10 @@ pub struct Renderer {
     /// (prueba) sondas de color: carril del detalle y del esqueleto.
     probes: Option<Box<[super::vproc::Probe; 2]>>,
     guesses: u32,
+    /// Prototipo de nitidez: estirado bicúbico y realce, y el alto que se pidió al conectar.
+    nitidez: Option<(super::nitidez::Nitidez, u32)>,
+    /// La gráfica ya reescala con su propia red (RTX): mejor que lo nuestro.
+    driver_sr: bool,
 }
 
 #[derive(Default)]
@@ -214,6 +218,8 @@ impl Renderer {
                 guess_real: None,
                 probes: std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1").then(Default::default),
                 guesses: 0,
+                nitidez: None,
+                driver_sr: false,
             })
         }
     }
@@ -221,6 +227,22 @@ impl Renderer {
     /// Olvida las vistas de texturas del decodificador (al recrearlo, sus texturas cambian).
     pub fn reset_decoder_views(&mut self) {
         self.in_views.clear();
+        if let Some((n, _)) = self.nitidez.as_mut() {
+            n.forget_views();
+        }
+    }
+
+    /// Prototipo de nitidez (`asked`: el alto que se pidió al conectar).
+    pub fn enable_nitidez(&mut self, asked: u32) {
+        if self.nitidez.is_none() {
+            match super::nitidez::Nitidez::new(&self.device, &self.ctx) {
+                Ok(n) => {
+                    tracing::info!("nitidez: estirado y realce activos");
+                    self.nitidez = Some((n, asked));
+                }
+                Err(e) => tracing::warn!("nitidez: {e:#}"),
+            }
+        }
     }
 
     fn ensure_size(&mut self) -> Result<()> {
@@ -453,7 +475,9 @@ impl Renderer {
             if let Some(vp) = &self.vproc
                 && (fsize.0 < self.size.0 || fsize.1 < self.size.1)
             {
-                match vp.super_resolution() {
+                let who = vp.super_resolution();
+                self.driver_sr = who == Some("NVIDIA");
+                match who {
                     Some(who) => tracing::info!("reescalado inteligente de {who}: {}x{} → {}x{}", fsize.0, fsize.1, self.size.0, self.size.1),
                     None => tracing::debug!("sin reescalado inteligente en esta gráfica"),
                 }
@@ -495,7 +519,26 @@ impl Renderer {
         };
         let src = super::vproc::zoom_src(fsize);
         let t_views = t0.elapsed();
-        vproc.blt(&input, &output, src, letterbox(fsize, self.size))?;
+        let rect = letterbox(fsize, self.size);
+        // (nitidez: solo el detalle, y solo si hay que agrandarlo)
+        let mut done = false;
+        if self.detail_cap.is_some() && !self.driver_sr && fsize.1 < (rect.bottom - rect.top) as u32 && Decoder::is_hardware(frame)
+            && let Some((n, asked)) = self.nitidez.as_mut()
+        {
+            let raw = frame.data[0] as *mut std::ffi::c_void;
+            let force = super::nitidez::strength(*asked, fsize.1);
+            let r = unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }.context("textura nula").and_then(|t| n.paint(t, frame.data[1] as usize as u32, fsize, src, &back, self.size, rect, force));
+            match r {
+                Ok(()) => done = true,
+                Err(e) => {
+                    tracing::warn!("nitidez: {e:#}: se deja de usar");
+                    self.nitidez = None;
+                }
+            }
+        }
+        if !done {
+            vproc.blt(&input, &output, src, rect)?;
+        }
         if let Some(mut pr) = self.probes.take() {
             self.probe_frame(&mut pr, frame, &back);
             self.probes = Some(pr);
