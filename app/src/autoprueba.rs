@@ -596,7 +596,7 @@ fn run_session(conn: crate::connect::Connected) -> Session {
         let r = if portable() {
             crate::portatil::run(Some((1280, 720)), 30, 6, "auto", conn, Some(link))
         } else {
-            crate::client::run(crate::client::ClientArgs { res: Some((1280, 720)), fps: 30, mbps: 6, codec: "auto".into() }, conn, Some(link))
+            crate::client::run(crate::client::ClientArgs { res: Some((1280, 720)), fps: std::env::var("PUENTE_PRUEBA_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(30), mbps: 6, codec: "auto".into() }, conn, Some(link))
         };
         if let Err(e) = r {
             sh.lock().unwrap().error = Some(format!("{e:#}"));

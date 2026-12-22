@@ -3292,6 +3292,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     let mut was_shared = false;
     let mut relaying = Relaying::default();
     let mut sec_t = Instant::now();
+    let mut cfg_tick = false;
 
     let mut vp: Option<VideoProc> = None;
     let mut in_views = HashMap::new();
@@ -3381,6 +3382,16 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             sec_t = Instant::now();
             close_second(sinks);
             relaying.tick(sinks);
+            // La configuración va en un solo paquete sin acuse: si se pierde (al cambiar de fps o de
+            // resolución), el otro PC se quedaba con la vieja. Se repite cada 2 s; sin cambios, la ignora.
+            cfg_tick = !cfg_tick;
+            if cfg_tick {
+                for s in sinks.iter() {
+                    if let Some(j) = s.shared.config.lock().unwrap().as_ref().and_then(|c| serde_json::to_vec(c).ok()) {
+                        send(&s.transport, &s.tx, kind::CONFIG, &j);
+                    }
+                }
+            }
         }
         let shared = sinks[0].shared.clone();
         // (solo cuando es de uno: se le pueden unir otros que vean lo mismo)
