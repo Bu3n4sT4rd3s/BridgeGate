@@ -893,6 +893,7 @@ fn net_loop(
     peer_key: String,
 ) -> Result<()> {
     let mut lib = crate::library::LibClient::default();
+    let mut orders = crate::ordenes::Sender::default();
     // voz de los demás jugadores: un reproductor por cada uno (Windows los mezcla)
     let mut voices: HashMap<u32, crate::win::audio::Player> = HashMap::new();
     // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
@@ -924,6 +925,11 @@ fn net_loop(
     let mut loss_sim = crate::esqueleto::LossSim::from_env();
     if loss_sim.is_some() {
         warn!("prueba: se tiran a propósito paquetes del vídeo (PUENTE_PERDIDA_DETALLE)");
+    }
+    // (y de las órdenes de la partida y el chat: `PUENTE_PERDIDA_ORDENES`, mismo formato)
+    let mut order_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ORDENES", 0x1234_5678_9ABC_DEF1);
+    if order_loss.is_some() {
+        warn!("prueba: se tiran a propósito órdenes de la partida (PUENTE_PERDIDA_ORDENES)");
     }
     let mut last_hello = Instant::now() - Duration::from_secs(1);
     let mut last_ping = Instant::now() - Duration::from_secs(1);
@@ -1018,8 +1024,11 @@ fn net_loop(
                 let _ = sock.send(&out);
             }
             for rc in std::mem::take(&mut *ROOM_OUT.lock().unwrap()) {
-                tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out);
-                let _ = sock.send(&out);
+                let p = serde_json::to_vec(&rc).unwrap_or_default();
+                if !orders.push(kind::ROOM_CMD, &p) {
+                    tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
             }
             if FIX_IMAGE.swap(false, Ordering::SeqCst) {
                 tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
@@ -1032,18 +1041,25 @@ fn net_loop(
                 }
             }
             for t in std::mem::take(&mut *CHAT_OUT.lock().unwrap()) {
-                tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
-                let _ = sock.send(&out);
+                if !orders.push(kind::CHAT, t.as_bytes()) {
+                    tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
+                    let _ = sock.send(&out);
+                }
             }
             while let Ok(c) = cmd_rx.try_recv() {
                 if let crate::library::Cmd::Chat(t) = &c {
-                    tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
-                    let _ = sock.send(&out);
+                    if !orders.push(kind::CHAT, t.as_bytes()) {
+                        tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
+                        let _ = sock.send(&out);
+                    }
                     continue;
                 }
                 if let crate::library::Cmd::Room(rc) = &c {
-                    tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(rc).unwrap_or_default(), &mut out);
-                    let _ = sock.send(&out);
+                    let p = serde_json::to_vec(rc).unwrap_or_default();
+                    if !orders.push(kind::ROOM_CMD, &p) {
+                        tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
+                        let _ = sock.send(&out);
+                    }
                     continue;
                 }
                 if let crate::library::Cmd::SendFile(path) = &c {
@@ -1131,8 +1147,19 @@ fn net_loop(
             }
             if LOCK_PADS_REQ.swap(false, Ordering::SeqCst) {
                 let rc = crate::room::RoomCmd::LockPads { on: !PADS_LOCKED.load(Ordering::SeqCst) };
-                tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out);
-                let _ = sock.send(&out);
+                let p = serde_json::to_vec(&rc).unwrap_or_default();
+                if !orders.push(kind::ROOM_CMD, &p) {
+                    tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
+            }
+            if let Some(p) = orders.poll(now) {
+                if order_loss.as_mut().is_some_and(|l| l.drop_packet()) {
+                    warn!("prueba: orden de la partida tirada a propósito");
+                } else {
+                    tx.lock().unwrap().seal(kind::ORDER, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
             }
             if let Some(p) = lib.pending_packet(now) {
                 tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
@@ -1369,6 +1396,7 @@ fn net_loop(
                     Some(payload.to_vec())
                 };
                 if let Some(v) = whole.and_then(|d| serde_json::from_slice::<crate::room::RoomView>(&d).ok()) {
+                    orders.acks = v.orders;
                     PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
                     *ROOM_LAST.lock().unwrap() = Some(v.clone());
                     let (full, short) = badge_for(&v);
@@ -1479,6 +1507,7 @@ fn net_loop(
                     }
                 }
             }
+            kind::ORDER_ACK => orders.ack(payload),
             kind::FILE_ACK if payload.len() >= 8 => {
                 files.ack(payload);
             }

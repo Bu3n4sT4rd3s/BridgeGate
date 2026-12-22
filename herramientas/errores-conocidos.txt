@@ -20,4 +20,5 @@ FALLO Encendido a distancia
 firewall de Windows: no se pudo comprobar
 # PC bloqueado / pantalla segura: la captura normal no tiene acceso (lo atiende el agente)
 captura no disponible: no se puede capturar la pantalla \(DuplicateOutput\)
+captura no disponible: Windows no deja capturar la pantalla
 acceso a la captura perdido

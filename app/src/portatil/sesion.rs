@@ -110,6 +110,7 @@ pub fn run(c: Ctx) -> Result<()> {
     std::thread::Builder::new().name("video".into()).spawn(move || video_loop(vrx, vrun))?;
 
     let mut lib = LibClient::default();
+    let mut orders = crate::ordenes::Sender::default();
     let mut covers = Covers::default();
     let mut profile_asm = crate::library::BlobAssembler::default();
     let mut profile_sent: (u8, Instant) = (0, Instant::now());
@@ -207,11 +208,23 @@ pub fn run(c: Ctx) -> Result<()> {
         if super::FIX_IMAGE.swap(false, Ordering::SeqCst) {
             out.send(kind::IDR_REQ, &[]);
         }
+        if let Some(p) = orders.poll(now) {
+            out.send(kind::ORDER, &p);
+        }
         if let Some(cmds) = &cmds {
             while let Ok(c) = cmds.try_recv() {
                 match c {
-                    Cmd::Chat(t) => out.send(kind::CHAT, t.as_bytes()),
-                    Cmd::Room(rc) => out.send(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default()),
+                    Cmd::Chat(t) => {
+                        if !orders.push(kind::CHAT, t.as_bytes()) {
+                            out.send(kind::CHAT, t.as_bytes());
+                        }
+                    }
+                    Cmd::Room(rc) => {
+                        let p = serde_json::to_vec(&rc).unwrap_or_default();
+                        if !orders.push(kind::ROOM_CMD, &p) {
+                            out.send(kind::ROOM_CMD, &p);
+                        }
+                    }
                     Cmd::SendFile(path) => files.add(path),
                     c => lib.command(c, now),
                 }
@@ -371,6 +384,7 @@ pub fn run(c: Ctx) -> Result<()> {
                     clip_board.set(&t);
                 }
             }
+            kind::ORDER_ACK => orders.ack(payload),
             kind::FILE_ACK if payload.len() >= 8 => {
                 files.ack(payload);
             }
@@ -402,6 +416,7 @@ pub fn run(c: Ctx) -> Result<()> {
                     payload.to_vec()
                 };
                 if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<crate::room::RoomView>(&whole)) {
+                    orders.acks = v.orders;
                     super::ROOM.lock().unwrap().replace(v.clone());
                     sh.lock().unwrap().room = Some(v);
                 }

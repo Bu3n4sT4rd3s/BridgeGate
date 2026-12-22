@@ -145,11 +145,15 @@ pub struct LossSim {
 
 impl LossSim {
     pub fn from_env() -> Option<Self> {
-        let v = std::env::var("PUENTE_PERDIDA_DETALLE").ok()?;
+        Self::from_var("PUENTE_PERDIDA_DETALLE", 0x9E37_79B9_7F4A_7C15)
+    }
+
+    pub fn from_var(name: &str, seed: u64) -> Option<Self> {
+        let v = std::env::var(name).ok()?;
         let mut it = v.split(',').map(|x| x.trim().parse::<f64>());
         let p = it.next()?.ok()?;
         let len = it.next().and_then(|x| x.ok()).unwrap_or(6.0).max(1.0);
-        Some(Self::new(p, len, 0x9E37_79B9_7F4A_7C15))
+        Some(Self::new(p, len, seed))
     }
 
     pub fn new(p: f64, len: f64, seed: u64) -> Self {

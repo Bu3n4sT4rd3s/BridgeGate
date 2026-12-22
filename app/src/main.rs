@@ -13,6 +13,7 @@
 mod account;
 mod archivos;
 mod clip;
+mod recodifica;
 mod pads;
 mod atajos;
 mod auth;
@@ -30,6 +31,7 @@ mod keypad;
 mod latencia;
 mod library;
 mod net;
+mod ordenes;
 mod pacer;
 mod relevo;
 mod profile;

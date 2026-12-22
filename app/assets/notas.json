@@ -1,5 +1,23 @@
 [
   {
+    "fecha": "23.12",
+    "build": 541,
+    "items": [
+      [
+        "arreglo",
+        "Dar el teclado, las demás órdenes de la partida y el chat ya no se pierden con mala red: se repiten hasta que llegan (los dos PCs tienen que estar actualizados)"
+      ],
+      [
+        "arreglo",
+        "Guardar los últimos segundos en vídeo: si la resolución acaba de cambiar, el vídeo ya no sale corto"
+      ],
+      [
+        "arreglo",
+        "La comprobación del PC ya no da por mala la captura de pantalla cuando hay un aviso de administrador abierto"
+      ]
+    ]
+  },
+  {
     "fecha": "22.12",
     "build": 535,
     "items": [
