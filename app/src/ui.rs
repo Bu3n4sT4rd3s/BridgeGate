@@ -5944,6 +5944,7 @@ impl App {
                 game: "Neon Drift".into(),
                 picked: String::new(),
                 reserved: vec![(3, "Pau".into(), 95)],
+                orders: true,
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
             s.chat = vec![(1, "Marc".into(), "¿Una partida más?".into()), (2, "nova-PORTATIL".into(), "Venga, la última".into())];

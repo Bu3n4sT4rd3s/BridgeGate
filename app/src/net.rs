@@ -71,6 +71,8 @@ pub mod kind {
     pub const VIDEO_G: u8 = 44; // host → reenviador → seguidores: vídeo cifrado con la clave del grupo
     pub const SKEL: u8 = 45; // host → cliente: esqueleto (imagen pequeña) de una captura + copia del anterior (net::Skel)
     pub const SKEL_KEY: u8 = 46; // cliente → host: se rompió la cadena del esqueleto: mandar una imagen clave
+    pub const ORDER: u8 = 47; // cliente → host: [número u32][tipo u8][datos]: ROOM_CMD o CHAT que se repite hasta confirmarse (ordenes.rs)
+    pub const ORDER_ACK: u8 = 48; // host → cliente: [número u32]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 

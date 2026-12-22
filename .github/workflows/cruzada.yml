@@ -27,6 +27,10 @@ on:
         description: "El anfitrión no es el PC2 sino otro PC que se lanza aparte con la misma clave (p. ej. pcvia con un juego de verdad)"
         type: boolean
         default: false
+      perdidas_ord:
+        description: "Pérdidas provocadas en las órdenes de la partida y el chat del PC1 (p. ej. 0.5,1; vacío = ninguna)"
+        type: string
+        default: ""
       perdidas_esq:
         description: "Pérdidas provocadas en el esqueleto del PC1 (mismo formato; vacío = ninguna)"
         type: string
@@ -203,6 +207,7 @@ jobs:
           if ("${{ inputs.grande }}" -eq "true") { $env:PUENTE_PRUEBA_GRANDE = "1"; Remove-Item Env:PUENTE_PRUEBA_FILM -ErrorAction SilentlyContinue }
           if ("${{ inputs.sin_pc2 }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; Write-Host "anfitrión aparte (juego de verdad): se mide aunque no se reconozca el juego" }
           $perd = "$env:PERDIDAS"
+          if ("${{ inputs.perdidas_ord }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ORDENES = "${{ inputs.perdidas_ord }}" }
           if ("${{ inputs.perdidas_esq }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ESQUELETO = "${{ inputs.perdidas_esq }}" }
           if ("${{ inputs.colchon }}" -eq "true") { $env:PUENTE_PRUEBA_COLCHON = "1" }
           if ("${{ inputs.nitidez }}" -eq "true") { $env:PUENTE_NITIDEZ = "1" }

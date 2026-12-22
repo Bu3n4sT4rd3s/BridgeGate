@@ -216,6 +216,9 @@ pub struct RoomView {
     /// Huecos guardados: (hueco, nombre, segundos que quedan).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved: Vec<(u8, String, u16)>,
+    /// Este PC2 confirma las órdenes y el chat (kind::ORDER).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orders: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -773,6 +776,7 @@ impl Room {
             closed: self.closed,
             pads_locked: self.pads_locked,
             ps4_extra: 0,
+            orders: true,
             guests_launch,
             others_invite,
             max_spectators,

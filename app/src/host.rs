@@ -1739,6 +1739,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     pads_room_at: Instant::now() - Duration::from_secs(5),
                     pad_seq: 0,
                     pad_stale: 0,
+                    orders: Default::default(),
                     who: String::new(),
                     mic: None,
                     shared,
@@ -1791,6 +1792,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
         // Paquete auténtico: si el PC1 cambió de ruta (p. ej. de relay a directa), le seguimos.
         transport.set_path(path);
         s.last_rx = Instant::now();
+        // (órdenes numeradas: se confirma siempre y se hace solo la primera vez)
+        let (k, payload) = if k == kind::ORDER {
+            let Some((ack, cmd)) = s.orders.take(payload) else { continue };
+            send(&transport, &s.tx, kind::ORDER_ACK, &ack);
+            let Some(cmd) = cmd else { continue };
+            cmd
+        } else {
+            (k, payload)
+        };
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
             kind::INPUT if s.spectator => {} // un espectador solo mira
@@ -2215,6 +2225,8 @@ struct Session {
     /// reordena) traería un estado pasado y pulsaría botones a destiempo. Y cuántos se han tirado.
     pad_seq: u64,
     pad_stale: u32,
+    /// Órdenes de la partida y chat numerados (ya hechos).
+    orders: crate::ordenes::Receiver,
     /// Ajustes del ratón del PC1 aplicados en este PC mientras dure la sesión.
     mouse: Option<win::mouse::Adopted>,
     /// Partida compartida: última comprobación, versión enviada, permisos de este jugador.
