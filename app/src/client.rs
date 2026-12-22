@@ -1757,7 +1757,11 @@ impl Drop for OwnedFrame {
 }
 
 /// Tras pintar una imagen (detalle o esqueleto) de la captura `capture_us`: latencia, medidas y tirones.
+/// Última imagen pintada (para `Awake`).
+static SHOWN_US: AtomicU64 = AtomicU64::new(0);
+
 fn presented(stats: &Stats, capture_us: u64, tr: u64) {
+    SHOWN_US.store(win::now_us(), Ordering::Relaxed);
     FIRST_SHOWN.store(true, Ordering::SeqCst);
     RENDER_MAX_US.fetch_max((win::now_us() - tr).max(0) as u64, Ordering::Relaxed);
     let offset = stats.offset_us.load(Ordering::Relaxed);
@@ -1780,6 +1784,34 @@ fn presented(stats: &Stats, capture_us: u64, tr: u64) {
         MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
         if gap > 100_000 {
             FREEZES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Mientras se ve el vídeo, que Windows no apague ni atenúe la pantalla ni se duerma: jugando solo con
+/// el mando no hay teclas ni ratón y, a los 3 min, saltaba el ahorro y cada pintado se quedaba parado
+/// ~0,5 s en la gráfica. (El permiso es del hilo: al acabar la sesión se va solo.)
+#[derive(Default)]
+struct Awake {
+    on: bool,
+    checked_us: u64,
+}
+
+impl Awake {
+    fn tick(&mut self, hwnd: HWND, last_present_us: u64) {
+        use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let now = win::now_us();
+        if now.saturating_sub(self.checked_us) < 2_000_000 {
+            return;
+        }
+        self.checked_us = now;
+        let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        let want = seen && last_present_us > 0 && now.saturating_sub(last_present_us) < 30_000_000;
+        if want != self.on {
+            unsafe { SetThreadExecutionState(if want { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+            info!("pantalla siempre encendida mientras se ve el vídeo: {}", if want { "sí" } else { "no" });
+            self.on = want;
         }
     }
 }
@@ -1820,7 +1852,9 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let (mut real_us, mut real_detail, mut guesses) = (0u64, false, 0u32);
     let (mut iv_us, mut prev_cap) = (33_000u64, 0u64);
 
+    let mut awake = Awake::default();
     while running.load(Ordering::Relaxed) {
+        awake.tick(hwnd, SHOWN_US.load(Ordering::Relaxed));
         let now = win::now_us().max(0) as u64;
         let guess_on = GUESS.load(Ordering::Relaxed) && skel_dec.is_some() && !SKEL_OFF.load(Ordering::Relaxed) && real_detail && guesses < 3;
         let guess_at = guess_on.then(|| real_us + iv_us * (guesses as u64 + 1) + iv_us / 2);

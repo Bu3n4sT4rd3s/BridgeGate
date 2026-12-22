@@ -367,6 +367,21 @@ mod tests {
         }
     }
 
+    /// Media de 8 semillas por red (una sola engaña): `RED=5,6,8` elige las redes.
+    #[test]
+    #[ignore]
+    fn banco_red_semillas() {
+        let which = std::env::var("RED").unwrap_or("5,6,8".into());
+        for n in which.split(',').filter_map(|v| v.parse::<usize>().ok()) {
+            let hs: Vec<_> = (1..=8u64)
+                .map(|seed| std::thread::spawn(move || run(&links()[n], Strategy { name: "", fec_on_top: false, rfi: true }, 60.0, 15_000, seed * 7)))
+                .collect();
+            let r: Vec<Report> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+            let m = |f: fn(&Report) -> f64| r.iter().map(f).sum::<f64>() / r.len() as f64;
+            println!("{:<18} {:.1} Mbps · nivel {:.2} · visto {:.1} % · {:.1} tirones · {:.1} s · lat {:.0}/{:.0} ms", links()[n].name, m(|r| r.mbps), m(|r| r.level_avg), m(|r| r.shown_pct), m(|r| r.stalls as f64), m(|r| r.frozen_s), m(|r| r.lat_p50), m(|r| r.lat_p95));
+        }
+    }
+
     #[test]
     #[ignore]
     fn banco_red_traza() {

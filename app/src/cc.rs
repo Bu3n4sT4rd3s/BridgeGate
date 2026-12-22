@@ -45,6 +45,9 @@ pub struct RateController {
     burst: f64,
     /// Paquetes acumulados para medir la pérdida con una muestra suficiente.
     acc: (u32, u32),
+    /// Lo enviado y lo entregado en los últimos informes (kbps): uno suelto de 100 ms puede caer en
+    /// una pausa de la radio y parecer que no llega casi nada.
+    recent: std::collections::VecDeque<(f64, f64)>,
     /// Máximo entregado recientemente (decae): lo que la red ha DEMOSTRADO aguantar.
     proven_kbps: f64,
     level: usize,
@@ -80,6 +83,7 @@ impl RateController {
             loss_ewma: 0.0,
             burst: 0.0,
             acc: (0, 0),
+            recent: Default::default(),
             proven_kbps: 0.0,
             level: 0,
             fps_div: 1,
@@ -141,6 +145,13 @@ impl RateController {
         let delivered_kbps = if fb.interval_ms > 0 { fb.bytes as f64 * 8.0 / fb.interval_ms as f64 } else { 0.0 };
 
         self.proven_kbps = (self.proven_kbps * 0.998).max(delivered_kbps);
+        self.recent.push_back((sent_kbps, delivered_kbps));
+        if self.recent.len() > 2 {
+            self.recent.pop_front();
+        }
+        let n = self.recent.len() as f64;
+        let (sent_avg, delivered_avg) = self.recent.iter().fold((0.0, 0.0), |a, r| (a.0 + r.0 / n, a.1 + r.1 / n));
+        let short = delivered_avg > 0.0 && delivered_avg < sent_avg * 0.8;
 
         // Pérdidas sueltas (típicas de la Wi-Fi) las arregla el FEC: solo cuentan si son muchas.
         // Pérdidas con la cola vacía (Wi-Fi, ráfagas): cuenta la media, no una muestra suelta (una
@@ -154,8 +165,8 @@ impl RateController {
             // Bajada fuerte, sin pasar de lo que realmente está llegando.
             let mut next = self.kbps * 0.7;
             // Solo si la red se "come" parte de lo enviado, lo entregado marca su capacidad real.
-            if delivered_kbps > 0.0 && delivered_kbps < sent_kbps * 0.8 {
-                next = next.min(delivered_kbps * 0.9);
+            if short {
+                next = next.min(delivered_avg * 0.9);
             }
             // Solo retraso, sin pérdidas: casi siempre es el PC2 atascado (p. ej. cargando un juego),
             // no la red → no bajar del 60 % de lo que la red ya ha demostrado aguantar.
@@ -164,7 +175,7 @@ impl RateController {
             // en pocos segundos mandando lo pedido, la cola es de verdad y hay que seguir bajando.
             let isolated = self.last_congestion.is_none_or(|t| now - t > Duration::from_secs(5));
             let host_stuck = sent_kbps < self.kbps * 0.5;
-            if loss < 0.05 && (isolated || host_stuck) && !(delivered_kbps > 0.0 && delivered_kbps < sent_kbps * 0.8) {
+            if loss < 0.05 && (isolated || host_stuck) && !short {
                 next = next.max(self.proven_kbps * 0.6);
                 // (mandando mucho menos de lo permitido, el retraso no lo causa el vídeo: bajar el
                 // máximo no lo arregla y solo estropeaba la resolución)
