@@ -33,6 +33,7 @@ mod library;
 mod net;
 mod ordenes;
 mod pacer;
+mod registro;
 mod relevo;
 mod profile;
 mod room;
@@ -88,16 +89,21 @@ fn init_logging() {
         std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
     } else {
         // (si se cerró de golpe, lo último del registro anterior no llegó a subirse: va al principio)
-        let prev = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        // (y, en los PCs que suben sus registros, todo lo que faltaba por subir)
+        let prev = std::fs::read(&path).unwrap_or_default();
+        let mark = dir.join(registro::UPLOADED);
+        let uploaded = if name == "puente.log" { std::fs::read_to_string(&mark).ok().and_then(|s| s.trim().parse::<usize>().ok()) } else { None };
+        if uploaded.is_some() {
+            let _ = std::fs::write(&mark, "0");
+        }
         let err = std::fs::read(dir.join("puente-stderr.txt")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let f = std::fs::File::create(&path).ok();
         if let Some(mut f) = f.as_ref() {
             use std::io::Write;
-            // (solo lo de esa vez: no lo que ella a su vez copió de la anterior)
-            let lines: Vec<&str> = prev.lines().filter(|l| !l.starts_with("  | ") && !l.starts_with("  ! ") && !l.starts_with("——")).collect();
+            let lines = registro::keep(&prev, uploaded);
             if !lines.is_empty() {
                 let _ = writeln!(f, "—— final del registro anterior ——");
-                for l in &lines[lines.len().saturating_sub(40)..] {
+                for l in &lines {
                     let _ = writeln!(f, "  | {l}");
                 }
             }

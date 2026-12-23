@@ -728,9 +728,18 @@ pub fn upload_logs_background(signing: SigningKey) {
                 Err(_) => std::thread::sleep(Duration::from_secs(300)),
             }
         }
+        // (desde aquí, al arrancar se conserva del registro anterior lo que no se haya subido)
+        let mark = dir.join(crate::registro::UPLOADED);
+        if !mark.exists() {
+            let _ = std::fs::write(&mark, "0");
+        }
         let mut seen: std::collections::HashMap<&str, (u64, std::time::SystemTime)> = Default::default();
         loop {
             std::thread::sleep(Duration::from_secs(20));
+            // (jugando no: le quitaría red a la partida; se sube al terminar o al volver a abrir)
+            if !idle() {
+                continue;
+            }
             for &name in puente_proto::LOG_NAMES {
                 let path = dir.join(name);
                 let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -742,15 +751,20 @@ pub fn upload_logs_background(signing: SigningKey) {
                 if name.ends_with(".jpg") && data.len() > 1_000_000 {
                     continue; // (una imagen cortada no sirve)
                 }
-                if data.len() > 1_000_000 {
-                    data.drain(..data.len() - 1_000_000);
+                let whole = data.len();
+                if whole > 10_000_000 {
+                    data.drain(..whole - 10_000_000);
                 }
                 if data.is_empty() {
                     continue;
                 }
+                let data = crate::registro::pack(name, data);
                 match http_post(&format!("/v1/registro/{name}"), &headers(name, &data), &data) {
                     Ok(204) => {
                         seen.insert(name, stamp);
+                        if name == puente_proto::LOG_NAMES[0] {
+                            let _ = std::fs::write(&mark, whole.to_string());
+                        }
                     }
                     Ok(403) | Ok(404) => return, // este PC no está autorizado: nada más que hacer
                     _ => {}

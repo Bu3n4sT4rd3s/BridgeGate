@@ -6707,7 +6707,8 @@ fn perf_log(screen: &str, cpu_ms: f32) {
     let el = p.t0.elapsed().as_secs_f32();
     if p.screen != screen || el >= 20.0 {
         // (solo si se ha estado un rato y repintando: con la ventana quieta egui no pinta)
-        if el >= 3.0 && p.frames >= 30 {
+        // (y solo si va lenta: con la ventana abierta todo el día, esto llenaba el registro)
+        if el >= 3.0 && p.frames >= 30 && (p.cpu / p.frames as f32 > 8.0 || p.worst > 100.0) {
             tracing::info!("rendimiento: {} · {:.0} fps · CPU {:.1} ms/fotograma (peor {:.0} ms) · {} fotogramas en {:.0} s", p.screen, p.frames as f32 / el, p.cpu / p.frames as f32, p.worst, p.frames, el);
         }
         *p = P { screen: screen.to_string(), t0: std::time::Instant::now(), frames: 0, cpu: 0.0, worst: 0.0 };

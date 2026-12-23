@@ -797,8 +797,10 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                 s.lock().unwrap().running = true;
             }
             crate::update::BUSY_CLIENT.store(true, Ordering::SeqCst);
+            crate::registro::begin(crate::registro::Side::Client);
             let r = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx, shared, peer_key);
             crate::update::BUSY_CLIENT.store(false, Ordering::SeqCst);
+            crate::registro::end(crate::registro::Side::Client);
             if let Err(e) = &r {
                 error!("red: {e:#}");
             }
@@ -1758,6 +1760,12 @@ fn presented(stats: &Stats, capture_us: u64, tr: u64) {
         MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
         if gap > 100_000 {
             FREEZES.fetch_add(1, Ordering::Relaxed);
+            // (los que se notan de verdad, uno a uno y con su hora; como mucho uno cada 2 s)
+            static SAID_US: AtomicU64 = AtomicU64::new(0);
+            if gap > 250_000 && now.saturating_sub(SAID_US.load(Ordering::Relaxed)) > 2_000_000 {
+                SAID_US.store(now, Ordering::Relaxed);
+                info!("tirón: {} ms sin imagen nueva (hueco máx al llegar por la red en estos segundos: {} ms · pintar máx {:.1} ms)", gap / 1000, ARR_GAP_US.load(Ordering::Relaxed) / 1000, RENDER_MAX_US.load(Ordering::Relaxed) as f64 / 1000.0);
+            }
         }
     }
 }
@@ -2718,6 +2726,9 @@ fn update_title(hwnd: HWND) {
             screen_refresh_hz()
         );
         send_stats(&summary);
+        if let Some(c) = &cfg {
+            crate::registro::tick(crate::registro::Side::Client, crate::registro::Tick { fps: fps as f64, mbps, ms: e2e, loss: s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0, gap_ms: gap, freezes: fr, size: (c.width, c.height) });
+        }
         info!(
             "vídeo recibido: {fps} fps · {mbps:.1} Mbps · latencia {e2e:.0} ms · decod {dec:.1} ms · pérdida {:.1} % · FEC salvó {} · perdidos {} · hueco máx {gap:.0} ms · {fr} tirones (>100 ms) en 10 s · pantalla {} Hz{skel_txt}",
             s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
