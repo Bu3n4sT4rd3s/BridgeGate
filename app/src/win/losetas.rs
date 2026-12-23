@@ -193,8 +193,8 @@ impl Watch {
             }
             self.in_views.insert(k, self.vp.input_view(src, 0)?);
         }
-        let sx = |x: i32| (x as i64 * self.size.0 as i64 / out.0.max(1) as i64) as i32;
-        let sy = |y: i32| (y as i64 * self.size.1 as i64 / out.1.max(1) as i64) as i32;
+        let sx = |x: i32| (x as f64 * self.size.0 as f64 / out.0.max(1) as f64).round() as i32;
+        let sy = |y: i32| (y as f64 * self.size.1 as f64 / out.1.max(1) as f64).round() as i32;
         let dst = RECT { left: sx(picture.left), top: sy(picture.top), right: sx(picture.right), bottom: sy(picture.bottom) };
         self.vp.blt(&self.in_views[&k], &self.now.1, RECT { left: 0, top: 0, right: cap.0 as i32, bottom: cap.1 as i32 }, dst)?;
         let c = &self.ctx;
