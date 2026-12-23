@@ -243,6 +243,11 @@ impl Accesos {
                 }
                 let hit = l.r(colx(c), y, 312.0, 40.0);
                 let resp = ui.interact(hit, ui.id().with(("acc_cell", i, c)), egui::Sense::click());
+                // (el ratón encima: un borde, no las esquinas del elegido)
+                hover_own(&resp);
+                if hov(&resp) && !cell.na && !(sel && c == self.col) {
+                    app.add(Shape::closed_line(skew_quad(cr.expand(l.s(5.0)), -10.0).to_vec(), l.stroke(2.0, G4)));
+                }
                 if resp.clicked() {
                     self.row = i;
                     self.col = c;
