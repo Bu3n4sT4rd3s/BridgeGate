@@ -73,6 +73,9 @@ pub mod kind {
     pub const SKEL_KEY: u8 = 46; // cliente → host: se rompió la cadena del esqueleto: mandar una imagen clave
     pub const ORDER: u8 = 47; // cliente → host: [número u32][tipo u8][datos]: ROOM_CMD o CHAT que se repite hasta confirmarse (ordenes.rs)
     pub const ORDER_ACK: u8 = 48; // host → cliente: [número u32]
+    pub const TILE: u8 = 49; // host → cliente: losetas (losetas.rs)
+    pub const TILE_STATE: u8 = 50; // host → cliente: qué losetas siguen valiendo
+    pub const TILE_ACK: u8 = 51; // cliente → host: losetas recibidas
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 
@@ -283,6 +286,9 @@ pub struct Hello {
     /// Prototipo «nitidez» (opción oculta): menos encogido con mala red e imágenes de tamaño más libre.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sharp: bool,
+    /// Sabe poner losetas (losetas.rs; va con la nitidez).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tiles: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

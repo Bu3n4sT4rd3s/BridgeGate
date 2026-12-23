@@ -74,6 +74,8 @@ enum RenderMsg {
     Frame(Frame),
     /// Imagen del esqueleto (prototipo «Esqueleto y Detalle»).
     Skel(net::SkelFrame),
+    /// Losetas (losetas.rs).
+    Tiles(crate::losetas::Update),
 }
 
 /// Estado de entradas (lo usa el procedimiento de ventana).
@@ -732,6 +734,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         relay: true,
         skel: skel_wanted(),
         sharp: sharp_wanted(),
+        tiles: tiles_wanted(),
     };
     ASKED_H.store(res.1, Ordering::Relaxed);
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
@@ -925,6 +928,7 @@ fn net_loop(
     // esqueleto (prototipo): paquetes, cadena y pérdidas provocadas para probar
     let mut skel_rx = net::SkelReceiver::default();
     let mut skel_chain = crate::esqueleto::Chain::default();
+    let mut tiles = crate::losetas::Receiver::default();
     let mut recov_since: Option<std::time::Instant> = None;
     let mut loss_sim = crate::esqueleto::LossSim::from_env();
     if loss_sim.is_some() {
@@ -1247,6 +1251,9 @@ fn net_loop(
                 std::thread::sleep(Duration::from_micros(150_000 - part));
             }
         }
+        if let Some(u) = tiles.tick(net::mono_us()) {
+            let _ = render.send(RenderMsg::Tiles(u));
+        }
         // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
         if relay.poll() {
             reasm.restart();
@@ -1395,6 +1402,13 @@ fn net_loop(
                             }
                         }
                     }
+                }
+            }
+            kind::TILE | kind::TILE_STATE if tiles_wanted() => {
+                if let Some((u, ack)) = tiles.push(k, payload, net::mono_us()) {
+                    let _ = render.send(RenderMsg::Tiles(u));
+                    tx.lock().unwrap().seal(kind::TILE_ACK, &ack, &mut out);
+                    let _ = sock.send(&out);
                 }
             }
             kind::RELAY => {
@@ -1957,6 +1971,11 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             }
                             Err(e) => warn!("esqueleto: sin decodificador ({e:#})"),
                         }
+                    }
+                }
+                RenderMsg::Tiles(u) => {
+                    if let AnyRenderer::Gpu(r) = &mut renderer {
+                        r.tiles(&u);
                     }
                 }
                 RenderMsg::Skel(f) => {
@@ -2991,6 +3010,11 @@ static ASKED_H: AtomicU32 = AtomicU32::new(0);
 /// Prototipo «nitidez» (opción oculta): `PUENTE_NITIDEZ=1` o el archivo `C:\ProgramData\Puente\nitidez`.
 pub fn sharp_wanted() -> bool {
     std::env::var("PUENTE_NITIDEZ").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("nitidez").exists())
+}
+
+/// Losetas: van con la nitidez (`PUENTE_LOSETAS=0` las quita, para comparar).
+pub fn tiles_wanted() -> bool {
+    sharp_wanted() && !std::env::var("PUENTE_LOSETAS").is_ok_and(|v| v == "0")
 }
 
 pub fn test_mode() -> bool {

@@ -120,6 +120,9 @@ pub struct Renderer {
     guesses: u32,
     /// Prototipo de nitidez: estirado bicúbico y realce, y el alto que se pidió al conectar.
     nitidez: Option<(super::nitidez::Nitidez, u32)>,
+    /// Losetas encima del vídeo; `losetas_off`: no se pudo, no se insiste.
+    losetas: Option<super::losetas::Show>,
+    losetas_off: bool,
     /// Imágenes por segundo del vídeo (lo que puede tardar la gráfica en cada una).
     pub fps: u32,
     /// La gráfica ya reescala con su propia red (RTX): mejor que lo nuestro.
@@ -221,6 +224,8 @@ impl Renderer {
                 probes: std::env::var("PUENTE_PRUEBA_FOTOS_ESQ").is_ok_and(|v| v == "1").then(Default::default),
                 guesses: 0,
                 nitidez: None,
+                losetas: None,
+                losetas_off: false,
                 fps: 60,
                 driver_sr: false,
             })
@@ -232,6 +237,23 @@ impl Renderer {
         self.in_views.clear();
         if let Some((n, _)) = self.nitidez.as_mut() {
             n.forget_views();
+        }
+    }
+
+    /// Losetas nuevas o que ya no valen.
+    pub fn tiles(&mut self, u: &crate::losetas::Update) {
+        if self.losetas_off {
+            return;
+        }
+        let r = (|| -> Result<()> {
+            if self.losetas.is_none() {
+                self.losetas = Some(super::losetas::Show::new(&self.device, &self.ctx)?);
+            }
+            self.losetas.as_mut().unwrap().update(u)
+        })();
+        if let Err(e) = r {
+            tracing::warn!("losetas: {e:#}: se dejan de usar");
+            (self.losetas, self.losetas_off) = (None, true);
         }
     }
 
@@ -541,6 +563,15 @@ impl Renderer {
         }
         if !done {
             vproc.blt(&input, &output, src, rect)?;
+        }
+        // (losetas: solo sin zoom)
+        if self.detail_cap.is_some()
+            && src.left == 0 && src.top == 0 && src.right == fsize.0 as i32
+            && let Some(l) = self.losetas.as_ref()
+            && let Err(e) = l.paint(&back, self.size, rect)
+        {
+            tracing::warn!("losetas: {e:#}: se dejan de usar");
+            (self.losetas, self.losetas_off) = (None, true);
         }
         if let Some(mut pr) = self.probes.take() {
             self.probe_frame(&mut pr, frame, &back);

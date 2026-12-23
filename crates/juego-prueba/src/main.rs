@@ -20,7 +20,8 @@ mod win {
     use windows::{
         Win32::{
             Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
-            Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, SRCCOPY, StretchDIBits},
+            Graphics::Gdi::{
+                ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CLIP_DEFAULT_PRECIS, COLORONCOLOR, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DeleteDC, HDC, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchBlt, TRANSPARENT, TextOutW, DIB_RGB_COLORS, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT, SRCCOPY, StretchDIBits},
             System::LibraryLoader::GetModuleHandleW,
             UI::{
                 Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT, RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices},
@@ -85,6 +86,51 @@ mod win {
         }
     }
 
+    /// El vídeo con un marcador encima, como el de un juego: paneles y textos quietos, y un contador que
+    /// cambia cada segundo. (Se compone aparte y se pinta de una vez: sin parpadeo.)
+    unsafe fn hud(hdc: HDC, r: &RECT, (w, h): (i32, i32), px: &[u8], bi: &BITMAPINFO, secs: u64) -> bool {
+        unsafe {
+            let dc = CreateCompatibleDC(Some(hdc));
+            let mut bits = std::ptr::null_mut();
+            let Ok(bmp) = CreateDIBSection(Some(dc), bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(dc);
+                return false;
+            };
+            std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u8, px.len().min((w * h * 4) as usize));
+            let old = SelectObject(dc, bmp.into());
+            let panel = CreateSolidBrush(COLORREF(0x0030201A));
+            for p in [RECT { left: 16, top: h - 104, right: 420, bottom: h - 16 }, RECT { left: w - 300, top: 16, right: w - 16, bottom: 150 }, RECT { left: w / 2 - 80, top: 8, right: w / 2 + 80, bottom: 48 }] {
+                FillRect(dc, &p, panel);
+            }
+            let _ = DeleteObject(panel.into());
+            SetBkMode(dc, TRANSPARENT);
+            let text = |x: i32, y: i32, size: i32, color: u32, t: &str| {
+                let f = CreateFontW(-size, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI"));
+                let o = SelectObject(dc, f.into());
+                SetTextColor(dc, COLORREF(color));
+                let t: Vec<u16> = t.encode_utf16().collect();
+                let _ = TextOutW(dc, x, y, &t);
+                SelectObject(dc, o);
+                let _ = DeleteObject(f.into());
+            };
+            text(28, h - 98, 22, 0x00FFFFFF, "SALUD  266 / 1480");
+            text(28, h - 66, 14, 0x0080E0FF, "Escudo 75   Munición 24/90   Botiquines 3");
+            text(28, h - 42, 11, 0x00C0C0C0, "[E] Abrir puerta   [R] Recargar   [Q] Cambiar arma");
+            text(w - 288, 22, 16, 0x0060D0FF, "MISIONES");
+            text(w - 288, 48, 13, 0x00FFFFFF, "Encuentra la llave del almacén");
+            text(w - 288, 70, 13, 0x00FFFFFF, "Habla con el guardia (0/1)");
+            text(w - 288, 92, 11, 0x00B0B0B0, "Distancia: 350 m · Nivel recomendado 12");
+            text(w - 288, 114, 11, 0x00B0B0B0, "Recompensa: 1200 monedas");
+            text(w / 2 - 32, 10, 24, 0x00FFFFFF, &format!("{:02}:{:02}", secs / 60 % 60, secs % 60));
+            SetStretchBltMode(hdc, COLORONCOLOR);
+            let ok = StretchBlt(hdc, 0, 0, r.right, r.bottom, Some(dc), 0, 0, w, h, SRCCOPY).as_bool();
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+            ok
+        }
+    }
+
     static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
     static TICK: Mutex<i32> = Mutex::new(0);
 
@@ -108,7 +154,9 @@ mod win {
                         let n = (t0.elapsed().as_millis() as usize * 30 / 1000) % frames.len();
                         if let Ok((w, h, px)) = decode(&frames[n]) {
                             let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-                            StretchDIBits(hdc, 0, 0, r.right, r.bottom, 0, 0, w, h, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+                            if !hud(hdc, &r, (w, h), &px, &bi, t0.elapsed().as_secs()) {
+                                StretchDIBits(hdc, 0, 0, r.right, r.bottom, 0, 0, w, h, Some(px.as_ptr() as *const _), &bi, DIB_RGB_COLORS, SRCCOPY);
+                            }
                         }
                         let _ = EndPaint(hwnd, &ps);
                         return LRESULT(0);

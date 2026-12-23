@@ -94,6 +94,8 @@ struct Shared {
     rfi: Mutex<Option<(u32, u8)>>,
     /// El PC1 perdió la cadena del esqueleto: la siguiente imagen del esqueleto, clave.
     skel_key: AtomicBool,
+    /// Confirmaciones de losetas que ha mandado (para la captura).
+    tile_acks: Mutex<Vec<Vec<u8>>>,
     /// Número del último frame enviado a este invitado (sigue aunque cambie de captura).
     frame_id: AtomicU32,
     /// Mensajes del reenvío entre invitados que manda este cliente (para la captura).
@@ -1673,6 +1675,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     idr: AtomicBool::new(false),
                     rfi: Mutex::new(None),
                     skel_key: AtomicBool::new(false),
+                    tile_acks: Mutex::new(Vec::new()),
                     frame_id: AtomicU32::new(0),
                     relay_in: Mutex::new(Vec::new()),
                     draw_cursor: AtomicBool::new(true),
@@ -1881,6 +1884,12 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             }
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
             kind::SKEL_KEY => s.shared.skel_key.store(true, Ordering::SeqCst),
+            kind::TILE_ACK => {
+                let mut q = s.shared.tile_acks.lock().unwrap();
+                if q.len() < 256 {
+                    q.push(payload.to_vec());
+                }
+            }
             kind::RFI_REQ if payload.len() >= 5 => {
                 let first = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 *s.shared.rfi.lock().unwrap() = Some((first, payload[4]));
@@ -3274,6 +3283,9 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     let mut skel_k = 0u32;
     let mut src_probe = std::env::var_os("PUENTE_PRUEBA").map(|_| win::vproc::Probe::default());
     let mut skel_tried = false;
+    // Losetas (prototipo «nitidez»): solo con un invitado directo que las pida.
+    let mut tiles: Option<win::losetas::Watch> = None;
+    let mut tiles_off = false;
     if let Some(h) = hw.as_ref().filter(|_| sinks.iter().any(|s| s.hello.skel && !s.relayed)) {
         skel_tried = true;
         match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps, 0)) {
@@ -3898,10 +3910,53 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 info!("prueba: clavo el bucle de vídeo 20 s");
                 std::thread::sleep(Duration::from_secs(20));
             }
+            // (losetas: con poca red; con mucha, el vídeo ya se ve bien)
+            let want = !tiles_off && sinks.len() == 1 && sinks[0].hello.tiles && !sinks[0].relayed
+                && if tiles.is_some() { decision.kbps <= 4500 || out.1 < enc_base.1 } else { decision.kbps <= 3000 || out.1 < enc_base.1 };
+            if tiles.as_ref().is_some_and(|w| !want || w.size != enc_base) {
+                let mut w = tiles.take().unwrap();
+                for (k, p) in w.tx.clear(win::now_us()) {
+                    sinks.iter().filter(|s| s.hello.tiles && !s.relayed).for_each(|s| send(&s.transport, &s.tx, k, &p));
+                }
+                info!("losetas: se dejan ({} kbps, {}x{})", decision.kbps, out.0, out.1);
+            }
+            if want {
+                win::step(12);
+                let r = (|| -> Result<()> {
+                    if tiles.is_none() {
+                        tiles = Some(win::losetas::Watch::new(&device, &ctx, enc_base, cap_size)?);
+                        info!("losetas: activas ({}x{})", enc_base.0, enc_base.1);
+                    }
+                    tiles.as_mut().unwrap().submit(&src_tex, cap_size, picture, out)
+                })();
+                if let Err(e) = r {
+                    warn!("losetas: {e:#}: se dejan de usar");
+                    (tiles, tiles_off) = (None, true);
+                }
+            }
             enc.set_vbv(enc_vbv);
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };
+            // (la gráfica ya ha terminado: lo que ha cambiado sale antes que la imagen)
+            if let Some(w) = tiles.as_mut() {
+                win::step(12);
+                for a in std::mem::take(&mut *sinks[0].shared.tile_acks.lock().unwrap()) {
+                    w.tx.on_ack(&a);
+                }
+                match w.collect(win::now_us(), (decision.kbps / 10).clamp(40, 250)) {
+                    Ok(v) => {
+                        for (k, p) in v {
+                            send(&sinks[0].transport, &sinks[0].tx, k, &p);
+                            sinks[0].sent_bytes += p.len() as u64;
+                        }
+                    }
+                    Err(e) => {
+                        warn!("losetas: {e:#}: se dejan de usar");
+                        (tiles, tiles_off) = (None, true);
+                    }
+                }
+            }
             // esqueleto de la misma captura (mismo capture_us: así el PC1 los empareja)
             if let Some(sk) = skel.as_mut() {
                 // (prueba: ¿se captura negro?)
@@ -4035,6 +4090,10 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                     sk.enc_us as f64 / sk.frames.max(1) as f64 / 1000.0
                 );
                 (sk.bytes, sk.enc_us, sk.frames) = (0, 0, 0);
+            }
+            if let Some(w) = tiles.as_mut() {
+                info!("losetas: {} puestas · {} enviadas · {:.0} kbps · leer y comprimir {:.2} ms", w.tx.shown(), w.tx.sent, w.tx.bytes as f64 * 8.0 / secs / 1000.0, w.us as f64 / w.n.max(1) as f64 / 1000.0);
+                (w.tx.bytes, w.tx.sent, w.us, w.n) = (0, 0, 0, 0);
             }
             // (¿el juego está delante? muchos bajan los fps o se paran si no tienen el foco)
             let front = {

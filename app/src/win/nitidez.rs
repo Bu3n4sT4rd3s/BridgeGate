@@ -76,6 +76,9 @@ pub struct Nitidez {
     big: Option<(Tex, (u32, u32))>,
     timer: super::zonas::GpuTimer,
     slow: u32,
+    /// Medidas hechas (las primeras no cuentan: la gráfica aún está despertando) y sin realce porque no llegaba.
+    seen: u32,
+    light: bool,
     /// Peor tiempo de gráfica desde el último registro, y cuántas se han pintado.
     worst: f64,
     n: u32,
@@ -112,6 +115,8 @@ impl Nitidez {
                 big: None,
                 timer: super::zonas::GpuTimer::new(device)?,
                 slow: 0,
+                seen: 0,
+                light: false,
                 worst: 0.0,
                 n: 0,
             })
@@ -136,9 +141,15 @@ impl Nitidez {
         if let Some(ms) = self.timer.read(&self.ctx) {
             self.worst = self.worst.max(ms);
             // (casi medio intervalo entre imágenes: a la gráfica le queda el resto para decodificar y el esqueleto)
-            self.slow = if ms > 450.0 / fps.clamp(30, 144) as f64 { self.slow + 1 } else { 0 };
-            anyhow::ensure!(self.slow < 5, "la gráfica no llega ({ms:.1} ms)");
+            self.seen = self.seen.saturating_add(1);
+            self.slow = if self.seen > 120 && ms > 450.0 / fps.clamp(30, 144) as f64 { self.slow + 1 } else { 0 };
+            if self.slow >= 5 {
+                anyhow::ensure!(!self.light, "la gráfica no llega ({ms:.1} ms)");
+                tracing::info!("nitidez: la gráfica va justa ({ms:.1} ms): sin realce");
+                (self.light, self.slow) = (true, 0);
+            }
         }
+        let force = if self.light { 0.0 } else { force };
         self.n += 1;
         if self.n >= 600 {
             tracing::info!("nitidez: {}x{} → {}x{} · realce {force} · peor {:.1} ms de gráfica", size.0, size.1, rect.right - rect.left, rect.bottom - rect.top, self.worst);
