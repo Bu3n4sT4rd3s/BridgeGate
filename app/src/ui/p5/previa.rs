@@ -397,7 +397,7 @@ pub fn dibuja(p: &Painter, l: &Lienzo, x: f32, y: f32, k: &str, rows: &[Row], ke
                 "unirse" => (tx("ANA QUIERE UNIRSE", "ANA WANTS TO JOIN"), tx("A tu sala en PC-Salón", "Your room on PC-Salón"), vec![a, r]),
                 "invitacion" => (tx("MARC TE INVITA", "MARC INVITES YOU"), tx("A su sala en PC-Marc", "To their room on PC-Marc"), vec![tx("UNIRME", "JOIN")]),
                 "amistad" => (tx("PETICIÓN DE AMISTAD", "FRIEND REQUEST"), tx("Pau quiere ser tu amigo", "Pau wants to be your friend"), vec![]),
-                "conexion" => (tx("PORTÁTIL SE HA CONECTADO", "LAPTOP CONNECTED"), pc, vec![]),
+                "conexion" => (tx("PORTÁTIL CONECTADO", "LAPTOP CONNECTED"), pc, vec![]),
                 "archivo" => (tx("ARCHIVO RECIBIDO", "FILE RECEIVED"), "captura.png".into(), vec![tx("ABRIR", "OPEN")]),
                 "apagado" => (tx("ESTE PC SE VA A APAGAR", "THIS PC WILL SHUT DOWN"), tx("En menos de 1 minuto", "In under a minute"), vec![tx("CANCELAR", "CANCEL")]),
                 "bateria" => (tx("MANDO CON POCA BATERÍA", "CONTROLLER BATTERY LOW"), tx("Mando 1 · 10 %", "Controller 1 · 10 %"), vec![]),
