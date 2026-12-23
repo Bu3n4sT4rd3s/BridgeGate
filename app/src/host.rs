@@ -3853,6 +3853,11 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 _ => cap.host_stretches(),
             };
             picture = if stretch { RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 } } else { letterbox(cap_size, out) };
+            // (la conversión a NV12 lleva los bordes a pares por su cuenta: con losetas hay que saber
+            // dónde cae exactamente la imagen, o el texto queda partido entre una y otra)
+            if sinks.iter().any(|s| s.hello.tiles) {
+                picture = RECT { left: picture.left & !1, top: picture.top & !1, right: ((picture.right + 1) & !1).min(out.0 as i32), bottom: ((picture.bottom + 1) & !1).min(out.1 as i32) };
+            }
             // ventana pequeña ampliada (solo el juego): el ratón, en la misma proporción
             let pw = (picture.right - picture.left).max(1) as f32;
             inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / pw } else { 1.0 });
