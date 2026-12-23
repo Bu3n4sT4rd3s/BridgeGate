@@ -21,6 +21,26 @@ pub struct Summary {
     changes: u32,
 }
 
+/// Con la imagen quieta (sala de espera, menú sin nada que se mueva) se manda una cada medio segundo a
+/// propósito: esos huecos no son tirones. El primero sí cuenta, porque aún no se sabe.
+pub struct Gaps {
+    still: bool,
+}
+
+impl Gaps {
+    pub const fn new() -> Self {
+        Self { still: false }
+    }
+
+    /// Un hueco entre dos imágenes: ¿cuenta como hueco de verdad?
+    pub fn real(&mut self, us: u64) -> bool {
+        let beat = (450_000..600_000).contains(&us);
+        let real = !(beat && self.still);
+        self.still = beat;
+        real
+    }
+}
+
 /// Un apunte: lo visto en los últimos segundos.
 pub struct Tick {
     pub fps: f64,
@@ -100,6 +120,7 @@ pub fn begin(side: Side) {
     let watching = g.iter().any(|s| s.is_some());
     if g[side as usize].is_none() {
         g[side as usize] = Some((Instant::now(), Summary::default()));
+        crate::pads::pad_log_reset();
         info!("partida: empieza ({})", if side == Side::Host { "este PC comparte" } else { "este PC ve a otro" });
     }
     drop(g);
@@ -226,6 +247,16 @@ pub fn pack(name: &str, data: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_imagen_quieta_no_son_tirones() {
+        let mut g = Gaps::new();
+        assert!(g.real(16_000));
+        assert!(g.real(510_000), "el primero puede ser de verdad");
+        assert!(!g.real(505_000) && !g.real(520_000));
+        assert!(g.real(1_300_000), "uno largo cuenta siempre");
+        assert!(g.real(16_000) && g.real(130_000) && g.real(500_000));
+    }
 
     #[test]
     fn el_resumen_junta_los_ratos() {

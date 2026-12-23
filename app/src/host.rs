@@ -1563,15 +1563,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             }
             lento.mark("permisos");
             // Portapapeles: lo que se copie aquí va al PC1 (con permiso).
-            if s.clip_ok && s.clip_at.elapsed() > Duration::from_millis(500) {
-                s.clip_at = Instant::now();
-                let seq = win::clipboard::seq();
-                if seq != s.clip_seq {
-                    s.clip_seq = seq;
-                    if let Some(t) = win::clipboard::get_text().filter(|t| *t != s.clip_last && t.len() <= 100_000) {
-                        s.clip.send(&t, Instant::now());
-                        s.clip_last = t;
-                    }
+            if s.clip_ok {
+                if let Some(t) = s.clip_state.poll(Instant::now(), win::clipboard::seq, win::clipboard::read, win::clipboard::set_text) {
+                    s.clip.send(&t, Instant::now());
                 }
             }
             if s.clip_ok {
@@ -1767,9 +1761,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     clip_ok: false,
                     files_ok: false,
                     clip: Default::default(),
-                    clip_seq: win::clipboard::seq(),
-                    clip_last: String::new(),
-                    clip_at: Instant::now(),
+                    clip_state: crate::library::ClipState::new(win::clipboard::seq()),
                     file: None,
                     desk_at: Instant::now() - Duration::from_secs(1),
                     covers: {
@@ -2030,11 +2022,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             }
             kind::CLIPBOARD if s.clip_ok => {
                 if let Some(t) = s.clip.recv(payload) {
-                    if t != s.clip_last {
-                        win::clipboard::set_text(&t);
-                        s.clip_seq = win::clipboard::seq();
-                        s.clip_last = t;
-                    }
+                    s.clip_state.receive(t, win::clipboard::seq, win::clipboard::set_text);
                 }
             }
             kind::FILE_META => {
@@ -2301,9 +2289,7 @@ struct Session {
     clip_ok: bool,
     files_ok: bool,
     clip: crate::library::ClipSync,
-    clip_seq: u32,
-    clip_last: String,
-    clip_at: Instant,
+    clip_state: crate::library::ClipState,
     file: Option<IncomingFile>,
     desk_at: Instant,
 }
@@ -2540,7 +2526,7 @@ fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &
     if let Some(h) = win::library::game_window().or_else(|| if keyboard { win::library::launcher_window() } else { None }) {
         // Windows 10: su captura de ventanas pinta un recuadro amarillo alrededor del juego (solo
         // Windows 11 deja quitarlo). Ahí, primero el recorte del monitor, que no lo pinta.
-        if !border_removable() && crop_safe(h) && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+        if !border_removable() && !several_groups() && crop_safe(h) && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
             if let Ok(m) = capture::monitors() {
                 match Screens::window_crop(device, ctx, &m, h) {
                     Ok(s) => return Ok(s),
@@ -2566,6 +2552,13 @@ fn game_view(device: &windows::Win32::Graphics::Direct3D11::ID3D11Device, ctx: &
 fn crop_safe(h: windows::Win32::Foundation::HWND) -> bool {
     let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     fg == h && win::library::status().state == "jugando"
+}
+
+/// ¿Hay más de una captura en marcha? Windows solo deja capturar el monitor a una por programa: con
+/// otra más, todas usan la ventana del juego (el recuadro amarillo ya sale por la otra, y así nadie
+/// intenta cada minuto un recorte que no puede funcionar).
+fn several_groups() -> bool {
+    GROUPS.lock().unwrap().iter().filter(|g| !g.dead.load(Ordering::Relaxed)).count() > 1
 }
 
 /// El recorte del monitor dejó de dar imagen hace poco (en Windows 10 se usa la captura de ventana).
@@ -3235,6 +3228,8 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     let mut clipped = false;
     let _unclip = Unclip;
     let mut last_game_check = Instant::now();
+    // (recorte del monitor porque la ventana del juego no daba imagen, y último intento)
+    let (mut crop_forced, mut plan_b_at) = (false, None);
     let mut last_follow = Instant::now();
     // Seguimiento con calma: el otro monitor debe tener la ventana activa 1,5 s seguidos y no se
     // cambia más de una vez cada 5 s (si no, con ventanas en los dos monitores salta sin parar).
@@ -3308,6 +3303,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     let mut stats_t = Instant::now();
     let (mut n_frames, mut n_bytes, mut enc_us_sum) = (0u64, 0u64, 0u64);
     let (mut send_last_us, mut send_gap_max, mut send_freezes) = (0u64, 0u64, 0u32);
+    let mut gaps = crate::registro::Gaps::new();
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
 
@@ -3554,8 +3550,14 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                     info!("el juego no está delante: se deja de recortar el monitor");
                     switch = true;
                 }
+                // (entra otra captura: las dos con la ventana. Si el recorte es el plan B porque la
+                // ventana no da imagen, se queda)
+                if !switch && cap.is_crop() && !crop_forced && !border_removable() && several_groups() {
+                    info!("hay otra captura en marcha: se pasa del recorte del monitor a la ventana del juego");
+                    switch = true;
+                }
                 // (Windows 10: el juego vuelve a estar delante y jugando → otra vez el recorte, sin recuadro amarillo)
-                if !switch && !cap.is_crop() && cap.is_window().is_some() && !border_removable() && target.is_some_and(crop_safe) && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                if !switch && !cap.is_crop() && cap.is_window().is_some() && !border_removable() && !several_groups() && target.is_some_and(crop_safe) && CROP_FAILED.lock().unwrap().is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
                     switch = true;
                 }
                 if !switch && cap.window_stalled() && cap.is_crop() {
@@ -3563,19 +3565,22 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                     warn!("el recorte del monitor no da imagen: se vuelve a capturar la ventana");
                     *CROP_FAILED.lock().unwrap() = Some(Instant::now());
                     switch = true;
-                } else if !switch && cap.window_stalled() && target.is_some_and(crop_safe) {
+                } else if !switch && cap.window_stalled() && target.is_some_and(crop_safe) && plan_b_at.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(10)) {
+                    plan_b_at = Some(Instant::now());
                     if let (Some(h), Ok(m)) = (target, capture::monitors()) {
                         warn!("la captura de la ventana del juego no da imagen: se recorta del monitor");
                         match Screens::window_crop(&device, &ctx, &m, h) {
                             Ok(s) => {
                                 cap = s;
+                                crop_forced = true;
                                 (vp, first, dirty) = (None, true, true);
                             }
-                            Err(e) => warn!("no se pudo recortar el monitor: {e:#}"),
+                            Err(e) => warn!("no se pudo recortar el monitor (se reintenta en 10 s): {e:#}"),
                         }
                     }
                 }
                 if switch {
+                    crop_forced = false;
                     match game_view(&device, &ctx, base_out, cursor_on, sinks.iter().any(|s| s.shared.has_keyboard.load(Ordering::Relaxed))) {
                         Ok(s) => {
                             cap = s;
@@ -3959,9 +3964,9 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             let now = win::now_us() as u64;
             if send_last_us > 0 {
                 let g = now.saturating_sub(send_last_us);
-                send_gap_max = send_gap_max.max(g);
-                if g > 100_000 {
-                    send_freezes += 1;
+                if gaps.real(g) {
+                    send_gap_max = send_gap_max.max(g);
+                    send_freezes += (g > 100_000) as u32;
                 }
             }
             send_last_us = now;
@@ -4015,7 +4020,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                     size: out,
                 },
             );
-            info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2) · {front}", send_gap_max / 1000, send_freezes);
+            info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2) · {front} · {}", send_gap_max / 1000, send_freezes, if cap.is_crop() { "recorte del monitor" } else if cap.is_window().is_some() { "captura de la ventana" } else { "sin capturar un juego" });
             send_gap_max = 0;
             send_freezes = 0;
             stats_t = Instant::now();

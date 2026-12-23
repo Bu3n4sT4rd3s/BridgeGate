@@ -1,5 +1,23 @@
 [
   {
+    "fecha": "24.12",
+    "build": 553,
+    "items": [
+      [
+        "arreglo",
+        "Con varios invitados que piden distinta resolución, a algunos les llegaba la imagen a saltos: ahora todos usan la misma forma de capturar el juego"
+      ],
+      [
+        "rendimiento",
+        "Un pico de retraso suelto (por ejemplo, la Wi-Fi buscando redes) ya no baja la resolución durante varios segundos, ni a quien comparte el vídeo con ese invitado"
+      ],
+      [
+        "arreglo",
+        "Portapapeles compartido: si otro programa lo tiene ocupado, se vuelve a intentar en vez de perder el texto"
+      ]
+    ]
+  },
+  {
     "fecha": "23.12",
     "build": 550,
     "items": [

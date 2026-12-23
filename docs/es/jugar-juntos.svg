@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1130" width="1600" height="1130" font-family="'Barlow Condensed','Arial Narrow',sans-serif">
+<defs><pattern id="r" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)"><rect width="14" height="14" fill="#141414"/><rect width="6" height="14" fill="#1c1c1c"/></pattern>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2f0eb"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a6a6a6"/></marker></defs>
+<rect width="1600" height="1130" fill="url(#r)"/>
+<text x="42" y="66" fill="#a6a6a6" font-size="28" font-family="'Share Tech Mono',monospace" text-anchor="start" letter-spacing="5">// VARIOS INVITADOS A LA VEZ</text>
+<text x="40" y="146" fill="#f2f0eb" font-size="80" font-weight="800" font-style="italic" text-anchor="start">UNA CODIFICACIÓN PARA TODOS</text>
+<polygon points="48,226 776,218 768,886 40,894" fill="#141414" stroke="#a6a6a6" stroke-width="4" stroke-dasharray="14 10"/>
+<text x="76" y="296" fill="#f2f0eb" font-size="56" font-weight="800" font-style="italic" text-anchor="start">A · ENVÍA A LOS TRES</text>
+<text x="76" y="342" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">codifica una vez, envía tres</text>
+<polygon points="824,226 1552,218 1544,886 816,894" fill="#141414" stroke="#a6a6a6" stroke-width="4" stroke-dasharray="14 10"/>
+<text x="852" y="296" fill="#f2f0eb" font-size="56" font-weight="800" font-style="italic" text-anchor="start">B · CON POCA SUBIDA</text>
+<text x="852" y="342" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">envía a uno, y ese lo reenvía</text>
+<polygon points="98,514 336,504 326,724 88,734" fill="#3a3a3a"/>
+<polygon points="84,500 322,492 314,720 76,728" fill="#f2f0eb"/>
+<g transform="translate(142,516) scale(1)"><rect x="4" y="8" width="112" height="68" rx="4" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 76V92M36 94H84" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="104" y="658" fill="#141414" font-size="46" font-weight="800" font-style="italic" text-anchor="start">ANFITRIÓN</text>
+<text x="104" y="700" fill="#333" font-size="34" font-weight="800" font-style="italic" text-anchor="start">CODIFICA 1 VEZ</text>
+<polygon points="538,400 744,392 736,530 530,538" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<g transform="translate(558,418) scale(0.86)"><rect x="4" y="8" width="112" height="68" rx="4" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 76V92M36 94H84" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="678" y="488" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">1</text>
+<polygon points="538,558 744,550 736,688 530,696" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<g transform="translate(558,576) scale(0.86)"><rect x="20" y="14" width="80" height="54" rx="4" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M4 78H116L108 90H12Z" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="678" y="646" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">2</text>
+<polygon points="538,716 744,708 736,846 530,854" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<g transform="translate(558,734) scale(0.86)"><rect x="4" y="20" width="112" height="60" rx="12" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><rect x="22" y="30" width="76" height="40" rx="2" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="678" y="804" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">3</text>
+<path d="M348 580L522 476" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M348 616H522" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M348 652L522 762" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<polygon points="874,514 1112,504 1102,724 864,734" fill="#3a3a3a"/>
+<polygon points="860,500 1098,492 1090,720 852,728" fill="#f2f0eb"/>
+<g transform="translate(918,516) scale(1)"><rect x="4" y="8" width="112" height="68" rx="4" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 76V92M36 94H84" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="880" y="658" fill="#141414" font-size="46" font-weight="800" font-style="italic" text-anchor="start">ANFITRIÓN</text>
+<text x="880" y="700" fill="#333" font-size="34" font-weight="800" font-style="italic" text-anchor="start">CODIFICA 1 VEZ</text>
+<polygon points="1180,540 1386,532 1378,670 1172,678" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<g transform="translate(1200,558) scale(0.86)"><rect x="4" y="8" width="112" height="68" rx="4" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 76V92M36 94H84" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="1320" y="628" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">1</text>
+<path d="M1116 604H1166" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<polygon points="1318,376 1524,368 1516,506 1310,514" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<g transform="translate(1338,394) scale(0.86)"><rect x="20" y="14" width="80" height="54" rx="4" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M4 78H116L108 90H12Z" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="1458" y="464" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">2</text>
+<polygon points="1318,722 1524,714 1516,852 1310,860" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<g transform="translate(1338,740) scale(0.86)"><rect x="4" y="20" width="112" height="60" rx="12" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><rect x="22" y="30" width="76" height="40" rx="2" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="1458" y="810" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">3</text>
+<path d="M1256 532V440H1304" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M1256 680V788H1304" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="1402" y="610" fill="#f2f0eb" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">reenvío</text>
+<text x="1402" y="652" fill="#f2f0eb" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">cifrado</text>
+<polygon points="48,944 1552,934 1544,1066 40,1074" fill="#f2f0eb"/>
+<text x="80" y="1002" fill="#141414" font-size="54" font-weight="800" font-style="italic" text-anchor="start">SI A ALGUIEN LE VA PEOR…</text>
+<text x="80" y="1048" fill="#333" font-size="38" font-family="'Share Tech Mono',monospace" text-anchor="start">…vuelve a recibirlo directo del anfitrión</text>
+</svg>

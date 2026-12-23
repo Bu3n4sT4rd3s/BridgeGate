@@ -27,8 +27,13 @@ fn open() -> bool {
 }
 
 pub fn get_text() -> Option<String> {
+    read().ok().flatten()
+}
+
+/// Texto copiado (None = hay otra cosa, p. ej. una imagen). Err = otro programa lo tiene ocupado.
+pub fn read() -> Result<Option<String>, ()> {
     if !open() {
-        return None;
+        return Err(());
     }
     let r = unsafe {
         GetClipboardData(CF_UNICODETEXT).ok().and_then(|h| {
@@ -49,13 +54,15 @@ pub fn get_text() -> Option<String> {
     unsafe {
         let _ = CloseClipboard();
     }
-    r
+    Ok(r)
 }
 
-pub fn set_text(text: &str) {
+/// false = no se ha podido (otro programa lo tiene ocupado).
+pub fn set_text(text: &str) -> bool {
     if !open() {
-        return;
+        return false;
     }
+    let mut ok = false;
     unsafe {
         let _ = EmptyClipboard();
         let w: Vec<u16> = text.encode_utf16().chain([0]).collect();
@@ -64,11 +71,12 @@ pub fn set_text(text: &str) {
             if !p.is_null() {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
                 let _ = GlobalUnlock(g);
-                let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(g.0)));
+                ok = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(g.0))).is_ok();
             }
         }
         let _ = CloseClipboard();
     }
+    ok
 }
 
 /// MACs de las tarjetas de red conectadas (getmac).
