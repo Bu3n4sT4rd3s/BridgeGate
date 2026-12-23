@@ -39,7 +39,8 @@ jobs:
     name: puente.exe (Windows)
     # El PC2 del usuario (self-hosted runner, servicio «actions.runner»): sin gastar minutos de GitHub.
     # Se prepara con herramientas/preparar-runner.ps1.
-    runs-on: [self-hosted, windows, puente]
+    # Con el PC2 apagado: variable del repositorio COMPILA_EN = windows-latest (un Windows de GitHub).
+    runs-on: ${{ vars.COMPILA_EN || 'puente' }}
     permissions:
       contents: write   # crear la Release con la actualización firmada
     env:
