@@ -58,6 +58,7 @@ pub struct Sender {
     bucket: f64,
     last: u64,
     reading: bool,
+    shifted: bool,
     pub bytes: u64,
     pub sent: u32,
 }
@@ -66,11 +67,17 @@ impl Sender {
     pub fn new(size: (u32, u32), epoch: u8) -> Self {
         let g = grid(size);
         let c = Cell { st: St::Idle, run: 0, need: NEED, edge: 0, turn: 0, data: (0, Vec::new()) };
-        Self { epoch, size, cells: vec![c; (g.0 * g.1) as usize], seq: 0, acked: 0, changed: true, state_at: 0, bucket: 0.0, last: 0, reading: false, bytes: 0, sent: 0 }
+        Self { epoch, size, cells: vec![c; (g.0 * g.1) as usize], seq: 0, acked: 0, changed: true, state_at: 0, bucket: 0.0, last: 0, reading: false, shifted: false, bytes: 0, sent: 0 }
+    }
+
+    /// La imagen se ha recolocado (otra resolución, otra ventana): lo que cambie ahora no es que parpadee.
+    pub fn shifted(&mut self) {
+        self.shifted = true;
     }
 
     /// Lo medido en la captura de ahora: por zona, (ha cambiado, bordes).
     pub fn on_grid(&mut self, g: impl Iterator<Item = (bool, u8)>) {
+        let shifted = std::mem::take(&mut self.shifted);
         for (c, (moved, edge)) in self.cells.iter_mut().zip(g) {
             c.edge = edge;
             if !moved {
@@ -85,6 +92,9 @@ impl Sender {
                 self.changed |= c.st != St::Reading;
                 c.st = St::Idle;
                 c.need = (c.need * 2).min(NEED_MAX);
+            }
+            if shifted {
+                c.need = NEED;
             }
         }
     }
@@ -455,6 +465,24 @@ mod tests {
         // (cada 45 imágenes cambia: se manda dos veces y se deja en paz)
         assert!(s.sent < 10, "{} envíos", s.sent);
         assert_eq!(s.cells[1].st, St::Idle);
+    }
+
+    #[test]
+    fn al_recolocar_vuelven_pronto() {
+        let (mut s, mut r) = (Sender::new(S, 1), Receiver::default());
+        let mut mask = vec![];
+        for f in 1..150u64 {
+            let all: Vec<usize> = if f % 50 == 0 { (0..920).collect() } else { vec![] };
+            if f % 50 == 0 {
+                s.shifted();
+            }
+            for (k, p) in frame(&mut s, f * 16_667, &all) {
+                let (u, a) = r.push(k, &p, f).unwrap();
+                mask = u.mask;
+                s.on_ack(&a);
+            }
+        }
+        assert!(mask[..5].iter().all(|m| *m)); // (tres cambios de tamaño y a las 50 imágenes ya están)
     }
 
     #[test]
