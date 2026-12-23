@@ -910,9 +910,7 @@ fn net_loop(
     let mut room_asm = crate::library::BlobAssembler::default();
     // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
     let mut clip = crate::library::ClipSync::default();
-    let mut clip_seq = win::clipboard::seq();
-    let mut clip_last = String::new();
-    let mut clip_at = Instant::now();
+    let mut clip_state = crate::library::ClipState::new(win::clipboard::seq());
     let mut files = crate::archivos::Envios::default();
     let mut covers = CoverFetcher::default();
     let mut video_shown = shared.is_none();
@@ -1074,16 +1072,10 @@ fn net_loop(
                 files.tick(&sock, &tx, sh);
             }
             // Portapapeles: lo copiado aquí va al PC2.
-            if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) && now - clip_at > Duration::from_millis(500) {
-                clip_at = now;
-                let seq = win::clipboard::seq();
-                if seq != clip_seq {
-                    clip_seq = seq;
-                    if let Some(t) = win::clipboard::get_text().filter(|t| *t != clip_last && t.len() <= 100_000) {
-                        crate::xp::funcion("portapapeles");
-                        clip.send(&t, now);
-                        clip_last = t;
-                    }
+            if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) {
+                if let Some(t) = clip_state.poll(now, win::clipboard::seq, win::clipboard::read, win::clipboard::set_text) {
+                    crate::xp::funcion("portapapeles");
+                    clip.send(&t, now);
                 }
             }
             for p in clip.due(now) {
@@ -1502,11 +1494,7 @@ fn net_loop(
             }
             kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
                 if let Some(t) = clip.recv(payload) {
-                    if t != clip_last {
-                        win::clipboard::set_text(&t);
-                        clip_seq = win::clipboard::seq();
-                        clip_last = t;
-                    }
+                    clip_state.receive(t, win::clipboard::seq, win::clipboard::set_text);
                 }
             }
             kind::ORDER_ACK => orders.ack(payload),
@@ -1757,8 +1745,12 @@ fn presented(stats: &Stats, capture_us: u64, tr: u64) {
     let prev = LAST_PRESENT_US.swap(now, Ordering::Relaxed);
     if prev > 0 {
         let gap = now.saturating_sub(prev);
-        MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
-        if gap > 100_000 {
+        static GAPS: Mutex<crate::registro::Gaps> = Mutex::new(crate::registro::Gaps::new());
+        let real = GAPS.lock().unwrap().real(gap);
+        if real {
+            MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
+        }
+        if real && gap > 100_000 {
             FREEZES.fetch_add(1, Ordering::Relaxed);
             // (los que se notan de verdad, uno a uno y con su hora; como mucho uno cada 2 s)
             static SAID_US: AtomicU64 = AtomicU64::new(0);

@@ -5,6 +5,7 @@ on:
     # (cambios solo de la página de GitHub: sin compilar ni gastar un número de versión)
     paths-ignore:
       - "README.md"
+      - "README.es.md"
       - "docs/**"
       - "herramientas/descargas.md"
       - "herramientas/capturas/**"

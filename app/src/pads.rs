@@ -249,16 +249,23 @@ const BUTTONS: [(c_int, u16); 16] = [
 
 const BUTTON_NAMES: [&str; 16] = ["A/✕", "B/○", "X/□", "Y/△", "SELECT", "GUÍA", "START", "L3", "R3", "LB/L1", "RB/R1", "↑", "↓", "←", "→", "PANEL"];
 
-/// Registro de pulsaciones (para ver si se pierden): las primeras 1500 de cada arranque, con la
+/// Registro de pulsaciones (para ver si se pierden): las primeras de cada partida, con la
 /// hora en ms para compararlas con lo que aplica el PC2.
 pub fn pad_log(text: &str) {
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    if n < 1500 {
+    let n = PAD_LOG_N.fetch_add(1, Ordering::Relaxed);
+    if n < PAD_LOG_MAX {
         info!("{text}");
-    } else if n == 1500 {
-        info!("mandos: registro de pulsaciones lleno (1500): no se apuntan más hasta reiniciar");
+    } else if n == PAD_LOG_MAX {
+        info!("mandos: registro de pulsaciones lleno ({PAD_LOG_MAX}): no se apuntan más hasta la próxima partida");
     }
+}
+
+static PAD_LOG_N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const PAD_LOG_MAX: u32 = 4000;
+
+/// Empieza otra partida: se vuelven a apuntar.
+pub fn pad_log_reset() {
+    PAD_LOG_N.store(0, Ordering::Relaxed);
 }
 
 /// Nombre de un bit de botón (XInput).

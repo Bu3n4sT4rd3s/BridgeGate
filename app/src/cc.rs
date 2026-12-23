@@ -55,7 +55,14 @@ pub struct RateController {
     last_decrease: Option<Instant>,
     last_congestion: Option<Instant>,
     last_level_change: Instant,
+    /// Bajada por un pico de retraso suelto: cuándo y a cuánto se iba. Si la cola se vacía enseguida
+    /// (la Wi-Fi buscando redes, una pausa de la radio), se vuelve a lo de antes.
+    spike: Option<(Instant, f64)>,
+    last_restore: Option<Instant>,
 }
+
+/// Lo que puede durar un pico suelto antes de tomarlo por falta de ancho de banda.
+const SPIKE: Duration = Duration::from_millis(1200);
 
 /// Bits por píxel y frame por debajo de los cuales la imagen se emborrona (H.264/HEVC aprox.).
 const BPP_DOWN: f64 = 0.045;
@@ -90,6 +97,8 @@ impl RateController {
             last_decrease: None,
             last_congestion: None,
             last_level_change: now,
+            spike: None,
+            last_restore: None,
         }
     }
 
@@ -168,7 +177,14 @@ impl RateController {
         let severe = qd_ms > 40.0 || loss_q > 0.15;
         // (pérdidas sin cola: la Wi-Fi; bajar el bitrate no las arregla, el FEC sí)
         let mild = qd_ms > 20.0 || loss_q > 0.06;
-        if severe && since_dec > Duration::from_millis(300) {
+        if self.spike.is_some_and(|(t, _)| now - t > SPIKE) || (loss > 0.05 && self.spike.is_some()) {
+            self.spike = None; // (no era un pico: es la red de verdad)
+        }
+        if let Some((_, before)) = self.spike.filter(|_| qd_ms < 15.0 && !short) {
+            self.kbps = self.kbps.max(before * 0.95);
+            self.spike = None;
+            self.last_restore = Some(now);
+        } else if severe && since_dec > Duration::from_millis(300) {
             // Bajada fuerte, sin pasar de lo que realmente está llegando.
             let mut next = self.kbps * 0.7;
             // Solo si la red se "come" parte de lo enviado, lo entregado marca su capacidad real.
@@ -189,6 +205,10 @@ impl RateController {
                 if sent_kbps < self.kbps * 0.3 {
                     next = next.max(self.kbps * 0.9);
                 }
+            }
+            // (uno cada 20 s como mucho: si se repite más, es la red)
+            if isolated && loss < 0.05 && self.last_restore.is_none_or(|t| now - t > Duration::from_secs(20)) {
+                self.spike = Some((now, self.kbps));
             }
             self.kbps = next;
             self.last_decrease = Some(now);
@@ -222,7 +242,7 @@ impl RateController {
         // el máximo elegido por el usuario (no porque la pantalla esté quieta y se envíe poco).
         let congested = self.last_congestion.is_some_and(|t| now - t < Duration::from_secs(10));
         let at_max = self.kbps >= self.max_kbps as f64 * 0.95;
-        if (congested || at_max) && self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
+        if (congested || at_max) && self.spike.is_none() && self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
             if self.level < last {
                 self.level += 1;
                 self.last_level_change = now;
@@ -435,5 +455,42 @@ mod tests {
         }
         assert!(d.kbps >= 5_000, "bajó a {}", d.kbps);
         assert_eq!(d.level, 0);
+    }
+
+    /// Partida del 23-12: cada minuto, un pico de retraso de un invitado bajaba a los dos de 1080p a
+    /// 900p o 720p durante 6-15 s.
+    #[test]
+    fn un_pico_de_retraso_cada_minuto_no_baja_la_calidad() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let mut low = 0;
+        for i in 1..=3000u64 {
+            // (300 ms casi sin llegar nada y luego todo junto)
+            let f = match i % 600 {
+                300..=302 => fb(60, 0, 1_500.0, 150),
+                303 => fb(1_200, 0, 40_000.0, 60),
+                _ => fb(500, 0, 11_000.0, 4),
+            };
+            let d = c.on_feedback(&f, 11_000.0, t0 + Duration::from_millis(100 * i));
+            assert_eq!(d.level, 0, "informe {i}: {d:?}");
+            low += (i > 200 && d.kbps < 11_000) as u32;
+        }
+        assert!(low <= 40, "{low} informes por debajo de lo que necesita");
+    }
+
+    #[test]
+    fn si_el_retraso_no_se_va_baja_igual() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(15_000, (1920, 1080), 60, t0);
+        let ms = |i: u64| t0 + Duration::from_millis(100 * i);
+        for i in 1..=200 {
+            c.on_feedback(&fb(500, 0, 11_000.0, 3), 11_000.0, ms(i));
+        }
+        // la red pasa a dar 3 Mbps, sin pérdidas, con la cola llena
+        let mut d = c.decision();
+        for i in 201..=240 {
+            d = c.on_feedback(&fb(130, 0, 3_000.0, 120), d.kbps as f64, ms(i));
+        }
+        assert!(d.kbps <= 3_000 && d.level > 0, "{d:?}");
     }
 }

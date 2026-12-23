@@ -653,6 +653,61 @@ impl ClipSync {
     }
 }
 
+/// Lo que hay que recordar del portapapeles de este PC para compartirlo. Si otro programa lo tiene
+/// ocupado, se vuelve a intentar: antes el texto se daba por leído (o por puesto) y se perdía.
+pub struct ClipState {
+    seq: u32,
+    /// Último texto que pasó por aquí (copiado aquí o llegado del otro PC): no se reenvía.
+    last: String,
+    /// Texto del otro PC que aún no se ha podido poner, y cuántas veces se ha intentado.
+    pending: Option<(String, u8)>,
+    at: std::time::Instant,
+}
+
+impl ClipState {
+    pub fn new(seq: u32) -> Self {
+        Self { seq, last: String::new(), pending: None, at: std::time::Instant::now() }
+    }
+
+    /// Cada medio segundo: texto nuevo copiado aquí, para mandarlo.
+    pub fn poll(&mut self, now: std::time::Instant, seq: impl Fn() -> u32, read: impl Fn() -> Result<Option<String>, ()>, write: impl Fn(&str) -> bool) -> Option<String> {
+        if now.saturating_duration_since(self.at) < std::time::Duration::from_millis(500) {
+            return None;
+        }
+        self.at = now;
+        if let Some((t, n)) = self.pending.take() {
+            if write(&t) {
+                (self.seq, self.last) = (seq(), t);
+            } else if n < 20 {
+                self.pending = Some((t, n + 1));
+            } else {
+                tracing::warn!("portapapeles: otro programa lo tiene ocupado; el texto del otro PC no se ha podido poner");
+            }
+            return None;
+        }
+        let s = seq();
+        if s == self.seq {
+            return None;
+        }
+        let t = read().ok()?; // (ocupado: en la próxima vuelta)
+        self.seq = s;
+        let t = t.filter(|t| *t != self.last && t.len() <= 100_000)?;
+        self.last = t.clone();
+        Some(t)
+    }
+
+    /// Texto copiado en el otro PC: aquí también.
+    pub fn receive(&mut self, t: String, seq: impl Fn() -> u32, write: impl Fn(&str) -> bool) {
+        if t == self.last {
+            self.pending = None;
+        } else if write(&t) {
+            (self.seq, self.last, self.pending) = (seq(), t, None);
+        } else {
+            self.pending = Some((t, 0));
+        }
+    }
+}
+
 /// Teclas y botones del ratón que un PC1 tiene pulsados en este PC: si se va, se corta la red o
 /// pierde el teclado, se sueltan.
 #[derive(Default)]
@@ -1049,6 +1104,43 @@ impl LibClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portapapeles_ocupado_se_reintenta() {
+        use std::cell::{Cell, RefCell};
+        let (seq, busy, text) = (Cell::new(1u32), Cell::new(false), RefCell::new(String::from("viejo")));
+        let rd = || if busy.get() { Err(()) } else { Ok(Some(text.borrow().clone())) };
+        let wr = |t: &str| {
+            if busy.get() {
+                return false;
+            }
+            *text.borrow_mut() = t.to_string();
+            seq.set(seq.get() + 1);
+            true
+        };
+        let sq = || seq.get();
+        let t0 = std::time::Instant::now();
+        let at = |n: u64| t0 + std::time::Duration::from_millis(600 * n);
+        let mut c = ClipState::new(1);
+        assert_eq!(c.poll(at(1), sq, rd, wr), None, "lo que ya había no se manda");
+        // se copia algo mientras otro programa lo tiene abierto
+        *text.borrow_mut() = "nuevo".into();
+        seq.set(2);
+        busy.set(true);
+        assert_eq!(c.poll(at(2), sq, rd, wr), None);
+        busy.set(false);
+        assert_eq!(c.poll(at(3), sq, rd, wr).as_deref(), Some("nuevo"));
+        assert_eq!(c.poll(at(4), sq, rd, wr), None, "una sola vez");
+        // llega uno del otro PC con el portapapeles ocupado
+        busy.set(true);
+        c.receive("del otro".into(), sq, wr);
+        assert_eq!(c.poll(at(5), sq, rd, wr), None);
+        assert_eq!(*text.borrow(), "nuevo");
+        busy.set(false);
+        assert_eq!(c.poll(at(6), sq, rd, wr), None);
+        assert_eq!(*text.borrow(), "del otro");
+        assert_eq!(c.poll(at(7), sq, rd, wr), None, "no se devuelve al otro PC");
+    }
 
     #[test]
     fn al_abrir_un_juego_solo_se_ensena_su_lanzador() {
