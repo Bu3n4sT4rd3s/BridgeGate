@@ -13,8 +13,6 @@ pub mod desktop;
 pub mod diag;
 pub mod encode;
 pub mod esqueleto;
-pub mod zonas;
-pub mod nitidez;
 pub mod nvenc;
 mod diag_video;
 mod nvenc_sys;
@@ -30,7 +28,6 @@ pub mod kbd;
 pub mod install;
 pub mod discord;
 pub mod library;
-pub mod losetas;
 pub mod mouse;
 pub mod overlay_fx;
 pub(crate) use crate::pads as pads_client;
@@ -241,7 +238,6 @@ pub fn step_name(n: u8) -> &'static str {
         9 => "esqueleto",
         10 => "enviar",
         11 => "cursor",
-        12 => "losetas",
         _ => "?",
     }
 }

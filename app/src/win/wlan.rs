@@ -59,43 +59,6 @@ fn power_restore((scheme, ac, dc): (windows::core::GUID, u32, u32)) {
     }
 }
 
-/// (prueba) Apunta en el registro cuándo Windows busca redes y cómo está la conexión (canal y señal;
-/// nunca el nombre de la red), para casarlo con los parones.
-fn watch(handle: HANDLE, guid: windows::core::GUID) {
-    unsafe extern "system" fn cb(d: *mut L2_NOTIFICATION_DATA, _: *mut std::ffi::c_void) {
-        if let Some(d) = unsafe { d.as_ref() } {
-            info!("Wi-Fi aviso: origen {:#x} código {}", d.NotificationSource.0, d.NotificationCode);
-            crate::client::test_net_event(d.NotificationSource.0 as u64, d.NotificationCode as u64);
-        }
-    }
-    unsafe {
-        // (8 = ACM: búsquedas y conexiones; 16 = MSM: señal, itinerancia…)
-        let r = WlanRegisterNotification(handle, WLAN_NOTIFICATION_SOURCES(8 | 16), false, Some(cb), None, None, None);
-        info!("Wi-Fi: avisos de búsqueda: {}", if r == 0 { "ok" } else { "no" });
-    }
-    let h = handle.0 as usize;
-    std::thread::spawn(move || {
-        let query = |op: WLAN_INTF_OPCODE| -> Option<Vec<u8>> {
-            let (mut n, mut p) = (0u32, std::ptr::null_mut());
-            unsafe {
-                if WlanQueryInterface(HANDLE(h as *mut _), &guid, op, None, &mut n, &mut p, None) != 0 || p.is_null() {
-                    return None;
-                }
-                let v = std::slice::from_raw_parts(p as *const u8, n as usize).to_vec();
-                WlanFreeMemory(p);
-                Some(v)
-            }
-        };
-        // (hasta que se cierre el manejador al terminar la sesión)
-        while let Some(v) = query(wlan_intf_opcode_rssi) {
-            let num = |v: Option<Vec<u8>>| v.and_then(|v| v.get(..4).map(|b| i32::from_le_bytes(b.try_into().unwrap())));
-            let (rssi, ch, scan) = (num(Some(v)), num(query(wlan_intf_opcode_channel_number)), num(query(wlan_intf_opcode_background_scan_enabled)));
-            info!("Wi-Fi estado: señal {rssi:?} dBm · canal {ch:?} · búsqueda en segundo plano {scan:?}");
-            std::thread::sleep(std::time::Duration::from_secs(10));
-        }
-    });
-}
-
 impl StreamingMode {
     pub fn enable() -> Option<Self> {
         unsafe {
@@ -127,7 +90,7 @@ impl StreamingMode {
                     done += 1;
                 }
                 // (sin escaneos de redes en segundo plano mientras dure: cada uno corta la Wi-Fi un rato)
-                let r2 = WlanSetInterface(
+                let _ = WlanSetInterface(
                     handle,
                     &it.InterfaceGuid,
                     wlan_intf_opcode_background_scan_enabled,
@@ -135,10 +98,6 @@ impl StreamingMode {
                     &off as *const _ as *const _,
                     None,
                 );
-                info!("Wi-Fi: búsqueda de redes en segundo plano desactivada: {}", if r2 == 0 { "ok".into() } else { format!("Windows no lo acepta ({r2})") });
-                if std::env::var_os("PUENTE_PRUEBA_LATIDO").is_some() {
-                    watch(handle, it.InterfaceGuid);
-                }
             }
             WlanFreeMemory(list as *const _);
             if done == 0 {

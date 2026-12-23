@@ -74,8 +74,6 @@ enum RenderMsg {
     Frame(Frame),
     /// Imagen del esqueleto (prototipo «Esqueleto y Detalle»).
     Skel(net::SkelFrame),
-    /// Losetas (losetas.rs).
-    Tiles(crate::losetas::Update),
 }
 
 /// Estado de entradas (lo usa el procedimiento de ventana).
@@ -726,17 +724,13 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         width: res.0,
         height: res.1,
         fps: args.fps,
-        // (prueba: `PUENTE_PRUEBA_KBPS`, como una red lenta)
-        bitrate_kbps: std::env::var("PUENTE_PRUEBA_KBPS").ok().and_then(|v| v.parse().ok()).unwrap_or(args.mbps * 1000),
+        bitrate_kbps: args.mbps * 1000,
         codecs: codecs.clone(),
         build: crate::update::BUILD,
         kbd: crate::win::kbd::current_klid(),
         relay: true,
         skel: skel_wanted(),
-        sharp: sharp_wanted(),
-        tiles: tiles_wanted(),
     };
-    ASKED_H.store(res.1, Ordering::Relaxed);
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
 
     let net_thread = {
@@ -928,25 +922,14 @@ fn net_loop(
     // esqueleto (prototipo): paquetes, cadena y pérdidas provocadas para probar
     let mut skel_rx = net::SkelReceiver::default();
     let mut skel_chain = crate::esqueleto::Chain::default();
-    let mut tiles = crate::losetas::Receiver::default();
-    let mut recov_since: Option<std::time::Instant> = None;
     let mut loss_sim = crate::esqueleto::LossSim::from_env();
     if loss_sim.is_some() {
         warn!("prueba: se tiran a propósito paquetes del vídeo (PUENTE_PERDIDA_DETALLE)");
     }
-    // (y del esqueleto, por separado: `PUENTE_PERDIDA_ESQUELETO`, mismo formato)
-    let mut skel_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ESQUELETO", 0x2545_F491_4F6C_DD1D);
-    if skel_loss.is_some() {
-        warn!("prueba: se tiran a propósito paquetes del esqueleto (PUENTE_PERDIDA_ESQUELETO)");
-    }
-    // (y de las órdenes de la partida y el chat: `PUENTE_PERDIDA_ORDENES`)
+    // (y de las órdenes de la partida y el chat: `PUENTE_PERDIDA_ORDENES`, mismo formato)
     let mut order_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ORDENES", 0x1234_5678_9ABC_DEF1);
     if order_loss.is_some() {
         warn!("prueba: se tiran a propósito órdenes de la partida (PUENTE_PERDIDA_ORDENES)");
-    }
-    let fake_pauses = std::env::var("PUENTE_PRUEBA_PAUSAS").is_ok_and(|v| v == "1");
-    if fake_pauses {
-        warn!("prueba: pausas de la radio provocadas (PUENTE_PRUEBA_PAUSAS)");
     }
     let mut last_hello = Instant::now() - Duration::from_secs(1);
     let mut last_ping = Instant::now() - Duration::from_secs(1);
@@ -974,8 +957,7 @@ fn net_loop(
             let _ = sock.send(&out);
             last_hello = Instant::now();
         }
-        let beat = LATIDO_MS.load(Ordering::Relaxed);
-        if last_ping.elapsed() >= Duration::from_millis(if beat > 0 { beat } else { 500 }) {
+        if last_ping.elapsed() > Duration::from_millis(500) {
             tx.lock().unwrap().seal(kind::PING, &win::now_us().to_le_bytes(), &mut out);
             let _ = sock.send(&out);
             last_ping = Instant::now();
@@ -1242,18 +1224,6 @@ fn net_loop(
             }
         }
 
-        // (prueba, `PUENTE_PRUEBA_PAUSAS=1`: como el punto de acceso de un móvil en una mala racha, 3 s de
-        // cada 10 con 150 ms de cada 180 sin recibir nada; lo retenido espera en Windows y sale de golpe)
-        if fake_pauses {
-            let t = win::now_us();
-            let part = t % 180_000;
-            if (5_000_000..8_000_000).contains(&(t % 10_000_000)) && part < 150_000 {
-                std::thread::sleep(Duration::from_micros(150_000 - part));
-            }
-        }
-        if let Some(u) = tiles.tick(net::mono_us()) {
-            let _ = render.send(RenderMsg::Tiles(u));
-        }
         // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
         if relay.poll() {
             reasm.restart();
@@ -1291,12 +1261,8 @@ fn net_loop(
             (kind::VIDEO, p)
         } else {
             let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
-            net_log(k, n, payload);
             // (prueba: pérdidas provocadas en el detalle; cuentan como pérdidas de la red)
             if k == kind::VIDEO && loss_sim.as_mut().is_some_and(|l| l.drop_packet()) {
-                continue;
-            }
-            if k == kind::SKEL && skel_loss.as_mut().is_some_and(|l| l.drop_packet()) {
                 continue;
             }
             // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
@@ -1357,18 +1323,7 @@ fn net_loop(
             }
             kind::VIDEO if configured.is_some() => match {
                 delay.on_video(net::mono_us(), payload);
-                let r = reasm.push(payload);
-                // (diagnóstico: cuánto dura cada espera tras una pérdida)
-                match (reasm.waiting_key(), recov_since) {
-                    (true, None) => recov_since = Some(std::time::Instant::now()),
-                    (false, Some(t)) => {
-                        diag(&RECOV[0]);
-                        RECOV[1].fetch_max(t.elapsed().as_millis() as u64, Ordering::Relaxed);
-                        recov_since = None;
-                    }
-                    _ => {}
-                }
-                r
+                reasm.push(payload)
             } {
                 Reassembled::Frame => {
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
@@ -1389,26 +1344,17 @@ fn net_loop(
             },
             kind::SKEL if configured.as_ref().is_some_and(|c| c.skel_kbps > 0) => {
                 for f in skel_rx.push(payload) {
-                    diag(&SKEL_DIAG[0]);
                     match skel_chain.push(f.id, f.key, net::mono_us()) {
                         crate::esqueleto::Step::Decode => {
                             let _ = render.send(RenderMsg::Skel(f));
                         }
                         crate::esqueleto::Step::Skip { ask } => {
-                            diag(&SKEL_DIAG[1]);
                             if ask {
                                 tx.lock().unwrap().seal(kind::SKEL_KEY, &[], &mut out);
                                 let _ = sock.send(&out);
                             }
                         }
                     }
-                }
-            }
-            kind::TILE | kind::TILE_STATE if tiles_wanted() => {
-                if let Some((u, ack)) = tiles.push(k, payload, net::mono_us()) {
-                    let _ = render.send(RenderMsg::Tiles(u));
-                    tx.lock().unwrap().seal(kind::TILE_ACK, &ack, &mut out);
-                    let _ = sock.send(&out);
                 }
             }
             kind::RELAY => {
@@ -1724,14 +1670,12 @@ impl CoverFetcher {
 fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, tx: &Mutex<Crypto>, sock: &Transport, out: &mut Vec<u8>) {
     match rec.poll(reasm, net::mono_us() / 1000) {
         net::Ask::Rfi(first, attempt) => {
-            diag(&RECOV[2]);
             let mut p = first.to_le_bytes().to_vec();
             p.push(attempt);
             tx.lock().unwrap().seal(kind::RFI_REQ, &p, out);
             let _ = sock.send(out);
         }
         net::Ask::Idr => {
-            diag(&RECOV[3]);
             tx.lock().unwrap().seal(kind::IDR_REQ, &[], out);
             let _ = sock.send(out);
         }
@@ -1758,43 +1702,11 @@ impl AnyRenderer {
         }
     }
 
-    fn ready(&mut self) -> bool {
+    fn render_skel(&mut self, f: &ffmpeg_sys_next::AVFrame) -> Result<()> {
         match self {
-            Self::Gpu(r) => r.ready(),
-            Self::Gdi(_) => true,
-        }
-    }
-
-    fn render_skel(&mut self, f: &ffmpeg_sys_next::AVFrame, cap: u64) -> Result<()> {
-        match self {
-            Self::Gpu(r) => r.render_skel_at(f, cap),
+            Self::Gpu(r) => r.render_skel(f),
             Self::Gdi(r) => r.render(f),
         }
-    }
-
-    fn render_detail(&mut self, f: &ffmpeg_sys_next::AVFrame, cap: u64) -> Result<()> {
-        match self {
-            Self::Gpu(r) => r.render_detail(f, cap),
-            Self::Gdi(r) => r.render(f),
-        }
-    }
-}
-
-/// Que Windows no ralentice Puente aunque su ventana no tenga el foco («modo eficiencia» de los
-/// portátiles): con ella detrás, la pantalla dejaba de aceptar imágenes ~460 ms cada pocos segundos.
-fn no_throttling() {
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
-    };
-    let st = PROCESS_POWER_THROTTLING_STATE {
-        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
-        StateMask: 0,
-    };
-    let r = unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st as *const _ as *const _, std::mem::size_of_val(&st) as u32) };
-    if let Err(e) = r {
-        warn!("no se pudo quitar el modo eficiencia: {e:#}");
     }
 }
 
@@ -1818,10 +1730,10 @@ impl Drop for OwnedFrame {
     }
 }
 
-/// Tras pintar una imagen (detalle o esqueleto) de la captura `capture_us`: latencia, medidas y tirones.
 /// Última imagen pintada (para `Awake`).
 static SHOWN_US: AtomicU64 = AtomicU64::new(0);
 
+/// Tras pintar una imagen (detalle o esqueleto) de la captura `capture_us`: latencia, medidas y tirones.
 fn presented(stats: &Stats, capture_us: u64, tr: u64) {
     SHOWN_US.store(win::now_us(), Ordering::Relaxed);
     FIRST_SHOWN.store(true, Ordering::SeqCst);
@@ -1879,7 +1791,6 @@ impl Awake {
 }
 
 fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, running: Arc<AtomicBool>) -> Result<()> {
-    no_throttling();
     let (device, ctx) = win::create_device(None)?;
     // Sin decodificación por GPU (no hay o no deja): CPU + GDI, más lento pero funciona.
     let hw = match HwDevice::new(&device) {
@@ -1901,28 +1812,14 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let mut decoder: Option<Decoder> = None;
     // Esqueleto (prototipo): su decodificador (CPU), la última imagen y cuándo pintarla.
     let mut skel_dec: Option<Decoder> = None;
-    let asked_h = ASKED_H.load(Ordering::Relaxed);
     let mut skel_img: Option<(u64, OwnedFrame)> = None;
     let mut presenter = crate::esqueleto::Presenter::default();
-    // Imagen esperando a que Windows pueda cogerla (sin bloquearse en Present): (detalle o esqueleto, captura)
-    let mut waiting: Option<(Option<OwnedFrame>, u64)> = None;
-    // Colchón adaptable (prueba, `PUENTE_COLCHON=1`): imágenes esperando su hora (cuándo, imagen, captura)
-    let mut smoother = crate::esqueleto::Smoother::default();
-    let mut held: std::collections::VecDeque<(u64, OwnedFrame, u64)> = Default::default();
-    let mut painted_cap = 0u64;
-    // Imágenes adivinadas (prototipo, C): cuándo se pintó la última de verdad, si era detalle, el
-    // intervalo normal entre capturas y cuántas se han adivinado desde entonces.
-    let (mut real_us, mut real_detail, mut guesses) = (0u64, false, 0u32);
-    let (mut iv_us, mut prev_cap) = (33_000u64, 0u64);
 
     let mut awake = Awake::default();
     while running.load(Ordering::Relaxed) {
         awake.tick(hwnd, SHOWN_US.load(Ordering::Relaxed));
         let now = win::now_us().max(0) as u64;
-        let guess_on = GUESS.load(Ordering::Relaxed) && skel_dec.is_some() && !SKEL_OFF.load(Ordering::Relaxed) && real_detail && guesses < 3;
-        let guess_at = guess_on.then(|| real_us + iv_us * (guesses as u64 + 1) + iv_us / 2);
-        let deadline = [presenter.deadline(), held.front().map(|h| h.0), guess_at].into_iter().flatten().min();
-        let wait = if waiting.is_some() { 2_000 } else { deadline.map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000)) };
+        let wait = presenter.deadline().map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000));
         let mut msgs = match rx.recv_timeout(Duration::from_micros(wait)) {
             Ok(m) => vec![m],
             Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
@@ -1951,56 +1848,27 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     decoder = Some(Decoder::new(hw.as_ref(), &cfg.codec)?);
                     skel_dec = None;
                     skel_img = None;
-                    if sharp_wanted()
-                        && let AnyRenderer::Gpu(r) = &mut renderer
-                    {
-                        r.fps = cfg.fps;
-                        r.enable_nitidez(asked_h);
-                    }
                     if cfg.skel_kbps > 0 {
-                        // (con la gráfica, como el detalle; si no, por CPU)
-                        match Decoder::new(hw.as_ref(), "h264").or_else(|_| Decoder::new(None, "h264")) {
+                        match Decoder::new(None, "h264") {
                             Ok(d) => {
                                 info!("esqueleto: {} kbps", cfg.skel_kbps);
                                 skel_dec = Some(d);
-                                if let AnyRenderer::Gpu(r) = &mut renderer
-                                    && !std::env::var("PUENTE_ESQUELETO_ZONAS").is_ok_and(|v| v == "0")
-                                {
-                                    r.enable_zonas();
-                                }
                             }
                             Err(e) => warn!("esqueleto: sin decodificador ({e:#})"),
                         }
                     }
                 }
-                RenderMsg::Tiles(u) => {
-                    if let AnyRenderer::Gpu(r) = &mut renderer {
-                        r.tiles(&u);
-                    }
-                }
                 RenderMsg::Skel(f) => {
                     let Some(dec) = skel_dec.as_mut() else { continue };
-                    let ts = win::now_us();
-                    let r = dec.decode(&f.data);
-                    if win::now_us() - ts >= 100_000 {
-                        warn!("decodificar el esqueleto: {} ms", (win::now_us() - ts) / 1000);
-                    }
-                    match r {
+                    match dec.decode(&f.data) {
                         Ok(Some(frame)) => {
-                            diag(&SKEL_DIAG[2]);
-                            if let AnyRenderer::Gpu(r) = &mut renderer {
-                                r.stash_skel(frame, f.capture_us);
-                            }
                             if let Some(own) = OwnedFrame::clone_of(frame) {
                                 skel_img = Some((f.capture_us, own));
                                 presenter.on_skel(f.capture_us, win::now_us().max(0) as u64);
-                                if presenter.deadline().is_some() {
-                                    diag(&SKEL_DIAG[4]);
-                                }
                             }
                         }
-                        Ok(None) => diag(&SKEL_DIAG[3]),
-                        Err(e) => warn!("esqueleto: {e:#}"),
+                        Ok(None) => {}
+                        Err(e) => debug!("esqueleto: {e:#}"),
                     }
                 }
                 RenderMsg::Frame(f) => {
@@ -2015,47 +1883,23 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     };
                     let Some(frame) = out else { continue };
                     stats.dec_sum.fetch_add(win::now_us() - t0, Ordering::Relaxed);
-                    if win::now_us() - t0 >= 100_000 {
-                        warn!("decodificar: {} ms (imagen {}{})", (win::now_us() - t0) / 1000, f.id, if f.key { ", clave" } else { "" });
-                    }
-                    if prev_cap > 0 && f.capture_us > prev_cap {
-                        iv_us = (iv_us * 7 + (f.capture_us - prev_cap).clamp(8_000, 70_000)) / 8;
-                    }
-                    prev_cap = prev_cap.max(f.capture_us);
                     // Hay que decodificar todos (los P-frames dependen de los anteriores), pero
                     // solo se presenta el último: si nos retrasamos, se salta imagen, no se acumula retraso.
                     // (y no si ya se pintó el esqueleto de una captura más nueva)
                     // (el orden por captura solo con el esqueleto: sin él, todo como siempre)
                     if Some(i) == last_frame && (skel_dec.is_none() || presenter.on_detail(f.capture_us, win::now_us().max(0) as u64)) {
                         stats.hw_decode.store(Decoder::is_hardware(frame), Ordering::Relaxed);
+                        let tr = win::now_us();
                         if OPENING.load(Ordering::SeqCst) {
                             continue;
                         }
-                        if let Some(own) = OwnedFrame::clone_of(frame) {
-                            let now = win::now_us().max(0) as u64;
-                            let at = if COLCHON.load(Ordering::Relaxed) { smoother.on_arrival(f.capture_us, now) } else { now };
-                            COLCHON_US.store(smoother.hold_us, Ordering::Relaxed);
-                            if at <= now + 1_000 && held.is_empty() {
-                                waiting = Some((Some(own), f.capture_us));
-                            } else {
-                                // (como mucho 2 esperando: el decodificador tiene pocas imágenes de sobra)
-                                if held.len() >= 2 {
-                                    let (_, img, c) = held.pop_front().unwrap();
-                                    waiting = Some((Some(img), c));
-                                }
-                                held.push_back((at, own, f.capture_us));
-                            }
+                        if let Err(e) = renderer.render(frame) {
+                            warn!("render: {e:#}");
+                            continue;
                         }
+                        presented(&stats, f.capture_us, tr);
                     }
                 }
-            }
-        }
-        // imágenes del colchón a las que ya les toca (la más nueva)
-        let now = win::now_us().max(0) as u64;
-        while held.front().is_some_and(|h| h.0 <= now) {
-            let (_, img, c) = held.pop_front().unwrap();
-            if c >= painted_cap {
-                waiting = Some((Some(img), c));
             }
         }
         // ¿el detalle no ha llegado a tiempo? el esqueleto
@@ -2065,74 +1909,16 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             && !OPENING.load(Ordering::SeqCst)
             && !SKEL_OFF.load(Ordering::Relaxed)
         {
-            let _ = img;
-            diag(&SKEL_DIAG[5]);
-            waiting = Some((None, cap));
-        }
-        // pintar lo último que toca, si Windows puede cogerlo ya (si no, se prueba en 2 ms)
-        if waiting.is_some() && !OPENING.load(Ordering::SeqCst) && renderer.ready() {
-            let (img, cap) = waiting.take().unwrap();
             let tr = win::now_us();
-            match img {
-                Some(f) => match renderer.render_detail(f.get(), cap) {
-                    Ok(()) => {
-                        painted_cap = painted_cap.max(cap);
-                        (real_us, real_detail, guesses) = (win::now_us().max(0) as u64, true, 0);
-                        presented(&stats, cap, tr)
-                    }
-                    Err(e) => warn!("render: {e:#}"),
-                },
-                None => {
-                    if let Some((c, img)) = skel_img.as_ref().filter(|(c, _)| *c >= cap) {
-                        match renderer.render_skel(img.get(), *c) {
-                            Ok(()) => {
-                                SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
-                                diag(&SKEL_DIAG[6]);
-                                if let AnyRenderer::Gpu(r) = &mut renderer {
-                                    SKEL_DIAG[7].fetch_add(r.take_zonas_painted(), Ordering::Relaxed);
-                                }
-                                if MEASURING.load(Ordering::Relaxed) {
-                                    SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
-                                }
-                                painted_cap = painted_cap.max(*c);
-                                (real_us, real_detail, guesses) = (win::now_us().max(0) as u64, false, 0);
-                                presented(&stats, *c, tr);
-                            }
-                            Err(e) => warn!("render del esqueleto: {e:#}"),
-                        }
-                    }
-                }
-            }
-        }
-        // nada nuevo que pintar y ya toca otra imagen: adivinarla (la última buena, movida)
-        if waiting.is_none()
-            && held.is_empty()
-            && guess_at.is_some()
-            // (otra vez con lo de ahora: en esta vuelta se puede haber pintado una de verdad)
-            && GUESS.load(Ordering::Relaxed)
-            && real_detail
-            && guesses < 3
-            && !SKEL_OFF.load(Ordering::Relaxed)
-            && win::now_us().max(0) as u64 >= real_us + iv_us * (guesses as u64 + 1) + iv_us / 2
-            && !OPENING.load(Ordering::SeqCst)
-            && let AnyRenderer::Gpu(r) = &mut renderer
-            && r.ready()
-        {
-            guesses += 1;
-            let tg = win::now_us();
-            // (la que tocaría: tantas imágenes por delante como van adivinadas)
-            match r.render_guess(iv_us * guesses as u64) {
-                Ok(true) => {
-                    GUESS_SHOWN.fetch_add(1, Ordering::Relaxed);
+            match renderer.render_skel(img.get()) {
+                Ok(()) => {
+                    SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
                     if MEASURING.load(Ordering::Relaxed) {
-                        GUESS_MEASURED.fetch_add(1, Ordering::Relaxed);
-                        // (no cuentan como imagen: los tirones medidos son de lo que llega de verdad)
-                        GUESS_MAX_US.fetch_max((win::now_us() - tg).max(0) as u64, Ordering::Relaxed);
+                        SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
                     }
-                    LAST_PRESENT_US.store(win::now_us(), Ordering::Relaxed);
+                    presented(&stats, cap, tr);
                 }
-                Ok(false) => guesses = 3, // (no se puede: hasta la próxima imagen de verdad)
-                Err(e) => warn!("imagen adivinada: {e:#}"),
+                Err(e) => warn!("render del esqueleto: {e:#}"),
             }
         }
     }
@@ -2526,26 +2312,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let k = std::env::var("PUENTE_LOG_NAME").ok().and_then(|n| n.strip_suffix(".log").and_then(|n| n.chars().last())).map(|c| (c as i32 - 'a' as i32).clamp(0, 3)).unwrap_or(0);
                     let sw = GetSystemMetrics(SM_CXSCREEN);
                     let sh = GetSystemMetrics(SM_CYSCREEN);
-                    // (grabando lo que se pinta: más grande, para poder juzgar cómo se ve)
-                    let (w, h) = if std::env::var_os("PUENTE_PRUEBA_GRANDE").is_some() {
-                        (sw, sh) // (toda la pantalla: para medir lo que cuesta de verdad en la gráfica)
-                    } else if std::env::var_os("PUENTE_PRUEBA_FILM").is_some() {
-                        (976, 579)
-                    } else {
-                        (480, 270)
-                    };
+                    let (w, h) = (480, 270);
                     let _ = SetWindowPos(hwnd, None, (sw - w).max(0), (k * h).min((sh - h).max(0)), w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                    // (prueba: la ventana delante, como al jugar; para ver si los parones de la
-                    // pantalla vienen de no tener el foco)
-                    if std::env::var("PUENTE_PRUEBA_DELANTE").is_ok_and(|v| v == "1") {
-                        use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU};
-                        // (Windows solo deja pasar al frente a quien acaba de recibir una tecla)
-                        let key = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } } };
-                        SendInput(&[key(false), key(true)], std::mem::size_of::<INPUT>() as i32);
-                        let _ = SetForegroundWindow(hwnd);
-                        info!("prueba: ventana del vídeo delante ({})", GetForegroundWindow() == hwnd);
-                    }
                 } else if wparam.0 == 1 {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     if FULLSCREEN.lock().unwrap().is_none() {
@@ -2823,30 +2592,12 @@ static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static RENDER_MAX_US: AtomicU64 = AtomicU64::new(0);
 static MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
 static FREEZES: AtomicU64 = AtomicU64::new(0);
-/// Diagnóstico del esqueleto (cada 10 s al registro): recibidas, saltadas por la cadena,
-/// decodificadas, sin salida del decodificador, puestas en espera, vencidas, pintadas.
-static SKEL_DIAG: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
-/// Recuperaciones del vídeo tras una pérdida: cuántas, la más larga (ms), RFI e IDR pedidos.
-static RECOV: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-fn diag(a: &AtomicU64) {
-    a.fetch_add(1, Ordering::Relaxed);
-}
 /// Imágenes del esqueleto pintadas (prototipo).
 static SKEL_SHOWN: AtomicU64 = AtomicU64::new(0);
 /// Prueba: no pintar el esqueleto aunque llegue (para comparar con y sin en la misma conexión).
 static SKEL_OFF: AtomicBool = AtomicBool::new(false);
-/// Colchón adaptable (prueba): encendido con `PUENTE_COLCHON=1` o desde la autoprueba.
-static COLCHON: std::sync::LazyLock<AtomicBool> = std::sync::LazyLock::new(|| AtomicBool::new(std::env::var("PUENTE_COLCHON").is_ok_and(|v| v == "1")));
-/// Colchón actual (µs), para el registro y la medida.
-static COLCHON_US: AtomicU64 = AtomicU64::new(0);
 /// Esqueletos pintados durante la medida de la prueba.
 static SKEL_MEASURED: AtomicU64 = AtomicU64::new(0);
-/// Imágenes adivinadas (C): `PUENTE_ESQUELETO_ADIVINAR=0` lo apaga.
-static GUESS: std::sync::LazyLock<AtomicBool> = std::sync::LazyLock::new(|| AtomicBool::new(!std::env::var("PUENTE_ESQUELETO_ADIVINAR").is_ok_and(|v| v == "0")));
-static GUESS_SHOWN: AtomicU64 = AtomicU64::new(0);
-static GUESS_MEASURED: AtomicU64 = AtomicU64::new(0);
-/// Lo que más ha tardado en pintarse una adivinada (en la CPU).
-pub static GUESS_MAX_US: AtomicU64 = AtomicU64::new(0);
 
 fn update_title(hwnd: HWND) {
     static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));
@@ -2981,17 +2732,6 @@ fn update_title(hwnd: HWND) {
             RENDER_MAX_US.swap(0, Ordering::Relaxed) as f64 / 1000.0,
             if on_battery() { "sí" } else { "no" }
         );
-        if cfg.as_ref().is_some_and(|c| c.skel_kbps > 0) {
-            let d: Vec<u64> = SKEL_DIAG.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-            info!(
-                "esqueleto (10 s): recibidas {} · saltadas por la cadena {} · decodificadas {} (sin salida {}) · en espera {} · vencidas {} · pintadas {} (por zonas {})",
-                d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
-            );
-        }
-        let r: Vec<u64> = RECOV.iter().map(|a| a.swap(0, Ordering::Relaxed)).collect();
-        if r[0] + r[2] + r[3] > 0 {
-            info!("recuperaciones (10 s): {} · la más larga {} ms · RFI pedidos {} · claves pedidas {}", r[0], r[1], r[2], r[3]);
-        }
     }
 }
 
@@ -3002,19 +2742,6 @@ fn update_title(hwnd: HWND) {
 /// `C:\ProgramData\Puente\esqueleto`.
 pub fn skel_wanted() -> bool {
     std::env::var("PUENTE_ESQUELETO").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("esqueleto").exists())
-}
-
-/// El alto de vídeo pedido al conectar (para saber cuánto se ha encogido).
-static ASKED_H: AtomicU32 = AtomicU32::new(0);
-
-/// Prototipo «nitidez» (opción oculta): `PUENTE_NITIDEZ=1` o el archivo `C:\ProgramData\Puente\nitidez`.
-pub fn sharp_wanted() -> bool {
-    std::env::var("PUENTE_NITIDEZ").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("nitidez").exists())
-}
-
-/// Losetas: van con la nitidez (`PUENTE_LOSETAS=0` las quita, para comparar).
-pub fn tiles_wanted() -> bool {
-    sharp_wanted() && !std::env::var("PUENTE_LOSETAS").is_ok_and(|v| v == "0")
 }
 
 pub fn test_mode() -> bool {
@@ -3042,88 +2769,15 @@ static MEASURE: Mutex<Option<net::VideoMeter>> = Mutex::new(None);
 pub fn test_measure_start() {
     *MEASURE.lock().unwrap() = Some(net::VideoMeter::default());
     SKEL_MEASURED.store(0, Ordering::SeqCst);
-    GUESS_MEASURED.store(0, Ordering::SeqCst);
     MEASURING.store(true, Ordering::SeqCst);
 }
 
 /// Prueba: pintar o no el esqueleto (se sigue recibiendo igual).
-pub fn test_colchon(on: bool) {
-    COLCHON.store(on, Ordering::SeqCst);
-}
-
-pub fn colchon_ms() -> u64 {
-    COLCHON_US.load(Ordering::Relaxed) / 1000
-}
-
 pub fn test_skel_paint(on: bool) {
     SKEL_OFF.store(!on, Ordering::SeqCst);
 }
 
-/// «Latido» (en estudio): un PING cada tantos ms, para que la radio del móvil no se duerma entre
-/// imágenes. 0 = lo normal (cada 500 ms). `PUENTE_LATIDO=10`.
-static LATIDO_MS: std::sync::LazyLock<AtomicU64> = std::sync::LazyLock::new(|| AtomicU64::new(std::env::var("PUENTE_LATIDO").ok().and_then(|v| v.parse().ok()).filter(|&v| (2..=500).contains(&v)).unwrap_or(0)));
-
-pub fn test_latido(ms: u64) {
-    LATIDO_MS.store(ms, Ordering::SeqCst);
-}
-
-/// (prueba) Llegada de cada paquete: hora, clase, tamaño y las horas que lleva dentro.
-static NET_LOG: Mutex<Option<Vec<(u64, u8, u16, u64, u64)>>> = Mutex::new(None);
-static NET_LOG_ON: AtomicBool = AtomicBool::new(false);
-
-fn net_log(k: u8, n: usize, p: &[u8]) {
-    if !NET_LOG_ON.load(Ordering::Relaxed) {
-        return;
-    }
-    let at = |i: usize| p.get(i..i + 8).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
-    // (vídeo: su captura y cuándo salió; esqueleto: la suya; PONG: cuándo salió el PING de aquí y cuándo pasó por allí)
-    let (a, b) = match k {
-        kind::VIDEO => (at(15), at(27)),
-        kind::SKEL => (at(0), 0),
-        kind::PONG => (at(0), at(8)),
-        _ => (0, 0),
-    };
-    if let Some(l) = NET_LOG.lock().unwrap().as_mut().filter(|l| l.len() < 150_000) {
-        l.push((win::now_us(), k, n as u16, a, b));
-    }
-}
-
-pub fn test_net_log(on: bool) {
-    if on {
-        NET_LOG.lock().unwrap().get_or_insert_with(Vec::new);
-    }
-    NET_LOG_ON.store(on, Ordering::SeqCst);
-}
-
-/// Un aviso del Wi-Fi de Windows (clase 255), entre los paquetes.
-pub fn test_net_event(source: u64, code: u64) {
-    if let Some(l) = NET_LOG.lock().unwrap().as_mut() {
-        l.push((win::now_us(), 255, 0, source, code));
-    }
-}
-
-/// Una marca en el registro de paquetes (clase 0): qué tramo empieza.
-pub fn test_net_mark(what: u64) {
-    if let Some(l) = NET_LOG.lock().unwrap().as_mut() {
-        l.push((win::now_us(), 0, 0, what, 0));
-    }
-}
-
-pub fn test_net_save(path: &std::path::Path) {
-    use std::fmt::Write;
-    let Some(l) = NET_LOG.lock().unwrap().take() else { return };
-    let mut s = String::new();
-    for (t, k, n, a, b) in l {
-        let _ = writeln!(s, "{t},{k},{n},{a},{b}");
-    }
-    let _ = std::fs::write(path, s);
-}
-
 /// Esqueletos pintados en la medida en curso.
-pub fn test_guess_measured() -> u64 {
-    GUESS_MEASURED.load(Ordering::SeqCst)
-}
-
 pub fn test_skel_measured() -> u64 {
     SKEL_MEASURED.load(Ordering::SeqCst)
 }
