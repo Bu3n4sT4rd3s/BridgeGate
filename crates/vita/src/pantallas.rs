@@ -906,7 +906,9 @@ impl App {
                 add("mic", Row::Switch { title: t("Micrófono para el juego", "Microphone for the game"), help: t("El juego del otro PC oye tu micrófono.", "The game on the other PC hears your microphone."), on: mic.load(Ordering::Relaxed) });
                 add("", Row::Group(t("PANTALLA", "SCREEN")));
                 add("stats", Row::Switch { title: t("Datos de la conexión", "Connection info"), help: t("Arriba a la izquierda.", "Top left."), on: c.stats });
-                add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: String::new(), on: c.rear_triggers });
+                if !cfg!(target_os = "android") {
+                    add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: String::new(), on: c.rear_triggers });
+                }
             }
             3 => {
                 add("", Row::Note { title: t("Según los permisos", "Depends on permissions"), help: t("Lo que puedes hacer en el otro PC depende de los permisos que te haya dado su dueño.", "What you can do on the other PC depends on the permissions its owner gave you.") });

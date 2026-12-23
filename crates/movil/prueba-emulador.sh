@@ -99,6 +99,27 @@ for v in voto votado peticion; do
   cap 07h-sala-$v
 done
 adb shell setprop debug.puente.sala nada; sleep 1.2
+# chat y órdenes con la sala del PC de pruebas, que pierde la mitad de los paquetes de órdenes y de
+# confirmaciones: cada una tiene que llegar, una sola vez y en orden
+for n in 1 2 3 4 5; do
+  adb shell input tap 1668 869; sleep 1
+  adb shell input text "mensaje$n"; sleep 0.7
+  key ENTER 1
+done
+sleep 8
+cap 07i-chat
+toca 330 420 2.5    # OPCIONES DE LA SALA
+for n in 1 2 3; do adb shell input tap 2172 295; sleep 2.5; done   # No dejar entrar a nadie más: sí, no, sí
+sleep 4
+cap 07j-opciones
+toca 300 1000 1.5
+{
+  grep '^orden hecha: chat' /tmp/anfitrion.log | awk '{print $4}' | tr '\n' ' ' | sed 's/ $//' > /tmp/chat.txt
+  [ "$(cat /tmp/chat.txt)" = "mensaje1 mensaje2 mensaje3 mensaje4 mensaje5" ] && echo "chat con pérdidas OK" || echo "chat con pérdidas FALTA: $(cat /tmp/chat.txt)"
+  grep '^orden hecha: sala' /tmp/anfitrion.log | grep -oE 'true|false' | tr '\n' ' ' | sed 's/ $//' > /tmp/sala.txt
+  [ "$(cat /tmp/sala.txt)" = "true false true" ] && echo "órdenes de la sala con pérdidas OK" || echo "órdenes de la sala FALTA: $(cat /tmp/sala.txt)"
+  echo "perdidas a propósito: $(grep -c 'perdida a propósito' /tmp/anfitrion.log) · repetidas sin hacer: $(grep -c 'repetida, no se hace' /tmp/anfitrion.log) · sin confirmar: $(grep -c 'SIN confirmar' /tmp/anfitrion.log)"
+} | tee $O/ordenes-resultado.txt
 key BACK 2
 # botones de un mando físico: A, X, LB/RB (el PC de pruebas los registra; la cruceta ya va en el táctil)
 for k in BUTTON_A BUTTON_X BUTTON_L1 BUTTON_R1; do key $k 0.6; done
@@ -128,6 +149,13 @@ key ENTER 4
 cap 13-ajustes
 key E 2
 cap 14-ajustes-jugar
+# DE SERIE: Fotogramas a 60 (→) y el botón lo devuelve a 30
+fps() { adb exec-out run-as $PKG cat files/vita.json | tr -d ' \r' | grep -oE '"fps":[0-9]+' | cut -d: -f2; }
+key DPAD_RIGHT 1.5; F1=$(fps)
+cap 14-ajustes-60fps
+adb shell input tap 2263 960; sleep 1.5; F2=$(fps)
+cap 14-ajustes-de-serie
+{ [ "$F1" = 60 ] && [ "$F2" = 30 ] && echo "DE SERIE OK (60 → 30)" || echo "DE SERIE FALTA («$F1» → «$F2»)"; } | tee $O/de-serie-resultado.txt
 # (la vista previa de cada ajuste, con su valor de serie)
 for i in 1 2 3; do key DPAD_DOWN 0.6; cap 14-ajustes-jugar-$i; done
 cap 15-mis-controles

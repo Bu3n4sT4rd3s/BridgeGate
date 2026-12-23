@@ -128,6 +128,13 @@ fn ogg_packets(d: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+/// La sala de PUENTE_SALA: tú (admin, J2), Ana (J1) y un espectador.
+fn sala_prueba() -> crate::room::RoomView {
+    use crate::room::{MemberView, RoomView};
+    let m = |id, user: &str, slot, admin, spectator| MemberView { id, user: user.into(), admin, spectator, slot, pcs: 1, ..Default::default() };
+    RoomView { you: 2, members: vec![m(1, "ANA", 1, false, false), m(2, "JUGADOR", 2, true, false), m(4, "KAI", 0, false, true)], max: 4, max_spectators: 4, status: "menu".into(), orders: true, ..Default::default() }
+}
+
 fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -> Result<()> {
     let t = c.transport.clone();
     let mut buf = vec![0u8; 2048];
@@ -187,7 +194,30 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
     let mut pad_prev: Option<PadState> = None;
     let mut want_idr = true;
     let (mut n_frames, mut t_stats) = (0u32, Instant::now());
+    // PUENTE_SALA=1: una sala de prueba que confirma las órdenes (kind::ORDER). PUENTE_PIERDE_ORDENES=N:
+    // se pierde el N % de las órdenes y de sus confirmaciones, para ver que se repiten hasta llegar.
+    let mut sala = std::env::var_os("PUENTE_SALA").is_some().then(sala_prueba);
+    let pierde: u64 = std::env::var("PUENTE_PIERDE_ORDENES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut azar = 0x9E37_79B9_7F4A_7C15u64;
+    let mut perdido = move || {
+        azar ^= azar << 13;
+        azar ^= azar >> 7;
+        azar ^= azar << 17;
+        azar % 100 < pierde
+    };
+    let mut ordenes = crate::ordenes::Receiver::default();
+    let mut chat: Vec<Vec<u8>> = Vec::new();
+    let mut last_room = Instant::now() - Duration::from_secs(5);
     loop {
+        if let Some(r) = &sala
+            && last_room.elapsed() > Duration::from_millis(500)
+        {
+            send(&mut tx, kind::ROOM, &serde_json::to_vec(r)?, &mut out);
+            for m in chat.iter().rev().take(10) {
+                send(&mut tx, kind::CHAT, m, &mut out);
+            }
+            last_room = Instant::now();
+        }
         if last_cfg.elapsed() > Duration::from_millis(500) {
             send(&mut tx, kind::CONFIG, &cfg_json, &mut out);
             last_cfg = Instant::now();
@@ -240,6 +270,41 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
         let Some((n, _)) = t.recv(&mut buf, wait)? else { continue };
         let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
         last_rx = Instant::now();
+        // órdenes de la sala y chat: repetidas hasta confirmarse (ORDER) o sueltas (como siempre)
+        let mut orden: Option<(u8, Vec<u8>)> = None;
+        if k == kind::ORDER {
+            if perdido() {
+                println!("orden: perdida a propósito");
+                continue;
+            }
+            if let Some((ack, nueva)) = ordenes.take(payload) {
+                if perdido() {
+                    println!("orden: confirmación perdida a propósito");
+                } else {
+                    send(&mut tx, kind::ORDER_ACK, &ack, &mut out);
+                }
+                match nueva {
+                    Some((k, d)) => orden = Some((k, d.to_vec())),
+                    None => println!("orden {}: repetida, no se hace otra vez", u32::from_le_bytes(ack)),
+                }
+            }
+        } else if matches!(k, kind::ROOM_CMD | kind::CHAT) {
+            println!("orden SIN confirmar (tipo {k})");
+            orden = Some((k, payload.to_vec()));
+        }
+        if let (Some((k, d)), Some(r)) = (orden, sala.as_mut()) {
+            println!("orden hecha: {} {}", if k == kind::CHAT { "chat" } else { "sala" }, String::from_utf8_lossy(&d));
+            if k == kind::CHAT {
+                chat.push(serde_json::to_vec(&serde_json::json!({ "seq": chat.len() + 1, "from": "JUGADOR", "text": String::from_utf8_lossy(&d) }))?);
+            } else {
+                match serde_json::from_slice(&d) {
+                    Ok(crate::room::RoomCmd::Close { closed }) => r.closed = closed,
+                    Ok(crate::room::RoomCmd::LockPads { on }) => r.pads_locked = on,
+                    _ => {}
+                }
+            }
+            last_room = Instant::now() - Duration::from_secs(5);
+        }
         match k {
             kind::PING if payload.len() >= 8 => {
                 let mut p = payload[..8].to_vec();

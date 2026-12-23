@@ -86,7 +86,8 @@ jobs:
           CUENTA=zzpruebaand${{ github.run_number }}x${{ github.run_attempt }}
           echo "CUENTA=$CUENTA" >> $GITHUB_ENV
           PW=$(head -c 12 /dev/urandom | base64 | tr -dc a-zA-Z0-9)
-          nohup ./target/release/puente-vita anfitrion /tmp/anfitrion $CUENTA "$PW" prueba-vita3k/anfitrion/prueba.h264 > /tmp/anfitrion.log 2>&1 &
+          # (sala de prueba en la que se pierde la mitad de las órdenes y de sus confirmaciones)
+          PUENTE_SALA=1 PUENTE_PIERDE_ORDENES=50 nohup ./target/release/puente-vita anfitrion /tmp/anfitrion $CUENTA "$PW" prueba-vita3k/anfitrion/prueba.h264 > /tmp/anfitrion.log 2>&1 &
           sleep 15; cat /tmp/anfitrion.log
       - name: KVM
         run: |
