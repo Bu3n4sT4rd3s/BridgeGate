@@ -203,7 +203,7 @@ impl Sesion {
             let (_, _, h1, m1) = local_parts(d.since + d.secs);
             text(&app, &l, 130.0, 146.0, Align2::LEFT_CENTER, &format!("{} {dd:02}.{mm:02} ◆ {h0:02}:{m0:02} → {h1:02}:{m1:02}", tx("REGISTRO", "LOG")), mono(), 13.0, 3.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, 0x40));
         }
-        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &format!("{} :: {}", tx("sesión terminada", "session over"), d.pc.to_lowercase()), notices: 0, sfx_on: sfx::on() });
+        let clicks = hud(ui, &app, &l, &Hud { logo: self.logo.as_ref(), status: &format!("{} :: {}", tx("partida terminada", "session over"), d.pc.to_lowercase()), notices: 0, sfx_on: sfx::on() });
         if clicks.sfx {
             sfx::set_on(!sfx::on());
         }
@@ -220,9 +220,9 @@ impl Sesion {
                 1 => format!("{} · {} {}", d.games[0].0.to_uppercase(), tx("EN", "ON"), d.pc.to_uppercase()),
                 _ => format!("{n} {} · {} {}", tx("JUEGOS", "GAMES"), tx("EN", "ON"), d.pc.to_uppercase()),
             };
-            text(&app, &l, tx0 + 4.0, 186.0, Align2::LEFT_CENTER, &sub, mono(), 16.0, 6.0, G4);
+            text(&app, &l, tx0 + 4.0, 186.0, Align2::LEFT_CENTER, &sub, mono(), 16.0, 6.0, G4_PAPEL);
         }
-        text(&app, &l, tx0, 252.0, Align2::LEFT_CENTER, &tx("SESIÓN", "SESSION"), bcb(), 120.0, -2.0, N);
+        text(&app, &l, tx0, 252.0, Align2::LEFT_CENTER, &tx("PARTIDA", "SESSION"), bcb(), 120.0, -2.0, N);
         text(&app, &l, tx0, 360.0, Align2::LEFT_CENTER, &tx("TERMINADA", "OVER"), bcb(), 120.0, -2.0, N);
         // izquierda
         let rows: Vec<(String, String, String)> = {
@@ -249,7 +249,7 @@ impl Sesion {
             let x = 160.0 - 80.0 * (1.0 - ease(a));
             let y = 470.0 + i as f32 * 62.0;
             let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
-            text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4);
+            text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, k_, mono(), 14.0, 5.0, G4_PAPEL);
             // (lo que cabe hasta la diagonal del blanco: se achica la letra y, si aún no cabe, se corta)
             let edge = |yy: f32| 1165.0 - 247.0 * (yy - 50.0) / 990.0;
             let room = (edge(y + 20.0) - (160.0 + 208.0) - 18.0).max(80.0);
@@ -265,7 +265,7 @@ impl Sesion {
             let vy = if extra.is_empty() { y } else { y - 6.0 };
             text(&app, &l, x + 208.0, vy, Align2::LEFT_CENTER, &shown, bcb(), px, 0.0, col);
             if !extra.is_empty() {
-                text(&app, &l, x + 208.0, y + 24.0, Align2::LEFT_CENTER, extra, mono(), 11.0, 3.0, G4);
+                text(&app, &l, x + 208.0, y + 24.0, Align2::LEFT_CENTER, extra, mono(), 11.0, 3.0, G4_PAPEL);
             }
             app.line_segment([l.p(160.0, y + 36.0), l.p(1165.0 - 247.0 * (y + 36.0 - 50.0) / 990.0 - 60.0, y + 36.0)], l.stroke(1.5, Color32::from_rgb(0xC8, 0xC8, 0xC4)));
         }
@@ -278,7 +278,7 @@ impl Sesion {
                 }
                 let x = 160.0 - 120.0 * (1.0 - ease(a));
                 let y = 470.0 + rows.len() as f32 * 62.0 + 10.0;
-                text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, &tx("MEDALLAS", "BADGES"), mono(), 14.0, 5.0, G4);
+                text(&app, &l, x, y + 12.0, Align2::LEFT_CENTER, &tx("MEDALLAS", "BADGES"), mono(), 14.0, 5.0, G4_PAPEL);
                 let col = Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, (255.0 * a) as u8);
                 let edge = 1165.0 - 247.0 * (y + 20.0 - 50.0) / 990.0 - 30.0;
                 let mut mx = x + 208.0;
@@ -315,7 +315,7 @@ impl Sesion {
             app.line_segment([l.p(1174.0, y + 28.0), l.p(1814.0, y + 28.0)], l.stroke(1.5, G3));
         }
         if d.xp.is_empty() {
-            let job = egui::text::LayoutJob::simple(tx("La experiencia de esta sesión se suma en unos minutos: la verás en tu perfil.", "This session's experience is added in a few minutes: you'll see it in your profile."), l.font(inter(), 20.0), G5, l.s(620.0));
+            let job = egui::text::LayoutJob::simple(tx("La experiencia de esta partida se suma en unos minutos: la verás en tu perfil.", "This session's experience is added in a few minutes: you'll see it in your profile."), l.font(inter(), 20.0), G5, l.s(620.0));
             app.galley(l.p(1174.0, 250.0), app.layout_job(job), G5);
         } else {
             let y = 254.0 + shown.max(1) as f32 * 61.0 + 40.0;
@@ -335,8 +335,8 @@ impl Sesion {
                 let after = (xp.saturating_sub(from)) as f32 / span;
                 let a = ((tt - 0.9 - shown as f32 * 0.35) / 0.8).clamp(0.0, 1.0);
                 let f = before + (after - before) * ease(a);
-                text(&app, &l, 1174.0, by, Align2::LEFT_CENTER, &format!("NV {lv}"), bcb(), 28.0, 0.0, B);
-                text(&app, &l, 1814.0, by, Align2::RIGHT_CENTER, &format!("NV {}", lv + 1), bcb(), 28.0, 0.0, G4);
+                text(&app, &l, 1174.0, by, Align2::LEFT_CENTER, &tx(&format!("NV {lv}"), &format!("LV {lv}")), bcb(), 28.0, 0.0, B);
+                text(&app, &l, 1814.0, by, Align2::RIGHT_CENTER, &tx(&format!("NV {}", lv + 1), &format!("LV {}", lv + 1)), bcb(), 28.0, 0.0, G4);
                 let bar = l.r(1174.0, by + 24.0, 640.0, 14.0);
                 app.rect_filled(bar, 0.0, G3);
                 app.rect_filled(l.r(1174.0, by + 24.0, 640.0 * before.clamp(0.0, 1.0), 14.0), 0.0, G5);

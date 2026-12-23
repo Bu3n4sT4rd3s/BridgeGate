@@ -108,7 +108,7 @@ pub(super) fn lobby(ui: &mut egui::Ui, room: &RoomView, admin: bool, owner: bool
     // ---- confirmación de expulsar / bloquear
     if let Some((id, ban, name)) = confirm.clone() {
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(if ban { tx!("¿Bloquear a «{name}»? No podrá volver a esta partida.", "Block «{name}»? They can't come back to this game.") } else { tx!("¿Expulsar a «{name}» de la partida?", "Kick «{name}» from the game?") });
+            ui.label(if ban { tx!("¿Bloquear a «{name}»? No podrá volver a esta sala.", "Block «{name}»? They can't come back to this room.") } else { tx!("¿Expulsar a «{name}» de la sala?", "Kick «{name}» from the room?") });
             ui.horizontal(|ui| {
                 if ui.button(if ban { tx!("Sí, bloquear", "Yes, block") } else { tx!("Sí, expulsar", "Yes, kick") }).clicked() {
                     cmd = Some(if ban { RoomCmd::Ban { id } } else { RoomCmd::Kick { id } });

@@ -410,7 +410,7 @@ impl Compartir {
         // ---- historial (lista común de sesiones, zz14)
         if let Some((a, mut lista)) = self.hist {
             let txt = super::sesiones::Textos {
-                title: tx("HISTORIAL DE PARTIDAS", "GAME HISTORY"),
+                title: tx("HISTORIAL DE PARTIDAS", "SESSION HISTORY"),
                 note: tx("Quién ha jugado en este PC desde otro, cuánto rato y a qué.", "Who played on this PC from another one, for how long and what."),
                 heads: [tx("CUÁNDO", "WHEN"), tx("A QUÉ", "WHAT"), tx("CUÁNTO", "HOW LONG"), tx("QUIÉN", "WHO")],
                 empty: tx("Aún no se ha jugado aquí desde otro PC.", "Nobody has played here from another PC yet."),
@@ -512,7 +512,7 @@ impl Compartir {
             for (i, (k, v)) in d.pc_lines.iter().take(3).enumerate() {
                 let ry = cy + (i as f32 - (n as f32 - 1.0) / 2.0) * 19.0;
                 text(app, l, cx, ry, Align2::LEFT_CENTER, k, mono(), 13.0, 2.0, G4);
-                text(&vclip, l, vx, ry, Align2::LEFT_CENTER, v, mono(), 13.0, 2.0, B);
+                text_fit(&vclip, l, vx, ry, Align2::LEFT_CENTER, v, mono(), 13.0, 2.0, B, l.inv(ar.min).x - vx - 16.0);
             }
         }
 
@@ -570,7 +570,7 @@ impl Compartir {
                 Some(m) if d.sharing && d.mode == 1 => tx(&format!("1 HORA · QUEDAN {m} MIN"), &format!("1 HOUR · {m} MIN LEFT")),
                 _ => tx("1 HORA", "1 HOUR"),
             },
-            tx("SOLO ESTA PARTIDA", "THIS GAME ONLY"),
+            tx("SOLO ESTA PARTIDA", "THIS SESSION ONLY"),
         ];
         let (mut mx, mut my) = (ix, 588.0);
         for (i, m) in modes.iter().enumerate() {
@@ -651,7 +651,7 @@ impl Compartir {
         // ================= panel SESIÓN
         let (qx, qy) = (690.0, 282.0);
         app.rect_filled(l.r(qx, qy, 1110.0, 566.0), 0.0, D1);
-        panel_head(app, l, qx, qy, 1110.0, &tx("SESIÓN", "SESSION"), &tx("QUIÉN ENTRA, CUÁNTOS Y LA SALA", "WHO COMES IN, HOW MANY AND THE ROOM"));
+        panel_head(app, l, qx, qy, 1110.0, &tx("SALA", "ROOM"), &tx("QUIÉN ENTRA Y CUÁNTOS", "WHO COMES IN AND HOW MANY"));
         let cx = qx + 36.0;
         text(app, l, cx, 401.0, Align2::LEFT_CENTER, &tx("PODRÁN ENTRAR", "CAN COME IN"), mono(), 12.0, 4.0, G4);
         toggle_row(ui, app, l, cx, 418.0, 470.0, &tx("Tus PCs", "Your PCs"), &tx("SIEMPRE · CON TU CUENTA", "ALWAYS · WITH YOUR ACCOUNT"), true, false, "comp_w0");
@@ -717,7 +717,7 @@ impl Compartir {
         app.add(Shape::convex_polygon(bq, B, Stroke::NONE));
         let (title, hint) = if d.sharing { (tx("CREAR SALA", "CREATE ROOM"), tx("[ENTER] · TU PC YA ESTÁ ABIERTO", "[ENTER] · YOUR PC IS ALREADY OPEN")) } else { (tx("ABRIR Y CREAR SALA", "OPEN AND CREATE ROOM"), tx("[ENTER] · PRIMERO ABRE TU PC", "[ENTER] · OPENS YOUR PC FIRST")) };
         let g1 = galley(app, l, &title, bc(), 50.0, 0.0, N);
-        let g2 = galley(app, l, &hint, mono(), 14.0, 4.0, GRIS_ENTER);
+        let g2 = galley_fit(app, l, &hint, mono(), 14.0, 4.0, GRIS_ENTER, 390.0);
         let tl = c + (l.p(rx + 30.0, by + 22.0 + 25.0) - c) * k;
         text_rot_scaled(app, tl + vec2(g1.size().x * k / 2.0, 0.0), g1, 0.0, N, k);
         let hl = c + (l.p(rx + 30.0, by + 22.0 + 50.0 + 6.0 + 9.0) - c) * k;
@@ -750,14 +750,14 @@ impl Compartir {
         let cw = (1680.0 - 3.0 * 14.0) / 4.0;
         for (i, it) in d.last.iter().take(4).enumerate() {
             let x = 120.0 + i as f32 * (cw + 14.0);
-            let r = l.r(x, 896.0, cw, 48.0);
+            let r = l.r(x, 892.0, cw, 56.0);
             let resp = ui.interact(r, ui.scope_id().with(("comp_ult", i)), egui::Sense::click());
             hover_own(&resp);
             geom::fill(app, &skew_quad(r, -8.0), if resp.hovered() { D2 } else { D1 });
             super::salon::avatar(app, l, l.p(x + 16.0 + 17.0, 920.0), 34.0, &it.name, it.avatar.as_ref(), B, N, 17.0);
-            let tc = app.with_clip_rect(l.r(x + 62.0, 896.0, cw - 76.0, 48.0).intersect(app.clip_rect()));
-            text(&tc, l, x + 62.0, 911.0, Align2::LEFT_CENTER, &it.line, inter(), 15.0, 0.0, B);
-            text(&tc, l, x + 62.0, 931.0, Align2::LEFT_CENTER, &it.sub, mono(), 11.0, 2.0, G4);
+            let tc = app.with_clip_rect(l.r(x + 62.0, 892.0, cw - 76.0, 56.0).intersect(app.clip_rect()));
+            text(&tc, l, x + 62.0, 907.0, Align2::LEFT_CENTER, &it.line, inter(), 15.0, 0.0, B);
+            text(&tc, l, x + 62.0, 934.0, Align2::LEFT_CENTER, &it.sub, mono(), 11.0, 2.0, G4);
             if resp.hovered() {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -860,7 +860,7 @@ impl Compartir {
         if let Some(s) = d.mode_left {
             text(app, l, px, by + 76.0, Align2::LEFT_CENTER, &tx(&format!("SE CIERRA SOLO EN {}:{:02}", s / 60, s % 60), &format!("CLOSES BY ITSELF IN {}:{:02}", s / 60, s % 60)), mono(), 13.0, 3.0, f(G4));
         } else if d.mode == 2 {
-            text(app, l, px, by + 76.0, Align2::LEFT_CENTER, &tx("SE CIERRA SOLO AL ACABAR LA PARTIDA", "CLOSES BY ITSELF WHEN THE GAME ENDS"), mono(), 13.0, 3.0, f(G4));
+            text(app, l, px, by + 76.0, Align2::LEFT_CENTER, &tx("SE CIERRA SOLO AL ACABAR LA PARTIDA", "CLOSES BY ITSELF WHEN THE SESSION ENDS"), mono(), 13.0, 3.0, f(G4));
         }
         // mini interruptor
         let my = by + if d.mode_left.is_some() || d.mode == 2 { 96.0 } else { 56.0 };
@@ -950,7 +950,7 @@ const GRIS_ENTER: Color32 = Color32::from_rgb(0x55, 0x55, 0x5C);
 /// Cabecera de panel (92 de alto, línea G3 debajo): título BC 34 y explicación Mono.
 fn panel_head(p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, title: &str, sub: &str) {
     text(p, l, x + 36.0, y + 30.0, Align2::LEFT_CENTER, title, bc(), 34.0, 0.0, B);
-    text(p, l, x + 36.0, y + 60.0, Align2::LEFT_CENTER, sub, mono(), 12.0, 4.0, G4);
+    text_fit(p, l, x + 36.0, y + 60.0, Align2::LEFT_CENTER, sub, mono(), 12.0, 4.0, G5, w - 60.0);
     p.rect_filled(l.r(x, y + 92.0, w, 2.0), 0.0, G3);
 }
 
@@ -978,7 +978,7 @@ fn toggle_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, ti
     let k = l.r(x + 2.0 + if on { 27.0 } else { 5.0 }, cy - 8.0, 20.0, 16.0);
     p.add(Shape::convex_polygon(skew_quad(k, -10.0).to_vec(), if on { N } else if hover { G5 } else { G4 }, Stroke::NONE));
     text(p, l, x + 70.0, y + 22.0, Align2::LEFT_CENTER, title, bcb(), 22.0, 0.0, B);
-    text(p, l, x + 70.0, y + 45.0, Align2::LEFT_CENTER, sub, mono(), 12.0, 2.0, G4);
+    text_fit(p, l, x + 70.0, y + 45.0, Align2::LEFT_CENTER, sub, mono(), 12.0, 2.0, G5, w - 72.0);
     p.rect_filled(l.r(x, y + 60.0, w, 2.0), 0.0, LINEA);
     resp
 }

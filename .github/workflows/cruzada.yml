@@ -15,6 +15,18 @@ on:
         description: "El PC1 usa el cliente de Mac (simulado en Windows); los otros jugadores, en Windows"
         type: boolean
         default: false
+      internet:
+        description: "Por internet: los PCs se coordinan por el servidor (el PC1 puede estar fuera de casa, p. ej. con datos del móvil)"
+        type: boolean
+        default: false
+      esqueleto:
+        description: "Prototipo «Esqueleto y Detalle»: el PC1 pide el esqueleto y mide 15 s sin pintarlo y 15 s pintándolo"
+        type: boolean
+        default: false
+      perdidas:
+        description: "Pérdidas provocadas en el vídeo del PC1: «probabilidad de ráfaga,longitud» (p. ej. 0.004,6; vacío = ninguna)"
+        type: string
+        default: ""
 
 defaults:
   run:
@@ -60,12 +72,15 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      CRUZADA_CLAVE: ${{ secrets.CRUZADA_CLAVE }}
     steps:
       - name: Prueba
         run: |
           $env:Path = "C:\Program Files\GitHub CLI;$env:Path"
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
+          # (por internet: «CAJA.CLAVE» del buzón del servidor; GitHub oculta la clave en los registros)
+          if ("${{ inputs.internet }}" -eq "true") { $key = "$key.$env:CRUZADA_CLAVE" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           # (un Puente de una prueba anterior cancelada que siga abierto bloquea sus archivos)
           Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$base*" } | Stop-Process -Force
@@ -82,6 +97,7 @@ jobs:
             $v = Start-Process -FilePath "$base\bin\ViGEmBus_1.22.0_x64_x86_arm64.exe" -ArgumentList "/quiet","/norestart" -PassThru
             if (-not $v.WaitForExit(120000)) { $v.Kill() }
           }
+          Get-NetConnectionProfile | ForEach-Object { Write-Host "red del PC2: $($_.InterfaceAlias) · perfil $($_.NetworkCategory)" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc2", "$base\salida", "$base\bin\juego-prueba.exe", $key -PassThru -NoNewWindow
           if (-not $p.WaitForExit(960000)) { $p.Kill(); Write-Host "::warning::la prueba no acaba en 16 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -98,14 +114,18 @@ jobs:
     runs-on: [puente-pc1]
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write   # (la Release de la actualización está en borrador: con «read» da 404)
     steps:
       - name: Prueba
         env:
           TOKEN: ${{ github.token }}
+          CRUZADA_CLAVE: ${{ secrets.CRUZADA_CLAVE }}
+          PERDIDAS: ${{ inputs.perdidas }}
         run: |
           $base = "C:\Users\Public\puente-cruzada"
           $key = "${{ github.run_id }}-${{ github.run_attempt }}"
+          # (por internet: «CAJA.CLAVE» del buzón del servidor; GitHub oculta la clave en los registros)
+          if ("${{ inputs.internet }}" -eq "true") { $key = "$key.$env:CRUZADA_CLAVE" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           # (un Puente de una prueba anterior cancelada que siga abierto bloquea sus archivos)
           Get-Process puente -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$base*" } | Stop-Process -Force
@@ -113,7 +133,8 @@ jobs:
           Remove-Item $base -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           $h = @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
-          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ needs.preparar.outputs.tag }}" -Headers $h
+          # (las de actualización están en borrador: «releases/tags/…» no las ve; hay que listarlas)
+          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=40" -Headers $h | Where-Object { $_.tag_name -eq "${{ needs.preparar.outputs.tag }}" } | Select-Object -First 1
           $a = $rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
           Invoke-WebRequest -UseBasicParsing $a.url -Headers @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/octet-stream" } -OutFile "$base\p.zip"
           Expand-Archive "$base\p.zip" -DestinationPath "$base\bin" -Force
@@ -122,10 +143,18 @@ jobs:
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
           $extra = @()
           if ("${{ inputs.mac }}" -eq "true") { $extra = @("mac"); Write-Host "PC1 con el cliente de Mac (simulado)" }
-          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", "${{ needs.preparar.outputs.ip }}", $key) + $extra) -PassThru -NoNewWindow
+          if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; Write-Host "PC1 con el esqueleto (prototipo)" }
+          $perd = "$env:PERDIDAS"
+          if ($perd -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_DETALLE = $perd; Write-Host "PC1 con pérdidas provocadas: $perd" }
+          $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow
           if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
           Get-Content "$base\bin\prueba-cruzada-pc1.log" -Tail 40 -ErrorAction SilentlyContinue
           Get-Content "$base\bin\prueba-pc1a.log" -Tail 60 -ErrorAction SilentlyContinue
+          # (diagnóstico de red: ¿este PC ve al PC2? El PC2 sigue escuchando unos minutos más)
+          $ip2 = "${{ needs.preparar.outputs.ip }}"
+          Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { Write-Host "red del PC1: $($_.InterfaceAlias) · $($_.IPv4Address.IPAddress)/$($_.IPv4Address.PrefixLength) · puerta $($_.IPv4DefaultGateway.NextHop) · perfil $((Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory)" }
+          $t = Test-NetConnection $ip2 -Port 47990 -WarningAction SilentlyContinue
+          Write-Host "PC2 $ip2 · ping: $($t.PingSucceeded) · puerto 47990: $($t.TcpTestSucceeded)"
           Write-Host "código $($p.ExitCode)"

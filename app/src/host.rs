@@ -92,6 +92,8 @@ struct Shared {
     has_keyboard: AtomicBool,
     /// Petición de recuperación sin keyframe del PC1: (primer frame perdido, intento).
     rfi: Mutex<Option<(u32, u8)>>,
+    /// El PC1 perdió la cadena del esqueleto: la siguiente imagen del esqueleto, clave.
+    skel_key: AtomicBool,
     /// Número del último frame enviado a este invitado (sigue aunque cambie de captura).
     frame_id: AtomicU32,
     /// Mensajes del reenvío entre invitados que manda este cliente (para la captura).
@@ -195,6 +197,7 @@ impl HostHandle {
         let _ = room.apply(None, &crate::room::RoomCmd::Admin { id });
         let _ = room.apply(None, &crate::room::RoomCmd::Keyboard { id });
         crate::update::BUSY_HOST.store(true, Ordering::SeqCst);
+crate::registro::begin(crate::registro::Side::Host);
         info!("sesión local empezada");
         *l = Some(LocalSession { id, stop, asks, pending: Vec::new(), relay });
     }
@@ -209,7 +212,7 @@ impl HostHandle {
         let rec = {
             let mut room = self.active.lock().unwrap();
             for m in room.members.iter().filter(|m| m.id != l.id) {
-                *m.kick.lock().unwrap() = Some("el dueño del PC ha terminado la sesión".into());
+                *m.kick.lock().unwrap() = Some("el dueño del PC ha terminado la sala".into());
                 m.stop.store(true, Ordering::SeqCst);
             }
             room.remove(l.id);
@@ -222,6 +225,7 @@ impl HostHandle {
             }
             crate::account::drop_codes();
             crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
+crate::registro::end(crate::registro::Side::Host);
         }
         info!("sesión local terminada");
         crate::ui::wake_ui();
@@ -412,7 +416,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let key = c.peer_key.clone();
                 let shown = cfg.as_ref().map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
                 if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "conexion") {
-                    win::toast::show(&format!("conexion:{shown}"), "Bridge;Gate", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") }, &[]);
+                    win::toast::show(&format!("conexion:{shown}"), "Bridge;Gate", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la sala") }, &[]);
                 }
                 // Relevo del agente: el PC se acaba de desbloquear para este PC1.
                 if !win::desktop::is_agent() && store::service_enabled() {
@@ -426,6 +430,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 }
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
                     crate::update::BUSY_HOST.store(true, Ordering::SeqCst);
+crate::registro::begin(crate::registro::Side::Host);
                     let start = store::now_secs();
                     let _ = win::library::take_session_games();
                     let prof = crate::profile::profile();
@@ -475,6 +480,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                             });
                         }
                         crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
+crate::registro::end(crate::registro::Side::Host);
                     }
                     crate::profile::add_history(crate::profile::SessionRec {
                         key: key.clone(),
@@ -511,7 +517,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 // (este PC está jugando en otro: no se le puede usar a la vez)
                 if crate::update::BUSY_CLIENT.load(Ordering::SeqCst) {
                     info!("conexión de «{}» rechazada: este PC está en otra sesión", c.shown_name());
-                    return Some("ese PC está ahora en otra sesión (jugando en otro PC): no se puede entrar".into());
+                    return Some("ese PC está ahora jugando en otro PC: no se puede entrar".into());
                 }
                 if win::desktop::is_agent() && !c.locked {
                     info!("conexión de «{}» rechazada: sin permiso con el PC bloqueado", c.shown_name());
@@ -544,7 +550,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let (mode, admin_ask) = {
                     let room = active.lock().unwrap();
                     if room.is_empty() && guest.is_some() {
-                        return Some("ahora no hay ninguna partida en curso en ese PC".into());
+                        return Some("ahora no hay ninguna sala abierta en ese PC".into());
                     }
                     if room.is_empty() || room.by_key(key).is_some() {
                         return None;
@@ -554,7 +560,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     }
                     if guest.as_ref().is_some_and(|g| room.banned.contains(&g.device_id)) {
                         info!("«{}» no puede unirse: bloqueado en esta partida", c.shown_name());
-                        return Some("te han bloqueado en esta partida".into());
+                        return Some("te han bloqueado en esta sala".into());
                     }
                     if let Err(why) = room.can_join_as(key, prof.room_max, guest.as_ref().is_some_and(|g| g.spectator), prof.room_spectators) {
                         info!("«{}» no puede unirse: {why}", c.shown_name());
@@ -563,7 +569,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                     // (Accesos: «Hasta N jugadores» para esta persona)
                     if !guest.as_ref().is_some_and(|g| g.spectator) && room.player_count() + 1 > c.multi_max as usize {
                         info!("«{}» no puede unirse: su máximo es de {} jugadores", c.shown_name(), c.multi_max);
-                        return Some(format!("en este PC solo puedes jugar en partidas de hasta {} jugadores", c.multi_max));
+                        return Some(format!("en este PC solo puedes jugar en salas de hasta {} jugadores", c.multi_max));
                     }
                     // quién puede entrar en las salas (Compartir): con código / amigos (mis PCs siempre)
                     // (la invitación de la partida no es un código: vale aunque los códigos estén cerrados)
@@ -597,7 +603,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 };
                 if !ok {
                     info!("«{label}» no ha sido aceptado en la partida");
-                    return Some(if mode == 2 { "el dueño del PC no te ha dejado entrar en la partida".into() } else { "el admin de la partida no te ha dejado entrar".into() });
+                    return Some(if mode == 2 { "el dueño del PC no te ha dejado entrar en la sala".into() } else { "el admin de la sala no te ha dejado entrar".into() });
                 }
                 info!("«{label}» se une a la partida");
                 None
@@ -707,7 +713,7 @@ pub fn run(args: HostArgs) -> Result<()> {
                     let ok = if huella == "#entrar" {
                         win::tray::ask("Bridge;Gate", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
                     } else if huella == "#unirse" {
-                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere unirse a la partida.\n\n¿Dejarle entrar?"))
+                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere unirse a la sala.\n\n¿Dejarle entrar?"))
                     } else {
                         win::tray::ask(
                             "Bridge;Gate — emparejar",
@@ -1533,7 +1539,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 s.desk_why = if !s.want_desktop || win::desktop::is_agent() {
                     String::new()
                 } else if local_guest {
-                    "el dueño está usando ese PC en su propia sesión y no tienes el teclado: solo se ve el juego".into()
+                    "el dueño está usando ese PC en su propia partida y no tienes el teclado: solo se ve el juego".into()
                 } else if !cfg.as_ref().is_some_and(|p| p.desktop) {
                     "ese PC no te ha dado permiso de escritorio (en ese PC: Este PC → este portátil → «Puede ver y controlar el escritorio completo»)".into()
                 } else {
@@ -1670,6 +1676,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     stop: AtomicBool::new(false),
                     idr: AtomicBool::new(false),
                     rfi: Mutex::new(None),
+                    skel_key: AtomicBool::new(false),
                     frame_id: AtomicU32::new(0),
                     relay_in: Mutex::new(Vec::new()),
                     draw_cursor: AtomicBool::new(true),
@@ -1736,6 +1743,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     pads_room_at: Instant::now() - Duration::from_secs(5),
                     pad_seq: 0,
                     pad_stale: 0,
+                    orders: Default::default(),
                     who: String::new(),
                     mic: None,
                     shared,
@@ -1788,6 +1796,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
         // Paquete auténtico: si el PC1 cambió de ruta (p. ej. de relay a directa), le seguimos.
         transport.set_path(path);
         s.last_rx = Instant::now();
+        // (órdenes numeradas: se confirma siempre y se hace solo la primera vez)
+        let (k, payload) = if k == kind::ORDER {
+            let Some((ack, cmd)) = s.orders.take(payload) else { continue };
+            send(&transport, &s.tx, kind::ORDER_ACK, &ack);
+            let Some(cmd) = cmd else { continue };
+            cmd
+        } else {
+            (k, payload)
+        };
         match k {
             kind::INPUT if !s.shared.input_ok.load(Ordering::Relaxed) => {} // sin juego en pantalla: nada
             kind::INPUT if s.spectator => {} // un espectador solo mira
@@ -1867,6 +1884,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
             }
             kind::IDR_REQ => s.shared.idr.store(true, Ordering::SeqCst),
+            kind::SKEL_KEY => s.shared.skel_key.store(true, Ordering::SeqCst),
             kind::RFI_REQ if payload.len() >= 5 => {
                 let first = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 *s.shared.rfi.lock().unwrap() = Some((first, payload[4]));
@@ -2120,7 +2138,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let may = s.admin || crate::profile::profile_cached().room_guests_launch;
                     match payload[4] {
                         crate::library::action::LAUNCH | crate::library::action::CLOSE if !may => {
-                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede abrir o cerrar juegos (puedes proponer una votación)".as_bytes());
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la sala puede abrir o cerrar juegos (puedes proponer una votación)".as_bytes());
                         }
                         crate::library::action::LAUNCH if agent => agent_launch(&c_key, &id, &denied),
                         crate::library::action::CLOSE if agent => {
@@ -2166,7 +2184,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                                 Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                             }
                         } else {
-                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede invitar".as_bytes());
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la sala puede invitar".as_bytes());
                         }
                     }
                     Ok(crate::room::Applied::Code(min, uses, pw, spectator)) => match make_code(min, uses, &pw, spectator) {
@@ -2211,6 +2229,8 @@ struct Session {
     /// reordena) traería un estado pasado y pulsaría botones a destiempo. Y cuántos se han tirado.
     pad_seq: u64,
     pad_stale: u32,
+    /// Órdenes de la partida y chat numerados (ya hechos).
+    orders: crate::ordenes::Receiver,
     /// Ajustes del ratón del PC1 aplicados en este PC mientras dure la sesión.
     mouse: Option<win::mouse::Adopted>,
     /// Partida compartida: última comprobación, versión enviada, permisos de este jugador.
@@ -2659,6 +2679,8 @@ struct Sink {
     /// Bytes realmente enviados desde el último informe (para distinguir "red llena" de "nada que enviar").
     sent_bytes: u64,
     sent_t: Instant,
+    /// Cuándo entró.
+    since: Instant,
     /// Desde cuándo va muy por debajo del resto.
     behind: Option<Instant>,
     /// Para el reenvío entre invitados.
@@ -2691,6 +2713,7 @@ impl Sink {
             last_rfi: None,
             sent_bytes: 0,
             sent_t: Instant::now(),
+            since: Instant::now(),
             behind: None,
             id: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -2724,6 +2747,10 @@ struct Group {
     joining: Mutex<Vec<Sink>>,
     /// Captura aparte de alguien que salió de una compartida: no se le une nadie.
     private: bool,
+    /// Cómo avisar a cada invitado aunque el hilo de la captura no responda.
+    exits: Mutex<Vec<std::sync::Weak<SinkExit>>>,
+    /// El vigía la dio por perdida: si el hilo vuelve, que acabe sin enviar nada.
+    dead: AtomicBool,
 }
 
 static GROUPS: Mutex<Vec<Arc<Group>>> = Mutex::new(Vec::new());
@@ -2731,6 +2758,17 @@ static GROUPS: Mutex<Vec<Arc<Group>>> = Mutex::new(Vec::new());
 impl Group {
     fn set_key(&self, k: Option<(u32, u32, u32, String)>) {
         *self.key.lock().unwrap() = k;
+    }
+
+    /// El hilo se ha quedado clavado en la gráfica: se le deja y cada invitado arranca otra captura.
+    fn abandon(&self) {
+        self.dead.store(true, Ordering::SeqCst);
+        // (primero fuera de la lista: así no entra nadie más)
+        GROUPS.lock().unwrap().retain(|g| !std::ptr::eq(Arc::as_ptr(g), self));
+        for e in self.exits.lock().unwrap().drain(..).filter_map(|e| e.upgrade()) {
+            e.set(Exit::Failed("la gráfica no responde: se arranca otra captura".into()));
+        }
+        drop(std::mem::take(&mut *self.joining.lock().unwrap()));
     }
 
     /// Sin invitados: se cierra (y deja de aceptar a nadie) si tampoco hay nadie esperando para entrar.
@@ -2754,10 +2792,21 @@ impl Drop for GroupGuard {
     }
 }
 
+/// Caudal para el codificador del detalle: lo del control de congestión sin la paridad del FEC
+/// ni el esqueleto.
+fn det_kbps(d: &cc::Decision, skel_kbps: u32) -> u32 {
+    d.video_kbps().saturating_sub(skel_kbps).max(300)
+}
+
 fn announce(sinks: &[Sink], cfg: &Config) -> Result<()> {
-    let json = serde_json::to_vec(cfg)?;
     for s in sinks {
-        *s.shared.config.lock().unwrap() = Some(cfg.clone());
+        // (el esqueleto, solo a quien lo pidió y le llega directo)
+        let mut c = cfg.clone();
+        if !s.hello.skel || s.relayed {
+            c.skel_kbps = 0;
+        }
+        let json = serde_json::to_vec(&c)?;
+        *s.shared.config.lock().unwrap() = Some(c);
         send(&s.transport, &s.tx, kind::CONFIG, &json);
     }
     Ok(())
@@ -3042,11 +3091,12 @@ fn stream(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>
             let fits = |k: &(u32, u32, u32, String)| (k.0, k.1, k.2) == want && hello.codecs.iter().map(String::as_str).chain(["h264"]).any(|c| c == k.3);
             if let Some(g) = groups.iter().find(|g| g.key.lock().unwrap().as_ref().is_some_and(fits)) {
                 info!("captura compartida: este invitado ve lo mismo que otro y usa su codificación");
+                g.exits.lock().unwrap().push(Arc::downgrade(&exit));
                 g.joining.lock().unwrap().push(sink.take().unwrap());
             }
         }
         if let Some(sink) = sink {
-            let g = Arc::new(Group { key: Mutex::new(None), joining: Mutex::new(Vec::new()), private: !share });
+            let g = Arc::new(Group { key: Mutex::new(None), joining: Mutex::new(Vec::new()), private: !share, exits: Mutex::new(vec![Arc::downgrade(&exit)]), dead: AtomicBool::new(false) });
             GROUPS.lock().unwrap().push(g.clone());
             std::thread::Builder::new().name("captura".into()).spawn(move || run_group(g, sink, monitor))?;
         }
@@ -3071,11 +3121,75 @@ fn stream(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>
     }
 }
 
+/// Vigía del bucle de vídeo: si deja de dar vueltas, anota en qué paso se ha quedado. (Una vez, tras
+/// reconectar, se quedó esperando algo en la primera imagen, sin ningún error en el registro.) Si lleva
+/// 5 s dentro de una llamada a la gráfica, no va a volver: se arranca otra captura.
+struct Vigia {
+    last: Arc<std::sync::atomic::AtomicU64>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Vigia {
+    fn new(group: Arc<Group>) -> Self {
+        /// Capturas abandonadas (cada una deja un hilo y su codificador colgados: con tope).
+        static LOST: AtomicU32 = AtomicU32::new(0);
+        let last = Arc::new(std::sync::atomic::AtomicU64::new(win::now_us()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (l, s, step) = (last.clone(), stop.clone(), win::step_of_thread());
+        let _ = std::thread::Builder::new().name("vigia-video".into()).spawn(move || {
+            let mut told = false;
+            while !s.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(500));
+                let ms = win::now_us().saturating_sub(l.load(Ordering::Relaxed)) / 1000;
+                let at = step.load(Ordering::Relaxed);
+                if ms > 2000 && !told {
+                    warn!("vídeo: el bucle lleva {ms} ms parado (paso: {})", win::step_name(at));
+                    told = true;
+                } else if ms <= 2000 && told {
+                    info!("vídeo: el bucle vuelve a andar");
+                    told = false;
+                }
+                // (2-9: conversión, NVENC y esqueleto; preparar o cambiar de captura sí puede tardar)
+                if ms > 5000 && (2..=9).contains(&at) && !s.load(Ordering::Relaxed) {
+                    let n = LOST.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n > 3 {
+                        warn!("vídeo: la gráfica se ha quedado clavada {n} veces: no se insiste más");
+                    } else {
+                        warn!("vídeo: clavado en «{}»: se deja esa captura y se arranca otra ({n})", win::step_name(at));
+                        group.abandon();
+                    }
+                    return;
+                }
+            }
+        });
+        Self { last, stop }
+    }
+
+    fn beat(&self) {
+        self.last.store(win::now_us(), Ordering::Relaxed);
+        win::step(0);
+    }
+}
+
+impl Drop for Vigia {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// (prueba) `PUENTE_PRUEBA_CLAVADO`: true una sola vez.
+fn test_stuck() -> bool {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    std::env::var("PUENTE_PRUEBA_CLAVADO").is_ok_and(|v| v == "1") && !DONE.swap(true, Ordering::SeqCst)
+}
+
 /// Captura → conversión → codificación → envío a sus invitados.
-fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
+fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
+    win::step(1);
+    let vigia = Vigia::new(group.clone());
     let hello = sinks[0].hello.clone();
     let shared = sinks[0].shared.clone(); // (solo para arrancar: luego cada invitado tiene lo suyo)
     let mut fps = hello.fps.clamp(10, 240);
@@ -3143,7 +3257,22 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let mut enc_base = base_out;
     let mut cur_max_kbps = max_kbps;
     let mut decision = sinks[0].decision;
-    let kbps = decision.video_kbps();
+    // Esqueleto (prototipo): solo si algún invitado directo lo pide y hay vídeo por GPU. Su caudal
+    // sale del del detalle.
+    let mut skel: Option<win::esqueleto::SkelEnc> = None;
+    let mut skel_k = 0u32;
+    let mut skel_tried = false;
+    if let Some(h) = hw.as_ref().filter(|_| sinks.iter().any(|s| s.hello.skel && !s.relayed)) {
+        skel_tried = true;
+        match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
+            Ok(e) => {
+                skel_k = e.kbps;
+                skel = Some(e);
+            }
+            Err(e) => warn!("esqueleto: no se pudo abrir el codificador ({e:#}): sin esqueleto"),
+        }
+    }
+    let kbps = det_kbps(&decision, skel_k);
     let mut out = base_out;
     let mut enc = None;
     for codec in hello.codecs.iter().map(String::as_str).chain(["h264"]) {
@@ -3156,12 +3285,14 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         }
     }
     let mut enc = enc.context("no se pudo abrir ningún codificador")?;
-    let config = |enc: &Encoder, out: (u32, u32), kbps: u32, fps: u32| Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps, version: net::PROTO_VERSION, rfi: enc.rfi() };
+    let config = |enc: &Encoder, out: (u32, u32), kbps: u32, fps: u32| Config { codec: enc.codec.clone(), encoder: enc.name.clone(), width: out.0, height: out.1, fps, bitrate_kbps: kbps, version: net::PROTO_VERSION, rfi: enc.rfi(), skel_kbps: 0 };
     let mut cfg = config(&enc, out, kbps, fps);
+    cfg.skel_kbps = skel_k;
     announce(sinks, &cfg)?;
     let mut was_shared = false;
     let mut relaying = Relaying::default();
     let mut sec_t = Instant::now();
+    let mut cfg_tick = false;
 
     let mut vp: Option<VideoProc> = None;
     let mut in_views = HashMap::new();
@@ -3180,10 +3311,31 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
     let mut out_kbps = 0.0f64; // salida real del codificador (media móvil)
     let (mut net_qd_max, mut net_recv, mut net_lost) = (0u32, 0u64, 0u64); // lo que informa el cliente
 
+    let loop_t = Instant::now();
     loop {
+        if group.dead.load(Ordering::SeqCst) {
+            return Ok(()); // (el vigía ya arrancó otra)
+        }
+        vigia.beat();
         // ---- Invitados que entran en esta captura (ven lo mismo) y los que se van.
-        for s in std::mem::take(&mut *group.joining.lock().unwrap()) {
-            info!("captura compartida: entra otro invitado ({} en total)", sinks.len() + 1);
+        for mut s in std::mem::take(&mut *group.joining.lock().unwrap()) {
+            // (empieza a la calidad que ya llevan los demás: si no, se la bajaba a todos)
+            if !sinks.is_empty() {
+                s.rc.join(decision.kbps);
+                s.decision = s.rc.decision();
+            }
+            info!("captura compartida: entra otro invitado ({} en total) · el vídeo va a {} kbps y este empieza a {}", sinks.len() + 1, decision.kbps, s.decision.kbps);
+            if let Some(h) = hw.as_ref().filter(|_| !skel_tried && s.hello.skel) {
+                skel_tried = true;
+                match win::esqueleto::SkelEnc::open(h, base_out, fps, win::esqueleto::kbps_for(decision.kbps)) {
+                    Ok(e) => {
+                        skel_k = e.kbps;
+                        cfg.skel_kbps = skel_k;
+                        skel = Some(e);
+                    }
+                    Err(e) => warn!("esqueleto: no se pudo abrir el codificador ({e:#}): sin esqueleto"),
+                }
+            }
             announce(std::slice::from_ref(&s), &cfg)?;
             s.shared.idr.store(true, Ordering::SeqCst); // (empieza con keyframe; lo ven todos)
             sinks.push(s);
@@ -3226,6 +3378,16 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
             sec_t = Instant::now();
             close_second(sinks);
             relaying.tick(sinks);
+            // La configuración va en un solo paquete sin acuse: si se pierde (al cambiar de fps o de
+            // resolución), el otro PC se quedaba con la vieja. Se repite cada 2 s; sin cambios, la ignora.
+            cfg_tick = !cfg_tick;
+            if cfg_tick {
+                for s in sinks.iter() {
+                    if let Some(j) = s.shared.config.lock().unwrap().as_ref().and_then(|c| serde_json::to_vec(c).ok()) {
+                        send(&s.transport, &s.tx, kind::CONFIG, &j);
+                    }
+                }
+            }
         }
         let shared = sinks[0].shared.clone();
         // (solo cuando es de uno: se le pueden unir otros que vean lo mismo)
@@ -3248,10 +3410,11 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 let codec = enc.codec.clone();
                 drop(enc);
                 out = cc::level_size(enc_base, decision.level);
-                enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, decision.video_kbps())?;
+                enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, det_kbps(&decision, skel_k))?;
                 clear_sent(sinks); // (el codificador nuevo empieza de cero)
                 vp = None;
                 cfg = config(&enc, out, decision.kbps, fps);
+                cfg.skel_kbps = skel_k;
                 announce(sinks, &cfg)?;
                 first = true;
                 dirty = true;
@@ -3276,7 +3439,8 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 sk.decision = sk.rc.on_feedback(fb, sent_kbps, Instant::now());
             }
         }
-        // Uno que va muy por debajo del resto (menos de la mitad, 5 s seguidos) no los arrastra:
+        // Uno que va muy por debajo del resto (menos de la mitad, 5 s seguidos; 2 s si acaba de
+        // entrar) no los arrastra:
         // pasa a tener su propia captura, con su calidad (dos niveles, como el «simulcast»).
         if got_fb && sinks.len() > 1 {
             let best = sinks.iter().map(|s| s.decision.video_kbps()).max().unwrap_or(0);
@@ -3292,7 +3456,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                     sk.behind = None;
                 }
             }
-            if let Some(i) = sinks.iter().position(|s| s.behind.is_some_and(|t| t.elapsed() > Duration::from_secs(5))) {
+            if let Some(i) = sinks.iter().position(|s| s.behind.is_some_and(|t| t.elapsed() > Duration::from_secs(if s.since.elapsed() < Duration::from_secs(15) { 2 } else { 5 }))) {
                 info!("captura compartida: un invitado va muy por debajo del resto ({} de {} kbps): pasa a tener su propia captura", sinks[i].decision.video_kbps(), best);
                 detach(sinks, i);
             }
@@ -3306,20 +3470,21 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                     info!("red: resolución {}x{} → {}x{} ({} kbps)", out.0, out.1, size.0, size.1, d.kbps);
                     let codec = enc.codec.clone();
                     drop(enc);
-                    enc = Encoder::open_any(hw.as_ref(), &codec, size, fps, d.video_kbps())?;
+                    enc = Encoder::open_any(hw.as_ref(), &codec, size, fps, det_kbps(&d, skel_k))?;
                     clear_sent(sinks); // (el codificador nuevo empieza de cero)
                     out = size;
                     vp = None;
                     cfg = config(&enc, out, d.kbps, fps);
+                    cfg.skel_kbps = skel_k;
                     announce(sinks, &cfg)?;
                     first = true;
-                } else if d.video_kbps().abs_diff(decision.video_kbps()) * 100 > decision.video_kbps() * 3 && !enc.set_bitrate(d.video_kbps(), fps) {
+                } else if d.video_kbps().abs_diff(decision.video_kbps()) * 100 > decision.video_kbps() * 3 && !enc.set_bitrate(det_kbps(&d, skel_k), fps) {
                     // (al codificador, el bitrate sin la paridad del FEC: lo que sale por la red es d.kbps)
                     // Este codificador no cambia el bitrate en caliente: se reabre (solo si el cambio es notable).
                     if d.video_kbps().abs_diff(decision.video_kbps()) * 100 > decision.video_kbps() * 15 {
                         let codec = enc.codec.clone();
                         drop(enc);
-                        enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, d.video_kbps())?;
+                        enc = Encoder::open_any(hw.as_ref(), &codec, out, fps, det_kbps(&d, skel_k))?;
                         clear_sent(sinks); // (el codificador nuevo empieza de cero)
                         vp = None;
                         first = true;
@@ -3333,6 +3498,10 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 }
                 enc.pts_step = d.fps_div as i64;
                 decision = d;
+                if let Some(sk) = skel.as_mut() {
+                    sk.set_kbps(win::esqueleto::kbps_for(d.kbps));
+                    skel_k = sk.kbps;
+                }
             }
         }
 
@@ -3620,6 +3789,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
 
         // (Re)crear el conversor si cambió la resolución capturada (p. ej. el juego pasa a 1440x1080).
         let mut cpu_packets = None;
+        let mut skel_frame: Option<net::SkelFrame> = None;
         if hw.is_none() {
             // ruta CPU: estirado a todo el vídeo, sin procesador de vídeo de la GPU
             if picture.right == 0 {
@@ -3667,6 +3837,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
         } else {
             let v = vp.as_ref().unwrap();
 
+            win::step(11);
             // Cursor del host encima de la imagen (solo en modo juego).
             let src_tex = match painter.as_mut() {
                 Some(p) if sinks.iter().any(|s| s.shared.draw_cursor.load(Ordering::Relaxed)) => p.compose(&src_tex, cap_size, cap.cursor())?,
@@ -3679,6 +3850,7 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
 
             let t0 = win::now_us();
             last_encode = t0;
+            win::step(2);
             let surface = enc.surface()?;
             let key = (windows::core::Interface::as_raw(&surface.texture) as usize, surface.slice);
             let ov = match out_views.get(&key) {
@@ -3689,15 +3861,42 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 }
             };
             let src = RECT { left: 0, top: 0, right: cap_size.0 as i32, bottom: cap_size.1 as i32 };
+            win::step(3);
             v.blt(&in_views[&in_key], ov, src, picture)?;
+            win::step(4);
+            // (prueba: a los 8 s, una vez, la gráfica «se clava» 20 s)
+            if loop_t.elapsed() > Duration::from_secs(8) && test_stuck() {
+                info!("prueba: clavo el bucle de vídeo 20 s");
+                std::thread::sleep(Duration::from_secs(20));
+            }
             let packets = enc.encode(surface, idr)?;
             let enc_us = (win::now_us() - t0) as u32;
             let capture_us = if dirty { captured_at } else { t0 };
+            // esqueleto de la misma captura (mismo capture_us: así el PC1 los empareja)
+            if let Some(sk) = skel.as_mut() {
+                let mut key = false;
+                for s in sinks.iter() {
+                    key |= s.shared.skel_key.swap(false, Ordering::SeqCst);
+                }
+                win::step(9);
+                match sk.encode(&device, &ctx, &src_tex, cap_size, picture, out, capture_us, key) {
+                    Ok(f) => skel_frame = f,
+                    Err(e) => {
+                        warn!("esqueleto: {e:#}: se deja de enviar");
+                        skel = None;
+                        skel_k = 0;
+                    }
+                }
+            }
             dirty = false;
             first = false;
             (packets, enc_us, capture_us)
         };
 
+        if group.dead.load(Ordering::SeqCst) {
+            return Ok(()); // (volvió tarde: esa imagen ya no es de esta sesión)
+        }
+        win::step(10);
         // Envío repartido a ~2,5× el bitrate (cada frame tarda ~40 % de su intervalo en salir).
         // Ritmo de envío: 2,5× lo que de verdad sale del codificador (que a veces se pasa del objetivo)
         // para que el pacer nunca sea el cuello de botella. Keyframes al doble.
@@ -3743,6 +3942,16 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 sk.sent_bytes += relay_bytes;
             }
         }
+        // El esqueleto, directo (fuera del pacer: es un paquete por imagen y tiene prioridad).
+        if let (Some(f), Some(se)) = (skel_frame.take(), skel.as_mut()) {
+            let pkts = se.packets(f);
+            for sk in sinks.iter_mut().filter(|s| s.hello.skel && !s.relayed) {
+                for p in &pkts {
+                    send(&sk.transport, &sk.tx, kind::SKEL, p);
+                    sk.sent_bytes += p.len() as u64;
+                }
+            }
+        }
         n_frames += 1;
         enc_us_sum += enc_us as u64;
         // (huecos entre imágenes enviadas: si hay tirones aquí, no son de la red)
@@ -3772,6 +3981,15 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                 net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64,
                 if sinks.len() > 1 { format!(" · {} invitados con la misma codificación", sinks.len()) } else { String::new() }
             );
+            if let Some(sk) = skel.as_mut() {
+                info!(
+                    "esqueleto: {:.0} kbps reales (objetivo {}) · codificación {:.1} ms",
+                    sk.bytes as f64 * 8.0 / secs / 1000.0,
+                    sk.kbps,
+                    sk.enc_us as f64 / sk.frames.max(1) as f64 / 1000.0
+                );
+                (sk.bytes, sk.enc_us, sk.frames) = (0, 0, 0);
+            }
             // (¿el juego está delante? muchos bajan los fps o se paran si no tienen el foco)
             let front = {
                 let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -3785,6 +4003,18 @@ fn produce(group: &Group, sinks: &mut Vec<Sink>, monitor: usize) -> Result<()> {
                     None => "sin ventana del juego".to_string(),
                 }
             };
+            crate::registro::tick(
+                crate::registro::Side::Host,
+                crate::registro::Tick {
+                    fps: n_frames as f64 / secs,
+                    mbps: n_bytes as f64 * 8.0 / secs / 1e6,
+                    ms: enc_us_sum as f64 / n_frames.max(1) as f64 / 1000.0,
+                    loss: net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64,
+                    gap_ms: send_gap_max as f64 / 1000.0,
+                    freezes: send_freezes as u64,
+                    size: out,
+                },
+            );
             info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2) · {front}", send_gap_max / 1000, send_freezes);
             send_gap_max = 0;
             send_freezes = 0;
@@ -3849,6 +4079,7 @@ fn spawn_wake_thread(active: Arc<Mutex<Room>>, host_id: String) {
         // (None = aún no; a un Instant no se le puede restar más de lo que lleva encendido el PC)
         let mut last_pub: Option<Instant> = None;
         let mut auto = crate::encendido::AutoOff::new(Instant::now());
+        let mut wake_said = Vec::new();
         loop {
             let prof = crate::profile::profile();
             // (sin cuenta todavía no hay dónde publicarlo: se espera)
@@ -3865,9 +4096,13 @@ fn spawn_wake_thread(active: Arc<Mutex<Room>>, host_id: String) {
                 // MACs: primero las de cable (desde apagado solo despierta por cable)
                 let mut macs: Vec<String> = r.adapters.iter().filter(|a| !a.wifi).chain(r.adapters.iter().filter(|a| a.wifi)).map(|a| a.mac.replace(':', "-")).filter(|m| crate::library::magic_packet(m).is_some()).collect();
                 macs.dedup();
-                for (ok, line) in win::wake::verdict(&r) {
+                // (al registro, solo si ha cambiado algo: se mira cada media hora)
+                let lines = win::wake::verdict(&r);
+                let news = lines != wake_said;
+                for (ok, line) in lines.iter().filter(|_| news) {
                     info!("encendido: {} {line}", match ok { Some(true) => "✓", Some(false) => "✗", None => "·" });
                 }
+                wake_said = lines;
                 if !macs.is_empty() {
                     crate::account::send(puente_proto::AccReq::WakeInfo { json: crate::encendido::info_json(&macs, port, prof.wake_friends) });
                 }

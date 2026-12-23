@@ -53,17 +53,17 @@ impl Combo {
 }
 
 /// Grupos para enseñarlas ordenadas.
-pub const GROUPS: [(&str, &str); 5] = [("Partida", "Game"), ("Imagen", "Picture"), ("Calidad", "Quality"), ("Sonido", "Sound"), ("Juego y PC", "Game and PC")];
+pub const GROUPS: [(&str, &str); 5] = [("Sala", "Room"), ("Imagen", "Picture"), ("Calidad", "Quality"), ("Sonido", "Sound"), ("Juego y PC", "Game and PC")];
 
 /// (clave, grupo, nombre ES, nombre EN, por defecto).
 pub const ACTIONS: &[(&str, usize, &str, &str, Option<Combo>)] = &[
-    ("overlay", 0, "Abrir/cerrar el menú de la partida", "Open/close the game menu", Some(Combo::new(true, false, true, 0x18))),
+    ("overlay", 0, "Abrir/cerrar el menú de la sala", "Open/close the room menu", Some(Combo::new(true, false, true, 0x18))),
     ("chat", 0, "Escribir en el chat", "Write in the chat", Some(Combo::new(true, false, true, 0x14))),
     ("chat_toggle", 0, "Mostrar/ocultar el chat sobre el vídeo", "Show/hide the chat over the video", None),
     ("players", 0, "Ver los jugadores un momento", "See the players for a moment", None),
     ("lockpads", 0, "Bloquear los mandos de los demás (admin)", "Lock the others' controllers (admin)", Some(Combo::new(true, false, true, 0x30))),
     ("ask_keyboard", 0, "Pedir el teclado / pedir jugar", "Ask for the keyboard / ask to play", None),
-    ("copy_code", 0, "Copiar el código de la partida", "Copy the game code", None),
+    ("copy_code", 0, "Copiar el código de la sala", "Copy the room code", None),
     ("reconnect", 0, "Reconectar (si se ha quedado pillado)", "Reconnect (if it got stuck)", None),
     ("stats", 1, "Estadísticas encima del vídeo", "Stats over the video", Some(Combo::new(true, false, true, 0x17))),
     ("fullscreen", 1, "Pantalla completa", "Fullscreen", Some(Combo::new(true, true, true, 0x21))),

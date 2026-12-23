@@ -1,5 +1,151 @@
 [
   {
+    "fecha": "23.12",
+    "build": 550,
+    "items": [
+      [
+        "nuevo",
+        "Ajustes: la vista previa enseña de verdad qué cambia cada opción, con su valor de serie. La tecla R lo devuelve en todos los ajustes que lo tienen (antes solo funcionaba en los atajos)"
+      ],
+      [
+        "nuevo",
+        "Letra más grande y clara en las ayudas de todo el programa"
+      ],
+      [
+        "nuevo",
+        "Accesos: la tabla aprovecha todo el ancho y se lee mejor"
+      ],
+      [
+        "nuevo",
+        "Una palabra para cada cosa: la sala es donde os juntáis, la partida es el rato que juegas y el juego es el programa"
+      ],
+      [
+        "arreglo",
+        "Al conectarse o abrir un juego, a veces la imagen y el teclado se quedaban parados unos segundos: el PC que comparte estaba mirando otra vez qué juegos tiene. Ahora lo hace aparte"
+      ],
+      [
+        "arreglo",
+        "Dar el teclado, las demás órdenes de la partida y el chat ya no se pierden con mala red: se repiten hasta que llegan (los dos PCs tienen que estar actualizados)"
+      ],
+      [
+        "arreglo",
+        "Guardar los últimos segundos en vídeo: si la resolución acaba de cambiar, el vídeo ya no sale corto"
+      ],
+      [
+        "arreglo",
+        "La comprobación del PC ya no da por mala la captura de pantalla cuando hay un aviso de administrador abierto"
+      ],
+      [
+        "arreglo",
+        "Textos que se cortaban, se pisaban o se salían de su sitio, sobre todo con la ventana pequeña (Accesos, Perfil, Compartir, Controles, Avisos, Tickets…), y textos que seguían en español en la versión en inglés"
+      ],
+      [
+        "arreglo",
+        "En pantallas muy anchas, los botones de la ventana quedan en la esquina y el fondo del Perfil llega a los bordes"
+      ],
+      [
+        "nuevo",
+        "El registro de cada partida cuenta más cosas (un resumen al terminar, los tirones uno a uno y cómo iba el PC), para encontrar antes los fallos"
+      ]
+    ]
+  },
+  {
+    "fecha": "22.12",
+    "build": 535,
+    "items": [
+      [
+        "arreglo",
+        "Guardar los últimos segundos en vídeo: con buena conexión, a partir de un rato no se guardaba nada. Ahora se guarda, con hasta 90 segundos (si la resolución acaba de cambiar, sale más corto)"
+      ],
+      [
+        "arreglo",
+        "Jugando solo con el mando, Windows ya no entra en ahorro de energía a los 3 minutos (la imagen se paraba medio segundo una y otra vez)"
+      ],
+      [
+        "arreglo",
+        "Cuando entra otro invitado, la calidad ya no baja para los demás"
+      ],
+      [
+        "arreglo",
+        "Si la gráfica del PC que comparte se queda bloqueada, la imagen vuelve sola en unos segundos en vez de quedarse parada"
+      ],
+      [
+        "arreglo",
+        "Al cambiar los FPS o la resolución a mitad de partida, el otro PC se entera siempre, aunque la red pierda el aviso"
+      ],
+      [
+        "rendimiento",
+        "Con datos del móvil, las pausas cortas de la conexión ya no bajan la calidad de la imagen"
+      ]
+    ]
+  },
+  {
+    "fecha": "22.12",
+    "build": 515,
+    "items": [
+      [
+        "seguridad",
+        "Al abrir un juego compartido ya no se ve la ventana que tuvieras delante (chats, navegador…): solo el lanzador, si pide algo, y el juego"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
+    "build": 479,
+    "items": [
+      [
+        "arreglo",
+        "Los atajos del dueño (Ctrl+Mayús+O y Ctrl+Mayús+B) funcionan aunque otro programa del PC ya los tenga cogidos"
+      ],
+      [
+        "rendimiento",
+        "Preparado, desactivado por ahora, un método experimental para que las redes malas no congelen la imagen: una versión pequeña de cada imagen que llega siempre y se enseña si la normal se retrasa"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
+    "build": 478,
+    "items": [
+      [
+        "nuevo",
+        "La prueba automática entre dos PCs también funciona por internet, para medir redes reales como los datos del móvil"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
+    "build": 477,
+    "items": [
+      [
+        "arreglo",
+        "Un juego que encuentran varios emuladores sale una sola vez en la biblioteca"
+      ],
+      [
+        "arreglo",
+        "Las actualizaciones y DLC de Switch ya no salen como juegos"
+      ],
+      [
+        "nuevo",
+        "En los ajustes de un juego de emulador se puede elegir con qué emulador se abre"
+      ]
+    ]
+  },
+  {
+    "fecha": "20.12",
+    "build": 476,
+    "items": [
+      [
+        "rendimiento",
+        "En Mac y Android la imagen se adapta antes a redes lentas: el PC2 ve cuándo se acumula retraso y baja la calidad a tiempo (en pruebas, hasta 4 veces menos latencia en conexiones de 3-6 Mbps)"
+      ],
+      [
+        "nuevo",
+        "La prueba automática mide la latencia y los tirones del vídeo real entre dos PCs"
+      ]
+    ]
+  },
+  {
     "fecha": "16.12",
     "build": 475,
     "items": [

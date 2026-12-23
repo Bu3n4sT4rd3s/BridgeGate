@@ -256,7 +256,7 @@ impl Sala {
         p.line_segment([l.p(884.0 + dx, -20.0), l.p(884.0 + dx - 1140.0 * a.sin(), -20.0 + 1140.0 * a.cos())], l.stroke(8.0, B));
         // ---- izquierda: el juego
         let lx = 130.0 + dx * 0.4;
-        let head = if d.local { tx("SESIÓN EN ESTE PC", "SESSION ON THIS PC") } else { tx("JUGANDO EN", "PLAYING ON") };
+        let head = if d.local { tx("SALA EN ESTE PC", "ROOM ON THIS PC") } else { tx("JUGANDO EN", "PLAYING ON") };
         text(&p, &l, lx, 72.0, Align2::LEFT_CENTER, &format!("{head} · {}", d.pc.to_uppercase()), mono(), 22.0, 5.0, G5);
         {
             let clip = p.with_clip_rect(l.r(0.0, 80.0, 760.0, 130.0));
@@ -390,8 +390,8 @@ impl Sala {
     fn partida_movil(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &mut Data, order: &[usize], input: bool, act: &mut Option<Action>, tocado: &mut bool) {
         let ctx = ui.ctx().clone();
         let cx = 1260.0;
-        // cabecera: PARTIDA + estado + código
-        let tr = heavy(p, l, cx, 160.0, Align2::LEFT_CENTER, &tx("PARTIDA", "GAME"), 70.0, B);
+        // cabecera: SALA + estado + código
+        let tr = heavy(p, l, cx, 160.0, Align2::LEFT_CENTER, &tx("SALA", "ROOM"), 70.0, B);
         let mut x = l.inv(tr.right_center()).x + 22.0;
         let st = match d.status.as_str() {
             "menu" => tx("EN EL MENÚ", "IN THE MENU"),
@@ -691,7 +691,7 @@ impl Sala {
         // 4 casillas
         let switches: [(String, bool, RoomCmd); 4] = [
             (tx("Bloquear los mandos de los demás", "Lock the others' controllers"), d.pads_locked, RoomCmd::LockPads { on: !d.pads_locked }),
-            (tx("Cerrar la partida (no entra nadie más)", "Close the game (nobody else joins)"), d.closed, RoomCmd::Close { closed: !d.closed }),
+            (tx("No dejar entrar a nadie más", "Don't let anyone else in"), d.closed, RoomCmd::Close { closed: !d.closed }),
             (tx("Los demás pueden cambiar de juego", "Others can change the game"), d.guests_launch, RoomCmd::GuestsLaunch { on: !d.guests_launch }),
             (tx("Los demás pueden invitar", "Others can invite"), d.others_invite, RoomCmd::OthersInvite { on: !d.others_invite }),
         ];

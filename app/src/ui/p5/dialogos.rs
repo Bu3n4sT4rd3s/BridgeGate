@@ -120,7 +120,7 @@ pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
                 text(&p, &l, x + 31.0, y + 40.0 + fy, Align2::CENTER_CENTER, &ch.to_uppercase().to_string(), bcb(), 50.0, 0.0, B.gamma_multiply(k));
                 x += 70.0;
             }
-            text(&p, &l, x + 18.0, y + 24.0, Align2::LEFT_CENTER, "HUELLA", mono(), 13.0, 4.0, G4);
+            text(&p, &l, x + 18.0, y + 24.0, Align2::LEFT_CENTER, "HUELLA", mono(), 13.0, 4.0, G4_PAPEL);
             y += 92.0;
         }
         if let Some(big) = &s.big {

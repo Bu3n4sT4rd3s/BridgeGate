@@ -126,6 +126,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
         build: crate::update::BUILD,
         kbd: String::new(),
         relay: false,
+        skel: false,
     };
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} kbps {:?}", conn.peer_name, ANCHO, ALTO, hello.fps, hello.bitrate_kbps, hello.codecs);
     let random: [u8; 32] = rand::random();
@@ -185,12 +186,16 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     }
 
     let mut lib = crate::library::LibClient::default();
+    // órdenes de la sala y chat: se repiten hasta que el otro PC las confirma
+    let mut orders = crate::ordenes::Sender::default();
     let mut caratulas = crate::caratulas::Pedidor::default();
     let peer_name = conn.peer_name.clone();
     let hello_json = serde_json::to_vec(&hello)?;
     let mut buf = vec![0u8; 2048];
     let mut configured: Option<Config> = None;
     let mut reasm = Reassembler::default();
+    // (retraso de cola: el otro PC baja la calidad antes de que la red se sature)
+    let mut delay = net::QueueDelay::default();
     // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
     let mut room_asm = crate::library::BlobAssembler::default();
     let t0 = Instant::now() - Duration::from_secs(2);
@@ -258,7 +263,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                 received: fb_recv,
                 lost: fb_lost,
                 bytes: fb_bytes,
-                queue_delay_us: 0,
+                queue_delay_us: delay.take_queue_delay_us(),
                 frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
                 burst: std::mem::take(&mut fb_burst),
             };
@@ -289,12 +294,24 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
         if configured.is_some() && lib.wants_library(now) {
             send(&mut tx, kind::LIBRARY_REQ, &[], &mut out);
         }
+        if let Some(p) = orders.poll(now) {
+            send(&mut tx, kind::ORDER, &p, &mut out);
+        }
         while configured.is_some() && let Ok(o) = ordenes.try_recv() {
             match o {
                 Orden::Abrir(id) => lib.command(crate::library::Cmd::LaunchId(id), now),
                 Orden::CerrarJuego => lib.command(crate::library::Cmd::Close, now),
-                Orden::Sala(rc) => send(&mut tx, kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out),
-                Orden::Chat(t) => send(&mut tx, kind::CHAT, t.as_bytes(), &mut out),
+                Orden::Sala(rc) => {
+                    let p = serde_json::to_vec(&rc).unwrap_or_default();
+                    if !orders.push(kind::ROOM_CMD, &p) {
+                        send(&mut tx, kind::ROOM_CMD, &p, &mut out);
+                    }
+                }
+                Orden::Chat(t) => {
+                    if !orders.push(kind::CHAT, t.as_bytes()) {
+                        send(&mut tx, kind::CHAT, t.as_bytes(), &mut out);
+                    }
+                }
             }
         }
         if configured.is_some() && let Some(p) = lib.pending_packet(now) {
@@ -359,6 +376,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                 if net::FragHeader::read(payload).is_some_and(|(h, _)| h.flags & net::FLAG_RECOVERY != 0) {
                     pide_idr.store(true, Ordering::Relaxed);
                 }
+                delay.on_video(net::mono_us(), payload);
                 match reasm.push(payload) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
@@ -383,6 +401,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                 let t_cli = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 estado.lock().unwrap().rtt_us = net::mono_us().saturating_sub(t_cli);
             }
+            kind::ORDER_ACK => orders.ack(payload),
             kind::AUDIO => player.push(payload),
             kind::LIBRARY => {
                 lib.on_library(payload);
@@ -411,6 +430,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
                     payload.to_vec()
                 };
                 if let Ok(v) = serde_json::from_slice::<crate::room::RoomView>(&whole) {
+                    orders.acks = v.orders;
                     estado.lock().unwrap().room = Some(v);
                 }
             }

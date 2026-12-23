@@ -15,10 +15,10 @@ fn help(ui: &mut egui::Ui, text: String) {
 fn perm_rows() -> Vec<(&'static str, String, String)> {
     vec![
         ("enter", tx!("Puede entrar en este PC", "Can come into this PC"), tx!("Si lo quitas, ese nivel no puede entrar nunca.", "If off, that level can never come in.")),
-        ("multi", tx!("Unirse a una partida en curso", "Join a game in progress"), tx!("Entrar como un jugador más cuando ya hay alguien jugando.", "Come in as one more player when someone is already playing.")),
+        ("multi", tx!("Entrar aunque ya jueguen", "Join while others play"), tx!("Entrar como un jugador más cuando ya hay alguien jugando.", "Come in as one more player when someone is already playing.")),
         ("desktop", tx!("Ver y controlar el escritorio", "See and control the desktop"), tx!("⚠ Podrá ver todo lo que hay en tu pantalla, no solo el juego.", "⚠ They'll see everything on your screen, not just the game.")),
-        ("locked", tx!("Entrar con el PC bloqueado o encenderlo", "Come in while locked or turn it on"), tx!("Usar el PC aunque esté bloqueado o apagado (si está preparado).", "Use the PC even if it's locked or off (if set up).")),
-        ("power", tx!("Apagar, reiniciar o suspender", "Shut down, restart or sleep"), tx!("Desde el menú de la partida.", "From the game menu.")),
+        ("locked", tx!("Entrar bloqueado o encenderlo", "Come in while locked or turn it on"), tx!("Usar el PC aunque esté bloqueado o apagado (si está preparado).", "Use the PC even if it's locked or off (if set up).")),
+        ("power", tx!("Apagar, reiniciar o suspender", "Shut down, restart or sleep"), tx!("Desde el menú de la sala.", "From the room menu.")),
         ("clipboard", tx!("Portapapeles compartido", "Shared clipboard"), tx!("Lo que se copia en un PC se puede pegar en el otro.", "What's copied on one PC can be pasted on the other.")),
         ("files", tx!("Enviarme archivos", "Send me files"), tx!("Se guardan en Descargas\\Bridge;Gate.", "They're saved in Downloads\\Bridge;Gate.")),
         ("ask", tx!("Pedirme permiso cada vez", "Ask me every time"), tx!("Te sale un aviso para aceptar o rechazar cada vez que quiera entrar.", "You get a notice to accept or reject every time they want in.")),
@@ -176,8 +176,8 @@ impl App {
         let mut changed = false;
         let levels: [(&str, String, String); 3] = [
             ("mine", tx!("🖥 Mis PCs", "🖥 My PCs"), tx!("Tus otros PCs (tu cuenta).", "Your other PCs (your account).")),
-            ("friends", tx!("👥 Amigos", "👥 Friends"), tx!("Tus amigos de Bridge;Gate, cuando entran a tus partidas.", "Your Bridge;Gate friends, when they join your games.")),
-            ("guests", tx!("🎟 Con código", "🎟 With a code"), tx!("Quien entra con un código de partida sin ser tu amigo.", "Whoever comes in with a game code without being your friend.")),
+            ("friends", tx!("👥 Amigos", "👥 Friends"), tx!("Tus amigos de Bridge;Gate, cuando entran en tus salas.", "Your Bridge;Gate friends, when they join your rooms.")),
+            ("guests", tx!("🎟 Con código", "🎟 With a code"), tx!("Quien entra con un código de sala sin ser tu amigo.", "Whoever comes in with a room code without being your friend.")),
         ];
         for (k, t, h) in levels {
             egui::CollapsingHeader::new(RichText::new(t).strong()).id_salt(("nivel", k)).default_open(k == "friends").show(ui, |ui| {
@@ -363,7 +363,7 @@ impl App {
                 "schedule" => (t("Horario", "Schedule"), t("Fuera de ese horario no puede entrar. Enter abre el horario por días.", "Outside those hours they can't come in. Enter opens the schedule by day.")),
                 "limit" => (t("Límite al día", "Daily limit"), t("Tiempo al día como mucho. Enter abre el horario por días.", "Time per day at most. Enter opens the schedule by day.")),
                 "games" => (t("Juegos que puede abrir", "Games they can open"), t("Enter abre la lista de juegos de este PC.", "Enter opens this PC's game list.")),
-                "multi_max" => (t("Hasta cuántos jugadores", "Up to how many players"), t("Cuántos pueden jugar a la vez en la partida a la que se une (2, 4, 6 u 8). Enter cambia.", "How many can play at once in the game they join (2, 4, 6 or 8). Enter changes it.")),
+                "multi_max" => (t("Hasta cuántos jugadores", "Up to how many players"), t("Cuántos pueden jugar a la vez en la sala en la que entra (2, 4, 6 u 8). Enter cambia.", "How many can play at once in the room they join (2, 4, 6 or 8). Enter changes it.")),
                 _ => rows_text.iter().find(|(kk, _)| kk == k).map(|(_, v)| {
                     let mut it = v.split('\u{1}');
                     (it.next().unwrap_or_default().to_string(), it.next().unwrap_or_default().trim_start_matches("⚠ ").to_string())
@@ -415,11 +415,8 @@ impl App {
             p.avatar = self.user_avatar_tex(&ctx, &p.name).map(|t| t.id());
             p.banner = self.user_banner_tex(&ctx, &p.name).or_else(|| self.muestra_banner(&ctx, &p.name));
         }
-        let lvl = |p: &Perms| if p.desktop { t("TODO", "ALL") } else { t("SOLO JUGAR", "PLAY ONLY") };
-        let summary = t(
-            &format!("MIS PCS: {} · AMIGOS: {} · CON CÓDIGO: {} · {} {}", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len(), if self.prof.access_ex.len() == 1 { "EXCEPCIÓN" } else { "EXCEPCIONES" }),
-            &format!("MY PCS: {} · FRIENDS: {} · WITH A CODE: {} · {} EXCEPTIONS", lvl(&levels[0]), lvl(&levels[1]), lvl(&levels[2]), self.prof.access_ex.len()),
-        );
+        let n = self.prof.access_ex.len();
+        let summary = t(&format!("{n} {}", if n == 1 { "EXCEPCIÓN" } else { "EXCEPCIONES" }), &format!("{n} {}", if n == 1 { "EXCEPTION" } else { "EXCEPTIONS" }));
         let games = self.p5_acc_games.map(|c| {
             let denied = &levels[c].denied;
             (c, self.local_all.iter().filter(|(_, gc)| !gc.hidden).map(|(g, gc)| (g.id.clone(), gc.name.clone().unwrap_or_else(|| g.name.clone()), !denied.contains(&g.id))).collect())
@@ -637,7 +634,7 @@ impl App {
                 if k == "multi" {
                     // hasta cuántos jugadores a la vez (2/4/6/8) en la partida a la que se une
                     let cur = match o.multi_max { None => 0, Some(n) => (n.clamp(2, 8) / 2) as usize };
-                    add("multi_max", Row::Chips { title: t("Hasta cuántos jugadores", "Up to how many players"), help: t("Cuántos pueden jugar a la vez en la partida a la que se une.", "How many can play at once in the game they join."), opts: vec![t(&format!("COMO SU NIVEL ({})", base.multi_max.clamp(2, 8)), &format!("AS LEVEL ({})", base.multi_max.clamp(2, 8))), "2".into(), "4".into(), "6".into(), "8".into()], cur });
+                    add("multi_max", Row::Chips { title: t("Hasta cuántos jugadores", "Up to how many players"), help: t("Cuántos pueden jugar a la vez en la sala en la que entra.", "How many can play at once in the room they join."), opts: vec![t(&format!("COMO SU NIVEL ({})", base.multi_max.clamp(2, 8)), &format!("AS LEVEL ({})", base.multi_max.clamp(2, 8))), "2".into(), "4".into(), "6".into(), "8".into()], cur });
                 }
             }
             add("", Row::Group(t("CUÁNDO Y CUÁNTO", "WHEN AND HOW LONG")));

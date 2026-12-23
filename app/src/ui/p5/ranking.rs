@@ -235,7 +235,7 @@ impl Ranking {
             text(&app, &l, x + 186.0, y + 26.0, Align2::LEFT_CENTER, &name, bc(), 28.0, 0.0, fg);
             text(&app, &l, x + 187.0, y + 48.0, Align2::LEFT_CENTER, rank_name(r.rank), mono(), 11.0, 3.0, dim);
             atlas.rank(&app, &l, l.p(x + 506.0, y + 32.0), 84.0, r.rank, r.me);
-            text(&app, &l, x + 612.0, y + 33.0, Align2::RIGHT_CENTER, &format!("NV {}", r.level), bc(), 22.0, 0.0, fg);
+            text(&app, &l, x + 612.0, y + 33.0, Align2::RIGHT_CENTER, &tx(&format!("NV {}", r.level), &format!("LV {}", r.level)), bc(), 22.0, 0.0, fg);
             let gx = text(&app, &l, x + 786.0, y + 33.0, Align2::RIGHT_CENTER, &thousands(r.xp), bc(), 30.0, 0.0, fg);
             text(&app, &l, l.inv(gx.right_center()).x + 6.0, y + 40.0, Align2::LEFT_CENTER, "xp", mono(), 11.0, 0.0, dim);
             // tendencia desde la última vez

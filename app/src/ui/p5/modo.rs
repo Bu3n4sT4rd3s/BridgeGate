@@ -141,7 +141,7 @@ impl Modo {
                     p.add(egui::epaint::TextShape::new(m.t(x0, y0), g, c).with_angle(ang));
                 };
                 put(&tx(&format!("OPCIÓN {} · [{}]", i + 1, if i == 0 { "←" } else { "→" }), &format!("OPTION {} · [{}]", i + 1, if i == 0 { "←" } else { "→" })), mono(), 16.0, 4.0, k_col, 30.0, 24.0);
-                let (l1, l2) = if i == 0 { (tx("JUGAR", "PLAY"), tx("SOLO", "ALONE")) } else { (tx("CREAR UNA", "CREATE A"), tx("SESIÓN", "SESSION")) };
+                let (l1, l2) = if i == 0 { (tx("JUGAR", "PLAY"), tx("SOLO", "ALONE")) } else { (tx("CREAR UNA", "CREATE A"), tx("SALA", "ROOM")) };
                 put(&l1, bc(), 72.0, 0.0, ink, 30.0, 50.0);
                 put(&l2, bc(), 72.0, 0.0, ink, 30.0, 115.0);
                 let pcu = d.pc.to_uppercase();

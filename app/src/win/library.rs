@@ -801,7 +801,8 @@ fn emulators() -> Vec<Entry> {
     // 3) los juegos de cada emulador
     let appdata = env("APPDATA");
     let documents = env("USERPROFILE").map(|h| h.join("Documents"));
-    let mut out = Vec::new();
+    let mut out: Vec<Entry> = Vec::new();
+    let mut alts: std::collections::HashMap<String, Vec<EmuAlt>> = std::collections::HashMap::new();
     for exe in exes {
         let Some(e) = emu::by_exe(&exe) else { continue };
         let Some(exe_dir) = exe.parent().map(Path::to_path_buf) else { continue };
@@ -827,7 +828,7 @@ fn emulators() -> Vec<Entry> {
                     .into_iter()
                     .filter(|(rel, size)| {
                         let l = rel.to_lowercase();
-                        *size > 64 * 1024 && e.exts.iter().any(|x| l.ends_with(&format!(".{x}")))
+                        *size > 64 * 1024 && e.exts.iter().any(|x| l.ends_with(&format!(".{x}"))) && !emu::is_switch_extra(&l)
                     })
                     .map(|(rel, _)| d.join(rel))
                     .collect()
@@ -842,18 +843,73 @@ fn emulators() -> Vec<Entry> {
                     continue;
                 }
                 use sha2::{Digest, Sha256};
-                let h = Sha256::digest(rom.to_string_lossy().to_lowercase().as_bytes());
-                out.push(Entry {
-                    game: Game { id: format!("emu:{}", data_encoding::HEXLOWER.encode(&h[..6])), name, source: e.name.into(), ..Default::default() },
-                    launch: Launch::Exe { path: exe.clone(), args: emu::launch_args(e.kind, &rom) },
-                    dir: Some(exe_dir.clone()),
-                });
+                // (la misma ROM vista por dos emuladores —uno con «/» y otro con «\\»— es el mismo juego)
+                let key = rom.to_string_lossy().to_lowercase().replace('/', "\\");
+                let h = Sha256::digest(key.as_bytes());
+                let id = format!("emu:{}", data_encoding::HEXLOWER.encode(&h[..6]));
+                let launch = Launch::Exe { path: exe.clone(), args: emu::launch_args(e.kind, &rom) };
+                let alt = EmuAlt { emulator: e.name.into(), launch: launch.clone(), dir: exe_dir.clone() };
+                match out.iter().position(|x: &Entry| x.game.id == id) {
+                    Some(i) => {
+                        if !out[i].game.emus.iter().any(|n| n == e.name) {
+                            out[i].game.emus.push(e.name.into());
+                            alts.entry(id).or_default().push(alt);
+                        }
+                    }
+                    None => {
+                        alts.insert(id.clone(), vec![alt]);
+                        out.push(Entry {
+                            game: Game { id, name, source: e.name.into(), emus: vec![e.name.into()], ..Default::default() },
+                            launch,
+                            dir: Some(exe_dir.clone()),
+                        });
+                    }
+                }
                 found += 1;
             }
         }
-        info!("emulador {}: {} juegos ({})", e.name, found, exe.display());
+        // (al registro, la primera vez y cuando cambia: se mira cada 5 minutos)
+        static SAID: std::sync::Mutex<std::collections::BTreeMap<PathBuf, i32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        if SAID.lock().unwrap().insert(exe.clone(), found) != Some(found) {
+            info!("emulador {}: {} juegos ({})", e.name, found, exe.display());
+        }
     }
+    // (con un solo emulador no hay nada que elegir)
+    for g in out.iter_mut() {
+        if g.game.emus.len() < 2 {
+            g.game.emus.clear();
+        }
+    }
+    alts.retain(|_, v| v.len() > 1);
+    *EMU_ALTS.lock().unwrap() = Some(alts);
     out
+}
+
+/// Un emulador que puede abrir un juego (cuando lo encuentran varios).
+#[derive(Clone, Debug)]
+struct EmuAlt {
+    emulator: String,
+    launch: Launch,
+    dir: PathBuf,
+}
+
+/// Juegos que encuentran varios emuladores: id → con qué se puede abrir.
+static EMU_ALTS: Mutex<Option<std::collections::HashMap<String, Vec<EmuAlt>>>> = Mutex::new(None);
+
+/// Aplica el emulador elegido en los ajustes de cada juego (si no, el primero que lo encontró).
+fn apply_emu_choice(all: &mut [Entry]) {
+    let g = EMU_ALTS.lock().unwrap();
+    let Some(alts) = g.as_ref().filter(|a| !a.is_empty()) else { return };
+    let cfg = crate::profile::games_cfg();
+    for e in all.iter_mut() {
+        let Some(list) = alts.get(&e.game.id) else { continue };
+        let want = cfg.get(&e.game.id).and_then(|c| c.emulator.as_deref());
+        if let Some(a) = want.and_then(|w| list.iter().find(|a| a.emulator == w)) {
+            e.game.source = a.emulator.clone();
+            e.launch = a.launch.clone();
+            e.dir = Some(a.dir.clone());
+        }
+    }
 }
 
 // ---------------------------------------------------------------- lista (en caché)
@@ -866,8 +922,11 @@ struct Cache {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+/// Veces que se ha dado por caducada a propósito (lo escaneado antes ya no vale).
+static STALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn invalidate() {
+    STALE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Some(c) = CACHE.lock().unwrap().as_mut() {
         c.at = None;
     }
@@ -893,9 +952,52 @@ fn no_juegos() {
 
 fn entries() -> (u32, Vec<Entry>) {
     let mut c = CACHE.lock().unwrap();
-    if let Some(c) = c.as_ref().filter(|c| c.at.is_some_and(|t| t.elapsed() < Duration::from_secs(300))) {
-        return (c.version, c.entries.clone());
+    if let Some((c, at)) = c.as_ref().and_then(|c| Some((c, c.at?))) {
+        // (vieja: se da la que hay y se mira otra vez aparte. Tarda hasta 5 s, y quien preguntaba
+        // —la imagen, el teclado…— se quedaba parado todo ese rato)
+        if at.elapsed() >= Duration::from_secs(300) {
+            refresh();
+        }
+        let mut all = c.entries.clone();
+        apply_emu_choice(&mut all);
+        return (c.version ^ emu_choice_hash(&all), all);
     }
+    let new = scan(c.as_ref().map(|c| c.version));
+    let (version, mut all) = (new.version, new.entries.clone());
+    *c = Some(new);
+    drop(c);
+    apply_emu_choice(&mut all);
+    (version ^ emu_choice_hash(&all), all)
+}
+
+/// Mira otra vez los juegos instalados en otro hilo (uno a la vez) y cambia la lista al acabar.
+fn refresh() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            BUSY.store(false, Ordering::SeqCst);
+        }
+    }
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let done = Done;
+    let stale = STALE.load(Ordering::SeqCst);
+    let _ = std::thread::Builder::new().name("biblioteca".into()).spawn(move || {
+        let _done = done;
+        let old = CACHE.lock().unwrap().as_ref().map(|c| c.version);
+        let new = scan(old);
+        let mut c = CACHE.lock().unwrap();
+        // (si mientras tanto han añadido o quitado algo a mano, esto ya es viejo)
+        if STALE.load(Ordering::SeqCst) == stale {
+            *c = Some(new);
+        }
+    });
+}
+
+fn scan(old: Option<u32>) -> Cache {
     let t = Instant::now();
     let mut all: Vec<Entry> = Vec::new();
     for (k, part) in [custom(), emulators(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()].into_iter().enumerate() {
@@ -911,13 +1013,22 @@ fn entries() -> (u32, Vec<Entry>) {
         let ids: String = all.iter().map(|e| format!("{}|{};", e.game.id, e.game.name)).collect();
         u32::from_le_bytes(Sha256::digest(ids.as_bytes())[..4].try_into().unwrap())
     };
-    if c.as_ref().is_none_or(|old| old.version != version) {
+    if old != Some(version) {
         // (la lista, para poder revisar desde los logs qué se cuela que no es un juego)
         let names: Vec<String> = all.iter().map(|e| format!("{} [{}]", e.game.name, e.game.source)).collect();
         info!("biblioteca: {} juegos: {}", all.len(), names.join(" · "));
     }
-    *c = Some(Cache { at: Some(Instant::now()), entries: all.clone(), version });
-    (version, all)
+    Cache { at: Some(Instant::now()), entries: all, version }
+}
+
+/// Cambia la versión de la lista si cambia el emulador elegido (para que se vuelva a mandar).
+fn emu_choice_hash(all: &[Entry]) -> u32 {
+    use sha2::{Digest, Sha256};
+    let s: String = all.iter().filter(|e| !e.game.emus.is_empty()).map(|e| format!("{}={};", e.game.id, e.game.source)).collect();
+    if s.is_empty() {
+        return 0;
+    }
+    u32::from_le_bytes(Sha256::digest(s.as_bytes())[..4].try_into().unwrap())
 }
 
 /// Carátula de un juego: la elegida por el usuario, la de la caché de Steam o, si no, la de la
@@ -1301,6 +1412,24 @@ fn windows_of(pids: &[u32]) -> Vec<HWND> {
     ctx.out.into_iter().map(|(_, h)| h).collect()
 }
 
+/// Las ventanas que están a la vista ahora mismo (ni ocultas ni minimizadas).
+fn visible_windows() -> Vec<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                (*(lp.0 as *mut Vec<isize>)).push(hwnd.0 as isize);
+            }
+            BOOL(1)
+        }
+    }
+    let mut out: Vec<isize> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut out as *mut Vec<isize> as isize));
+    }
+    out
+}
+
 /// Ventana visible de Steam pidiendo reparar o instalar su servicio («Steam Service Error», «Steam
 /// Client Service», «Servicio de Steam»…).
 fn steam_service_window() -> Option<HWND> {
@@ -1345,6 +1474,8 @@ struct Running {
     remote: bool,
     /// Procesos que ya estaban al abrirlo (no son el juego).
     before: Vec<u32>,
+    /// Ventanas que ya estaban a la vista al abrirlo: nunca se enseñan como «el lanzador».
+    before_wins: Vec<isize>,
     /// Procesos del juego fuera de su carpeta (número y ruta): a veces el juego de verdad lo abre
     /// otro programa (EA app, un selector…) desde otro sitio.
     extra: Vec<(u32, String)>,
@@ -1571,6 +1702,7 @@ pub fn launch_from(id: &str, remote: bool) {
     set_status(&mut st, "abriendo", &e.game.name, "");
     drop(st);
     let before: Vec<u32> = processes().into_iter().map(|(p, _)| p).collect();
+    let before_wins = visible_windows();
     // Opciones del juego (perfil): argumentos, administrador, pantalla virtual.
     let cfg = crate::profile::games_cfg().remove(&e.game.id).unwrap_or_default();
     let vdisp = if cfg.virtual_display {
@@ -1615,7 +1747,7 @@ pub fn launch_from(id: &str, remote: bool) {
         }
     }
     crate::profile::mark_played(&e.game.id);
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, extra: Vec::new(), shown: false, had_window: false, adopted: false, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: vdisp, started: Instant::now(), seen: false, gone_since: None, closing: None, focused: false, remote, before, before_wins, extra: Vec::new(), shown: false, had_window: false, adopted: false, last_fg: Instant::now() });
     set_status(&mut st, "abriendo", &name, "");
 }
 
@@ -1760,9 +1892,12 @@ pub fn status() -> GameStatus {
 /// Vigila el juego (llamar cada ~1 s). Devuelve el estado actual.
 pub fn tick() -> GameStatus {
     let (dir, extra, before, look) = {
+        // (buscarlo, sin el candado puesto: si toca mirar todos los juegos, tarda segundos)
+        let idle = STATE.lock().unwrap().running.is_none();
+        let front = if idle { foreground_game() } else { None };
         let mut st = STATE.lock().unwrap();
-        if st.running.is_none() {
-            adopt_foreground(&mut st);
+        if let Some(e) = front.filter(|_| st.running.is_none()) {
+            adopt(&mut st, e);
         }
         let Some(r) = st.running.as_ref() else { return st.status.clone() };
         (r.dir.clone(), r.extra.clone(), r.before.clone(), !r.adopted && r.closing.is_none() && r.started.elapsed() < Duration::from_secs(20 * 60))
@@ -1868,13 +2003,13 @@ pub fn tick() -> GameStatus {
 /// Juego abierto fuera de Puente (desde Steam, el escritorio…): si la ventana del frente es de un
 /// juego de la biblioteca, se trata como abierto (así quien entre a la partida lo ve solo). Como
 /// mucho cada 3 s; no se cierra al acabar la sesión (no lo abrió nadie desde otro PC).
-fn adopt_foreground(st: &mut State) {
+fn foreground_game() -> Option<Entry> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     {
         let mut l = LAST.lock().unwrap();
         if l.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-            return;
+            return None;
         }
         *l = Some(Instant::now());
     }
@@ -1885,23 +2020,23 @@ fn adopt_foreground(st: &mut State) {
         (h, pid)
     };
     if pid == 0 || pid == std::process::id() {
-        return;
+        return None;
     }
     let mut r = RECT::default();
     unsafe {
         let _ = GetWindowRect(hwnd, &mut r);
     }
     if r.right - r.left < 640 || r.bottom - r.top < 400 {
-        return;
+        return None;
     }
     let exe = unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return None };
         let mut buf = [0u16; 1024];
         let mut n = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(h);
         if !ok {
-            return;
+            return None;
         }
         String::from_utf16_lossy(&buf[..n as usize]).to_lowercase()
     };
@@ -1915,29 +2050,35 @@ fn adopt_foreground(st: &mut State) {
     };
     // (solo si es de un único juego: la carpeta de un emulador sirve para varios)
     let mut found = all.into_iter().filter(|e| e.dir.as_deref().is_some_and(inside));
-    let (Some(e), None) = (found.next(), found.next()) else { return };
+    let (Some(e), None) = (found.next(), found.next()) else { return None };
+    Some(e)
+}
+
+fn adopt(st: &mut State, e: Entry) {
     let name = e.game.name.clone();
     info!("juego: {name} estaba abierto fuera de Puente (se trata como abierto)");
-    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), extra: Vec::new(), shown: true, had_window: true, adopted: true, last_fg: Instant::now() });
+    st.running = Some(Running { game: e.game, dir: e.dir, _vdisp: None, started: Instant::now(), seen: true, gone_since: None, closing: None, focused: true, remote: false, before: Vec::new(), before_wins: Vec::new(), extra: Vec::new(), shown: true, had_window: true, adopted: true, last_fg: Instant::now() });
     set_status(st, "jugando", &name, "");
 }
 
-/// Mientras el juego se abre (aún sin ventana suya): la ventana del frente si es de otro programa
-/// grande (el lanzador o el inicio de sesión), para que quien tiene el teclado pueda usarla.
+/// Mientras el juego se abre (aún sin ventana suya): la ventana del frente si es de un lanzador
+/// conocido y ha salido ahora (inicio de sesión, aviso…), para que quien tiene el teclado pueda
+/// usarla. Nunca otra cosa: la ven todos los que están en la partida.
 pub fn launcher_window() -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    {
+    let front = unsafe { GetForegroundWindow() };
+    let visible_before = {
         let st = STATE.lock().unwrap();
         let r = st.running.as_ref()?;
         if r.shown || r.closing.is_some() {
             return None;
         }
-    }
+        r.before_wins.contains(&(front.0 as isize))
+    };
     let (h, pid) = unsafe {
-        let h = GetForegroundWindow();
         let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        (h, pid)
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        (front, pid)
     };
     if pid == 0 || pid == std::process::id() {
         return None;
@@ -1957,12 +2098,7 @@ pub fn launcher_window() -> Option<HWND> {
         let _ = CloseHandle(p);
         ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))?
     };
-    // (el escritorio y la barra de tareas no)
-    let f = exe_file(&exe);
-    if matches!(f.as_str(), "explorer.exe" | "searchhost.exe" | "startmenuexperiencehost.exe" | "shellexperiencehost.exe" | "lockapp.exe") {
-        return None;
-    }
-    Some(h)
+    crate::library::shareable_launcher(&exe_file(&exe), visible_before).then_some(h)
 }
 
 /// Ventana principal del juego en marcha (para capturar su monitor).

@@ -8,8 +8,8 @@ use super::*;
 pub(super) fn kinds() -> Vec<(&'static str, String, String)> {
     vec![
         ("jugar", tx!("Alguien quiere jugar en este PC", "Someone wants to play on this PC"), tx!("Con botones para aceptar o rechazar.", "With buttons to accept or reject.")),
-        ("unirse", tx!("Alguien quiere unirse a tu partida", "Someone wants to join your game"), tx!("Cuando eres el admin.", "When you're the admin.")),
-        ("invitacion", tx!("Te invitan a una partida", "You're invited to a game"), tx!("Con botón para unirte.", "With a button to join.")),
+        ("unirse", tx!("Alguien quiere unirse a tu sala", "Someone wants to join your room"), tx!("Cuando eres el admin.", "When you're the admin.")),
+        ("invitacion", tx!("Te invitan a una sala", "You're invited to a room"), tx!("Con botón para unirte.", "With a button to join.")),
         ("amistad", tx!("Peticiones de amistad", "Friend requests"), String::new()),
         ("conexion", tx!("Alguien se conecta a este PC", "Someone connects to this PC"), String::new()),
         ("archivo", tx!("Archivo recibido", "File received"), tx!("Con botón para abrir la carpeta.", "With a button to open the folder.")),
@@ -74,11 +74,11 @@ impl App {
         // ---- quieren unirse a mi partida: en este PC (dueño) o en otro (soy admin)
         let local_asks = self.host.as_ref().map(|h| h.join_asks()).unwrap_or_default();
         for (id, label) in local_asks {
-            self.toast_once("unirse", format!("lask:{id}"), tx!("Quieren unirse a tu partida", "Someone wants to join your game"), tx!("«{label}» quiere unirse.", "«{label}» wants to join."), &[(format!("lask|{id}|ok"), tx!("Dejarle entrar", "Let them in")), (format!("lask|{id}|no"), tx!("No", "No"))]);
+            self.toast_once("unirse", format!("lask:{id}"), tx!("Quieren unirse a tu sala", "Someone wants to join your room"), tx!("«{label}» quiere unirse.", "«{label}» wants to join."), &[(format!("lask|{id}|ok"), tx!("Dejarle entrar", "Let them in")), (format!("lask|{id}|no"), tx!("No", "No"))]);
         }
         let remote_asks = self.shared.as_ref().map(|s| s.lock().unwrap().join_asks.clone()).unwrap_or_default();
         for (id, label, _) in remote_asks {
-            self.toast_once("unirse", format!("rask:{id}"), tx!("Quieren unirse a la partida", "Someone wants to join the game"), tx!("«{label}» quiere unirse.", "«{label}» wants to join."), &[(format!("rask|{id}|ok"), tx!("Aceptar", "Accept")), (format!("rask|{id}|no"), tx!("Rechazar", "Reject"))]);
+            self.toast_once("unirse", format!("rask:{id}"), tx!("Quieren unirse a la sala", "Someone wants to join the room"), tx!("«{label}» quiere unirse.", "«{label}» wants to join."), &[(format!("rask|{id}|ok"), tx!("Aceptar", "Accept")), (format!("rask|{id}|no"), tx!("Rechazar", "Reject"))]);
         }
         // ---- invitaciones y amistad
         for inv in crate::account::invites() {

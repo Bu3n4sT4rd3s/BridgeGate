@@ -34,7 +34,7 @@ pub fn pintar(painter: &egui::Painter, r: egui::Rect, t: f32, sub: &str) {
     let band = |dx2: f32, dy2: f32| [(-s(40.0) + dx + dx2, cy - bh / 2.0 + dy2 + sk), (w + s(40.0) + dx + dx2, cy - bh / 2.0 + dy2 - sk), (w + s(40.0) + dx + dx2, cy + bh / 2.0 + dy2 - sk), (-s(40.0) + dx + dx2, cy + bh / 2.0 + dy2 + sk)];
     poly(band(s(14.0), s(14.0)), G3);
     poly(band(0.0, 0.0), B);
-    let title = if en() { "JOINING THE SESSION" } else { "CONECTANDO CON LA SESIÓN" };
+    let title = if en() { "CONNECTING" } else { "CONECTANDO" };
     p.text(at(w / 2.0 + dx, cy), Align2::CENTER_CENTER, title, FontId::new(s(84.0), bcb()), N);
     // barrido negro que recorre la banda
     let sx = (-0.2 + (t * 0.7).fract() * 1.4) * w + dx;

@@ -216,6 +216,9 @@ pub struct RoomView {
     /// Huecos guardados: (hueco, nombre, segundos que quedan).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved: Vec<(u8, String, u16)>,
+    /// Este PC2 confirma las órdenes y el chat (kind::ORDER).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orders: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -773,6 +776,7 @@ impl Room {
             closed: self.closed,
             pads_locked: self.pads_locked,
             ps4_extra: 0,
+            orders: true,
             guests_launch,
             others_invite,
             max_spectators,
@@ -806,7 +810,7 @@ impl Room {
             return Ok(());
         }
         if self.banned.contains(key) {
-            return Err("te han bloqueado en esta partida".into());
+            return Err("te han bloqueado en esta sala".into());
         }
         if self.closed {
             return Err("la partida está cerrada: no entra nadie más".into());
@@ -904,7 +908,7 @@ impl Room {
                         self.banned.insert(ident);
                     }
                 }
-                *kick.lock().unwrap() = Some(if ban { "te han bloqueado en esta partida".into() } else { "te han expulsado de la partida".into() });
+                *kick.lock().unwrap() = Some(if ban { "te han bloqueado en esta sala".into() } else { "te han expulsado de la sala".into() });
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 Applied::Nothing
             }

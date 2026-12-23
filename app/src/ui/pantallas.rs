@@ -806,7 +806,7 @@ impl App {
         push(Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: will("room_max"), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (dv["room_max"].as_u64().unwrap_or(4).clamp(1, 8) - 1) as usize }, Tag::RemMax);
         const SPEC: [u64; 8] = [0, 1, 2, 4, 6, 8, 12, 16];
         push(Row::Chips { title: t("Espectadores como máximo", "Max spectators"), help: will("room_spectators"), opts: SPEC.iter().map(|n| n.to_string()).collect(), cur: SPEC.iter().position(|n| *n >= dv["room_spectators"].as_u64().unwrap_or(4)).unwrap_or(7) }, Tag::RemSpec);
-        push(Row::Chips { title: t("Quién deja entrar a una partida en curso", "Who lets people into a game in progress"), help: will("room_approval"), opts: vec![t("EL ADMIN", "THE ADMIN"), t("EL DUEÑO", "THE OWNER"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match dv["room_approval"].as_u64().unwrap_or(1) { 2 => 1, 0 => 2, _ => 0 } }, Tag::RemAppr);
+        push(Row::Chips { title: t("Quién deja entrar en la sala", "Who lets people into the room"), help: will("room_approval"), opts: vec![t("EL ADMIN", "THE ADMIN"), t("EL DUEÑO", "THE OWNER"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match dv["room_approval"].as_u64().unwrap_or(1) { 2 => 1, 0 => 2, _ => 0 } }, Tag::RemAppr);
         push(Row::Button { title: t("Enviar a ese PC", "Send to that PC"), help: t("Solo se cambian los que toques. Si está apagado, se aplican al encenderse.", "Only what you touch changes. If it's off, they apply when it starts."), label: t("ENVIAR", "SEND") }, Tag::RemSend);
         push(Row::Button { title: t("Quitar de mi cuenta…", "Remove from my account…"), help: String::new(), label: t("QUITAR", "REMOVE") }, Tag::Unlink);
         let input = self.p5_prev == self.screen && self.p5_sweep.is_none();
@@ -1107,7 +1107,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let found = self.local_all.iter().find(|(g, _)| g.id == id).cloned().or_else(|| {
             // (muestra para capturas de prueba)
-            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| (Game { id: id.into(), name: "Iron Tide".into(), source: "Steam".into(), fav: true, played: 42 * 3600, last: 0 }, profile::GameCfg { favorite: true, ..Default::default() }))
+            std::env::var_os("PUENTE_P5_MUESTRA").map(|_| (Game { id: id.into(), name: "Iron Tide".into(), source: "Steam".into(), fav: true, played: 42 * 3600, last: 0, emus: vec![] }, profile::GameCfg { favorite: true, ..Default::default() }))
         });
         let Some((g, c)) = found else {
             self.screen = Screen::Home;
@@ -1124,13 +1124,13 @@ impl App {
         let kinds = [Kind::Auto, Kind::Competitive, Kind::Normal, Kind::Calm];
         let mut rows = vec![
             Row::Group(t("FICHA", "DETAILS")),
-            Row::Text { title: t("Nombre", "Name"), help: t("Así sale en tu biblioteca y en tus partidas.", "How it shows in your library and your games."), value: shown.clone(), hint: g.name.clone() },
+            Row::Text { title: t("Nombre", "Name"), help: t("Así sale en tu biblioteca y en tus partidas.", "How it shows in your library and your sessions."), value: shown.clone(), hint: g.name.clone() },
             Row::Button { title: t("Cambiar carátula…", "Change cover…"), help: String::new(), label: t("ELEGIR", "PICK") },
             Row::Button { title: t("Quitar carátula", "Remove cover"), help: if c.cover { String::new() } else { t("Ahora usa la carátula automática.", "It uses the automatic cover now.") }, label: t("QUITAR", "REMOVE") },
             Row::Switch { title: t("Favorito", "Favorite"), help: String::new(), on: c.favorite },
             Row::Switch { title: t("Oculto", "Hidden"), help: t("No sale en la biblioteca (sí en la pestaña «Ocultos»).", "Not shown in the library (only in the «Hidden» tab)."), on: c.hidden },
             Row::Group(t("CONTROLES", "CONTROLS")),
-            Row::Button { title: t("Controles para otros jugadores (J2)…", "Controls for other players (P2)…"), help: t("Cómo juegan con teclado los que se unen a tu partida.", "How people who join your game play with a keyboard."), label: t("ABRIR", "OPEN") },
+            Row::Button { title: t("Controles para otros jugadores (J2)…", "Controls for other players (P2)…"), help: t("Cómo juegan con teclado los que se unen a tu sala.", "How people who join your room play with a keyboard."), label: t("ABRIR", "OPEN") },
             Row::Group(t("CALIDAD AL JUGARLO EN OTRO PC", "QUALITY WHEN PLAYED ON ANOTHER PC")),
             Row::Chips {
                 title: t("Perfil de calidad", "Quality profile"),
@@ -1185,7 +1185,22 @@ impl App {
             rows.push(Row::Note { title: t(&format!("Ajustes del juego en {}", pcs[sel].0), &format!("Game settings on {}", pcs[sel].0)), help: t("El nombre, la carátula y lo avanzado se cambian en ese PC. Desde aquí: controles y calidad. «Jugar» se conecta a ese PC y abre el juego.", "Name, cover and advanced settings are changed on that PC. From here: controls and quality. «Play» connects to that PC and opens the game.") });
             rows.extend(full.into_iter().skip(6).take(5));
         }
-        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices, pcs: pcs.iter().map(|(a, b, c, _)| (a.clone(), b.clone(), *c)).collect(), pc_sel: sel, path: if sel == 0 { path } else { String::new() } };
+        // (zz23: juego de emulador que encuentran varios → «Emulador» detrás de «Oculto», solo en este PC;
+        // en `map` va como EMU_ROW para no mover los índices de las demás filas)
+        const EMU_ROW: usize = usize::MAX - 1;
+        let mut map = map;
+        let emu_cur = g.emus.iter().position(|e| *e == g.source).unwrap_or(0);
+        if sel == 0 && g.emus.len() > 1 {
+            let n = g.emus.len();
+            rows.insert(6, Row::Chips {
+                title: t("Emulador", "Emulator"),
+                help: t(&format!("Con cuál se abre este juego. Lo encuentran {n} emuladores; se recuerda para este juego."), &format!("Which one opens this game. {n} emulators find it; it's remembered for this game.")),
+                opts: g.emus.iter().map(|e| e.to_uppercase()).collect(),
+                cur: emu_cur,
+            });
+            map.insert(6, EMU_ROW);
+        }
+        let data = p5::juego::Data { name: shown.clone(), source: g.source.clone(), fav: c.favorite, played: g.played, tex: tex.as_ref(), notices, pcs: pcs.iter().map(|(a, b, c, _)| (a.clone(), b.clone(), *c)).collect(), pc_sel: sel, path: if sel == 0 { path } else { String::new() }, opens_with: (sel == 0 && g.emus.len() > 1).then(|| g.source.clone()) };
         let (act, ev) = jg.ui(ui, &data, &mut rows, input);
         let mut nc = c.clone();
         let mut cover_changed = false;
@@ -1204,6 +1219,11 @@ impl App {
                     if c.cover {
                         let _ = profile::clear_own_cover(&g.id);
                         cover_changed = true;
+                    }
+                }
+                (Row::Chips { cur, .. }, _) if i == EMU_ROW => {
+                    if let Some(e) = g.emus.get(*cur) {
+                        nc.emulator = Some(e.clone());
                     }
                 }
                 (Row::Switch { on, .. }, _) if i == 4 => nc.favorite = *on,
@@ -1229,7 +1249,12 @@ impl App {
             if let Some(row) = self.local_all.iter_mut().find(|(x, _)| x.id == g.id) {
                 row.1 = nc.clone();
             }
-            if nc.hidden != c.hidden || nc.favorite != c.favorite || nc.name != c.name {
+            if nc.emulator != c.emulator {
+                if let Some(j) = self.p5_juego.as_mut() {
+                    j.path = None; // (la ruta del subtítulo es la del emulador elegido)
+                }
+            }
+            if nc.hidden != c.hidden || nc.favorite != c.favorite || nc.name != c.name || nc.emulator != c.emulator {
                 self.reload_local();
             }
         }
@@ -1523,7 +1548,7 @@ impl App {
             let game = if matches!(st.state.as_str(), "abriendo" | "jugando") { format!(" · {}", st.name.to_uppercase()) } else { String::new() };
             (tx!("VOLVER A {}", "BACK TO {}", to.to_uppercase()), tx!("SIGUES CONECTADO{game}", "STILL CONNECTED{game}"))
         });
-        let back = back.or_else(|| (self.p5_ov_local == Some(true) && self.host.as_ref().is_some_and(|h| h.local_id().is_some())).then(|| (tx!("VOLVER A LA SESIÓN", "BACK TO THE SESSION"), tx!("SIGUES JUGANDO EN ESTE PC", "STILL PLAYING ON THIS PC"))));
+        let back = back.or_else(|| (self.p5_ov_local == Some(true) && self.host.as_ref().is_some_and(|h| h.local_id().is_some())).then(|| (tx!("VOLVER A LA PARTIDA", "BACK TO THE SESSION"), tx!("SIGUES JUGANDO EN ESTE PC", "STILL PLAYING ON THIS PC"))));
         // (muestra para capturas de prueba: amigos y «Volver a…» con datos de ejemplo)
         let (friends, back) = if std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
             (
@@ -1544,7 +1569,11 @@ impl App {
         let data = p5::inicio::Data {
             friend_avatars,
             ops,
-            status: tx!("INICIO :: {on} PCs en línea · {} amigos conectados", "HOME :: {on} PCs online · {} friends online", online.len()),
+            status: {
+                let n = online.len();
+                let (pc, fr) = (if on == 1 { "PC" } else { "PCs" }, if n == 1 { tx!("amigo conectado", "friend online") } else { tx!("amigos conectados", "friends online") });
+                tx!("INICIO :: {on} {pc} en línea · {n} {fr}", "HOME :: {on} {pc} online · {n} {fr}")
+            },
             notices: self.notice_count(),
             friends,
             back,
@@ -1628,7 +1657,7 @@ impl App {
         if let Some(h) = &self.host {
             for (id, label) in h.join_asks() {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.label(tx!("«{label}» quiere unirse a tu partida", "«{label}» wants to join your game"));
+                    ui.label(tx!("«{label}» quiere unirse a tu sala", "«{label}» wants to join your room"));
                     ui.horizontal(|ui| {
                         if ui.button(tx!("Dejarle entrar", "Let them in")).clicked() {
                             h.answer_ask(id, true);
@@ -1891,9 +1920,9 @@ impl App {
         }
         help(ui, tx!("Retraso, fps, Mbps y pérdida en una esquina (verde bien, amarillo regular, rojo mal). Atajo: Ctrl+Mayús+I.", "Delay, fps, Mbps and loss in a corner (green good, yellow so-so, red bad). Shortcut: Ctrl+Shift+I."));
         let mut layers = false;
-        layers |= ui.checkbox(&mut self.prof.chat_overlay, tx!("Chat de la partida sobre el vídeo", "Game chat over the video")).changed();
+        layers |= ui.checkbox(&mut self.prof.chat_overlay, tx!("Chat de la sala sobre el vídeo", "Room chat over the video")).changed();
         help(ui, tx!("Los mensajes aparecen unos segundos, translúcidos, sin abrir el menú. Para escribir: Ctrl+Mayús+T, Intro para enviar, Esc para cancelar.", "Messages show up for a few seconds, translucent, without opening the menu. To write: Ctrl+Shift+T, Enter to send, Esc to cancel."));
-        layers |= ui.checkbox(&mut self.prof.role_badge, tx!("Mostrar mi papel en la partida", "Show my role in the game")).changed();
+        layers |= ui.checkbox(&mut self.prof.role_badge, tx!("Mostrar mi papel en la sala", "Show my role in the room")).changed();
         help(ui, tx!("Una insignia en la esquina: «J2», «Espectador», «Tienes el teclado», «Mandos bloqueados».", "A badge in the corner: «P2», «Spectator», «You have the keyboard», «Controllers locked»."));
         if layers {
             backend::set_layers(self.prof.chat_overlay, self.prof.role_badge);
@@ -1968,8 +1997,8 @@ impl App {
         }
         // Reglas por defecto
         ui.add_space(8.0);
-        ui.label(RichText::new(tx!("Reglas de la partida (por defecto)", "Game rules (default)")).strong());
-        help(ui, tx!("Para las partidas en este PC. El admin puede cambiarlas durante la partida.", "For games on this PC. The admin can change them during the game."));
+        ui.label(RichText::new(tx!("Reglas de la sala (por defecto)", "Room rules (default)")).strong());
+        help(ui, tx!("Para las salas de este PC. El admin puede cambiarlas desde la sala.", "For rooms on this PC. The admin can change them from the room."));
         self.room_rules_defaults(ui);
         // Encendido a distancia
         ui.add_space(8.0);
@@ -2184,7 +2213,7 @@ impl App {
         if ui.button(tx!("⌨ Controles para otros jugadores (J2)…", "⌨ Controls for other players (P2)…")).clicked() {
             self.open_controls(&shown);
         }
-        help(ui, tx!("Cómo juegan con teclado los que se unen a tu partida.", "How people who join your game play with a keyboard."));
+        help(ui, tx!("Cómo juegan con teclado los que se unen a tu sala.", "How people who join your room play with a keyboard."));
         // calidad cuando se juega en otro PC (por nombre del juego)
         ui.label(RichText::new(tx!("Calidad del vídeo al jugarlo en otro PC", "Video quality when playing it on another PC")).strong());
         quality_kind_picker(ui, &mut self.prof, &shown);
@@ -2435,7 +2464,7 @@ impl App {
                 (tx!("Jugar en otro PC", "Play on another PC"), tx!("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
                 (tx!("Compartir este PC", "Share this PC"), tx!("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
                 (tx!("J1, J2, J3, J4", "P1, P2, P3, P4"), tx!("El número de jugador dentro del juego. J1 es el dueño del PC; los que se unen son J2, J3…", "The player number inside the game. P1 is the PC's owner; those who join are P2, P3…")),
-                (tx!("👑 Admin", "👑 Admin"), tx!("Quien manda en la partida: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the game: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
+                (tx!("👑 Admin", "👑 Admin"), tx!("Quien manda en la sala: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the room: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
                 (tx!("⌨ Tener el teclado", "⌨ Having the keyboard"), tx!("Solo una persona controla el teclado y el ratón del PC a la vez; los demás juegan con mando (su teclado hace de mando).", "Only one person controls the PC's keyboard and mouse at a time; the others play with a controller (their keyboard acts as one).")),
                 (tx!("👁 Espectador", "👁 Spectator"), tx!("Ve la partida pero no juega.", "Watches the game but doesn't play.")),
                 (tx!("Solo el juego / escritorio", "Game only / desktop"), tx!("Normalmente solo se ve el juego. Ver el escritorio completo necesita permiso del dueño.", "Normally only the game is shown. Seeing the full desktop needs the owner's permission.")),

@@ -49,8 +49,17 @@ pub fn run() -> String {
             if let Some(m) = ms.first() {
                 match super::create_device(Some(&m.adapter)) {
                     Ok((dev, ctx)) => {
-                        let cap = super::capture::Capture::new(&dev, &ctx, &m.output);
-                        r.line(Some(cap.is_ok()), "Captura de pantalla (DXGI)", cap.err().map(|e| format!("{e:#}")).unwrap_or_else(|| "bien".into()));
+                        // (con un aviso de administrador en pantalla o el PC bloqueado, Windows no deja
+                        // capturar nada: no es un fallo; se espera un poco a que se cierre)
+                        let t = Instant::now();
+                        while super::desktop::secure_desktop_active() && t.elapsed().as_secs() < 60 {
+                            std::thread::sleep(std::time::Duration::from_millis(500));
+                        }
+                        match super::capture::Capture::new(&dev, &ctx, &m.output) {
+                            Ok(_) => r.line(Some(true), "Captura de pantalla (DXGI)", "bien"),
+                            Err(_) if super::desktop::secure_desktop_active() => r.line(None, "Captura de pantalla (DXGI)", "sin comprobar: hay un aviso de administrador o el PC está bloqueado"),
+                            Err(e) => r.line(Some(false), "Captura de pantalla (DXGI)", format!("{e:#}")),
+                        }
                         match super::HwDevice::new(&dev) {
                             Ok(hw) => {
                                 for codec in ["hevc", "h264"] {

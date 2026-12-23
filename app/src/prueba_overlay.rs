@@ -402,6 +402,29 @@ pub fn in_user_session(args: &[String]) -> Result<i32> {
         WTSQueryUserToken(session, &mut tok).context("no hay nadie con la sesión iniciada en este PC")?;
         let mut env: *mut std::ffi::c_void = std::ptr::null_mut();
         let _ = CreateEnvironmentBlock(&mut env, Some(tok), false);
+        // (el entorno del usuario, más las opciones de prueba PUENTE_* de quien lanza la prueba)
+        let mut block: Vec<u16> = Vec::new();
+        if !env.is_null() {
+            let mut p = env as *const u16;
+            loop {
+                let mut n = 0;
+                while *p.add(n) != 0 {
+                    n += 1;
+                }
+                if n == 0 {
+                    break;
+                }
+                block.extend_from_slice(std::slice::from_raw_parts(p, n + 1));
+                p = p.add(n + 1);
+            }
+        }
+        for (k, v) in std::env::vars().filter(|(k, _)| k.starts_with("PUENTE_")) {
+            block.extend(format!("{k}={v}").encode_utf16().chain([0]));
+        }
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
         let exe = std::env::current_exe()?;
         let line = std::iter::once(format!("\"{}\"", exe.display())).chain(args.iter().map(|a| format!("\"{a}\""))).collect::<Vec<_>>().join(" ");
         let mut cmd: Vec<u16> = line.encode_utf16().chain([0]).collect();
@@ -409,7 +432,7 @@ pub fn in_user_session(args: &[String]) -> Result<i32> {
         let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
         let mut pi = PROCESS_INFORMATION::default();
         let dir = exe.parent().map(|d| HSTRING::from(d.as_os_str())).unwrap_or_default();
-        let r = CreateProcessAsUserW(Some(tok), &HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_UNICODE_ENVIRONMENT, if env.is_null() { None } else { Some(env) }, &dir, &si, &mut pi);
+        let r = CreateProcessAsUserW(Some(tok), &HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_UNICODE_ENVIRONMENT, Some(block.as_ptr() as *const std::ffi::c_void), &dir, &si, &mut pi);
         if !env.is_null() {
             let _ = DestroyEnvironmentBlock(env);
         }

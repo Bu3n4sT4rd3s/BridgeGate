@@ -12,6 +12,8 @@
 set -e
 RAIZ="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$RAIZ"
+# (primero, abrir los registros que hayan llegado comprimidos y archivar cada sesión)
+bash herramientas/archivar-registros.sh || true
 python3 - "$RAIZ" "$@" <<'PY'
 import sys, os, re, json, glob, subprocess, time, datetime
 raiz = sys.argv[1]; opts = set(sys.argv[2:])

@@ -218,7 +218,7 @@ impl App {
         let mut sorted = games.clone();
         if muestra && sorted.is_empty() {
             for (i, n) in ["Iron Tide", "Hollow Peaks", "Neon Drift", "Pixel Brawl", "Deep Station", "Sky Rally", "Grim Tales", "Rune Forge", "Frost Line", "Night Shift"].iter().enumerate() {
-                sorted.push(Game { id: format!("muestra:{i}"), name: (*n).into(), source: "Steam".into(), fav: false, played: 0, last: 0 });
+                sorted.push(Game { id: format!("muestra:{i}"), name: (*n).into(), source: "Steam".into(), fav: false, played: 0, last: 0, emus: vec![] });
             }
         }
         crate::library::sort_games(&mut sorted, 1);

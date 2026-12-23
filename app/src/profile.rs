@@ -706,6 +706,9 @@ pub struct GameCfg {
     /// Abrir en una pantalla virtual con la resolución del PC1.
     #[serde(default)]
     pub virtual_display: bool,
+    /// Juegos de emulador: con cuál abrirlo (si lo encuentran varios).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulator: Option<String>,
 }
 
 pub fn games_cfg() -> HashMap<String, GameCfg> {

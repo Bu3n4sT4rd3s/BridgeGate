@@ -9,6 +9,9 @@ use std::sync::Mutex;
 
 /// Frases enteras (primero) y luego palabras sueltas.
 const FRASES: &[(&str, &str)] = &[
+    // (sin tecla R: en Android sale como botón)
+    (" · R LO DEVUELVE", ""),
+    (" · R RESTORES IT", ""),
     // (escribir en el chat de la sala: se toca el campo, no hay Ctrl+Mayús+T)
     ("CTRL + MAYÚS + T", ""),
     ("CTRL + SHIFT + T", ""),
@@ -101,6 +104,9 @@ const FRASES_DISPOSITIVO: &[(&str, &str)] = &[
 
 #[cfg(target_os = "android")]
 const FRASES_MANDO: &[(&str, &str)] = &[
+    // (sin tecla R: en Android sale como botón)
+    (" · R LO DEVUELVE", ""),
+    (" · R RESTORES IT", ""),
     ("CTRL + MAYÚS + T", ""),
     ("CTRL + SHIFT + T", ""),
     (" (T)", ""),
@@ -144,6 +150,9 @@ const PALABRAS_MANDO: &[(&str, &str)] = &[("ENTER", "A"), ("INTRO", "A"), ("Ente
 const ENTEROS_TACTIL: &[(&str, &str)] = &[("Q · E", ""), ("Q", ""), ("E", ""), ("[Q]", ""), ("[E]", "")];
 #[cfg(target_os = "android")]
 const FRASES_TACTIL: &[(&str, &str)] = &[
+    // (sin tecla R: en Android sale como botón)
+    (" · R LO DEVUELVE", ""),
+    (" · R RESTORES IT", ""),
     ("CTRL + MAYÚS + T", ""),
     ("CTRL + SHIFT + T", ""),
     (" (T)", ""),
@@ -153,10 +162,10 @@ const FRASES_TACTIL: &[(&str, &str)] = &[
     ("THE VITA DOESN'T SHARE ITS SCREEN", "THE PHONE DOESN'T SHARE ITS SCREEN"),
     ("ESTE PC QUEDARÁ A SU CARGO", "ESTE MÓVIL QUEDARÁ A SU CARGO"),
     ("THIS PC WILL BELONG TO IT", "THIS PHONE WILL BELONG TO IT"),
-    ("CTRL + MAYÚS + O", "SESIÓN"),
-    ("CTRL + SHIFT + O", "SESSION"),
-    ("Ctrl+Mayús+O", "SESIÓN"),
-    ("Ctrl+Shift+O", "SESSION"),
+    ("CTRL + MAYÚS + O", "SALA"),
+    ("CTRL + SHIFT + O", "ROOM"),
+    ("Ctrl+Mayús+O", "SALA"),
+    ("Ctrl+Shift+O", "ROOM"),
     ("ESTE PC AÚN NO TIENE CUENTA", "ESTE MÓVIL AÚN NO TIENE CUENTA"),
     ("THIS PC HAS NO ACCOUNT YET", "THIS PHONE HAS NO ACCOUNT YET"),
     ("Este PC aún no tiene cuenta", "Este móvil aún no tiene cuenta"),

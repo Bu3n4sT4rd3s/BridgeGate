@@ -135,7 +135,11 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     // capturas de todas las pantallas de la ventana (datos de ejemplo)
     let mut steps = Vec::new();
     if let Some(key) = cross {
-        cross_serve(out.clone(), key.into())?;
+        match relay_of(key) {
+            // por internet: el PC2 refleja su carpeta en el buzón del servidor
+            Some(via) => cross_relay_mirror(out.clone(), via),
+            None => cross_serve(out.clone(), key.into())?,
+        }
     } else {
         let t = Instant::now();
         let mut ui = Command::new(&exe);
@@ -683,6 +687,31 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let ratio = wait_for(Duration::from_secs(20), || t_shot(&shot).filter(|&r| r > 0.25));
         let last = t_shot(&shot).unwrap_or(0.0);
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
+        if round == 1 && ratio.is_some() && !portable() {
+            // Medida del vídeo de verdad (en la prueba cruzada, por la red real entre los dos PCs).
+            // (tras 4 s: al abrir el juego el PC2 cambia a capturar solo su ventana y hay un hueco
+            // de arranque que no es de la red; ese ya lo cuenta su registro «envío: hueco máx…»)
+            std::thread::sleep(Duration::from_secs(4));
+            // (con el esqueleto del prototipo: primero sin pintarlo y luego pintándolo, en la misma conexión)
+            let ab = crate::client::skel_wanted();
+            if ab {
+                crate::client::test_skel_paint(false);
+            }
+            crate::client::test_measure_start();
+            std::thread::sleep(Duration::from_secs(15));
+            let m = crate::client::test_measure_stop();
+            let frames = m.as_ref().map_or(0, |m| m.frames());
+            c.check(if ab { "vídeo medido (15 s, sin pintar el esqueleto)" } else { "vídeo medido (15 s)" }, frames > 0, m.map(|m| m.report()).unwrap_or_default());
+            if ab {
+                crate::client::test_skel_paint(true);
+                crate::client::test_measure_start();
+                std::thread::sleep(Duration::from_secs(15));
+                let sk = crate::client::test_skel_measured();
+                let m = crate::client::test_measure_stop();
+                let frames = m.as_ref().map_or(0, |m| m.frames());
+                c.check("vídeo medido (15 s, con esqueleto)", frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
+            }
+        }
         let before = game_log_lines(out).len();
         std::thread::sleep(Duration::from_millis(500));
         t_input(InputEvent::Key { scancode: 0x1E, down: true });
@@ -1282,9 +1311,112 @@ fn cross_serve(out: PathBuf, key: String) -> Result<()> {
     Ok(())
 }
 
+/// Prueba cruzada por internet: «CAJA.CLAVE» (buzón del servidor, ver crates/signal/src/cruzada.rs).
+#[derive(Clone)]
+struct Relay {
+    caja: String,
+    clave: String,
+}
+
+fn relay_of(key: &str) -> Option<Relay> {
+    let (caja, clave) = key.split_once('.')?;
+    Some(Relay { caja: caja.into(), clave: clave.into() })
+}
+
+impl Relay {
+    /// Una petición al buzón: (código HTTP, cuerpo).
+    fn req(&self, op: &str, ruta: &str, body: &[u8]) -> Option<(u16, Vec<u8>)> {
+        use crate::signal_client::{SIGNAL_ADDR, SIGNAL_CERT_SHA256, tls_stream};
+        use std::io::{Read, Write};
+        let mut s = tls_stream(SIGNAL_ADDR, SIGNAL_CERT_SHA256, Duration::from_secs(10)).ok()?;
+        let head = format!(
+            "POST /v1/cruzada HTTP/1.1\r\nHost: {SIGNAL_ADDR}\r\nConnection: close\r\nUser-Agent: puente\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nx-cruzada-clave: {}\r\nx-cruzada-caja: {}\r\nx-cruzada-op: {op}\r\nx-cruzada-ruta: {ruta}\r\n\r\n",
+            body.len(),
+            self.clave,
+            self.caja
+        );
+        s.write_all(head.as_bytes()).ok()?;
+        s.write_all(body).ok()?;
+        s.flush().ok()?;
+        let mut all = Vec::new();
+        // (rustls: si el servidor cierra sin close_notify, vale lo leído)
+        let _ = s.read_to_end(&mut all);
+        let end = all.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let headers = String::from_utf8_lossy(&all[..end]).to_string();
+        let code: u16 = headers.split_whitespace().nth(1)?.parse().ok()?;
+        let len: Option<usize> = headers.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
+        });
+        let mut data = all[end + 4..].to_vec();
+        if let Some(l) = len {
+            if data.len() < l {
+                return None; // cortada
+            }
+            data.truncate(l);
+        }
+        Some((code, data))
+    }
+    fn get(&self, rel: &str) -> Option<Vec<u8>> {
+        self.req("get", rel, &[]).filter(|(c, _)| *c == 200).map(|(_, d)| d)
+    }
+    fn put(&self, rel: &str, data: &[u8]) -> bool {
+        self.req("put", rel, data).is_some_and(|(c, _)| c == 204)
+    }
+    /// (ruta, tamaño) de lo que hay en `dir` («» = todo el buzón).
+    fn list(&self, dir: &str) -> Option<Vec<(String, usize)>> {
+        let (c, d) = self.req("list", dir, &[])?;
+        (c == 200).then(|| String::from_utf8_lossy(&d).lines().filter_map(|l| l.rsplit_once(' ').map(|(n, s)| (n.to_string(), s.parse().unwrap_or(0)))).collect())
+    }
+}
+
+/// PC2 por internet: sube su parte (lo que el PC1 trae y sus marcas) y baja lo que deja el PC1.
+fn cross_relay_mirror(out: PathBuf, via: Relay) {
+    info!("prueba cruzada: el PC2 usa el buzón del servidor (por internet)");
+    std::thread::spawn(move || {
+        let mut sent: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+        let write = |p: &Path, d: &[u8]| {
+            let _ = std::fs::create_dir_all(p.parent().unwrap_or(&out));
+            let tmp = p.with_extension("cruzada.tmp");
+            if std::fs::write(&tmp, d).is_ok() {
+                let _ = std::fs::rename(&tmp, p);
+            }
+        };
+        loop {
+            let mut mine: Vec<String> = CROSS_PULL.iter().map(|s| s.to_string()).collect();
+            if let Ok(rd) = std::fs::read_dir(out.join("sync")) {
+                mine.extend(rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.ends_with(".tmp")).map(|n| format!("sync/{n}")));
+            }
+            for rel in mine {
+                if let Ok(d) = std::fs::read(out.join(&rel)) {
+                    // (las marcas vacías están a medio escribir)
+                    if (!rel.starts_with("sync/") || !d.is_empty()) && sent.get(&rel) != Some(&d) && via.put(&rel, &d) {
+                        sent.insert(rel, d);
+                    }
+                }
+            }
+            if let Some(remote) = via.list("") {
+                for (rel, len) in remote {
+                    if sent.contains_key(&rel) {
+                        continue;
+                    }
+                    let Some(p) = cross_path(&out, &rel) else { continue };
+                    if std::fs::metadata(&p).map_or(true, |m| m.len() as usize != len) {
+                        if let Some(d) = via.get(&rel) {
+                            write(&p, &d);
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+}
+
 struct CrossLink {
     addr: String,
     key: String,
+    relay: Option<Relay>,
 }
 
 impl CrossLink {
@@ -1307,13 +1439,22 @@ impl CrossLink {
         Some(d)
     }
     fn get(&self, rel: &str) -> Option<Vec<u8>> {
-        self.ask(&format!("GET {rel}"), &[])
+        match &self.relay {
+            Some(r) => r.get(rel),
+            None => self.ask(&format!("GET {rel}"), &[]),
+        }
     }
     fn put(&self, rel: &str, data: &[u8]) -> bool {
-        self.ask(&format!("PUT {rel} {}", data.len()), data).is_some()
+        match &self.relay {
+            Some(r) => r.put(rel, data),
+            None => self.ask(&format!("PUT {rel} {}", data.len()), data).is_some(),
+        }
     }
     fn list(&self, rel: &str) -> Vec<String> {
-        self.ask(&format!("LIST {rel}"), &[]).map(|d| String::from_utf8_lossy(&d).lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default()
+        match &self.relay {
+            Some(r) => r.list(rel).unwrap_or_default().into_iter().map(|(n, _)| n).collect(),
+            None => self.ask(&format!("LIST {rel}"), &[]).map(|d| String::from_utf8_lossy(&d).lines().filter(|l| !l.is_empty()).map(String::from).collect()).unwrap_or_default(),
+        }
     }
     fn put_file(&self, rel: &str, path: &Path) -> bool {
         std::fs::read(path).is_ok_and(|d| self.put(rel, &d))
@@ -1370,12 +1511,15 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
     let out = &std::path::absolute(out)?;
     let _ = std::fs::remove_dir_all(out);
     std::fs::create_dir_all(out)?;
-    let link = Arc::new(CrossLink { addr: format!("{ip}:{CROSS_PORT}"), key: key.into() });
+    // «internet»: por el buzón del servidor (la clave lleva «CAJA.CLAVE»); si no, IP del PC2 en casa
+    let relay = if ip == "internet" { Some(relay_of(key).context("falta la clave del buzón")?) } else { None };
+    let addr = if relay.is_some() { "el buzón del servidor".to_string() } else { format!("{ip}:{CROSS_PORT}") };
+    let link = Arc::new(CrossLink { addr, key: key.into(), relay });
     info!("prueba cruzada PC1: esperando al PC2 en {}", link.addr);
     // hasta que el PC2 tenga su cuenta lista (como en la autoprueba normal)
     let ready = wait_for(Duration::from_secs(240), || (link.sync(out) && out.join("id.txt").exists() && out.join("pc2").join("info.json").exists()).then_some(()));
     if ready.is_none() {
-        let step = Step { role: "pc1a".into(), step: "PC1: llegar al PC2 por la red local".into(), ok: false, detail: format!("sin respuesta de {}", link.addr), secs: 0.0 };
+        let step = Step { role: "pc1a".into(), step: if link.relay.is_some() { "PC1: llegar al PC2 por internet (buzón)".into() } else { "PC1: llegar al PC2 por la red local".into() }, ok: false, detail: format!("sin respuesta de {}", link.addr), secs: 0.0 };
         warn!("prueba cruzada PC1: el PC2 no responde");
         let _ = link.put("pc1a/resultado.json", &serde_json::to_vec_pretty(&[step])?);
         let _ = link.put("sync/pc1a-terminado", b"1");

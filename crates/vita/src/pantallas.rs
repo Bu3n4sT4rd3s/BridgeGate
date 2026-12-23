@@ -158,7 +158,7 @@ impl App {
         if tab == 2 {
             items.clear();
         }
-        let mut games: Vec<crate::library::Game> = items.iter().map(|i| crate::library::Game { id: i.id.clone(), name: i.name.clone(), source: i.source.clone(), fav: i.fav, played: i.played, last: 0 }).collect();
+        let mut games: Vec<crate::library::Game> = items.iter().map(|i| crate::library::Game { id: i.id.clone(), name: i.name.clone(), source: i.source.clone(), fav: i.fav, played: i.played, last: 0, emus: Vec::new() }).collect();
         crate::library::sort_games(&mut games, self.sort);
         items.sort_by_key(|i| games.iter().position(|g| g.id == i.id));
         // carátulas: solo las que se ven (alrededor del elegido)
@@ -524,10 +524,11 @@ impl App {
             }
             2 => {
                 add("", Row::Group(t("IMAGEN", "PICTURE")));
-                add("", Row::Info { title: t("Resolución", "Resolution"), value: "960×544 · H.264".into() });
-                add("fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: t("60 va más suave pero gasta más batería y Wi-Fi.", "60 is smoother but uses more battery and Wi-Fi."), opts: vec!["30 FPS".into(), "60 FPS".into()], cur: if c.fps >= 60 { 1 } else { 0 } });
-                add("mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: if cfg!(target_os = "android") { t("Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less.") } else { t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical.") }, opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
-                add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: t("Arriba a la izquierda durante la partida.", "Top left during the game."), on: c.stats });
+                // (claves q_*: las de la vista previa de Ajustes)
+                add("q_res", Row::Info { title: t("Resolución", "Resolution"), value: if cfg!(target_os = "android") { "1280×720 · H.264 / HEVC".into() } else { "960×544 · H.264".into() } });
+                add("q_fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: t("60 va más suave pero gasta más batería y Wi-Fi.", "60 is smoother but uses more battery and Wi-Fi."), opts: vec!["30 FPS".into(), "60 FPS".into()], cur: if c.fps >= 60 { 1 } else { 0 } });
+                add("q_mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: if cfg!(target_os = "android") { t("Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less.") } else { t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical.") }, opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
+                add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: t("Arriba a la izquierda mientras juegas.", "Top left while you play."), on: c.stats });
                 #[cfg(not(target_os = "android"))]
                 {
                     add("", Row::Group(t("CONTROLES", "CONTROLS")));
@@ -540,13 +541,13 @@ impl App {
                     add("mis_controles", Row::Button { title: t("Mis controles", "My controls"), help: t("El mando táctil: posición, tamaño, opacidad y disposición.", "The touch controller: position, size, opacity and layout."), label: t("EDITAR", "EDIT") });
                 }
                 add("", Row::Group(t("VOZ", "VOICE")));
-                add("voz", Row::Switch { title: t("Micrófono en la voz de la partida al entrar", "Microphone in game voice on join"), help: if cfg!(target_os = "android") { t("Se puede cambiar en la sala (pestaña SESIÓN).", "You can change it in the room (SESSION tab).") } else { t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT).") }, on: c.voice_default });
+                add("voz", Row::Switch { title: t("Micrófono en la voz de la sala al entrar", "Microphone in room voice on join"), help: if cfg!(target_os = "android") { t("Se puede cambiar en la sala (pestaña SALA).", "You can change it in the room (ROOM tab).") } else { t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT).") }, on: c.voice_default });
             }
             3 => {
                 add("", Row::Note { title: t("La Vita no comparte su pantalla", "The Vita doesn't share its screen"), help: t("Desde la Vita juegas en tus PCs; nadie puede jugar en la Vita desde otro equipo.", "From the Vita you play on your PCs; nobody can play on the Vita from another device.") });
             }
             4 => {
-                add("", Row::Group(t("DURANTE LA PARTIDA", "IN GAME")));
+                add("", Row::Group(t("MIENTRAS JUEGAS", "WHILE YOU PLAY")));
                 add("", Row::Info { title: "START + SELECT".into(), value: t("ABRE LA SALA", "OPENS THE ROOM") });
                 add("", Row::Info { title: t("PANEL TRASERO", "REAR TOUCHPAD"), value: "L2 / R2".into() });
                 add("", Row::Info { title: t("PANTALLA TÁCTIL", "TOUCHSCREEN"), value: t("TOCAR = PULSAR", "TAP = PRESS") });
@@ -560,17 +561,50 @@ impl App {
                 add("", Row::Info { title: t("Servidor", "Server"), value: if crate::account::online() { t("CONECTADO", "CONNECTED") } else { t("SIN CONEXIÓN", "OFFLINE") } });
                 add("", Row::Note { title: t("Registro", "Log"), help: "ux0:data/puente/puente.log".into() });
                 add("", Row::Group(t("ACTUALIZACIONES", "UPDATES")));
-                add("avisar_ver", Row::Switch { title: t("Avisar cuando haya versión nueva", "Tell me when there's a new version"), help: t("Nunca se instala sola ni durante una partida.", "It never installs by itself or during a game."), on: c.avisar_versiones });
+                add("avisar_ver", Row::Switch { title: t("Avisar cuando haya versión nueva", "Tell me when there's a new version"), help: t("Nunca se instala sola ni durante una partida.", "It never installs by itself or during a session."), on: c.avisar_versiones });
                 match crate::actualizar::ofrecida() {
                     Some(b) => add("act_inst", Row::Button { title: format!("{} {b}", t("Instalar la versión", "Install version")), help: if cfg!(target_os = "android") { t("Se descarga y se abre el instalador de Android.", "It downloads and opens the Android installer.") } else { t("Se descarga, se instala y Bridge;Gate se vuelve a abrir.", "It downloads, installs and Bridge;Gate opens again.") }, label: t("INSTALAR", "INSTALL") }),
                     None => add("act_mirar", Row::Button { title: t("Buscar versión nueva", "Check for a new version"), help: String::new(), label: t("BUSCAR", "CHECK") }),
                 }
             }
         }
-        let data = p5::ajustes::Data { tab, user, notices: self.avisos_items().iter().filter(|i| i.unread).count(), msg: if self.msg.is_empty() { crate::account::message() } else { Some((self.msg.clone(), false)) }, preview_extra: "", capturing: false };
+        // valor de serie de cada fila (posición en sus opciones, o 0/1): lo pone la R de Ajustes
+        let de = crate::cfg::Cfg::default();
+        let serie: Vec<Option<usize>> = keys
+            .iter()
+            .map(|k| match *k {
+                "sfx" => Some(de.sfx as usize),
+                "sfx_vol" => Some(near(&VOL, de.sfx_vol)),
+                "sfx_ui" => Some(near(&VOL, de.sfx_ui)),
+                "sfx_not" => Some(de.sfx_notices as usize),
+                "q_fps" => Some((de.fps >= 60) as usize),
+                "q_mbps" => MBPS.iter().position(|m| *m >= de.mbps),
+                "stats" => Some(de.stats as usize),
+                "rear" => Some(de.rear_triggers as usize),
+                "voz" => Some(de.voice_default as usize),
+                "avisar_ver" => Some(de.avisar_versiones as usize),
+                _ => None,
+            })
+            .collect();
+        let claves: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        let data = p5::ajustes::Data { tab, user, notices: self.avisos_items().iter().filter(|i| i.unread).count(), msg: if self.msg.is_empty() { crate::account::message() } else { Some((self.msg.clone(), false)) }, atajo: "", tema: "", keys: &claves, serie: &serie, capturing: false };
         let input = self.input_ok();
         let scr = self.ajustes.get_or_insert_with(|| Box::new(p5::ajustes::Ajustes::new(&ctx)));
-        let (act, ev) = scr.ui(ui, &data, &mut rows, input);
+        let (act, mut ev) = scr.ui(ui, &data, &mut rows, input);
+        // R: el valor de serie, como si se hubiera elegido en la fila
+        if let (Some(p5::ajustes::Action::Reset(i)), None) = (&act, &ev)
+            && let Some(s) = serie.get(*i).copied().flatten()
+        {
+            let cambia = match rows.get_mut(*i) {
+                Some(Row::Chips { cur, .. }) => std::mem::replace(cur, s) != s,
+                Some(Row::Switch { on, .. }) => std::mem::replace(on, s == 1) != (s == 1),
+                _ => false,
+            };
+            if cambia {
+                p5::sfx::play("interruptor");
+                ev = Some((*i, Ev::Changed));
+            }
+        }
         let mut save = false;
         if let Some((i, e)) = ev {
             match (&rows[i], keys[i]) {
@@ -612,11 +646,11 @@ impl App {
                     c.sfx_notices = *on;
                     save = true;
                 }
-                (Row::Chips { cur, .. }, "fps") => {
+                (Row::Chips { cur, .. }, "q_fps") => {
                     c.fps = if *cur == 1 { 60 } else { 30 };
                     save = true;
                 }
-                (Row::Chips { cur, .. }, "mbps") => {
+                (Row::Chips { cur, .. }, "q_mbps") => {
                     c.mbps = MBPS[*cur];
                     save = true;
                 }
@@ -868,7 +902,7 @@ impl App {
         match tab {
             2 => {
                 add("", Row::Group(t("MICRÓFONO DE LA VITA", "VITA MICROPHONE")));
-                add("voz", Row::Switch { title: t("Hablar con los demás", "Talk to the others"), help: t("Voz de la partida.", "Game voice."), on: voz.load(Ordering::Relaxed) });
+                add("voz", Row::Switch { title: t("Hablar con los demás", "Talk to the others"), help: t("Voz de la sala.", "Room voice."), on: voz.load(Ordering::Relaxed) });
                 add("mic", Row::Switch { title: t("Micrófono para el juego", "Microphone for the game"), help: t("El juego del otro PC oye tu micrófono.", "The game on the other PC hears your microphone."), on: mic.load(Ordering::Relaxed) });
                 add("", Row::Group(t("PANTALLA", "SCREEN")));
                 add("stats", Row::Switch { title: t("Datos de la conexión", "Connection info"), help: t("Arriba a la izquierda.", "Top left."), on: c.stats });
@@ -878,8 +912,8 @@ impl App {
                 add("", Row::Note { title: t("Según los permisos", "Depends on permissions"), help: t("Lo que puedes hacer en el otro PC depende de los permisos que te haya dado su dueño.", "What you can do on the other PC depends on the permissions its owner gave you.") });
             }
             _ => {
-                add("inicio", Row::Button { title: t("Ir al Inicio", "Go to Home"), help: t("La partida sigue; vuelve desde el Inicio.", "The game goes on; come back from Home."), label: t("IR", "GO") });
-                add("desc", Row::Danger { title: t("Desconectar", "Disconnect"), help: t("Sales de la partida; el juego sigue abierto en el otro PC.", "You leave the session; the game stays open on the other PC."), label: t("DESCONECTAR", "DISCONNECT") });
+                add("inicio", Row::Button { title: t("Ir al Inicio", "Go to Home"), help: t("La partida sigue; vuelve desde el Inicio.", "The session goes on; come back from Home."), label: t("IR", "GO") });
+                add("desc", Row::Danger { title: t("Desconectar", "Disconnect"), help: t("Sales de la sala; el juego sigue abierto en el otro PC.", "You leave the room; the game stays open on the other PC."), label: t("DESCONECTAR", "DISCONNECT") });
             }
         }
         let screen = root.max_rect();

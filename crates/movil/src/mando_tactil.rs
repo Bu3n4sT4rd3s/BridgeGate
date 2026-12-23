@@ -1,6 +1,6 @@
 //! Mando táctil de la partida (diseno/spec-android.md §1, prototipo zz18_mando_tactil.html):
 //! lienzo de 2400×1080 escalado al móvil, controles semitransparentes multitáctiles, pestaña
-//! SESIÓN arriba (abre la sala), modo de edición (mover, tamaño, opacidad, 4 disposiciones) que
+//! SALA arriba (abre la sala), modo de edición (mover, tamaño, opacidad, 4 disposiciones) que
 //! se guarda por juego y usuario. Se oculta solo si hay un mando de verdad.
 use crate::ui::p5::{self, B, G3, G5, N};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
@@ -130,7 +130,7 @@ pub struct MandoTactil {
 #[derive(Default)]
 pub struct Salida {
     pub pad: Option<crate::net::PadState>,
-    /// Pestaña SESIÓN tocada: abrir la sala.
+    /// Pestaña SALA tocada: abrir la sala.
     pub sesion: bool,
     /// Los toques los usa el mando (no van a la interfaz).
     pub captura: bool,
@@ -513,7 +513,7 @@ impl MandoTactil {
             p.text(pos, a, txt, FontId::new(px * s, fam), c);
         };
         t(panel.min + vec2(40.0, 30.0) * s, Align2::LEFT_TOP, "EDITAR MANDO", p5::bc(), 64.0, B);
-        t(panel.min + vec2(40.0, 112.0) * s, Align2::LEFT_TOP, &format!("TOCADO: {}", if CONTROLES[sel].id == "SESION" { "SESIÓN" } else { CONTROLES[sel].id }), p5::mono(), 17.0, G5);
+        t(panel.min + vec2(40.0, 112.0) * s, Align2::LEFT_TOP, &format!("TOCADO: {}", if CONTROLES[sel].id == "SESION" { if p5::en() { "ROOM" } else { "SALA" } } else { CONTROLES[sel].id }), p5::mono(), 17.0, G5);
         t(panel.min + vec2(40.0, 138.0) * s, Align2::LEFT_TOP, "ARRASTRA PARA MOVER · ESQUINA = TAMAÑO", p5::mono(), 17.0, G5);
         let deslizador = |r: Rect, f: f32, nombre: &str| {
             t(r.min - vec2(0.0, 30.0) * s, Align2::LEFT_TOP, nombre, p5::bc(), 26.0, B);
@@ -602,8 +602,8 @@ fn pintar(p: &Painter, c: &Control, r: Rect, s: f32, op: f32, on: bool, knob: Op
             let cr = egui::CornerRadius { nw: 0, ne: 0, sw: (18.0 * s) as u8, se: (18.0 * s) as u8 };
             p.rect_filled(r.translate(sh), cr, sombra);
             p.rect(r, cr, relleno, borde, egui::StrokeKind::Inside);
-            // logo del HUD (gris, brillo 1,4) de 34 px + «SESIÓN» BC 30, centrados (spec-android)
-            let g = p.layout_no_wrap("SESIÓN".to_string(), FontId::new(30.0 * s, p5::bc()), txt);
+            // logo del HUD (gris, brillo 1,4) de 34 px + «SALA» BC 30, centrados (spec-android)
+            let g = p.layout_no_wrap(if p5::en() { "ROOM" } else { "SALA" }.to_string(), FontId::new(30.0 * s, p5::bc()), txt);
             let (lw, gap) = (34.0 * s, 10.0 * s);
             let x0 = r.center().x - (lw + gap + g.size().x) / 2.0;
             let lr = Rect::from_min_size(pos2(x0, r.center().y - lw / 2.0), vec2(lw, lw));

@@ -1569,7 +1569,7 @@ impl App {
             });
         });
         // Pestañas: Partida · Juegos · Imagen y sonido · PC · Puente
-        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos", "🎮 Games"), tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC"), tx!("☰ Bridge;Gate", "☰ Bridge;Gate")];
+        let tabs = [tx!("👥 Sala", "👥 Room"), tx!("🎮 Juegos", "🎮 Games"), tx!("🖥 Imagen y sonido", "🖥 Picture and sound"), tx!("💻 PC", "💻 PC"), tx!("☰ Bridge;Gate", "☰ Bridge;Gate")];
         let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
         egui::Area::new(egui::Id::new("ov_tabs")).anchor(egui::Align2::CENTER_TOP, [0.0, 118.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
@@ -1769,7 +1769,7 @@ impl App {
             let rows = outputs().into_iter().map(|(out, name, key)| p5::controles::Row {
                 out,
                 action: gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| action_name(key)),
-                game: name.to_string(),
+                game: crate::controls::label(name, en()),
                 keys: if e.choice.custom { e.choice.layout.keys_for(out) } else { def.keys_for(out) },
             }).collect();
             let waiting = match e.wait { Some(Wait::Out(o)) => Some(o), _ => None };
@@ -1916,7 +1916,7 @@ impl App {
                         for (out, _, key) in outputs() {
                             ui.label(gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| action_name(key)));
                             let ks = e.choice.layout.keys_for(out);
-                            ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join(" · ") });
+                            ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| crate::controls::key_label(*k, en())).collect::<Vec<_>>().join(" · ") });
                             ui.horizontal(|ui| {
                                 let w = waiting == Some(Wait::Out(out));
                                 if ui.add(egui::Button::new(if w { tx!("Pulsa una tecla…", "Press a key…") } else { tx!("Asignar", "Assign") }).selected(w)).clicked() {
@@ -2085,7 +2085,7 @@ impl App {
                     let tex = self.avatar_tex(ctx);
                     avatar_circle(ui, &self.prof.name, tex.as_ref(), 36.0);
                     ui.vertical(|ui| {
-                        let title = if playing { tx!("Jugando a «{}»", "Playing «{}»", status.name) } else { tx!("Sesión en este PC", "Session on this PC") };
+                        let title = if playing { tx!("Jugando a «{}»", "Playing «{}»", status.name) } else { tx!("Sala en este PC", "Room on this PC") };
                         ui.label(RichText::new(title).size(18.0).strong().color(Color32::WHITE));
                         ui.label(RichText::new(tx!("Ctrl+Mayús+O o Esc para volver · Ctrl+Mayús+B bloquea los mandos", "Ctrl+Shift+O or Esc to go back · Ctrl+Shift+B locks the controllers")).small().color(Color32::GRAY));
                     });
@@ -2093,13 +2093,13 @@ impl App {
                     if ui.add(egui::Button::new(RichText::new(tx!("▶ Volver al juego", "▶ Back to the game")).size(16.0).strong()).min_size(Vec2::new(170.0, 34.0))).clicked() {
                         close = true;
                     }
-                    if ui.add(egui::Button::new(tx!("■ Terminar sesión…", "■ End session…")).min_size(Vec2::new(0.0, 34.0))).clicked() {
+                    if ui.add(egui::Button::new(tx!("■ Terminar sala…", "■ End room…")).min_size(Vec2::new(0.0, 34.0))).clicked() {
                         self.power_confirm = Some(7);
                     }
                 });
                 if self.power_confirm == Some(7) {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tx!("¿Terminar la sesión? Los que se hayan unido saldrán.", "End the session? Everyone who joined will leave.")).color(Color32::WHITE));
+                        ui.label(RichText::new(tx!("¿Terminar la sala? Los que se hayan unido saldrán.", "End the room? Everyone who joined will leave.")).color(Color32::WHITE));
                         if ui.button(tx!("Sí, terminar", "Yes, end it")).clicked() {
                             self.power_confirm = None;
                             end = true;
@@ -2112,7 +2112,7 @@ impl App {
             });
         });
         // Pestañas: Partida · Juegos · Puente
-        let tabs = [tx!("👥 Partida", "👥 Game"), tx!("🎮 Juegos de este PC", "🎮 Games on this PC"), tx!("☰ Bridge;Gate", "☰ Bridge;Gate")];
+        let tabs = [tx!("👥 Sala", "👥 Room"), tx!("🎮 Juegos de este PC", "🎮 Games on this PC"), tx!("☰ Bridge;Gate", "☰ Bridge;Gate")];
         let tab = self.ov_tab.min(2);
         egui::Area::new(egui::Id::new("lov_tabs")).anchor(egui::Align2::CENTER_TOP, [0.0, 118.0]).show(ctx, |ui| {
             panel.show(ui, |ui| {
@@ -2691,7 +2691,7 @@ impl App {
                     self.join_by_code();
                 }
             });
-            ui.label(RichText::new(tx!("Para entrar a la partida de alguien: te da el código quien te invita.", "To join someone's game: the person inviting you gives you the code.")).small().weak());
+            ui.label(RichText::new(tx!("Para entrar en la sala de alguien: te da el código quien te invita.", "To join someone's room: the person inviting you gives you the code.")).small().weak());
             if let Some((m, err)) = crate::account::message() {
                 ui.label(RichText::new(m).small().color(if err { Color32::LIGHT_RED } else { Color32::from_rgb(90, 200, 120) }));
             }
@@ -2729,7 +2729,7 @@ impl App {
                         RichText::new(tx!("○ Jugando en otro PC", "○ Playing on another PC")).color(Color32::from_rgb(230, 180, 80))
                     } else if pc.local {
                         RichText::new(if pc.game.is_empty() {
-                            tx!("● En uso ({} en la partida)", "● In use ({} in the game)", pc.players)
+                            tx!("● En uso ({} en la sala)", "● In use ({} in the room)", pc.players)
                         } else {
                             tx!("● En uso: «{}» ({} jugando)", "● In use: «{}» ({} playing)", pc.game, pc.players)
                         })
@@ -2749,7 +2749,7 @@ impl App {
                     } else if pc.online && pc.local {
                         if ui
                             .add_enabled(!busy && pc.join.is_some(), egui::Button::new(RichText::new(tx!("🎮 Unirme como jugador", "🎮 Join as a player")).strong()))
-                            .on_hover_text(tx!("Alguien lo está usando: te unes a su partida como un jugador más (tu teclado y ratón van como un mando)", "Someone is using it: you join their game as one more player (your keyboard and mouse work as a controller)"))
+                            .on_hover_text(tx!("Alguien lo está usando: entras en su sala como un jugador más (tu teclado y ratón van como un mando)", "Someone is using it: you join their room as one more player (your keyboard and mouse work as a controller)"))
                             .clicked()
                         {
                             go = Some(pc.clone());
@@ -2997,7 +2997,7 @@ impl App {
                         backend::focus_video();
                     }
                 }
-                ui.label(RichText::new(tx!("En la partida, Ctrl+Mayús+O abre y cierra este menú", "In game, Ctrl+Shift+O opens and closes this menu")).weak());
+                ui.label(RichText::new(tx!("Mientras juegas, Ctrl+Mayús+O abre y cierra este menú", "While you play, Ctrl+Shift+O opens and closes this menu")).weak());
             });
             ui.separator();
         }
@@ -3039,7 +3039,7 @@ impl App {
         let unread = self.shared.as_ref().map(|s| s.lock().unwrap().chat_unread).unwrap_or(0);
         ui.horizontal(|ui| {
             // (mismo orden que el overlay: Partida primero; el número es el de cada pestaña)
-            let tabs = [(1u8, if unread > 0 { tx!("👥 Partida · 💬 {unread}", "👥 Game · 💬 {unread}") } else { tx!("👥 Partida", "👥 Game") }), (0, tx!("🎮 Juegos", "🎮 Games")), (2, tx!("🖥 Imagen y sonido", "🖥 Picture and sound")), (3, tx!("💻 PC", "💻 PC"))];
+            let tabs = [(1u8, if unread > 0 { tx!("👥 Sala · 💬 {unread}", "👥 Room · 💬 {unread}") } else { tx!("👥 Sala", "👥 Room") }), (0, tx!("🎮 Juegos", "🎮 Games")), (2, tx!("🖥 Imagen y sonido", "🖥 Picture and sound")), (3, tx!("💻 PC", "💻 PC"))];
             for (i, t) in tabs {
                 if ui.add(egui::Button::selectable(self.rs_tab == i, RichText::new(t).size(15.0))).clicked() {
                     self.rs_tab = i;
@@ -3236,7 +3236,7 @@ impl App {
         }
         self.access_summary(ui);
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(tx!("🕘 Historial de partidas en este PC", "🕘 Game history on this PC")).id_salt("historial").show(ui, |ui| {
+        egui::CollapsingHeader::new(tx!("🕘 Historial de partidas en este PC", "🕘 Session history on this PC")).id_salt("historial").show(ui, |ui| {
             let h = profile::room_history();
             if h.is_empty() {
                 ui.label(RichText::new(tx!("Aún no se ha jugado aquí desde otro PC.", "Nobody has played here from another PC yet.")).weak());
@@ -4038,7 +4038,7 @@ impl App {
                     ctx.copy_text(c.clone());
                     backend::show_flash(tx!("📋 Código {c} copiado", "📋 Code {c} copied"));
                 }
-                None => backend::show_flash(tx!("No hay código: créalo en el menú de la partida (Invitar)", "No code: create one in the game menu (Invite)")),
+                None => backend::show_flash(tx!("No hay código: créalo en el menú de la sala (Invitar)", "No code: create one in the room menu (Invite)")),
             }
         }
         if backend::take_controls_request() && matches!(self.conn, Conn::Playing) {
@@ -5550,7 +5550,7 @@ impl App {
         };
         for (id, label, _) in &asks {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tx!("«{label}» quiere unirse a la partida", "«{label}» wants to join the game")).strong());
+                ui.label(RichText::new(tx!("«{label}» quiere unirse a la sala", "«{label}» wants to join the room")).strong());
                 if ui.button(tx!("Aceptar", "Accept")).clicked() {
                     cmd = Some(RoomCmd::Approve { id: *id, ok: true });
                 }
@@ -5624,7 +5624,7 @@ impl App {
                 });
                 ui.horizontal_wrapped(|ui| {
                     let mut closed = room.closed;
-                    if ui.checkbox(&mut closed, tx!("Cerrar la partida", "Close the game")).on_hover_text(tx!("No entra nadie más", "Nobody else can join")).changed() {
+                    if ui.checkbox(&mut closed, tx!("No dejar entrar a nadie más", "Don't let anyone else in")).on_hover_text(tx!("No entra nadie más", "Nobody else can join")).changed() {
                         cmd = Some(RoomCmd::Close { closed });
                     }
                     let mut max = room.max as u32;
@@ -5665,7 +5665,7 @@ impl App {
                 }
             });
         }
-        egui::CollapsingHeader::new(tx!("💬 Chat de la partida", "💬 Game chat")).id_salt("chat_local").default_open(true).show(ui, |ui| {
+        egui::CollapsingHeader::new(tx!("💬 Chat de la sala", "💬 Room chat")).id_salt("chat_local").default_open(true).show(ui, |ui| {
             let lines = h.chat_lines();
             egui::ScrollArea::vertical().max_height(140.0).stick_to_bottom(true).id_salt("chat_local_sc").show(ui, |ui| {
                 if lines.is_empty() {
@@ -5706,12 +5706,12 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(tx!("Quién deja entrar a una partida en curso:", "Who lets people into a game in progress:"));
-            changed |= ui.radio_value(&mut self.prof.room_approval, 1, tx!("el admin de la partida", "the game's admin")).changed();
+            ui.label(tx!("Quién deja entrar en la sala:", "Who lets people into the room:"));
+            changed |= ui.radio_value(&mut self.prof.room_approval, 1, tx!("el admin de la sala", "the room's admin")).changed();
             changed |= ui.radio_value(&mut self.prof.room_approval, 2, tx!("yo (el dueño)", "me (the owner)")).changed();
             changed |= ui.radio_value(&mut self.prof.room_approval, 0, tx!("entran directamente", "they join directly")).changed();
         });
-        changed |= ui.checkbox(&mut self.prof.own_pcs_direct, tx!("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking")).on_hover_text(tx!("Los PCs de tu misma cuenta entran a tus partidas directamente, sin petición", "PCs on your own account join your games directly, without a request")).changed();
+        changed |= ui.checkbox(&mut self.prof.own_pcs_direct, tx!("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking")).on_hover_text(tx!("Los PCs de tu misma cuenta entran en tus salas directamente, sin petición", "PCs on your own account join your rooms directly, without a request")).changed();
         ui.horizontal_wrapped(|ui| {
             ui.label(tx!("Espectadores como máximo:", "Max spectators:"));
             let mut m = self.prof.room_spectators as u32;
@@ -5751,8 +5751,8 @@ impl App {
                 }
                 Some(_) => {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(tx!("● Sesión en este PC en marcha", "● Session on this PC running")).color(Color32::from_rgb(90, 200, 120)).strong());
-                        if ui.button(tx!("■ Terminar sesión", "■ End session")).on_hover_text(tx!("Los que se hayan unido salen también", "Everyone who joined leaves too")).clicked() {
+                        ui.label(RichText::new(tx!("● Sala en este PC abierta", "● Room on this PC open")).color(Color32::from_rgb(90, 200, 120)).strong());
+                        if ui.button(tx!("■ Terminar sala", "■ End room")).on_hover_text(tx!("Los que se hayan unido salen también", "Everyone who joined leaves too")).clicked() {
                             if let Some(h) = &self.host {
                                 h.local_stop();
                             }
@@ -5811,7 +5811,7 @@ impl App {
     /// Lobby de la partida en este PC (el dueño puede todo).
     fn owner_lobby(&mut self, ui: &mut egui::Ui, local: bool) {
         use crate::room::RoomCmd;
-        ui.label(RichText::new(if local { tx!("👥 La sala", "👥 The room") } else { tx!("Partida en curso", "Game in progress") }).strong());
+        ui.label(RichText::new(if local { tx!("👥 La sala", "👥 The room") } else { tx!("Partida en curso", "Session in progress") }).strong());
         self.invite_controls(ui, true);
         let mut cmd: Option<RoomCmd> = None;
         if let Some(view) = self.host.as_ref().and_then(|h| h.room_view()) {
@@ -5893,7 +5893,7 @@ pub fn run_capture(out: std::path::PathBuf) -> anyhow::Result<()> {
 impl App {
     /// Datos de ejemplo (PCs, conexiones, juegos) para las capturas.
     fn fake_data(&mut self) {
-        let g = |id: &str, name: &str, played: u64| Game { id: id.into(), name: name.into(), source: "Steam".into(), fav: false, played, last: crate::store::now_secs().saturating_sub(86400 * 2) };
+        let g = |id: &str, name: &str, played: u64| Game { id: id.into(), name: name.into(), source: "Steam".into(), fav: false, played, last: crate::store::now_secs().saturating_sub(86400 * 2), emus: vec![] };
         let games = vec![g("custom:10", "Neon Drift", 123 * 3600), g("custom:11", "Hollow Peaks", 40 * 3600), g("custom:12", "Grid Zero", 300 * 3600), g("custom:13", "Star Courier", 0), g("custom:14", "Paper Moon", 15 * 3600)];
         self.local = games.clone();
         self.prof.name = "Nova".into();
@@ -5944,6 +5944,7 @@ impl App {
                 game: "Neon Drift".into(),
                 picked: String::new(),
                 reserved: vec![(3, "Pau".into(), 95)],
+                orders: true,
             });
             s.join_asks = vec![(9, "Pau · PC-PAU".into(), std::time::Instant::now())];
             s.chat = vec![(1, "Marc".into(), "¿Una partida más?".into()), (2, "nova-PORTATIL".into(), "Venga, la última".into())];
@@ -6208,7 +6209,7 @@ impl App {
         self.conn = Conn::Connecting(res_rx);
         self.joining_guest = true;
         self.connect_started = Some(std::time::Instant::now());
-        crate::account::set_message(&tx!("Entrando en la partida…", "Joining the game…"), false);
+        crate::account::set_message(&tx!("Entrando en la sala…", "Joining the room…"), false);
     }
 
     fn friends_screen(&mut self, ui: &mut egui::Ui) {
@@ -6418,9 +6419,9 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            ui.label(tx!("Quién deja entrar a una partida en curso:", "Who lets people into a game in progress:"));
+            ui.label(tx!("Quién deja entrar en la sala:", "Who lets people into the room:"));
             let mut a = v["room_approval"].as_u64().unwrap_or(1) as u8;
-            let mut ch = ui.radio_value(&mut a, 1, tx!("el admin de la partida", "the game's admin")).changed();
+            let mut ch = ui.radio_value(&mut a, 1, tx!("el admin de la sala", "the room's admin")).changed();
             ch |= ui.radio_value(&mut a, 2, tx!("el dueño", "the owner")).changed();
             ch |= ui.radio_value(&mut a, 0, tx!("entran directamente", "they join directly")).changed();
             if ch {
@@ -6706,7 +6707,8 @@ fn perf_log(screen: &str, cpu_ms: f32) {
     let el = p.t0.elapsed().as_secs_f32();
     if p.screen != screen || el >= 20.0 {
         // (solo si se ha estado un rato y repintando: con la ventana quieta egui no pinta)
-        if el >= 3.0 && p.frames >= 30 {
+        // (y solo si va lenta: con la ventana abierta todo el día, esto llenaba el registro)
+        if el >= 3.0 && p.frames >= 30 && (p.cpu / p.frames as f32 > 8.0 || p.worst > 100.0) {
             tracing::info!("rendimiento: {} · {:.0} fps · CPU {:.1} ms/fotograma (peor {:.0} ms) · {} fotogramas en {:.0} s", p.screen, p.frames as f32 / el, p.cpu / p.frames as f32, p.worst, p.frames, el);
         }
         *p = P { screen: screen.to_string(), t0: std::time::Instant::now(), frames: 0, cpu: 0.0, worst: 0.0 };

@@ -39,6 +39,17 @@ pub struct Link {
     /// Ráfagas (Gilbert-Elliott): probabilidad de entrar en ráfaga por paquete y longitud media.
     pub burst_p: f64,
     pub burst_len: f64,
+    /// Pausas de la radio (punto de acceso del móvil que mira otros canales): si en ese segundo no
+    /// pasa nada, cuándo vuelve. Lo retenido sale de golpe después.
+    pub pause: fn(f64) -> Option<f64>,
+}
+
+/// Rachas como las medidas con el móvil de verdad (pruebas 56 y 57): 3 s de cada 10, pausas de
+/// 150 ms cada 180.
+fn hotspot(t: f64) -> Option<f64> {
+    let (cycle, inside) = ((t % 10.0) / 0.18, (5.0..8.0).contains(&(t % 10.0)));
+    let part = cycle.fract() * 0.18;
+    (inside && part < 0.15).then(|| t + 0.15 - part)
 }
 
 /// Qué hace el emisor/receptor (para comparar variantes).
@@ -62,6 +73,8 @@ pub struct Report {
     pub lat_p95: f64,
     pub fec_avg: f64,
     pub frames_lost: u64,
+    /// Cada imagen que se pudo enseñar: (captura, llegada) en µs (para simmetodo y su imagen).
+    pub frames: Vec<(u64, u64)>,
 }
 
 struct Pkt {
@@ -119,10 +132,10 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
     let mut max_seq_seen = 0u64;
     let mut fb_burst = 0u16;
     let mut seen = 0u64;
-    let mut qd_min: Option<i64> = None;
-    let (mut qd_sum, mut qd_n) = (0i64, 0i64);
+    let mut delay = crate::net::QueueDelay::default();
     let mut last_shown: Option<u64> = None;
     let mut shown = 0u64;
+    let mut shown_frames: Vec<(u64, u64)> = Vec::new();
     let mut stalls = 0u32;
     let mut frozen_us = 0u64;
     let mut lats: Vec<f64> = Vec::new();
@@ -166,7 +179,10 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
                     bytes_total += bytes as u64;
                     // enlace: cola del router
                     let cap = (link.kbps)(t as f64 / 1e6).max(50.0);
-                    let start = link_free_us.max(t);
+                    let mut start = link_free_us.max(t);
+                    if let Some(end) = (link.pause)(start as f64 / 1e6) {
+                        start = (end * 1e6) as u64 + 1;
+                    }
                     if (start - t) as f64 / 1000.0 > link.queue_ms {
                         pkt_seq += 1; // no cabe: se tira
                         continue;
@@ -204,14 +220,12 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
             }
             fb_recv += 1;
             fb_bytes += p.data.len() as u32;
-            let rel = p.arrive_us as i64 - p.send_us as i64;
-            qd_min = Some(qd_min.map_or(rel, |m| m.min(rel)));
-            qd_sum += rel;
-            qd_n += 1;
+            delay.on_packet(p.arrive_us, p.send_us);
             match reasm.push(&p.data) {
                 Reassembled::Frame => {
                     while let Some(f) = reasm.ready.pop_front() {
                         shown += 1;
+                        shown_frames.push((f.capture_us, p.arrive_us));
                         lats.push((p.arrive_us - f.capture_us) as f64 / 1000.0);
                         if let Some(prev) = last_shown {
                             let gap = p.arrive_us - prev;
@@ -236,9 +250,7 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
         if now >= next_fb {
             fb_lost = (max_seq_seen.saturating_sub(seen)) as u32;
             seen = max_seq_seen;
-            let base = qd_min.unwrap_or(0);
-            let qd = if qd_n > 0 { (qd_sum / qd_n - base).max(0) as u32 } else { 0 };
-            (qd_sum, qd_n) = (0, 0);
+            let qd = delay.take_queue_delay_us();
             let fb = Feedback { interval_ms: 100, received: fb_recv, lost: fb_lost, bytes: fb_bytes, queue_delay_us: qd, frames_lost: (reasm.frames_lost - frames_lost_sent) as u16, burst: fb_burst };
             fb_burst = 0;
             frames_lost_sent = reasm.frames_lost;
@@ -305,12 +317,13 @@ pub fn run_trace(link: &Link, st: Strategy, secs: f64, max_kbps: u32, seed: u64,
         lat_p95: pct(0.95),
         fec_avg: fec_sum / frames_sent.max(1) as f64,
         frames_lost: reasm.frames_lost,
+        frames: shown_frames,
     }
 }
 
 /// Las redes de la prueba.
 pub fn links() -> Vec<Link> {
-    let base = Link { name: "", kbps: |_| 50_000.0, delay_ms: 15.0, jitter_ms: 2.0, queue_ms: 120.0, loss: 0.0, burst_p: 0.0, burst_len: 1.0 };
+    let base = Link { name: "", kbps: |_| 50_000.0, delay_ms: 15.0, jitter_ms: 2.0, queue_ms: 120.0, loss: 0.0, burst_p: 0.0, burst_len: 1.0, pause: |_| None };
     vec![
         Link { name: "buena (50 Mbps)", ..base.clone() },
         Link { name: "6 Mbps", kbps: |_| 6_000.0, ..base.clone() },
@@ -319,12 +332,16 @@ pub fn links() -> Vec<Link> {
         Link { name: "wifi ráfagas", burst_p: 0.004, burst_len: 6.0, jitter_ms: 8.0, ..base.clone() },
         Link { name: "cae 20→4 Mbps", kbps: |t| if (20.0..40.0).contains(&t) { 4_000.0 } else { 20_000.0 }, ..base.clone() },
         Link { name: "móvil 4G", kbps: |t| 5_000.0 + 3_000.0 * (t * 0.7).sin(), delay_ms: 35.0, jitter_ms: 25.0, loss: 0.005, burst_p: 0.002, burst_len: 4.0, ..base.clone() },
-        Link { name: "lejos + ráfagas", delay_ms: 60.0, burst_p: 0.003, burst_len: 8.0, jitter_ms: 10.0, ..base },
+        Link { name: "lejos + ráfagas", delay_ms: 60.0, burst_p: 0.003, burst_len: 8.0, jitter_ms: 10.0, ..base.clone() },
+        Link { name: "móvil con pausas", kbps: |_| 40_000.0, delay_ms: 35.0, jitter_ms: 0.5, queue_ms: 400.0, pause: hotspot, ..base.clone() },
+        Link { name: "pausas y 6 Mbps", kbps: |_| 6_000.0, delay_ms: 35.0, jitter_ms: 0.5, queue_ms: 400.0, pause: hotspot, ..base },
     ]
 }
 
 pub fn table(st: Strategy) -> Vec<(String, Report)> {
-    links().iter().map(|l| (l.name.to_string(), run(l, st, 60.0, 15_000, 7))).collect()
+    // (cada red en su hilo: seguidas tardaban más de 10 min)
+    let hs: Vec<_> = links().into_iter().map(|l| std::thread::spawn(move || (l.name.to_string(), run(&l, st, 60.0, 15_000, 7)))).collect();
+    hs.into_iter().map(|h| h.join().unwrap()).collect()
 }
 
 #[cfg(test)]
@@ -334,7 +351,11 @@ mod tests {
     #[test]
     #[ignore]
     fn banco_red() {
+        let todo = std::env::var_os("BANCO_TODO").is_some();
         for st in [Strategy { name: "antes", fec_on_top: true, rfi: false }, Strategy { name: "nuevo", fec_on_top: false, rfi: false }, Strategy { name: "nuevo + NVENC directo (RFI)", fec_on_top: false, rfi: true }] {
+        if !todo && !st.rfi {
+            continue;
+        }
         println!("\n== {} ==", st.name);
         println!("{:<18} {:>6} {:>5} {:>6} {:>7} {:>7} {:>6} {:>6} {:>5} {:>6}", "red", "Mbps", "nivel", "visto%", "tirones", "congel", "lat50", "lat95", "FEC%", "perd.");
         for (n, r) in table(st) {
@@ -343,6 +364,21 @@ mod tests {
                 n, r.mbps, r.level_avg, r.shown_pct, r.stalls, r.frozen_s, r.lat_p50, r.lat_p95, r.fec_avg, r.frames_lost
             );
         }
+        }
+    }
+
+    /// Media de 8 semillas por red (una sola engaña): `RED=5,6,8` elige las redes.
+    #[test]
+    #[ignore]
+    fn banco_red_semillas() {
+        let which = std::env::var("RED").unwrap_or("5,6,8".into());
+        for n in which.split(',').filter_map(|v| v.parse::<usize>().ok()) {
+            let hs: Vec<_> = (1..=8u64)
+                .map(|seed| std::thread::spawn(move || run(&links()[n], Strategy { name: "", fec_on_top: false, rfi: true }, 60.0, 15_000, seed * 7)))
+                .collect();
+            let r: Vec<Report> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+            let m = |f: fn(&Report) -> f64| r.iter().map(f).sum::<f64>() / r.len() as f64;
+            println!("{:<18} {:.1} Mbps · nivel {:.2} · visto {:.1} % · {:.1} tirones · {:.1} s · lat {:.0}/{:.0} ms", links()[n].name, m(|r| r.mbps), m(|r| r.level_avg), m(|r| r.shown_pct), m(|r| r.stalls as f64), m(|r| r.frozen_s), m(|r| r.lat_p50), m(|r| r.lat_p95));
         }
     }
 

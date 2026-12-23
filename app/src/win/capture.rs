@@ -82,6 +82,20 @@ pub struct CursorState {
     pub shape_version: u64,
 }
 
+/// Por qué no deja capturar el monitor: el código primero (los avisos largos se cortan al leerlos)
+/// y lo que había en pantalla.
+fn why(e: &windows::core::Error) -> String {
+    use windows::Win32::UI::Shell::{QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    let screen = match unsafe { SHQueryUserNotificationState() } {
+        Ok(QUNS_RUNNING_D3D_FULL_SCREEN) => "juego en pantalla completa exclusiva",
+        Ok(QUNS_BUSY) => "programa a pantalla completa",
+        Ok(QUNS_PRESENTATION_MODE) => "modo presentación",
+        _ => "normal",
+    };
+    let secure = if super::desktop::secure_desktop_active() { "sí" } else { "no" };
+    format!("{:#010x} · aviso de administrador o bloqueo: {secure} · pantalla: {screen} · {} Causas típicas: portátil con dos GPU (el monitor va por la integrada), otra app capturando o un aviso de Windows abierto", e.code().0, e.message())
+}
+
 pub struct Capture {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -128,10 +142,7 @@ impl Capture {
                 if self.last_warn.is_none() {
                     warn!("DuplicateOutput1 no disponible ({e}); uso DuplicateOutput");
                 }
-                unsafe { self.output.DuplicateOutput(&self.device) }.context(
-                    "no se puede capturar la pantalla (DuplicateOutput). Causas típicas: portátil con dos GPU \
-                     (el monitor va por la integrada), otra app capturando en exclusiva o pantalla segura (UAC/bloqueo)",
-                )?
+                unsafe { self.output.DuplicateOutput(&self.device) }.map_err(|e| anyhow::anyhow!("Windows no deja capturar la pantalla: {}", why(&e)))?
             }
         };
         let desc = unsafe { dup.GetDesc() };

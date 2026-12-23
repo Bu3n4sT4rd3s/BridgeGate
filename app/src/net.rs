@@ -69,6 +69,10 @@ pub mod kind {
     pub const VIEW: u8 = 12; // cliente → host: [monitor (VIEW_DEFAULT / VIEW_ALL / índice), estirar (0 auto, 1 sí, 2 no)]
     pub const RELAY: u8 = 43; // los dos sentidos: reenvío de vídeo entre invitados (JSON net::RelayMsg)
     pub const VIDEO_G: u8 = 44; // host → reenviador → seguidores: vídeo cifrado con la clave del grupo
+    pub const SKEL: u8 = 45; // host → cliente: esqueleto (imagen pequeña) de una captura + copia del anterior (net::Skel)
+    pub const SKEL_KEY: u8 = 46; // cliente → host: se rompió la cadena del esqueleto: mandar una imagen clave
+    pub const ORDER: u8 = 47; // cliente → host: [número u32][tipo u8][datos]: ROOM_CMD o CHAT que se repite hasta confirmarse (ordenes.rs)
+    pub const ORDER_ACK: u8 = 48; // host → cliente: [número u32]
     pub const CURSOR: u8 = 10; // cliente → host: [1] dibujar el cursor en el vídeo (modo juego) / [0] no (modo escritorio)
 }
 
@@ -273,6 +277,9 @@ pub struct Hello {
     /// Sabe reenviar el vídeo a otros invitados (y recibirlo de ellos).
     #[serde(default)]
     pub relay: bool,
+    /// Sabe recibir el esqueleto (prototipo «Esqueleto y Detalle», opción oculta).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skel: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -289,6 +296,132 @@ pub struct Config {
     /// El host sabe recuperar pérdidas sin keyframe (RFI_REQ).
     #[serde(default)]
     pub rfi: bool,
+    /// Caudal del esqueleto que se manda a este cliente (0 = sin esqueleto).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub skel_kbps: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+// ---------------------------------------------------------------- esqueleto
+
+/// Una imagen del esqueleto: la versión pequeña (≈480×270) de una captura, codificada aparte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkelFrame {
+    /// Momento de captura (reloj del host): es el mismo que lleva el detalle de esa captura, y así
+    /// se emparejan.
+    pub capture_us: u64,
+    /// Numeración propia del esqueleto (para ver si falta alguno).
+    pub id: u32,
+    pub key: bool,
+    pub data: Vec<u8>,
+}
+
+const SKEL_HEAD: usize = 8 + 4 + 1 + 2;
+
+impl SkelFrame {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.capture_us.to_le_bytes());
+        out.extend_from_slice(&self.id.to_le_bytes());
+        out.push(self.key as u8);
+        out.extend_from_slice(&(self.data.len() as u16).to_le_bytes());
+        out.extend_from_slice(&self.data);
+    }
+
+    fn get(b: &[u8]) -> Option<(Self, usize)> {
+        let h = b.get(..SKEL_HEAD)?;
+        let len = u16::from_le_bytes([h[13], h[14]]) as usize;
+        let data = b.get(SKEL_HEAD..SKEL_HEAD + len)?.to_vec();
+        let f = SkelFrame {
+            capture_us: u64::from_le_bytes(h[..8].try_into().ok()?),
+            id: u32::from_le_bytes(h[8..12].try_into().ok()?),
+            key: h[12] != 0,
+            data,
+        };
+        Some((f, SKEL_HEAD + len))
+    }
+}
+
+/// Paquetes `kind::SKEL` de una imagen del esqueleto: normalmente uno, `[0][SkelFrame][copia]`,
+/// con la copia de la anterior detrás si cabe (así perder un paquete suelto no deja hueco). Si la
+/// imagen no cabe en un paquete (imágenes clave), va troceada sin copia:
+/// `[1][id u32][trozo u8][de u8][trozo del SkelFrame]`.
+pub fn skel_packets(cur: &SkelFrame, prev: Option<&SkelFrame>) -> Vec<Vec<u8>> {
+    let mut one = Vec::with_capacity(MAX_PAYLOAD);
+    one.push(0);
+    cur.put(&mut one);
+    if one.len() <= MAX_PAYLOAD {
+        if let Some(p) = prev
+            && one.len() + SKEL_HEAD + p.data.len() <= MAX_PAYLOAD
+        {
+            p.put(&mut one);
+        }
+        return vec![one];
+    }
+    let body = &one[1..];
+    let chunk = MAX_PAYLOAD - 7;
+    let n = body.len().div_ceil(chunk);
+    body.chunks(chunk)
+        .enumerate()
+        .map(|(i, c)| {
+            let mut p = vec![1];
+            p.extend_from_slice(&cur.id.to_le_bytes());
+            p.extend_from_slice(&[i as u8, n as u8]);
+            p.extend_from_slice(c);
+            p
+        })
+        .collect()
+}
+
+/// Junta los paquetes del esqueleto (el anfitrión manda las imágenes clave troceadas).
+#[derive(Default)]
+pub struct SkelReceiver {
+    parts: Vec<Option<Vec<u8>>>,
+    parts_id: u32,
+    last_id: Option<u32>,
+}
+
+impl SkelReceiver {
+    /// Imágenes nuevas que trae el paquete, de la más vieja a la más nueva (sin repetidas).
+    pub fn push(&mut self, payload: &[u8]) -> Vec<SkelFrame> {
+        let mut found = Vec::new();
+        if payload.first() == Some(&1) && payload.len() > 7 {
+            let id = u32::from_le_bytes(payload[1..5].try_into().unwrap());
+            let (i, n) = (payload[5] as usize, payload[6] as usize);
+            if self.parts.len() != n || self.parts_id != id {
+                self.parts = vec![None; n];
+                self.parts_id = id;
+            }
+            if i < n {
+                self.parts[i] = Some(payload[7..].to_vec());
+            }
+            if !self.parts.is_empty() && self.parts.iter().all(|p| p.is_some()) {
+                let all: Vec<u8> = self.parts.drain(..).flatten().flatten().collect();
+                if let Some((f, _)) = SkelFrame::get(&all) {
+                    found.push(f);
+                }
+            }
+        } else if payload.first() == Some(&0) {
+            let mut at = 1;
+            while let Some((f, used)) = payload.get(at..).and_then(SkelFrame::get) {
+                found.push(f);
+                at += used;
+            }
+            found.reverse(); // (la copia del anterior va detrás)
+        }
+        found.retain(|f| self.last_id.is_none_or(|l| f.id.wrapping_sub(l) as i32 > 0));
+        if let Some(f) = found.last() {
+            self.last_id = Some(f.id);
+        }
+        found
+    }
+
+    /// Última imagen recibida (para saber si falta alguna).
+    pub fn last_id(&self) -> Option<u32> {
+        self.last_id
+    }
 }
 
 /// Estado completo de un mando (formato Xbox/XInput). Se manda entero en cada cambio y cada
@@ -384,6 +517,152 @@ pub fn mono_us() -> u64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     EPOCH.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
 }
+/// Retraso de cola visto por el cliente: cuánto más tardan ahora los paquetes que el mínimo
+/// de los últimos ~10-20 s. No hace falta sincronizar relojes: el desfase entre PCs es
+/// constante y se cancela. Lo usan todos los clientes (y el simulador) para el control de ritmo.
+#[derive(Default)]
+pub struct QueueDelay {
+    min_cur: Option<i64>,
+    min_prev: Option<i64>,
+    window_start_us: Option<u64>,
+    sum: i64,
+    n: i64,
+    /// Último paquete: llegada y salida.
+    last: Option<(u64, u64)>,
+    /// Hasta cuándo lo que llega es lo retenido por una pausa, y el menor retraso de eso.
+    held_until_us: u64,
+    held_low: Option<i64>,
+}
+
+impl QueueDelay {
+    const WINDOW_US: u64 = 10_000_000;
+    /// Silencio (de más, sobre lo que tardó el PC2 en mandar) que es una pausa de la radio.
+    const PAUSE_US: i64 = 30_000;
+    /// Lo que se le da para soltar lo retenido.
+    const DRAIN_US: u64 = 60_000;
+
+    /// Cada paquete de vídeo: llegada (reloj del cliente) y salida real (reloj del host, `send_us`).
+    pub fn on_packet(&mut self, now_client_us: u64, sent_host_us: u64) {
+        if sent_host_us == 0 {
+            return; // trozo sin hora de salida (no pasó por el pacer)
+        }
+        let rel = now_client_us as i64 - sent_host_us as i64;
+        if self.window_start_us.is_none_or(|t| now_client_us.saturating_sub(t) > Self::WINDOW_US) {
+            self.min_prev = self.min_cur;
+            self.min_cur = None;
+            self.window_start_us = Some(now_client_us);
+        }
+        self.min_cur = Some(self.min_cur.map_or(rel, |m| m.min(rel)));
+        // Pausa de la radio (el punto de acceso de un móvil se va ~150 ms a mirar otros canales, varias
+        // veces seguidas, y luego lo suelta todo de golpe): ni un paquete en un rato aunque el PC2
+        // seguía mandando. No es falta de ancho de banda (con la red saturada siguen llegando, tarde):
+        // de lo retenido solo cuenta el menor retraso, que dice si la cola se ha vaciado. Sin esto se
+        // bajaba de 6 Mbps y 720p a 0,5 y 360p con la red casi vacía.
+        if let Some((arr, sent)) = self.last
+            && (now_client_us as i64 - arr as i64) - (sent_host_us as i64 - sent as i64).max(0) > Self::PAUSE_US
+        {
+            self.held_until_us = now_client_us + Self::DRAIN_US;
+        }
+        self.last = Some((now_client_us, sent_host_us));
+        if now_client_us < self.held_until_us {
+            self.held_low = Some(self.held_low.map_or(rel, |m| m.min(rel)));
+            return;
+        }
+        self.sum += rel;
+        self.n += 1;
+    }
+
+    /// Atajo: lee `send_us` de un paquete de vídeo y lo apunta.
+    pub fn on_video(&mut self, now_client_us: u64, payload: &[u8]) {
+        if let Some((h, _)) = FragHeader::read(payload) {
+            self.on_packet(now_client_us, h.send_us);
+        }
+    }
+
+    /// Media del intervalo menos el mínimo reciente, en µs (y reinicia la media).
+    pub fn take_queue_delay_us(&mut self) -> u32 {
+        let base = match (self.min_cur, self.min_prev) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) => a,
+            _ => return 0,
+        };
+        let held = self.held_low.take();
+        if self.n == 0 {
+            return held.map_or(0, |h| (h - base).clamp(0, u32::MAX as i64) as u32);
+        }
+        let avg = self.sum / self.n;
+        self.sum = 0;
+        self.n = 0;
+        (avg - base).clamp(0, u32::MAX as i64) as u32
+    }
+}
+
+/// Medida del vídeo que se ve de verdad (autoprueba / prueba cruzada): latencia captura→pantalla
+/// por percentiles y tirones (huecos > 100 ms entre imágenes, como en el banco de simred).
+#[derive(Default)]
+pub struct VideoMeter {
+    lat_us: Vec<u32>,
+    first_us: Option<u64>,
+    last_us: Option<u64>,
+    frames: u64,
+    stalls: u32,
+    frozen_us: u64,
+    max_gap_us: u64,
+}
+
+impl VideoMeter {
+    /// Una imagen presentada: ahora (reloj local) y su latencia captura→pantalla si se sabe.
+    pub fn frame(&mut self, now_us: u64, e2e_us: Option<i64>) {
+        if let Some(prev) = self.last_us {
+            let gap = now_us.saturating_sub(prev);
+            self.max_gap_us = self.max_gap_us.max(gap);
+            if gap > 100_000 {
+                self.stalls += 1;
+                self.frozen_us += gap;
+            }
+        }
+        self.first_us.get_or_insert(now_us);
+        self.last_us = Some(now_us);
+        self.frames += 1;
+        if let Some(l) = e2e_us.filter(|l| (0..2_000_000).contains(l)) {
+            self.lat_us.push(l as u32);
+        }
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// Percentil (0..1) de la latencia en ms.
+    pub fn lat_ms(&self, q: f64) -> Option<f64> {
+        if self.lat_us.is_empty() {
+            return None;
+        }
+        let mut v = self.lat_us.clone();
+        v.sort_unstable();
+        let i = ((v.len() - 1) as f64 * q).round() as usize;
+        Some(v[i] as f64 / 1000.0)
+    }
+
+    pub fn report(&self) -> String {
+        let secs = match (self.first_us, self.last_us) {
+            (Some(a), Some(b)) if b > a => (b - a) as f64 / 1e6,
+            _ => 0.0,
+        };
+        let fps = if secs > 0.0 { (self.frames.saturating_sub(1)) as f64 / secs } else { 0.0 };
+        let lat = match (self.lat_ms(0.5), self.lat_ms(0.95), self.lat_ms(0.99)) {
+            (Some(a), Some(b), Some(c)) => format!("latencia p50 {a:.0} · p95 {b:.0} · p99 {c:.0} ms"),
+            _ => "latencia sin medir".into(),
+        };
+        format!(
+            "{secs:.0} s · {fps:.1} fps · {lat} · {} tirones (>100 ms), congelado {:.1} s · hueco máx {:.0} ms",
+            self.stalls,
+            self.frozen_us as f64 / 1e6,
+            self.max_gap_us as f64 / 1000.0
+        )
+    }
+}
+
 /// Tamaño de cada trozo (Reed-Solomon exige un tamaño par e igual para todos).
 pub const SHARD: usize = (MAX_PAYLOAD - FRAG_HEADER) & !1;
 pub const FLAG_KEY: u8 = 1;
@@ -905,6 +1184,103 @@ impl InputReceiver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn esqueleto_paquetes() {
+        use super::*;
+        let f = |id: u32, n: usize| SkelFrame { capture_us: 1000 + id as u64, id, key: false, data: vec![id as u8; n] };
+        // normal: uno solo con la copia del anterior; la copia rellena un hueco y no se repite
+        let mut r = SkelReceiver::default();
+        assert_eq!(r.push(&skel_packets(&f(1, 400), None)[0]), vec![f(1, 400)]);
+        let p3 = skel_packets(&f(3, 400), Some(&f(2, 400)));
+        assert_eq!(p3.len(), 1);
+        assert_eq!(r.push(&p3[0]), vec![f(2, 400), f(3, 400)]);
+        assert_eq!(r.push(&p3[0]), vec![]); // repetido
+        assert_eq!(r.last_id(), Some(3));
+        // la copia no cabe: va sola
+        let p = skel_packets(&f(4, 900), Some(&f(3, 400)));
+        assert_eq!(r.push(&p[0]), vec![f(4, 900)]);
+        // imagen clave grande: troceada; un trozo de otra imagen no se mezcla
+        let mut k = f(5, 3000);
+        k.key = true;
+        let ps = skel_packets(&k, Some(&f(4, 900)));
+        assert_eq!(ps.len(), 3);
+        assert!(ps.iter().all(|p| p.len() <= MAX_PAYLOAD));
+        let otra = skel_packets(&SkelFrame { id: 9, ..k.clone() }, None);
+        assert_eq!(r.push(&ps[0]), vec![]);
+        assert_eq!(r.push(&otra[1]), vec![]);
+        assert_eq!(r.push(&ps[0]), vec![]);
+        assert_eq!(r.push(&ps[2]), vec![]);
+        assert_eq!(r.push(&ps[1]), vec![k.clone()]);
+        // basura: nada
+        assert_eq!(r.push(&[7, 1, 2]), vec![]);
+        assert_eq!(r.push(&[0, 1, 2]), vec![]);
+    }
+
+    #[test]
+    fn video_meter_percentiles_y_tirones() {
+        let mut m = super::VideoMeter::default();
+        assert!(m.report().contains("sin medir"));
+        let mut t = 0u64;
+        for i in 0..100u64 {
+            t += if i == 50 { 300_000 } else { 16_000 };
+            m.frame(t, Some((20_000 + i * 100) as i64));
+        }
+        m.frame(t + 16_000, Some(-5)); // fuera de rango: no cuenta como latencia
+        assert_eq!(m.stalls, 1);
+        assert_eq!(m.frozen_us, 300_000);
+        assert_eq!(m.lat_ms(0.0), Some(20.0));
+        assert_eq!(m.lat_ms(1.0), Some(29.9));
+        assert!(m.report().contains("1 tirones"));
+    }
+
+    #[test]
+    fn queue_delay_mide_sobre_el_minimo() {
+        let mut q = super::QueueDelay::default();
+        assert_eq!(q.take_queue_delay_us(), 0);
+        // desfase de relojes enorme (+5 s): debe cancelarse
+        for i in 0..10u64 {
+            q.on_packet(5_000_000 + i * 1000 + 20_000, i * 1000 + 1);
+        }
+        assert_eq!(q.take_queue_delay_us(), 0);
+        for i in 10..20u64 {
+            q.on_packet(5_000_000 + i * 1000 + 20_000 + 30_000, i * 1000 + 1);
+        }
+        assert_eq!(q.take_queue_delay_us(), 30_000);
+        q.on_packet(9_000_000, 0); // sin hora de salida: se ignora
+        assert_eq!(q.take_queue_delay_us(), 0);
+    }
+
+    /// Un informe cada 100 ms de un vídeo a 30 fps y 4 paquetes por imagen; `arrive` dice cuándo
+    /// llega lo que sale en cada momento. Devuelve el mayor retraso de cola informado (ms).
+    fn worst_queue(arrive: impl Fn(u64) -> u64) -> u32 {
+        let mut q = super::QueueDelay::default();
+        let (mut worst, mut t) = (0, 100_000u64);
+        for i in 0..240u64 {
+            let sent = 1_000 + (i / 4) * 33_000 + (i % 4) * 1_000;
+            let at = arrive(sent) + i % 4;
+            while at >= t {
+                worst = worst.max(q.take_queue_delay_us());
+                t += 100_000;
+            }
+            q.on_packet(at, sent);
+        }
+        worst / 1000
+    }
+
+    #[test]
+    fn una_pausa_de_la_radio_no_es_saturacion() {
+        // 150 ms sin nada de cada 180 y luego todo de golpe (desde 0,5 s)
+        let paused = |s: u64| {
+            let part = s % 180_000;
+            10_000 + if s > 500_000 && part < 150_000 { s - part + 150_000 } else { s }
+        };
+        assert!(worst_queue(paused) < 10, "{}", worst_queue(paused));
+        // una red que se va quedando atrás poco a poco sí se nota
+        assert!(worst_queue(|s| 10_000 + s + s.saturating_sub(500_000) / 10) > 60);
+        // y una pausa tras la que lo retenido sigue llegando tarde, también
+        assert!(worst_queue(|s| if s > 1_000_000 { s + 200_000 } else { s + 10_000 }) > 100);
+    }
+
     use super::*;
 
     #[test]

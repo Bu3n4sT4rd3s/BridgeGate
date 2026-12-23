@@ -206,12 +206,15 @@ impl Perfil {
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.5).clamp(0.0, 1.0)) };
 
         // ---- cartel de arriba: rayas (o el fondo del perfil, apagado) con el borde de abajo en diagonal
-        let top = [l.p(60.0, 50.0), l.p(1900.0, 50.0), l.p(1900.0, 440.0), l.p(60.0, 500.0)];
+        // (en una ventana más ancha que el diseño sigue, con la misma inclinación, hasta sus bordes)
+        let (bx0, bx1) = (l.inv(app_rect(&l).min).x.min(60.0), l.inv(app_rect(&l).max).x.max(1900.0));
+        let by = |x: f32| 500.0 - (x - 60.0) * 60.0 / 1840.0;
+        let top = [l.p(bx0, 50.0), l.p(bx1, 50.0), l.p(bx1, by(bx1)), l.p(bx0, by(bx0))];
         // p_perfil: el cartel entra con una cortina de izquierda a derecha (900 ms)
         let anim = |delay: f32, dur: f32| if reduce_motion() { 1.0 } else { ((el - delay) / dur).clamp(0.0, 1.0) };
         let wipe = ease(anim(0.0, 0.9));
         let full_app = app.clone();
-        let app = app.with_clip_rect(Rect::from_min_max(l.p(60.0, 50.0), l.p(60.0 + 1840.0 * wipe, 520.0)).intersect(app.clip_rect()));
+        let app = app.with_clip_rect(Rect::from_min_max(l.p(bx0, 50.0), l.p(bx0 + (bx1 - bx0) * wipe, 540.0)).intersect(app.clip_rect()));
         geom::fill(&app, &top, Color32::from_rgb(0x15, 0x15, 0x18));
         if let Some(b) = d.banner {
             let r = Rect::from_points(&top);
@@ -261,8 +264,13 @@ impl Perfil {
             text(&app, &l, rx + 178.0, 234.0, Align2::LEFT_CENTER, &x.rank_name.to_uppercase(), bc(), 40.0, 0.0, B);
             let frac = if x.to > x.from { (x.xp.saturating_sub(x.from)) as f32 / (x.to - x.from) as f32 } else { 0.0 };
             progress(&app, l.r(rx + 180.0, 260.0, 300.0, 10.0), frac * t, false);
-            text(&app, &l, rx + 180.0, 285.0, Align2::LEFT_CENTER, &format!("NV {} · {} / {} XP", x.level, thousands(x.xp.saturating_sub(x.from)), thousands(x.to - x.from)), mono(), 12.0, 2.0, G5);
-            text(&app, &l, rx + 480.0, 285.0, Align2::RIGHT_CENTER, &format!("NV {} →", x.level + 1), mono(), 12.0, 2.0, G4);
+            let next = text(&app, &l, rx + 480.0, 285.0, Align2::RIGHT_CENTER, &tx(&format!("NV {} →", x.level + 1), &format!("LV {} →", x.level + 1)), mono(), 12.0, 2.0, G4);
+            let room = l.inv(next.left_top()).x - (rx + 180.0) - 24.0;
+            let xp = format!("{} / {} XP", thousands(x.xp.saturating_sub(x.from)), thousands(x.to - x.from));
+            let full = tx(&format!("NV {} · {xp}", x.level), &format!("LV {} · {xp}", x.level));
+            // (en ventanas pequeñas no cabe todo: el nivel ya sale junto a la foto)
+            let fits = galley(&app, &l, &full, mono(), 12.0, 0.5, G5).size().x / l.scale <= room;
+            text_fit(&app, &l, rx + 180.0, 285.0, Align2::LEFT_CENTER, if fits { &full } else { &xp }, mono(), 12.0, 2.0, G5, room);
             let opts: Vec<(String, u8)> = if d.mine {
                 vec![(tx("MEDALLAS", "BADGES"), 1), (tx("RANKING", "RANKING"), 2), (tx("TAREAS", "TASKS"), 3), (tx("CUENTAS", "ACCOUNTS"), 4)]
             } else {
@@ -337,7 +345,7 @@ impl Perfil {
         let lr = l.r(ax + 36.0, 480.0, 76.0, 34.0);
         let lq = skew_quad(lr, -10.0).map(|v| egui::emath::Rot2::from_angle(-0.08) * (v - lr.center()) + lr.center().to_vec2()).map(|v| v.to_pos2());
         app.add(Shape::convex_polygon(lq.to_vec(), N, l.stroke(2.5, B)));
-        text(&app, &l, ax + 74.0, 497.0, Align2::CENTER_CENTER, &format!("NV {lvl}"), bc(), 24.0, 0.0, B);
+        text(&app, &l, ax + 74.0, 497.0, Align2::CENTER_CENTER, &tx(&format!("NV {lvl}"), &format!("LV {lvl}")), bc(), 24.0, 0.0, B);
         let app = app_saved;
 
         // ---- nombre, usuario, estado y frase
@@ -360,7 +368,7 @@ impl Perfil {
         app.galley(pos2(sr.left() + l.s(28.0), sr.center().y - gs.size().y / 2.0), gs, B);
         if let Some(x) = &d.xp {
             let pct = if x.to > x.from { (x.xp.saturating_sub(x.from)) * 100 / (x.to - x.from) } else { 0 };
-            text(&app, &l, sx + sw + 18.0, 506.0, Align2::LEFT_CENTER, &format!("XP {pct}% → NV {}", x.level + 1), mono(), 15.0, 4.0, G5);
+            text(&app, &l, sx + sw + 18.0, 506.0, Align2::LEFT_CENTER, &tx(&format!("XP {pct}% → NV {}", x.level + 1), &format!("XP {pct}% → LV {}", x.level + 1)), mono(), 15.0, 4.0, G5);
         }
         if !d.phrase.is_empty() {
             text(&app, &l, nx + 2.0, 545.0, Align2::LEFT_CENTER, &format!("«{}»", d.phrase), cormorant(), 24.0, 0.0, G5);
@@ -370,7 +378,7 @@ impl Perfil {
         // (zz4: en el mío, justo debajo de la tarjeta de rango y alineados con su borde derecho)
         let (mut bx, by) = if d.mine {
             let wof = |lab: &str, prim: bool| galley(&app, &l, lab, bc(), 24.0, 0.0, B).size().x / l.scale + 52.0 + if prim { galley(&app, &l, "[>] ", mono(), 24.0 * 0.7, 0.0, N).size().x / l.scale } else { 0.0 };
-            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS SESIONES", "MY SESSIONS"), false);
+            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS PARTIDAS", "MY SESSIONS"), false);
             if d.notices > 0 {
                 tw += 16.0 + wof(&tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false);
             }
@@ -388,7 +396,7 @@ impl Perfil {
                 self.editing = true;
                 self.edit_at = Anim::new(0.3);
             }
-            if btn(ui, tx("MIS SESIONES", "MY SESSIONS"), false, "ses") && free {
+            if btn(ui, tx("MIS PARTIDAS", "MY SESSIONS"), false, "ses") && free {
                 self.sessions = Some((Anim::new(0.25), Default::default()));
             }
             if d.notices > 0 && btn(ui, tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false, "avisos") && free {
@@ -515,7 +523,7 @@ impl Perfil {
         for (i, (lab, val)) in d.stats.iter().take(4).enumerate() {
             let x = 704.0 + (i % 2) as f32 * 236.0;
             let y = 652.0 + (i / 2) as f32 * 90.0;
-            text(&app, &l, x, y, Align2::LEFT_CENTER, &lab.to_uppercase(), mono(), 12.0, 4.0, G4);
+            text_fit(&app, &l, x, y, Align2::LEFT_CENTER, &lab.to_uppercase(), mono(), 12.0, 4.0, G5, if i % 2 == 0 { 226.0 } else { 290.0 });
             text(&app, &l, x - 2.0, y + 42.0, Align2::LEFT_CENTER, val, bc(), 58.0, 0.0, B);
         }
         if d.week.len() == 7 {
@@ -646,14 +654,15 @@ impl Perfil {
         for (i, (when, what)) in d.activity.iter().take(4).enumerate() {
             let y = 796.0 + i as f32 * 42.0;
             app.line_segment([l.p(1254.0, y - 21.0), l.p(1812.0, y - 21.0)], l.stroke(1.0, G3));
-            text(&app, &l, 1254.0, y, Align2::LEFT_CENTER, &when.to_uppercase(), mono(), 12.0, 3.0, G4);
+            let w = text(&app, &l, 1254.0, y, Align2::LEFT_CENTER, &when.to_uppercase(), mono(), 12.0, 3.0, G4);
+            let tx0 = (l.inv(w.right_center()).x + 12.0).max(1324.0);
             let clip = app.with_clip_rect(l.r(1320.0, y - 20.0, 494.0, 40.0).intersect(app.clip_rect()));
-            text(&clip, &l, 1324.0, y, Align2::LEFT_CENTER, what, inter(), 18.0, 0.0, B);
+            text(&clip, &l, tx0, y, Align2::LEFT_CENTER, what, inter(), 18.0, 0.0, B);
         }
         if d.activity.is_empty() && d.mine {
             text(&app, &l, 1254.0, 796.0, Align2::LEFT_CENTER, &tx("Aún no hay actividad.", "No activity yet."), inter(), 18.0, 0.0, G4);
         }
-        if back_button(ui, &app, &l, 108.0, 990.0, &tx("[<] VOLVER", "[<] BACK")) && free {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && free {
             act = Some(Action::Back);
         }
         let mut help: Vec<(&str, String)> = vec![("I", tx("medallas", "badges"))];
@@ -691,7 +700,7 @@ impl Perfil {
         // ---- mis partidas (lista común de sesiones, zz14)
         if let Some((a, mut lista)) = self.sessions {
             let txt = super::sesiones::Textos {
-                title: tx("MIS SESIONES", "MY SESSIONS"),
+                title: tx("MIS PARTIDAS", "MY SESSIONS"),
                 note: tx("Solo lo ves tú: se guarda en este PC y no sale en tu perfil público.", "Only you see this: it's kept on this PC and isn't on your public profile."),
                 heads: [tx("CUÁNDO", "WHEN"), tx("DÓNDE Y A QUÉ", "WHERE AND WHAT"), tx("CUÁNTO", "HOW LONG"), tx("CON QUIÉN", "WITH WHOM")],
                 empty: tx("Aún no hay partidas.", "No sessions yet."),

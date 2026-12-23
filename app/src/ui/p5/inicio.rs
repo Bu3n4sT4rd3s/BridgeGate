@@ -462,7 +462,7 @@ impl Inicio {
         let (ox, orot) = (500.0 * (1.0 - k), 10.0 * (1.0 - k));
         let alpha = tp.min(1.0);
         let fade = |c: Color32| c.gamma_multiply(alpha);
-        text(p, l, x0 + ox, y0, Align2::LEFT_TOP, "// VISTA PREVIA", mono(), 16.0, 3.0, fade(G4));
+        text(p, l, x0 + ox, y0, Align2::LEFT_TOP, if en() { "// PREVIEW" } else { "// VISTA PREVIA" }, mono(), 16.0, 3.0, fade(G4));
         // tarjeta: al cambiar de opción entra girada desde la derecha (200 ms)
         let ct = (self.title_at.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0);
         let ck = if motion { back(ct) } else { 1.0 };
@@ -522,8 +522,9 @@ impl Inicio {
     fn friends_plate(&self, ui: &egui::Ui, p: &Painter, l: &Lienzo, d: &Data) -> Option<Action> {
         let (letters, head, sub, room) = &d.friends;
         let gh = galley(p, l, head, inter(), 22.0, 0.0, N);
-        let gs = galley(p, l, sub, mono(), 14.0, 1.0, G3);
         let av = if letters.is_empty() { 0.0 } else { 40.0 + (letters.len() as f32 - 1.0) * 30.0 + 16.0 };
+        // (con «Volver a…» al lado, sin llegar a su placa)
+        let gs = galley_fit(p, l, sub, mono(), 14.0, 1.0, G3, if d.back.is_some() && !*room { 336.0 - av } else { 900.0 });
         let gr = room.then(|| galley(p, l, &tx_room(), bc(), 16.0, 0.0, B));
         let text_w = (gh.size().x.max(gs.size().x)) / l.scale;
         let w = 12.0 + av + text_w + 16.0 + 12.0 + gr.as_ref().map(|g| g.size().x / l.scale + 36.0).unwrap_or(0.0) + 22.0;

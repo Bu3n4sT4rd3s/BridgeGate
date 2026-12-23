@@ -49,6 +49,12 @@ mod net;
 #[path = "../../../app/src/notas.rs"]
 #[allow(dead_code)]
 mod notas;
+#[path = "../../../app/src/ordenes.rs"]
+#[allow(dead_code)]
+mod ordenes;
+#[path = "../../../app/src/calidad.rs"]
+#[allow(dead_code)]
+mod calidad;
 #[path = "../../../app/src/room.rs"]
 #[allow(dead_code)]
 mod room;

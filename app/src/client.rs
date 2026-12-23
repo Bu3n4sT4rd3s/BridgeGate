@@ -24,7 +24,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use windows::{
     Win32::{
         Foundation::*,
@@ -72,6 +72,8 @@ struct Stats {
 enum RenderMsg {
     Config(Config),
     Frame(Frame),
+    /// Imagen del esqueleto (prototipo «Esqueleto y Detalle»).
+    Skel(net::SkelFrame),
 }
 
 /// Estado de entradas (lo usa el procedimiento de ventana).
@@ -727,6 +729,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         build: crate::update::BUILD,
         kbd: crate::win::kbd::current_klid(),
         relay: true,
+        skel: skel_wanted(),
     };
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
 
@@ -794,8 +797,10 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                 s.lock().unwrap().running = true;
             }
             crate::update::BUSY_CLIENT.store(true, Ordering::SeqCst);
+            crate::registro::begin(crate::registro::Side::Client);
             let r = net_loop(sock, tx, rx, random, hello, rtx, stats, running, player, rumble_tx, cmd_rx, shared, peer_key);
             crate::update::BUSY_CLIENT.store(false, Ordering::SeqCst);
+            crate::registro::end(crate::registro::Side::Client);
             if let Err(e) = &r {
                 error!("red: {e:#}");
             }
@@ -890,6 +895,7 @@ fn net_loop(
     peer_key: String,
 ) -> Result<()> {
     let mut lib = crate::library::LibClient::default();
+    let mut orders = crate::ordenes::Sender::default();
     // voz de los demás jugadores: un reproductor por cada uno (Windows los mezcla)
     let mut voices: HashMap<u32, crate::win::audio::Player> = HashMap::new();
     // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
@@ -915,6 +921,18 @@ fn net_loop(
     let mut buf = vec![0u8; 2048];
     let mut configured: Option<Config> = None;
     let mut reasm = Reassembler::default();
+    // esqueleto (prototipo): paquetes, cadena y pérdidas provocadas para probar
+    let mut skel_rx = net::SkelReceiver::default();
+    let mut skel_chain = crate::esqueleto::Chain::default();
+    let mut loss_sim = crate::esqueleto::LossSim::from_env();
+    if loss_sim.is_some() {
+        warn!("prueba: se tiran a propósito paquetes del vídeo (PUENTE_PERDIDA_DETALLE)");
+    }
+    // (y de las órdenes de la partida y el chat: `PUENTE_PERDIDA_ORDENES`, mismo formato)
+    let mut order_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ORDENES", 0x1234_5678_9ABC_DEF1);
+    if order_loss.is_some() {
+        warn!("prueba: se tiran a propósito órdenes de la partida (PUENTE_PERDIDA_ORDENES)");
+    }
     let mut last_hello = Instant::now() - Duration::from_secs(1);
     let mut last_ping = Instant::now() - Duration::from_secs(1);
     // Pérdidas de vídeo: recuperar sin keyframe si el host sabe; si no, pedir keyframe.
@@ -932,7 +950,7 @@ fn net_loop(
     let mut relay = crate::relevo::Relay::default();
     let mut fb_burst = 0u16;
     let mut frames_lost_sent = 0u64;
-    let mut delay = QueueDelay::default();
+    let mut delay = net::QueueDelay::default();
     let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
 
     while running.load(Ordering::Relaxed) {
@@ -1008,8 +1026,11 @@ fn net_loop(
                 let _ = sock.send(&out);
             }
             for rc in std::mem::take(&mut *ROOM_OUT.lock().unwrap()) {
-                tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out);
-                let _ = sock.send(&out);
+                let p = serde_json::to_vec(&rc).unwrap_or_default();
+                if !orders.push(kind::ROOM_CMD, &p) {
+                    tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
             }
             if FIX_IMAGE.swap(false, Ordering::SeqCst) {
                 tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
@@ -1022,18 +1043,25 @@ fn net_loop(
                 }
             }
             for t in std::mem::take(&mut *CHAT_OUT.lock().unwrap()) {
-                tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
-                let _ = sock.send(&out);
+                if !orders.push(kind::CHAT, t.as_bytes()) {
+                    tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
+                    let _ = sock.send(&out);
+                }
             }
             while let Ok(c) = cmd_rx.try_recv() {
                 if let crate::library::Cmd::Chat(t) = &c {
-                    tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
-                    let _ = sock.send(&out);
+                    if !orders.push(kind::CHAT, t.as_bytes()) {
+                        tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
+                        let _ = sock.send(&out);
+                    }
                     continue;
                 }
                 if let crate::library::Cmd::Room(rc) = &c {
-                    tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(rc).unwrap_or_default(), &mut out);
-                    let _ = sock.send(&out);
+                    let p = serde_json::to_vec(rc).unwrap_or_default();
+                    if !orders.push(kind::ROOM_CMD, &p) {
+                        tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
+                        let _ = sock.send(&out);
+                    }
                     continue;
                 }
                 if let crate::library::Cmd::SendFile(path) = &c {
@@ -1121,8 +1149,19 @@ fn net_loop(
             }
             if LOCK_PADS_REQ.swap(false, Ordering::SeqCst) {
                 let rc = crate::room::RoomCmd::LockPads { on: !PADS_LOCKED.load(Ordering::SeqCst) };
-                tx.lock().unwrap().seal(kind::ROOM_CMD, &serde_json::to_vec(&rc).unwrap_or_default(), &mut out);
-                let _ = sock.send(&out);
+                let p = serde_json::to_vec(&rc).unwrap_or_default();
+                if !orders.push(kind::ROOM_CMD, &p) {
+                    tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
+            }
+            if let Some(p) = orders.poll(now) {
+                if order_loss.as_mut().is_some_and(|l| l.drop_packet()) {
+                    warn!("prueba: orden de la partida tirada a propósito");
+                } else {
+                    tx.lock().unwrap().seal(kind::ORDER, &p, &mut out);
+                    let _ = sock.send(&out);
+                }
             }
             if let Some(p) = lib.pending_packet(now) {
                 tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
@@ -1224,6 +1263,10 @@ fn net_loop(
             (kind::VIDEO, p)
         } else {
             let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
+            // (prueba: pérdidas provocadas en el detalle; cuentan como pérdidas de la red)
+            if k == kind::VIDEO && loss_sim.as_mut().is_some_and(|l| l.drop_packet()) {
+                continue;
+            }
             // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
             let seq = rx.last_seq;
             if seq > max_seq {
@@ -1281,16 +1324,17 @@ fn net_loop(
                 }
             }
             kind::VIDEO if configured.is_some() => match {
-                if let Some((h, _)) = net::FragHeader::read(payload) {
-                    delay.on_packet(net::mono_us(), h.send_us);
-                }
+                delay.on_video(net::mono_us(), payload);
                 reasm.push(payload)
             } {
                 Reassembled::Frame => {
                     stats.fec_recovered.store(reasm.fec_recovered, Ordering::Relaxed);
                     while let Some(f) = reasm.ready.pop_front() {
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
-                        crate::win::clip::push_video(f.key, &f.data);
+                        if crate::win::clip::push_video(f.key, &f.data) {
+                            tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
+                            let _ = sock.send(&out);
+                        }
                         let _ = render.send(RenderMsg::Frame(f));
                     }
                 }
@@ -1300,6 +1344,21 @@ fn net_loop(
                 }
                 Reassembled::Nothing => {}
             },
+            kind::SKEL if configured.as_ref().is_some_and(|c| c.skel_kbps > 0) => {
+                for f in skel_rx.push(payload) {
+                    match skel_chain.push(f.id, f.key, net::mono_us()) {
+                        crate::esqueleto::Step::Decode => {
+                            let _ = render.send(RenderMsg::Skel(f));
+                        }
+                        crate::esqueleto::Step::Skip { ask } => {
+                            if ask {
+                                tx.lock().unwrap().seal(kind::SKEL_KEY, &[], &mut out);
+                                let _ = sock.send(&out);
+                            }
+                        }
+                    }
+                }
+            }
             kind::RELAY => {
                 if relay.on_msg(payload, &tx, &sock) {
                     reasm.restart();
@@ -1339,6 +1398,7 @@ fn net_loop(
                     Some(payload.to_vec())
                 };
                 if let Some(v) = whole.and_then(|d| serde_json::from_slice::<crate::room::RoomView>(&d).ok()) {
+                    orders.acks = v.orders;
                     PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
                     *ROOM_LAST.lock().unwrap() = Some(v.clone());
                     let (full, short) = badge_for(&v);
@@ -1449,6 +1509,7 @@ fn net_loop(
                     }
                 }
             }
+            kind::ORDER_ACK => orders.ack(payload),
             kind::FILE_ACK if payload.len() >= 8 => {
                 files.ack(payload);
             }
@@ -1624,47 +1685,6 @@ fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, tx: &Mutex<Cry
     }
 }
 
-/// Retraso de cola: cuánto más tardan ahora los frames que el mínimo de los últimos ~10 s.
-/// (No hace falta sincronizar relojes: el desfase entre PCs es constante y se cancela.)
-#[derive(Default)]
-struct QueueDelay {
-    min_cur: Option<i64>,
-    min_prev: Option<i64>,
-    window_start: Option<Instant>,
-    sum: i64,
-    n: i64,
-}
-
-impl QueueDelay {
-    /// Cada paquete: llegada (reloj del cliente) − salida real (reloj del host). Mide solo la red.
-    fn on_packet(&mut self, now_client_us: u64, sent_host_us: u64) {
-        let rel = now_client_us as i64 - sent_host_us as i64;
-        if self.window_start.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
-            self.min_prev = self.min_cur;
-            self.min_cur = None;
-            self.window_start = Some(Instant::now());
-        }
-        self.min_cur = Some(self.min_cur.map_or(rel, |m| m.min(rel)));
-        self.sum += rel;
-        self.n += 1;
-    }
-
-    fn take_queue_delay_us(&mut self) -> u32 {
-        let base = match (self.min_cur, self.min_prev) {
-            (Some(a), Some(b)) => a.min(b),
-            (Some(a), None) => a,
-            _ => return 0,
-        };
-        if self.n == 0 {
-            return 0;
-        }
-        let avg = self.sum / self.n;
-        self.sum = 0;
-        self.n = 0;
-        (avg - base).clamp(0, u32::MAX as i64) as u32
-    }
-}
-
 enum AnyRenderer {
     Gpu(Renderer),
     Gdi(win::render::GdiRenderer),
@@ -1681,6 +1701,99 @@ impl AnyRenderer {
         match self {
             Self::Gpu(r) => r.render(f),
             Self::Gdi(r) => r.render(f),
+        }
+    }
+
+    fn render_skel(&mut self, f: &ffmpeg_sys_next::AVFrame) -> Result<()> {
+        match self {
+            Self::Gpu(r) => r.render_skel(f),
+            Self::Gdi(r) => r.render(f),
+        }
+    }
+}
+
+/// Copia propia de una imagen decodificada (el decodificador reutiliza la suya en la siguiente).
+struct OwnedFrame(*mut ffmpeg_sys_next::AVFrame);
+
+impl OwnedFrame {
+    fn clone_of(f: &ffmpeg_sys_next::AVFrame) -> Option<Self> {
+        let p = unsafe { ffmpeg_sys_next::av_frame_clone(f) };
+        (!p.is_null()).then_some(Self(p))
+    }
+
+    fn get(&self) -> &ffmpeg_sys_next::AVFrame {
+        unsafe { &*self.0 }
+    }
+}
+
+impl Drop for OwnedFrame {
+    fn drop(&mut self) {
+        unsafe { ffmpeg_sys_next::av_frame_free(&mut self.0) }
+    }
+}
+
+/// Última imagen pintada (para `Awake`).
+static SHOWN_US: AtomicU64 = AtomicU64::new(0);
+
+/// Tras pintar una imagen (detalle o esqueleto) de la captura `capture_us`: latencia, medidas y tirones.
+fn presented(stats: &Stats, capture_us: u64, tr: u64) {
+    SHOWN_US.store(win::now_us(), Ordering::Relaxed);
+    FIRST_SHOWN.store(true, Ordering::SeqCst);
+    RENDER_MAX_US.fetch_max((win::now_us() - tr).max(0) as u64, Ordering::Relaxed);
+    let offset = stats.offset_us.load(Ordering::Relaxed);
+    let e2e = win::now_us() as i64 + offset - capture_us as i64;
+    if (0..2_000_000).contains(&e2e) {
+        stats.e2e_sum.fetch_add(e2e as u64, Ordering::Relaxed);
+        stats.e2e_n.fetch_add(1, Ordering::Relaxed);
+    }
+    stats.presented.fetch_add(1, Ordering::Relaxed);
+    if MEASURING.load(Ordering::Relaxed) {
+        if let Some(m) = MEASURE.lock().unwrap().as_mut() {
+            m.frame(win::now_us(), Some(e2e));
+        }
+    }
+    // (huecos entre imágenes: los tirones que se notan)
+    let now = win::now_us();
+    let prev = LAST_PRESENT_US.swap(now, Ordering::Relaxed);
+    if prev > 0 {
+        let gap = now.saturating_sub(prev);
+        MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
+        if gap > 100_000 {
+            FREEZES.fetch_add(1, Ordering::Relaxed);
+            // (los que se notan de verdad, uno a uno y con su hora; como mucho uno cada 2 s)
+            static SAID_US: AtomicU64 = AtomicU64::new(0);
+            if gap > 250_000 && now.saturating_sub(SAID_US.load(Ordering::Relaxed)) > 2_000_000 {
+                SAID_US.store(now, Ordering::Relaxed);
+                info!("tirón: {} ms sin imagen nueva (hueco máx al llegar por la red en estos segundos: {} ms · pintar máx {:.1} ms)", gap / 1000, ARR_GAP_US.load(Ordering::Relaxed) / 1000, RENDER_MAX_US.load(Ordering::Relaxed) as f64 / 1000.0);
+            }
+        }
+    }
+}
+
+/// Mientras se ve el vídeo, que Windows no apague ni atenúe la pantalla ni se duerma: jugando solo con
+/// el mando no hay teclas ni ratón y, a los 3 min, saltaba el ahorro y cada pintado se quedaba parado
+/// ~0,5 s en la gráfica. (El permiso es del hilo: al acabar la sesión se va solo.)
+#[derive(Default)]
+struct Awake {
+    on: bool,
+    checked_us: u64,
+}
+
+impl Awake {
+    fn tick(&mut self, hwnd: HWND, last_present_us: u64) {
+        use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+        use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let now = win::now_us();
+        if now.saturating_sub(self.checked_us) < 2_000_000 {
+            return;
+        }
+        self.checked_us = now;
+        let seen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        let want = seen && last_present_us > 0 && now.saturating_sub(last_present_us) < 30_000_000;
+        if want != self.on {
+            unsafe { SetThreadExecutionState(if want { ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+            info!("pantalla siempre encendida mientras se ve el vídeo: {}", if want { "sí" } else { "no" });
+            self.on = want;
         }
     }
 }
@@ -1705,14 +1818,21 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     };
     let hw = if matches!(renderer, AnyRenderer::Gdi(_)) { None } else { hw };
     let mut decoder: Option<Decoder> = None;
+    // Esqueleto (prototipo): su decodificador (CPU), la última imagen y cuándo pintarla.
+    let mut skel_dec: Option<Decoder> = None;
+    let mut skel_img: Option<(u64, OwnedFrame)> = None;
+    let mut presenter = crate::esqueleto::Presenter::default();
 
+    let mut awake = Awake::default();
     while running.load(Ordering::Relaxed) {
-        let msg = match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(m) => m,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+        awake.tick(hwnd, SHOWN_US.load(Ordering::Relaxed));
+        let now = win::now_us().max(0) as u64;
+        let wait = presenter.deadline().map_or(100_000, |d| d.saturating_sub(now).clamp(500, 100_000));
+        let mut msgs = match rx.recv_timeout(Duration::from_micros(wait)) {
+            Ok(m) => vec![m],
+            Err(mpsc::RecvTimeoutError::Timeout) => Vec::new(),
             Err(_) => break,
         };
-        let mut msgs = vec![msg];
         msgs.extend(rx.try_iter());
         let last_frame = msgs.iter().rposition(|m| matches!(m, RenderMsg::Frame(_)));
         // (llegadas: el hueco entre imágenes que llegan completas, antes de decodificar; y las que
@@ -1734,6 +1854,30 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     renderer.reset_decoder_views();
                     drop(decoder.take()); // liberar la GPU antes de crear el nuevo
                     decoder = Some(Decoder::new(hw.as_ref(), &cfg.codec)?);
+                    skel_dec = None;
+                    skel_img = None;
+                    if cfg.skel_kbps > 0 {
+                        match Decoder::new(None, "h264") {
+                            Ok(d) => {
+                                info!("esqueleto: {} kbps", cfg.skel_kbps);
+                                skel_dec = Some(d);
+                            }
+                            Err(e) => warn!("esqueleto: sin decodificador ({e:#})"),
+                        }
+                    }
+                }
+                RenderMsg::Skel(f) => {
+                    let Some(dec) = skel_dec.as_mut() else { continue };
+                    match dec.decode(&f.data) {
+                        Ok(Some(frame)) => {
+                            if let Some(own) = OwnedFrame::clone_of(frame) {
+                                skel_img = Some((f.capture_us, own));
+                                presenter.on_skel(f.capture_us, win::now_us().max(0) as u64);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => debug!("esqueleto: {e:#}"),
+                    }
                 }
                 RenderMsg::Frame(f) => {
                     let Some(dec) = decoder.as_mut() else { continue };
@@ -1749,7 +1893,9 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     stats.dec_sum.fetch_add(win::now_us() - t0, Ordering::Relaxed);
                     // Hay que decodificar todos (los P-frames dependen de los anteriores), pero
                     // solo se presenta el último: si nos retrasamos, se salta imagen, no se acumula retraso.
-                    if Some(i) == last_frame {
+                    // (y no si ya se pintó el esqueleto de una captura más nueva)
+                    // (el orden por captura solo con el esqueleto: sin él, todo como siempre)
+                    if Some(i) == last_frame && (skel_dec.is_none() || presenter.on_detail(f.capture_us, win::now_us().max(0) as u64)) {
                         stats.hw_decode.store(Decoder::is_hardware(frame), Ordering::Relaxed);
                         let tr = win::now_us();
                         if OPENING.load(Ordering::SeqCst) {
@@ -1759,27 +1905,28 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                             warn!("render: {e:#}");
                             continue;
                         }
-                        FIRST_SHOWN.store(true, Ordering::SeqCst);
-                        RENDER_MAX_US.fetch_max((win::now_us() - tr).max(0) as u64, Ordering::Relaxed);
-                        let offset = stats.offset_us.load(Ordering::Relaxed);
-                        let e2e = win::now_us() as i64 + offset - f.capture_us as i64;
-                        if (0..2_000_000).contains(&e2e) {
-                            stats.e2e_sum.fetch_add(e2e as u64, Ordering::Relaxed);
-                            stats.e2e_n.fetch_add(1, Ordering::Relaxed);
-                        }
-                        stats.presented.fetch_add(1, Ordering::Relaxed);
-                        // (huecos entre imágenes: los tirones que se notan)
-                        let now = win::now_us();
-                        let prev = LAST_PRESENT_US.swap(now, Ordering::Relaxed);
-                        if prev > 0 {
-                            let gap = now.saturating_sub(prev);
-                            MAX_GAP_US.fetch_max(gap, Ordering::Relaxed);
-                            if gap > 100_000 {
-                                FREEZES.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
+                        presented(&stats, f.capture_us, tr);
                     }
                 }
+            }
+        }
+        // ¿el detalle no ha llegado a tiempo? el esqueleto
+        if let Some(cap) = presenter.due(win::now_us().max(0) as u64)
+            && let Some((c, img)) = skel_img.as_ref()
+            && *c == cap
+            && !OPENING.load(Ordering::SeqCst)
+            && !SKEL_OFF.load(Ordering::Relaxed)
+        {
+            let tr = win::now_us();
+            match renderer.render_skel(img.get()) {
+                Ok(()) => {
+                    SKEL_SHOWN.fetch_add(1, Ordering::Relaxed);
+                    if MEASURING.load(Ordering::Relaxed) {
+                        SKEL_MEASURED.fetch_add(1, Ordering::Relaxed);
+                    }
+                    presented(&stats, cap, tr);
+                }
+                Err(e) => warn!("render del esqueleto: {e:#}"),
             }
         }
     }
@@ -2453,6 +2600,12 @@ static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static RENDER_MAX_US: AtomicU64 = AtomicU64::new(0);
 static MAX_GAP_US: AtomicU64 = AtomicU64::new(0);
 static FREEZES: AtomicU64 = AtomicU64::new(0);
+/// Imágenes del esqueleto pintadas (prototipo).
+static SKEL_SHOWN: AtomicU64 = AtomicU64::new(0);
+/// Prueba: no pintar el esqueleto aunque llegue (para comparar con y sin en la misma conexión).
+static SKEL_OFF: AtomicBool = AtomicBool::new(false);
+/// Esqueletos pintados durante la medida de la prueba.
+static SKEL_MEASURED: AtomicU64 = AtomicU64::new(0);
 
 fn update_title(hwnd: HWND) {
     static PREV: Mutex<(u64, u64, u64, u64, u64)> = Mutex::new((0, 0, 0, 0, 0));
@@ -2562,17 +2715,22 @@ fn update_title(hwnd: HWND) {
         *at = Some(std::time::Instant::now());
         let gap = MAX_GAP_US.swap(0, Ordering::Relaxed) as f64 / 1000.0;
         let fr = FREEZES.swap(0, Ordering::Relaxed);
+        let sk = SKEL_SHOWN.swap(0, Ordering::Relaxed);
+        let skel_txt = if cfg.as_ref().is_some_and(|c| c.skel_kbps > 0) { format!(" · esqueleto pintado {sk} veces") } else { String::new() };
         // (también al PC2: así su registro dice cómo le va a cada invitado, sin tener su registro)
         let net_ms = s.rtt_us.load(Ordering::Relaxed) as f64 / 2000.0;
         let summary = format!(
-            "latencia {e2e:.0} ms · red {net_ms:.0} ms · decod {dec:.1} ms · {fps} fps · {mbps:.1} Mbps · pérdida {:.1} % · pintar máx {:.1} ms · pantalla {} Hz",
+            "latencia {e2e:.0} ms · red {net_ms:.0} ms · decod {dec:.1} ms · {fps} fps · {mbps:.1} Mbps · pérdida {:.1} % · pintar máx {:.1} ms · pantalla {} Hz{skel_txt}",
             s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
             RENDER_MAX_US.load(Ordering::Relaxed) as f64 / 1000.0,
             screen_refresh_hz()
         );
         send_stats(&summary);
+        if let Some(c) = &cfg {
+            crate::registro::tick(crate::registro::Side::Client, crate::registro::Tick { fps: fps as f64, mbps, ms: e2e, loss: s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0, gap_ms: gap, freezes: fr, size: (c.width, c.height) });
+        }
         info!(
-            "vídeo recibido: {fps} fps · {mbps:.1} Mbps · latencia {e2e:.0} ms · decod {dec:.1} ms · pérdida {:.1} % · FEC salvó {} · perdidos {} · hueco máx {gap:.0} ms · {fr} tirones (>100 ms) en 10 s · pantalla {} Hz",
+            "vídeo recibido: {fps} fps · {mbps:.1} Mbps · latencia {e2e:.0} ms · decod {dec:.1} ms · pérdida {:.1} % · FEC salvó {} · perdidos {} · hueco máx {gap:.0} ms · {fr} tirones (>100 ms) en 10 s · pantalla {} Hz{skel_txt}",
             s.loss_permille.load(Ordering::Relaxed) as f64 / 10.0,
             s.fec_recovered.load(Ordering::Relaxed),
             s.lost.load(Ordering::Relaxed),
@@ -2591,6 +2749,12 @@ fn update_title(hwnd: HWND) {
 // ---------------------------------------------------------------- autoprueba
 
 /// Autoprueba en marcha (PC1 y PC2 en el mismo Windows de GitHub).
+/// Prototipo «Esqueleto y Detalle» (opción oculta): `PUENTE_ESQUELETO=1` o el archivo
+/// `C:\ProgramData\Puente\esqueleto`.
+pub fn skel_wanted() -> bool {
+    std::env::var("PUENTE_ESQUELETO").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("esqueleto").exists())
+}
+
 pub fn test_mode() -> bool {
     std::env::var_os("PUENTE_PRUEBA").is_some()
 }
@@ -2607,6 +2771,31 @@ pub fn test_input(ev: InputEvent) {
     if let Some(i) = INPUT.get() {
         i.lock().unwrap().push(ev);
     }
+}
+
+/// Autoprueba: medida del vídeo presentado (latencia por percentiles y tirones).
+static MEASURING: AtomicBool = AtomicBool::new(false);
+static MEASURE: Mutex<Option<net::VideoMeter>> = Mutex::new(None);
+
+pub fn test_measure_start() {
+    *MEASURE.lock().unwrap() = Some(net::VideoMeter::default());
+    SKEL_MEASURED.store(0, Ordering::SeqCst);
+    MEASURING.store(true, Ordering::SeqCst);
+}
+
+/// Prueba: pintar o no el esqueleto (se sigue recibiendo igual).
+pub fn test_skel_paint(on: bool) {
+    SKEL_OFF.store(!on, Ordering::SeqCst);
+}
+
+/// Esqueletos pintados en la medida en curso.
+pub fn test_skel_measured() -> u64 {
+    SKEL_MEASURED.load(Ordering::SeqCst)
+}
+
+pub fn test_measure_stop() -> Option<net::VideoMeter> {
+    MEASURING.store(false, Ordering::SeqCst);
+    MEASURE.lock().unwrap().take()
 }
 
 /// Autoprueba: guarda en PNG lo que se ve en la ventana de vídeo y devuelve la fracción de píxeles

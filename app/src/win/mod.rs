@@ -12,6 +12,7 @@ pub mod crash;
 pub mod desktop;
 pub mod diag;
 pub mod encode;
+pub mod esqueleto;
 pub mod nvenc;
 mod diag_video;
 mod nvenc_sys;
@@ -208,3 +209,35 @@ pub fn av_err(code: i32) -> String {
 
 /// EAGAIN de FFmpeg (AVERROR(EAGAIN)) sin depender de constantes de libc.
 pub const AVERROR_EAGAIN: i32 = -11;
+
+thread_local! {
+    /// Paso por el que va el bucle de vídeo de este hilo (para el vigía de host.rs).
+    static STEP: std::sync::Arc<std::sync::atomic::AtomicU8> = Default::default();
+}
+
+pub fn step(n: u8) {
+    STEP.with(|s| s.store(n, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// El contador de pasos de este hilo, para mirarlo desde otro.
+pub fn step_of_thread() -> std::sync::Arc<std::sync::atomic::AtomicU8> {
+    STEP.with(|s| s.clone())
+}
+
+pub fn step_name(n: u8) -> &'static str {
+    match n {
+        0 => "esperar imagen o cambiar de captura",
+        1 => "preparar",
+        2 => "pedir superficie",
+        3 => "convertir",
+        4 => "NVENC: registrar",
+        5 => "NVENC: codificar",
+        6 => "NVENC: recoger",
+        7 => "NVENC: soltar",
+        8 => "sonda de la prueba",
+        9 => "esqueleto",
+        10 => "enviar",
+        11 => "cursor",
+        _ => "?",
+    }
+}

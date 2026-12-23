@@ -335,7 +335,7 @@ impl App {
         let notices = self.avisos_items().iter().filter(|i| i.unread).count();
         let back = self.sesion.as_ref().filter(|s| s.viva()).map(|s| {
             let g = s.estado.lock().unwrap().status.clone();
-            let sub = if matches!(g.state.as_str(), "abriendo" | "jugando") { g.name.clone() } else { tx("sesión abierta", "session open") };
+            let sub = if matches!(g.state.as_str(), "abriendo" | "jugando") { g.name.clone() } else { tx("sala abierta", "room open") };
             (if p5::en() { format!("Back to {}", s.peer_name) } else { format!("Volver a {}", s.peer_name) }, sub)
         });
         let data = p5::inicio::Data {
@@ -366,7 +366,7 @@ impl App {
                 Some(p5::inicio::movil::Atajo::Micro) => {
                     let mut c = crate::cfg::get();
                     c.voice_default = !c.voice_default;
-                    self.aviso = Some((if c.voice_default { tx("MICRO ACTIVADO EN LAS PARTIDAS", "MIC ON IN GAMES") } else { tx("MICRO DESACTIVADO EN LAS PARTIDAS", "MIC OFF IN GAMES") }, Instant::now()));
+                    self.aviso = Some((if c.voice_default { tx("MICRO ACTIVADO EN LAS SALAS", "MIC ON IN ROOMS") } else { tx("MICRO DESACTIVADO EN LAS SALAS", "MIC OFF IN ROOMS") }, Instant::now()));
                     crate::cfg::set(c);
                 }
                 None => {}

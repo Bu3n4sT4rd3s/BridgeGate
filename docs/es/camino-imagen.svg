@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1240" width="1600" height="1240" font-family="'Barlow Condensed','Arial Narrow',sans-serif">
+<defs><pattern id="r" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)"><rect width="14" height="14" fill="#141414"/><rect width="6" height="14" fill="#1c1c1c"/></pattern>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2f0eb"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a6a6a6"/></marker></defs>
+<rect width="1600" height="1240" fill="url(#r)"/>
+<text x="42" y="66" fill="#a6a6a6" font-size="28" font-family="'Share Tech Mono',monospace" text-anchor="start" letter-spacing="5">// DEL PC AL QUE JUEGA</text>
+<text x="40" y="146" fill="#f2f0eb" font-size="80" font-weight="800" font-style="italic" text-anchor="start">EL CAMINO DE UNA IMAGEN</text>
+<polygon points="62,226 514,216 504,556 52,566" fill="#3a3a3a"/>
+<polygon points="48,212 500,204 492,552 40,560" fill="#f2f0eb"/>
+<text x="74" y="316" fill="#141414" font-size="110" font-weight="800" font-style="italic" text-anchor="start">1</text>
+<g transform="translate(348,232) scale(1.05)"><rect x="4" y="10" width="112" height="78" rx="4" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" opacity=".45" stroke-dasharray="10 9"/><rect x="24" y="28" width="68" height="44" fill="#141414"/><path d="M46 38L72 50L46 62Z" fill="#f2f0eb"/></g>
+<text x="74" y="394" fill="#141414" font-size="60" font-weight="800" font-style="italic" text-anchor="start">CAPTURA</text>
+<text x="74" y="440" fill="#333" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">solo la ventana del</text>
+<text x="74" y="480" fill="#333" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">juego, en la memoria</text>
+<text x="74" y="520" fill="#333" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">de la gráfica</text>
+<path d="M510 382H558" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<polygon points="572,212 1024,204 1016,552 564,560" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="598" y="316" fill="#f2f0eb" font-size="110" font-weight="800" font-style="italic" text-anchor="start">2</text>
+<g transform="translate(872,232) scale(1.05)"><rect x="22" y="22" width="56" height="56" rx="4" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M34 22V8M34 78V92M22 34H8M78 34H92" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M50 22V8M50 78V92M22 50H8M78 50H92" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M66 22V8M66 78V92M22 66H8M78 66H92" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M36 40L46 50L36 60M64 40L54 50L64 60" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="598" y="394" fill="#f2f0eb" font-size="60" font-weight="800" font-style="italic" text-anchor="start">CODIFICACIÓN</text>
+<text x="598" y="440" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">la gráfica comprime:</text>
+<text x="598" y="480" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">HEVC, H.264 o AV1</text>
+<path d="M1034 382H1082" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<polygon points="1096,212 1548,204 1540,552 1088,560" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="1122" y="316" fill="#f2f0eb" font-size="110" font-weight="800" font-style="italic" text-anchor="start">3</text>
+<g transform="translate(1382,232) scale(1.05)"><rect x="0" y="36" width="22" height="28" fill="#f2f0eb"/><rect x="34" y="36" width="22" height="28" fill="#f2f0eb"/><rect x="68" y="36" width="22" height="28" fill="#f2f0eb"/><rect x="102" y="36" width="22" height="28" fill="#f2f0eb"/><path d="M0 82H124" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" opacity=".5"/></g>
+<text x="1122" y="394" fill="#f2f0eb" font-size="60" font-weight="800" font-style="italic" text-anchor="start">ENVÍO</text>
+<text x="1122" y="440" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">paquetes repartidos</text>
+<text x="1122" y="480" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">en el tiempo,</text>
+<text x="1122" y="520" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">cifrados, por UDP</text>
+<polygon points="48,642 500,634 492,982 40,990" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="74" y="746" fill="#f2f0eb" font-size="110" font-weight="800" font-style="italic" text-anchor="start">4</text>
+<g transform="translate(348,662) scale(1.05)"><circle cx="16" cy="70" r="12" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="104" cy="70" r="12" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="60" cy="20" r="12" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6 7"/><path d="M30 70H90" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M25 60L50 30M70 30L95 60" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" opacity=".5" stroke-dasharray="4 11"/></g>
+<text x="74" y="824" fill="#f2f0eb" font-size="60" font-weight="800" font-style="italic" text-anchor="start">RED</text>
+<text x="74" y="870" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">local, directa o</text>
+<text x="74" y="910" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">por relevo</text>
+<path d="M510 812H558" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<polygon points="572,642 1024,634 1016,982 564,990" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="598" y="746" fill="#f2f0eb" font-size="110" font-weight="800" font-style="italic" text-anchor="start">5</text>
+<g transform="translate(872,662) scale(1.05)"><rect x="22" y="22" width="56" height="56" rx="4" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M34 22V8M34 78V92M22 34H8M78 34H92" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M50 22V8M50 78V92M22 50H8M78 50H92" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M66 22V8M66 78V92M22 66H8M78 66H92" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M46 40L36 50L46 60M54 40L64 50L54 60" fill="none" stroke="#f2f0eb" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="598" y="824" fill="#f2f0eb" font-size="60" font-weight="800" font-style="italic" text-anchor="start">DECODIFICACIÓN</text>
+<text x="598" y="870" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">en la gráfica</text>
+<text x="598" y="910" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">del que juega</text>
+<path d="M1034 812H1082" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<polygon points="1110,656 1562,646 1552,986 1100,996" fill="#3a3a3a"/>
+<polygon points="1096,642 1548,634 1540,982 1088,990" fill="#f2f0eb"/>
+<text x="1122" y="746" fill="#141414" font-size="110" font-weight="800" font-style="italic" text-anchor="start">6</text>
+<g transform="translate(1396,662) scale(1.05)"><rect x="4" y="8" width="112" height="68" rx="4" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/><path d="M60 76V92M36 94H84" fill="none" stroke="#141414" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/></g>
+<text x="1122" y="824" fill="#141414" font-size="60" font-weight="800" font-style="italic" text-anchor="start">PANTALLA</text>
+<text x="1122" y="870" fill="#333" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">siempre la imagen</text>
+<text x="1122" y="910" fill="#333" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">más reciente</text>
+<path d="M1322 564V584H274V630" fill="none" stroke="#f2f0eb" stroke-width="8" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M1552 1120H56" fill="none" stroke="#a6a6a6" stroke-width="8" stroke-linejoin="round" marker-end="url(#g)"/>
+<text x="110" y="1094" fill="#f2f0eb" font-size="48" font-weight="800" font-style="italic" text-anchor="start">LA VUELTA</text>
+<text x="320" y="1092" fill="#a6a6a6" font-size="38" font-family="'Share Tech Mono',monospace" text-anchor="start">mandos · teclado · ratón · micrófono</text>
+<text x="110" y="1180" fill="#a6a6a6" font-size="32" font-family="'Share Tech Mono',monospace" text-anchor="start">mientras la imagen va, tus controles y tu voz vuelven</text>
+</svg>

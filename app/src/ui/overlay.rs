@@ -235,7 +235,7 @@ impl App {
             add("vd", Row::Switch { title: t("Pantalla virtual", "Virtual display"), help: t("Una pantalla invisible en el otro PC con tu resolución, aunque sus monitores sean otros.", "An invisible screen on the other PC at your resolution, whatever its monitors."), on: backend::virtual_display() });
             let k = backend::sensitivity() as f32;
             add("sens", Row::Chips { title: t("Sensibilidad del ratón", "Mouse sensitivity"), help: if (k - 1.0).abs() < 0.01 { t("Igual que en este PC.", "Same as on this PC.") } else { format!("{k:.2}×") }, opts: SENS.iter().map(|s| format!("{s}×")).collect(), cur: SENS.iter().enumerate().min_by(|a, b| (a.1 - k).abs().total_cmp(&(b.1 - k).abs())).map(|(i, _)| i).unwrap_or(2) });
-            add("stats", Row::Switch { title: t("Estadísticas encima del vídeo", "Stats over the video"), help: "CTRL + MAYÚS + I".into(), on: backend::stats_overlay() });
+            add("stats", Row::Switch { title: t("Estadísticas encima del vídeo", "Stats over the video"), help: t("CTRL + MAYÚS + I", "CTRL + SHIFT + I"), on: backend::stats_overlay() });
             add("", Row::Group(t("CALIDAD", "QUALITY")));
             let qhelp = if backend::pc_quality_own() { t("Este PC tiene su propia calidad, que manda sobre esta.", "This PC has its own quality, which overrides this.") } else { String::new() };
             add("q_mode", Row::Chips { title: t("Calidad", "Quality"), help: qhelp, opts: vec![t("AUTOMÁTICA", "AUTOMATIC"), t("A MANO", "MANUAL")], cur: self.prof.manual_quality.is_some() as usize });
@@ -271,14 +271,14 @@ impl App {
                 add("", Row::Info { title: a, value: b });
             }
         } else if tab == 4 {
-            add("back", Row::Button { title: t("Volver a Bridge;Gate", "Back to Bridge;Gate"), help: t("El vídeo se minimiza. Para volver aquí: «Volver a la partida».", "The video is minimized. To come back: «Back to the game»."), label: t("VOLVER", "GO") });
+            add("back", Row::Button { title: t("Volver a Bridge;Gate", "Back to Bridge;Gate"), help: t("El vídeo se minimiza. Para volver aquí: «Volver a la partida».", "The video is minimized. To come back: «Back to the session»."), label: t("VOLVER", "GO") });
             if matches!(status.state.as_str(), "abriendo" | "jugando") {
                 add("ctl", Row::Button { title: t("Abrir mis controles del juego", "Open my game controls"), help: status.name.clone(), label: t("ABRIR", "OPEN") });
             }
             if !host {
                 add("pause", Row::Switch { title: t("Pausa de entrada", "Input pause"), help: t("El juego no recibe nada de tu teclado, ratón ni mando.", "The game gets nothing from your keyboard, mouse or controller."), on: backend::input_paused() });
             }
-            add("disc", Row::Danger { title: if host { t("Terminar sesión", "End session") } else { t("Desconectar", "Disconnect") }, help: if host { t("Los que se hayan unido saldrán.", "Everyone who joined will leave.") } else { String::new() }, label: if host { t("TERMINAR", "END") } else { t("DESCONECTAR", "DISCONNECT") } });
+            add("disc", Row::Danger { title: if host { t("Terminar sala", "End room") } else { t("Desconectar", "Disconnect") }, help: if host { t("Los que se hayan unido saldrán.", "Everyone who joined will leave.") } else { String::new() }, label: if host { t("TERMINAR", "END") } else { t("DESCONECTAR", "DISCONNECT") } });
         } else if tab == 6 {
             let friends: Vec<String> = crate::account::info().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).map(|f| f.name.clone()).collect()).unwrap_or_default();
             let friends = if friends.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() { vec!["ANA".to_string(), "KAI".to_string()] } else { friends };

@@ -30,6 +30,11 @@ static MAP: Mutex<Vec<(u16, u16)>> = Mutex::new(Vec::new());
 static GAME_FG: AtomicBool = AtomicBool::new(false);
 /// La O se ha soltado desde el último Ctrl+Mayús+O (si no, es la misma pulsación: no cuenta).
 static O_UP: AtomicBool = AtomicBool::new(true);
+/// Atajos que otro programa ya tenía registrados (RegisterHotKey falla): los detecta el gancho.
+static HOOK_O: AtomicBool = AtomicBool::new(false);
+static HOOK_B: AtomicBool = AtomicBool::new(false);
+/// La B se ha soltado desde el último Ctrl+Mayús+B (solo para el gancho).
+static B_UP: AtomicBool = AtomicBool::new(true);
 
 /// ¿Ha pedido el dueño abrir o cerrar el overlay (Ctrl+Mayús+O)?
 pub fn take_overlay_request() -> bool {
@@ -69,8 +74,25 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-            if k.vkCode == 'O' as u32 && (wp.0 as u32 == WM_KEYUP || wp.0 as u32 == WM_SYSKEYUP) {
+            let up = wp.0 as u32 == WM_KEYUP || wp.0 as u32 == WM_SYSKEYUP;
+            if k.vkCode == 'O' as u32 && up {
                 O_UP.store(true, Ordering::SeqCst);
+            }
+            if k.vkCode == 'B' as u32 && up {
+                B_UP.store(true, Ordering::SeqCst);
+            }
+            // (sin RegisterHotKey porque otro programa ya usa el atajo: lo vemos aquí, antes que él)
+            if !up && k.dwExtraInfo != crate::win::inject::MARK && (HOOK_O.load(Ordering::Relaxed) || HOOK_B.load(Ordering::Relaxed)) {
+                use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+                let ctrl_shift = GetAsyncKeyState(0x11) as u16 & 0x8000 != 0 && GetAsyncKeyState(0x10) as u16 & 0x8000 != 0;
+                if ctrl_shift && k.vkCode == 'O' as u32 && HOOK_O.load(Ordering::Relaxed) && O_UP.swap(false, Ordering::SeqCst) {
+                    OVERLAY_REQ.store(true, Ordering::SeqCst);
+                    crate::client::signal_event(windows::core::w!("Local\\PuenteOverlay"));
+                }
+                if ctrl_shift && k.vkCode == 'B' as u32 && HOOK_B.load(Ordering::Relaxed) && B_UP.swap(false, Ordering::SeqCst) {
+                    LOCK_REQ.store(true, Ordering::SeqCst);
+                    crate::client::signal_event(windows::core::w!("Local\\PuenteOverlay"));
+                }
             }
         }
         // Overlay abierto encima del juego a pantalla completa sin quitarle el foco: las teclas son
@@ -121,8 +143,10 @@ fn run() {
         }
         let o = RegisterHotKey(None, 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O' as u32).is_ok();
         let b = RegisterHotKey(None, 2, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'B' as u32).is_ok();
+        HOOK_O.store(!o, Ordering::SeqCst);
+        HOOK_B.store(!b, Ordering::SeqCst);
         if !(o && b) {
-            warn!("sesión local: no se pudieron registrar todos los atajos (overlay {o}, mandos {b}): ¿los usa otro programa?");
+            warn!("sesión local: otro programa ya usa algún atajo (overlay {o}, mandos {b}): se detecta con el gancho de teclado");
         }
         let hk: Option<HHOOK> = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0).ok();
         if hk.is_none() {
@@ -191,6 +215,8 @@ fn run() {
             }
         }
         GAME_FG.store(false, Ordering::Relaxed);
+        HOOK_O.store(false, Ordering::SeqCst);
+        HOOK_B.store(false, Ordering::SeqCst);
         if let Some(h) = hk {
             let _ = UnhookWindowsHookEx(h);
         }
