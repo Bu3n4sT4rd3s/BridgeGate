@@ -135,6 +135,7 @@ pub struct Watch {
     marks_cpu: ID3D11Texture2D,
     strip: ID3D11Texture2D,
     asked: Vec<u16>,
+    place: (RECT, (u32, u32), (u32, u32)),
     pub tx: Sender,
     /// Tiempo de CPU (µs) e imágenes, para el registro.
     pub us: u64,
@@ -172,6 +173,7 @@ impl Watch {
             marks_cpu: staging(device, g)?,
             strip: staging(device, (CELL * BATCH as u32, CELL))?,
             asked: Vec::new(),
+            place: Default::default(),
             tx: Sender::new(size, (super::now_us() / 500_000) as u8),
             us: 0,
             n: 0,
@@ -185,6 +187,10 @@ impl Watch {
             self.vp = VideoProc::new(&self.device, &self.ctx, cap, full, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)?;
             self.now.1 = self.vp.output_view(&self.now.0.tex, 0)?;
             self.in_views.clear();
+        }
+        if self.place != (picture, out, cap) {
+            self.place = (picture, out, cap);
+            self.tx.shifted();
         }
         let k = src.as_raw() as usize;
         if !self.in_views.contains_key(&k) {
