@@ -102,7 +102,8 @@ env:
 jobs:
   preparar:
     name: PC2 · IP y compilación
-    runs-on: [self-hosted, windows, puente]
+    # (sin el PC2, lo hace el PC1: puede estar apagado)
+    runs-on: ${{ inputs.sin_pc2 && 'puente-pc1' || 'puente' }}
     permissions:
       contents: write   # (ver las Releases en borrador)
     outputs:
