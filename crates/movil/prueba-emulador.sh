@@ -128,7 +128,8 @@ key ENTER 4
 cap 13-ajustes
 key E 2
 cap 14-ajustes-jugar
-for i in 1 2 3; do key DPAD_DOWN 0.6; done
+# (la vista previa de cada ajuste, con su valor de serie)
+for i in 1 2 3; do key DPAD_DOWN 0.6; cap 14-ajustes-jugar-$i; done
 cap 15-mis-controles
 key ENTER 3
 cap 16-editor-neutro

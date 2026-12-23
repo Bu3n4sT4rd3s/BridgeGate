@@ -3,7 +3,7 @@ name: android
 # Cliente de Android (crates/movil): compila el APK en un runner de GitHub (no en los PCs), lo
 # arranca en el emulador de Android y, con un PC de pruebas (puente-vita anfitrion, cuenta de
 # pruebas zzprueba… del servidor real), prueba vincular, conectar y el vídeo. En un push a la rama
-# android, si la prueba pasa, lo publica: lo firma (como las actualizaciones del PC), crea la
+# android, si la prueba pasa y la variable PUBLICAR_ANDROID vale 1, lo publica: lo firma (como las actualizaciones del PC), crea la
 # Release borrador android-N (de ahí la recoge el servidor: publicar-actualizacion.sh) y cambia la
 # descarga fija BridgeGate-Android-beta.apk. N = la última versión de app/assets/notas.json.
 on:
@@ -114,7 +114,8 @@ jobs:
 
   publicar:
     needs: [apk, emulador]
-    if: github.ref == 'refs/heads/android' && github.event_name == 'push'
+    # (apagado mientras la variable PUBLICAR_ANDROID del repositorio no valga 1: solo se prueba)
+    if: github.ref == 'refs/heads/android' && github.event_name == 'push' && vars.PUBLICAR_ANDROID == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
