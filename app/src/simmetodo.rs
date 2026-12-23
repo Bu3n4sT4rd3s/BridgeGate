@@ -562,7 +562,7 @@ mod tests {
     use crate::simred::{self, Strategy};
 
     const SECS: f64 = 60.0;
-    const HOY: Strategy = Strategy { name: "hoy (472+)", fec_on_top: false, rfi: true };
+    const HOY: Strategy = Strategy { name: "hoy (472+)", fec_on_top: false, rfi: true, sharp_pace: 0.0 };
 
     fn print_row(name: &str, r: &Report) {
         println!(

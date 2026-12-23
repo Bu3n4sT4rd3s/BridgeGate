@@ -18,8 +18,9 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_
 pub const WIDTH: u32 = 480;
 
 /// Caudal del esqueleto según lo que da la red: 200 kbps con más de 4 Mbps (menos del 5 %), si no 100.
-pub fn kbps_for(total_kbps: u32) -> u32 {
-    if total_kbps > 4000 { 200 } else { 100 }
+/// `now`: el de ahora (con margen: cerca de 4 Mbps cambiaba varias veces por segundo).
+pub fn kbps_for(total_kbps: u32, now: u32) -> u32 {
+    if total_kbps > if now >= 200 { 3500 } else { 4300 } { 200 } else { 100 }
 }
 
 /// Tamaño del esqueleto para un vídeo de `out` (par, mínimo 64 de alto).
@@ -33,6 +34,12 @@ pub struct SkelEnc {
     size: (u32, u32),
     fps: u32,
     pub kbps: u32,
+    /// Lo que se le pide al codificador (según los fps que llegan de verdad), imágenes por segundo
+    /// medidas, captura anterior y último ajuste.
+    asked: u32,
+    real_fps: f64,
+    last_cap: u64,
+    tuned_us: u64,
     vp: Option<VideoProc>,
     in_views: HashMap<usize, ID3D11VideoProcessorInputView>,
     out_views: HashMap<(usize, u32), ID3D11VideoProcessorOutputView>,
@@ -49,13 +56,41 @@ impl SkelEnc {
         let size = size_for(out);
         let enc = Encoder::open_ffmpeg(hw, "h264", size, fps, kbps)?;
         info!("esqueleto: {} {}x{} {fps} fps {kbps} kbps", enc.name, size.0, size.1);
-        Ok(Self { enc, size, fps, kbps, vp: None, in_views: HashMap::new(), out_views: HashMap::new(), id: 0, prev: None, bytes: 0, enc_us: 0, frames: 0 })
+        Ok(Self { enc, size, fps, kbps, asked: kbps, real_fps: fps as f64, last_cap: 0, tuned_us: 0, vp: None, in_views: HashMap::new(), out_views: HashMap::new(), id: 0, prev: None, bytes: 0, enc_us: 0, frames: 0 })
     }
 
     pub fn set_kbps(&mut self, kbps: u32) {
-        if kbps != self.kbps && self.enc.set_bitrate(kbps, self.fps) {
+        if kbps != self.kbps && self.ask(kbps) {
             info!("esqueleto: {kbps} kbps");
             self.kbps = kbps;
+        }
+    }
+
+    fn ask(&mut self, kbps: u32) -> bool {
+        let k = crate::net::skel_enc_kbps(kbps, self.fps, self.real_fps);
+        let ok = k == self.asked || self.enc.set_bitrate(k, self.fps);
+        if ok {
+            self.asked = k;
+        }
+        ok
+    }
+
+    /// Sigue los fps de verdad (los del juego o los que deja la red): cada 2 s como mucho y solo si
+    /// el caudal cambia un 15 % o más.
+    fn follow_fps(&mut self, capture_us: u64) {
+        let gap = capture_us.saturating_sub(std::mem::replace(&mut self.last_cap, capture_us));
+        if !(1_000..=1_000_000).contains(&gap) {
+            return; // (la primera, o tras una pausa larga)
+        }
+        let gap_avg = 1e6 / self.real_fps;
+        self.real_fps = 1e6 / (gap_avg * 0.95 + gap as f64 * 0.05);
+        if capture_us.saturating_sub(self.tuned_us) < 2_000_000 {
+            return;
+        }
+        self.tuned_us = capture_us;
+        let want = crate::net::skel_enc_kbps(self.kbps, self.fps, self.real_fps);
+        if want.abs_diff(self.asked) * 100 >= self.asked * 15 && self.ask(self.kbps) {
+            info!("esqueleto: el vídeo va a {:.0} fps de {}: se piden {want} kbps para que salgan {}", self.real_fps, self.fps, self.kbps);
         }
     }
 
@@ -64,6 +99,7 @@ impl SkelEnc {
     #[allow(clippy::too_many_arguments)]
     pub fn encode(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext, src: &ID3D11Texture2D, cap: (u32, u32), picture: RECT, out: (u32, u32), capture_us: u64, key: bool) -> Result<Option<SkelFrame>> {
         let t0 = super::now_us();
+        self.follow_fps(capture_us);
         if self.vp.as_ref().is_none_or(|v| v.in_size != cap) {
             self.vp = Some(VideoProc::new(device, ctx, cap, self.size, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709)?);
             self.in_views.clear();
@@ -109,7 +145,7 @@ impl SkelEnc {
         let ps = crate::net::skel_packets(&f, self.prev.as_ref());
         if ps.len() > 1 && f.key {
             // (normal al empezar: la primera es grande)
-        } else if ps.len() > 1 {
+        } else if f.data.len() > crate::net::MAX_PAYLOAD - 20 {
             warn!("esqueleto: imagen de {} bytes (troceada)", f.data.len());
         }
         self.prev = Some(f);
