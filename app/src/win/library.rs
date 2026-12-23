@@ -868,7 +868,11 @@ fn emulators() -> Vec<Entry> {
                 found += 1;
             }
         }
-        info!("emulador {}: {} juegos ({})", e.name, found, exe.display());
+        // (al registro, la primera vez y cuando cambia: se mira cada 5 minutos)
+        static SAID: std::sync::Mutex<std::collections::BTreeMap<PathBuf, i32>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        if SAID.lock().unwrap().insert(exe.clone(), found) != Some(found) {
+            info!("emulador {}: {} juegos ({})", e.name, found, exe.display());
+        }
     }
     // (con un solo emulador no hay nada que elegir)
     for g in out.iter_mut() {

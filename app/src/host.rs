@@ -197,6 +197,7 @@ impl HostHandle {
         let _ = room.apply(None, &crate::room::RoomCmd::Admin { id });
         let _ = room.apply(None, &crate::room::RoomCmd::Keyboard { id });
         crate::update::BUSY_HOST.store(true, Ordering::SeqCst);
+crate::registro::begin(crate::registro::Side::Host);
         info!("sesión local empezada");
         *l = Some(LocalSession { id, stop, asks, pending: Vec::new(), relay });
     }
@@ -224,6 +225,7 @@ impl HostHandle {
             }
             crate::account::drop_codes();
             crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
+crate::registro::end(crate::registro::Side::Host);
         }
         info!("sesión local terminada");
         crate::ui::wake_ui();
@@ -428,6 +430,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 }
                 let _ = std::thread::Builder::new().name("sesion".into()).spawn(move || {
                     crate::update::BUSY_HOST.store(true, Ordering::SeqCst);
+crate::registro::begin(crate::registro::Side::Host);
                     let start = store::now_secs();
                     let _ = win::library::take_session_games();
                     let prof = crate::profile::profile();
@@ -477,6 +480,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                             });
                         }
                         crate::update::BUSY_HOST.store(false, Ordering::SeqCst);
+crate::registro::end(crate::registro::Side::Host);
                     }
                     crate::profile::add_history(crate::profile::SessionRec {
                         key: key.clone(),
@@ -3999,6 +4003,18 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                     None => "sin ventana del juego".to_string(),
                 }
             };
+            crate::registro::tick(
+                crate::registro::Side::Host,
+                crate::registro::Tick {
+                    fps: n_frames as f64 / secs,
+                    mbps: n_bytes as f64 * 8.0 / secs / 1e6,
+                    ms: enc_us_sum as f64 / n_frames.max(1) as f64 / 1000.0,
+                    loss: net_lost as f64 * 100.0 / (net_recv + net_lost).max(1) as f64,
+                    gap_ms: send_gap_max as f64 / 1000.0,
+                    freezes: send_freezes as u64,
+                    size: out,
+                },
+            );
             info!("envío: hueco máx entre imágenes {} ms · {} huecos >100 ms en 5 s (si los hay, el tirón es de la captura o del juego en el PC2) · {front}", send_gap_max / 1000, send_freezes);
             send_gap_max = 0;
             send_freezes = 0;
@@ -4063,6 +4079,7 @@ fn spawn_wake_thread(active: Arc<Mutex<Room>>, host_id: String) {
         // (None = aún no; a un Instant no se le puede restar más de lo que lleva encendido el PC)
         let mut last_pub: Option<Instant> = None;
         let mut auto = crate::encendido::AutoOff::new(Instant::now());
+        let mut wake_said = Vec::new();
         loop {
             let prof = crate::profile::profile();
             // (sin cuenta todavía no hay dónde publicarlo: se espera)
@@ -4079,9 +4096,13 @@ fn spawn_wake_thread(active: Arc<Mutex<Room>>, host_id: String) {
                 // MACs: primero las de cable (desde apagado solo despierta por cable)
                 let mut macs: Vec<String> = r.adapters.iter().filter(|a| !a.wifi).chain(r.adapters.iter().filter(|a| a.wifi)).map(|a| a.mac.replace(':', "-")).filter(|m| crate::library::magic_packet(m).is_some()).collect();
                 macs.dedup();
-                for (ok, line) in win::wake::verdict(&r) {
+                // (al registro, solo si ha cambiado algo: se mira cada media hora)
+                let lines = win::wake::verdict(&r);
+                let news = lines != wake_said;
+                for (ok, line) in lines.iter().filter(|_| news) {
                     info!("encendido: {} {line}", match ok { Some(true) => "✓", Some(false) => "✗", None => "·" });
                 }
+                wake_said = lines;
                 if !macs.is_empty() {
                     crate::account::send(puente_proto::AccReq::WakeInfo { json: crate::encendido::info_json(&macs, port, prof.wake_friends) });
                 }

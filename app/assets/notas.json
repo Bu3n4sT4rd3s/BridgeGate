@@ -1,7 +1,7 @@
 [
   {
     "fecha": "23.12",
-    "build": 545,
+    "build": 546,
     "items": [
       [
         "arreglo",
@@ -18,6 +18,10 @@
       [
         "arreglo",
         "La comprobación del PC ya no da por mala la captura de pantalla cuando hay un aviso de administrador abierto"
+      ],
+      [
+        "nuevo",
+        "El registro de cada partida cuenta más cosas (un resumen al terminar, los tirones uno a uno y cómo iba el PC), para encontrar antes los fallos"
       ]
     ]
   },

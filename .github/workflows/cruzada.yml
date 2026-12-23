@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       build:
-        description: "Compilación a probar: número publicado, «prueba-N» de la rama pruebas (sin publicar) o vacío = la última publicada"
+        description: "Compilación a probar (vacío = la última publicada)"
         type: string
         default: ""
       mac:
@@ -23,70 +23,6 @@ on:
         description: "Prototipo «Esqueleto y Detalle»: el PC1 pide el esqueleto y mide 15 s sin pintarlo y 15 s pintándolo"
         type: boolean
         default: false
-      sin_pc2:
-        description: "El anfitrión no es el PC2 sino otro PC que se lanza aparte con la misma clave (p. ej. pcvia con un juego de verdad)"
-        type: boolean
-        default: false
-      build_pc1:
-        description: "Otra compilación solo para el PC1 (p. ej. 535 o prueba-536; vacío = la misma): versiones distintas"
-        type: string
-        default: ""
-      perdidas_ord:
-        description: "Pérdidas provocadas en las órdenes de la partida y el chat del PC1 (p. ej. 0.5,1; vacío = ninguna)"
-        type: string
-        default: ""
-      perdidas_esq:
-        description: "Pérdidas provocadas en el esqueleto del PC1 (mismo formato; vacío = ninguna)"
-        type: string
-        default: ""
-      colchon:
-        description: "Medir también con el colchón adaptable (prueba)"
-        type: boolean
-        default: false
-      video:
-        description: "El juego de prueba pone un vídeo de verdad (borrador «escena-prueba») y el PC1 graba lo que pinta"
-        type: boolean
-        default: false
-      pausas:
-        description: "Provocar pausas de la radio en el PC1, como un móvil en mala racha"
-        type: boolean
-        default: false
-      clavado:
-        description: "El PC2 finge que la gráfica se queda clavada 20 s (debe recuperarse solo en unos 6 s)"
-        type: boolean
-        default: false
-      nitidez:
-        description: "Prototipo «nitidez» en el PC1 (con esqueleto=true)"
-        type: boolean
-        default: false
-      sin_losetas:
-        description: "Con la nitidez, pero sin losetas (para comparar)"
-        type: boolean
-        default: false
-      kbps_max:
-        description: "Límite de red simulado en el PC1, en kbps (vacío = ninguno)"
-        type: string
-        default: ""
-      fps:
-        description: "Imágenes por segundo que pide el PC1 (vacío = 30)"
-        type: string
-        default: ""
-      latido:
-        description: "Medir tramos alternos con un «latido» cada N ms (2-100) y apuntar cada paquete (red.csv)"
-        type: string
-        default: ""
-      grande:
-        description: "La ventana del PC1 ocupa toda la pantalla (mide el coste real en la gráfica; no graba)"
-        type: boolean
-        default: false
-      reconexiones:
-        description: "Conectar, abrir el juego y cortar N veces seguidas (0-40)"
-        type: string
-        default: ""
-      medir_s:
-        description: "Segundos de cada tramo medido (5-300)"
-        type: string
-        default: "15"
       perdidas:
         description: "Pérdidas provocadas en el vídeo del PC1: «probabilidad de ráfaga,longitud» (p. ej. 0.004,6; vacío = ninguna)"
         type: string
@@ -122,7 +58,7 @@ jobs:
           if (-not $ip) { $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(192\.168|10\.|172\.)' } | Select-Object -First 1).IPAddress }
           if (-not $ip) { Get-NetIPConfiguration | Format-List | Out-String | Write-Host; Write-Host "::error::no encuentro la IP del PC2"; exit 1 }
           $b = "$env:BUILD_IN"
-          if ($b -match '^prueba-[0-9]+$') { $tag = $b } elseif ($b) { $tag = "upd-$b" } else { $tag = (gh release list --repo "${{ github.repository }}" --limit 40 --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'upd-*' } | Select-Object -First 1) }
+          if ($b) { $tag = "upd-$b" } else { $tag = (gh release list --repo "${{ github.repository }}" --limit 40 --json tagName --jq '.[].tagName' | Where-Object { $_ -like 'upd-*' } | Select-Object -First 1) }
           Write-Host "PC2: $ip · $tag"
           "ip=$ip" >> $env:GITHUB_OUTPUT
           "tag=$tag" >> $env:GITHUB_OUTPUT
@@ -130,7 +66,6 @@ jobs:
   pc2:
     name: PC2 · anfitrión
     needs: preparar
-    if: ${{ !inputs.sin_pc2 }}
     runs-on: [self-hosted, windows, puente]
     timeout-minutes: 20
     permissions:
@@ -155,7 +90,6 @@ jobs:
           gh release download "${{ needs.preparar.outputs.tag }}" --repo "${{ github.repository }}" --pattern "*.zip" --dir "$base\dl"
           Expand-Archive (Get-ChildItem "$base\dl\*.zip" | Select-Object -First 1).FullName -DestinationPath "$base\bin" -Force
           Set-Content "$base\bin\no-actualizar.txt" "prueba cruzada"
-          if ("${{ inputs.video }}" -eq "true") { gh release download escena-prueba --repo "${{ github.repository }}" --pattern "juego-video.mjpeg" --dir "$base" }
           # entrada por la red local: la carpeta compartida de la prueba y la conexión directa del PC1
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
@@ -164,7 +98,6 @@ jobs:
             if (-not $v.WaitForExit(120000)) { $v.Kill() }
           }
           Get-NetConnectionProfile | ForEach-Object { Write-Host "red del PC2: $($_.InterfaceAlias) · perfil $($_.NetworkCategory)" }
-          if ("${{ inputs.clavado }}" -eq "true") { $env:PUENTE_PRUEBA_CLAVADO = "1" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc2", "$base\salida", "$base\bin\juego-prueba.exe", $key -PassThru -NoNewWindow
           if (-not $p.WaitForExit(960000)) { $p.Kill(); Write-Host "::warning::la prueba no acaba en 16 min" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -201,14 +134,8 @@ jobs:
           New-Item -ItemType Directory -Force "$base\bin" | Out-Null
           $h = @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/vnd.github+json" }
           # (las de actualización están en borrador: «releases/tags/…» no las ve; hay que listarlas)
-          $b1 = "${{ inputs.build_pc1 }}"
-          $tag1 = if ($b1 -match '^prueba-[0-9]+$') { $b1 } elseif ($b1 -match '^[0-9]+$') { "upd-$b1" } else { "${{ needs.preparar.outputs.tag }}" }
-          Write-Host "PC1: $tag1"
-          # (con paréntesis: sin ellos, PowerShell 5 pasa la lista entera como un solo elemento y salía siempre la compilación más nueva)
-          $rel = (Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" -Headers $h) | Where-Object { $_.tag_name -eq $tag1 } | Select-Object -First 1
+          $rel = Invoke-RestMethod "https://api.github.com/repos/${{ github.repository }}/releases?per_page=40" -Headers $h | Where-Object { $_.tag_name -eq "${{ needs.preparar.outputs.tag }}" } | Select-Object -First 1
           $a = $rel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
-          if (-not $a -or @($rel.tag_name).Count -ne 1) { Write-Host "::error::no encuentro la compilación $tag1"; exit 1 }
-          Write-Host "PC1 descarga: $($rel.tag_name) · $($a.name)"
           Invoke-WebRequest -UseBasicParsing $a.url -Headers @{ Authorization = "Bearer $env:TOKEN"; Accept = "application/octet-stream" } -OutFile "$base\p.zip"
           Expand-Archive "$base\p.zip" -DestinationPath "$base\bin" -Force
           Set-Content "$base\bin\no-actualizar.txt" "prueba cruzada"
@@ -216,22 +143,8 @@ jobs:
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
           $extra = @()
           if ("${{ inputs.mac }}" -eq "true") { $extra = @("mac"); Write-Host "PC1 con el cliente de Mac (simulado)" }
-          if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; $env:PUENTE_PRUEBA_DELANTE = "1"; $env:PUENTE_PRUEBA_FOTOS_ESQ = "1"; Write-Host "PC1 con el esqueleto (prototipo), ventana delante" }
-          if ("${{ inputs.video }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; $env:PUENTE_PRUEBA_FILM = "1"; Remove-Item Env:PUENTE_PRUEBA_FOTOS_ESQ -ErrorAction SilentlyContinue; Write-Host "juego con vídeo de verdad: se graba lo que se pinta" }
-          if ("${{ inputs.grande }}" -eq "true") { $env:PUENTE_PRUEBA_GRANDE = "1"; Remove-Item Env:PUENTE_PRUEBA_FILM -ErrorAction SilentlyContinue }
-          if ("${{ inputs.sin_pc2 }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; Write-Host "anfitrión aparte (juego de verdad): se mide aunque no se reconozca el juego" }
+          if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; Write-Host "PC1 con el esqueleto (prototipo)" }
           $perd = "$env:PERDIDAS"
-          if ("${{ inputs.perdidas_ord }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ORDENES = "${{ inputs.perdidas_ord }}" }
-          if ("${{ inputs.perdidas_esq }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ESQUELETO = "${{ inputs.perdidas_esq }}" }
-          if ("${{ inputs.colchon }}" -eq "true") { $env:PUENTE_PRUEBA_COLCHON = "1" }
-          if ("${{ inputs.nitidez }}" -eq "true") { $env:PUENTE_NITIDEZ = "1" }
-          if ("${{ inputs.sin_losetas }}" -eq "true") { $env:PUENTE_LOSETAS = "0" }
-          if ("${{ inputs.fps }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_FPS = "${{ inputs.fps }}" }
-          if ("${{ inputs.kbps_max }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_KBPS = "${{ inputs.kbps_max }}" }
-          if ("${{ inputs.pausas }}" -eq "true") { $env:PUENTE_PRUEBA_PAUSAS = "1" }
-          if ("${{ inputs.latido }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_LATIDO = "${{ inputs.latido }}" }
-          if ("${{ inputs.reconexiones }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_RECONEXIONES = "${{ inputs.reconexiones }}" }
-          if ("${{ inputs.medir_s }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_MEDIR_S = "${{ inputs.medir_s }}" }
           if ($perd -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_DETALLE = $perd; Write-Host "PC1 con pérdidas provocadas: $perd" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow
           if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
