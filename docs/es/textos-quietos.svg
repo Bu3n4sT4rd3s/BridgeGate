@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1330" width="1600" height="1330" font-family="'Barlow Condensed','Arial Narrow',sans-serif">
+<defs><pattern id="r" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)"><rect width="14" height="14" fill="#141414"/><rect width="6" height="14" fill="#1c1c1c"/></pattern>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2f0eb"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a6a6a6"/></marker></defs>
+<rect width="1600" height="1330" fill="url(#r)"/>
+<text x="42" y="66" fill="#a6a6a6" font-size="28" font-family="'Share Tech Mono',monospace" text-anchor="start" letter-spacing="5">// VIDA, MUNICIÓN, MISIONES</text>
+<text x="40" y="146" fill="#f2f0eb" font-size="80" font-weight="800" font-style="italic" text-anchor="start">TEXTOS QUIETOS</text>
+<polygon points="1337,34 1568,30 1560,84 1329,88" fill="#f2f0eb"/>
+<text x="1355" y="71" fill="#141414" font-size="34" font-weight="800" font-style="italic" text-anchor="start">EXPERIMENTAL</text>
+<clipPath id="c5"><rect x="48" y="206" width="1504" height="799"/></clipPath><g clip-path="url(#c5)">
+<rect x="48.0" y="206.0" width="1504.0" height="799.0" rx="0" fill="#262626"/>
+<g transform="translate(48,206) scale(9.4,8.877777777777778)">
+<circle cx="84" cy="19" r="11" fill="#f2f0eb" opacity="1"/><path d="M0 70L34 34L62 62L92 30L128 66L160 44V90H0Z" fill="#454545"/><path d="M0 90L0 72.0L8 68.4L16 65.1L24 62.4L32 60.7L40 60.0L48 60.5L56 62.0L64 64.5L72 67.6L80 71.2L88 74.9L96 78.3L104 81.1L112 83.0L120 83.9L128 83.7L136 82.4L144 80.1L152 77.1L160 73.5V90Z" fill="#8a8a8a" opacity="1"/>
+<g transform="translate(84.0,71.1) scale(0.55) translate(-84.0,-71.1)" opacity="1" stroke="#f2f0eb" stroke-width="5" stroke-linecap="round" fill="none"><circle cx="84.0" cy="44.1" r="4" fill="#f2f0eb"/><path d="M84.0 52.1V61.1L78.0 71.1M84.0 61.1L90.0 70.1"/></g>
+</g></g>
+<rect x="48.0" y="206.0" width="1504.0" height="799.0" rx="0" fill="none" stroke="#f2f0eb" stroke-width="4"/>
+<g opacity=".35">
+<path d="M95 206V1005M142 206V1005M189 206V1005M236 206V1005M283 206V1005M330 206V1005M377 206V1005M424 206V1005M471 206V1005M518 206V1005M565 206V1005M612 206V1005M659 206V1005M706 206V1005M753 206V1005M800 206V1005M847 206V1005M894 206V1005M941 206V1005M988 206V1005M1035 206V1005M1082 206V1005M1129 206V1005M1176 206V1005M1223 206V1005M1270 206V1005M1317 206V1005M1364 206V1005M1411 206V1005M1458 206V1005M1505 206V1005M48 253H1552M48 300H1552M48 347H1552M48 394H1552M48 441H1552M48 488H1552M48 535H1552M48 582H1552M48 629H1552M48 676H1552M48 723H1552M48 770H1552M48 817H1552M48 864H1552M48 911H1552M48 958H1552" fill="none" stroke="#000" stroke-width="2" stroke-linejoin="round"/>
+</g>
+<rect x="95.0" y="253.0" width="423.0" height="94.0" rx="0" fill="#141414"/>
+<path d="M142 253V347M189 253V347M236 253V347M283 253V347M330 253V347M377 253V347M424 253V347M471 253V347M95 300H518" fill="none" stroke="#333" stroke-width="2" stroke-linejoin="round"/>
+<rect x="95.0" y="253.0" width="423.0" height="94.0" rx="0" fill="none" stroke="#f2f0eb" stroke-width="8"/>
+<text x="113" y="319" fill="#f2f0eb" font-size="58" font-weight="800" font-style="italic" text-anchor="start">VIDA</text>
+<rect x="235.0" y="283.0" width="260.0" height="34.0" rx="0" fill="#3a3a3a"/>
+<rect x="235.0" y="283.0" width="190.0" height="34.0" rx="0" fill="#f2f0eb"/>
+<rect x="988.0" y="253.0" width="517.0" height="141.0" rx="0" fill="#141414"/>
+<path d="M1035 253V394M1082 253V394M1129 253V394M1176 253V394M1223 253V394M1270 253V394M1317 253V394M1364 253V394M1411 253V394M1458 253V394M988 300H1505M988 347H1505" fill="none" stroke="#333" stroke-width="2" stroke-linejoin="round"/>
+<rect x="988.0" y="253.0" width="517.0" height="141.0" rx="0" fill="none" stroke="#f2f0eb" stroke-width="8"/>
+<text x="1006" y="309" fill="#f2f0eb" font-size="50" font-weight="800" font-style="italic" text-anchor="start">MISIONES</text>
+<text x="1006" y="365" fill="#f2f0eb" font-size="38" font-family="'Share Tech Mono',monospace" text-anchor="start">▸ cruza el puente</text>
+<rect x="1129.0" y="864.0" width="376.0" height="94.0" rx="0" fill="#141414"/>
+<path d="M1176 864V958M1223 864V958M1270 864V958M1317 864V958M1364 864V958M1411 864V958M1458 864V958M1129 911H1505" fill="none" stroke="#333" stroke-width="2" stroke-linejoin="round"/>
+<rect x="1129.0" y="864.0" width="376.0" height="94.0" rx="0" fill="none" stroke="#f2f0eb" stroke-width="8"/>
+<text x="1147" y="932" fill="#f2f0eb" font-size="50" font-weight="800" font-style="italic" text-anchor="start">MUNICIÓN</text>
+<text x="1479" y="930" fill="#f2f0eb" font-size="44" font-family="'Share Tech Mono',monospace" text-anchor="end">24/90</text>
+<polygon points="48,1052 1552,1042 1544,1278 40,1286" fill="#f2f0eb"/>
+<text x="80" y="1124" fill="#141414" font-size="66" font-weight="800" font-style="italic" text-anchor="start">LO QUE NO CAMBIA SE MANDA UNA SOLA VEZ</text>
+<text x="80" y="1184" fill="#333" font-size="42" font-family="'Share Tech Mono',monospace" text-anchor="start">a tamaño completo, y se queda hasta que cambia</text>
+<text x="80" y="1244" fill="#333" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">marcadas: zonas quietas · bloques de 32×32 píxeles</text>
+</svg>

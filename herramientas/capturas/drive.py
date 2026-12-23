@@ -1,5 +1,8 @@
 import json,os,sys,time
 d=sys.argv[1]; seq=[0]
+# (los números de orden siguen donde los dejó el guion anterior con el mismo programa abierto)
+try: seq[0]=json.load(open(d+'/estado.json')).get('hecho',0)
+except Exception: pass
 def orden(c,to=25):
     seq[0]+=1
     open(d+'/orden.tmp','w').write(f"{seq[0]} {c}"); os.replace(d+'/orden.tmp',d+'/orden.txt')

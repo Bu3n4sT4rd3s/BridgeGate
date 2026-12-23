@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 980" width="1600" height="980" font-family="'Barlow Condensed','Arial Narrow',sans-serif">
+<defs><pattern id="r" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(-35)"><rect width="14" height="14" fill="#141414"/><rect width="6" height="14" fill="#1c1c1c"/></pattern>
+<marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2f0eb"/></marker>
+<marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a6a6a6"/></marker></defs>
+<rect width="1600" height="980" fill="url(#r)"/>
+<text x="42" y="66" fill="#a6a6a6" font-size="28" font-family="'Share Tech Mono',monospace" text-anchor="start" letter-spacing="5">// CUANDO HAY POCO CAUDAL</text>
+<text x="40" y="146" fill="#f2f0eb" font-size="80" font-weight="800" font-style="italic" text-anchor="start">NITIDEZ: LOS MISMOS DATOS, MEJOR USADOS</text>
+<polygon points="1337,34 1568,30 1560,84 1329,88" fill="#f2f0eb"/>
+<text x="1355" y="71" fill="#141414" font-size="34" font-weight="800" font-style="italic" text-anchor="start">EXPERIMENTAL</text>
+<polygon points="48,226 500,218 492,916 40,924" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="74" y="736" fill="#f2f0eb" font-size="64" font-weight="800" font-style="italic" text-anchor="start">ENCOGE MENOS</text>
+<text x="74" y="794" fill="#a6a6a6" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">a 1 Mbps, en una</text>
+<text x="74" y="838" fill="#a6a6a6" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">prueba</text>
+<polygon points="572,226 1024,218 1016,916 564,924" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="598" y="736" fill="#f2f0eb" font-size="64" font-weight="800" font-style="italic" text-anchor="start">AMPLÍA MEJOR</text>
+<text x="598" y="794" fill="#a6a6a6" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">bicúbico y realce</text>
+<text x="598" y="838" fill="#a6a6a6" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">con tope</text>
+<polygon points="1096,226 1548,218 1540,916 1088,924" fill="#141414" stroke="#f2f0eb" stroke-width="4"/>
+<text x="1122" y="736" fill="#f2f0eb" font-size="64" font-weight="800" font-style="italic" text-anchor="start">REPARTE MEJOR</text>
+<text x="1122" y="794" fill="#a6a6a6" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">una imagen difícil</text>
+<text x="1122" y="838" fill="#a6a6a6" font-size="36" font-family="'Share Tech Mono',monospace" text-anchor="start">puede pesar algo más</text>
+<clipPath id="c17"><rect x="70" y="372" width="160" height="90"/></clipPath><g clip-path="url(#c17)">
+<rect x="70.0" y="372.0" width="160.0" height="90.0" rx="0" fill="#262626"/>
+<g transform="translate(70,372) scale(1.0,1.0)">
+<circle cx="132" cy="19" r="11" fill="#f2f0eb" opacity="1"/><path d="M0 70L34 34L62 62L92 30L128 66L160 44V90H0Z" fill="#454545"/><path d="M0 90L0 72.0L8 68.4L16 65.1L24 62.4L32 60.7L40 60.0L48 60.5L56 62.0L64 64.5L72 67.6L80 71.2L88 74.9L96 78.3L104 81.1L112 83.0L120 83.9L128 83.7L136 82.4L144 80.1L152 77.1L160 73.5V90Z" fill="#8a8a8a" opacity="1"/>
+<g transform="translate(57.6,60.4) scale(1) translate(-57.6,-60.4)" opacity="1" stroke="#f2f0eb" stroke-width="5" stroke-linecap="round" fill="none"><circle cx="57.6" cy="33.4" r="4" fill="#f2f0eb"/><path d="M57.6 41.4V50.4L51.6 60.4M57.6 50.4L63.6 59.4"/></g>
+</g></g>
+<rect x="70.0" y="372.0" width="160.0" height="90.0" rx="0" fill="none" stroke="#a6a6a6" stroke-width="4"/>
+<clipPath id="c24"><rect x="252" y="342" width="214" height="120"/></clipPath><g clip-path="url(#c24)">
+<rect x="252.0" y="342.0" width="214.0" height="120.0" rx="0" fill="#262626"/>
+<g transform="translate(252,342) scale(1.3375,1.3333333333333333)">
+<circle cx="132" cy="19" r="11" fill="#f2f0eb" opacity="1"/><path d="M0 70L34 34L62 62L92 30L128 66L160 44V90H0Z" fill="#454545"/><path d="M0 90L0 72.0L8 68.4L16 65.1L24 62.4L32 60.7L40 60.0L48 60.5L56 62.0L64 64.5L72 67.6L80 71.2L88 74.9L96 78.3L104 81.1L112 83.0L120 83.9L128 83.7L136 82.4L144 80.1L152 77.1L160 73.5V90Z" fill="#8a8a8a" opacity="1"/>
+<g transform="translate(57.6,60.4) scale(1) translate(-57.6,-60.4)" opacity="1" stroke="#f2f0eb" stroke-width="5" stroke-linecap="round" fill="none"><circle cx="57.6" cy="33.4" r="4" fill="#f2f0eb"/><path d="M57.6 41.4V50.4L51.6 60.4M57.6 50.4L63.6 59.4"/></g>
+</g></g>
+<rect x="252.0" y="342.0" width="214.0" height="120.0" rx="0" fill="none" stroke="#f2f0eb" stroke-width="4"/>
+<text x="150" y="508" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="middle">antes</text>
+<text x="359" y="508" fill="#f2f0eb" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="middle">ahora</text>
+<text x="74" y="602" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="start">640×360 →</text>
+<text x="264" y="604" fill="#f2f0eb" font-size="66" font-weight="800" font-style="italic" text-anchor="start">856×480</text>
+<rect x="598.0" y="276.0" width="186.0" height="186.0" rx="0" fill="#262626" stroke="#a6a6a6" stroke-width="4"/>
+<rect x="808.0" y="276.0" width="186.0" height="186.0" rx="0" fill="#262626" stroke="#f2f0eb" stroke-width="4"/>
+<rect x="602.0" y="428.0" width="30.2" height="30.0" rx="0" fill="#a6a6a6"/>
+<rect x="631.7" y="428.0" width="30.2" height="30.0" rx="0" fill="#a6a6a6"/>
+<rect x="661.4" y="398.0" width="30.2" height="60.0" rx="0" fill="#a6a6a6"/>
+<rect x="691.1" y="368.0" width="30.2" height="90.0" rx="0" fill="#a6a6a6"/>
+<rect x="720.8" y="338.0" width="30.2" height="120.0" rx="0" fill="#a6a6a6"/>
+<rect x="750.5" y="308.0" width="30.2" height="150.0" rx="0" fill="#a6a6a6"/>
+<path d="M812 458V432C902 432 932 300 990 290V458Z" fill="#f2f0eb"/>
+<text x="691" y="508" fill="#a6a6a6" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="middle">antes</text>
+<text x="901" y="508" fill="#f2f0eb" font-size="34" font-family="'Share Tech Mono',monospace" text-anchor="middle">ahora</text>
+<path d="M642 590H952" fill="none" stroke="#f2f0eb" stroke-width="9" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="1126.0" y="486.5" width="40.0" height="103.5" rx="0" fill="#a6a6a6"/>
+<rect x="1182.0" y="479.6" width="40.0" height="110.4" rx="0" fill="#a6a6a6"/>
+<rect x="1238.0" y="491.1" width="40.0" height="98.9" rx="0" fill="#a6a6a6"/>
+<rect x="1294.0" y="337.0" width="40.0" height="253.0" rx="0" fill="#f2f0eb"/>
+<rect x="1350.0" y="484.2" width="40.0" height="105.8" rx="0" fill="#a6a6a6"/>
+<rect x="1406.0" y="488.8" width="40.0" height="101.2" rx="0" fill="#a6a6a6"/>
+<rect x="1462.0" y="481.9" width="40.0" height="108.1" rx="0" fill="#a6a6a6"/>
+<path d="M1118 592H1520" fill="none" stroke="#a6a6a6" stroke-width="4" stroke-linejoin="round"/>
+<text x="1314" y="318" fill="#f2f0eb" font-size="40" font-weight="800" font-style="italic" text-anchor="middle">DIFÍCIL</text>
+</svg>
