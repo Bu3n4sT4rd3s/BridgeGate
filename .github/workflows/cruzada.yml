@@ -240,6 +240,7 @@ jobs:
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
           Get-Content "$base\bin\prueba-cruzada-pc1.log" -Tail 40 -ErrorAction SilentlyContinue
           Get-Content "$base\bin\prueba-pc1a.log" -Tail 60 -ErrorAction SilentlyContinue
+          Select-String -Path "$base\bin\prueba-pc1a.log" -Pattern 'nitidez: |WARN decodificar' -ErrorAction SilentlyContinue | ForEach-Object { "NIT " + $_.Line }
           # (diagnóstico de red: ¿este PC ve al PC2? El PC2 sigue escuchando unos minutos más)
           $ip2 = "${{ needs.preparar.outputs.ip }}"
           Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | ForEach-Object { Write-Host "red del PC1: $($_.InterfaceAlias) · $($_.IPv4Address.IPAddress)/$($_.IPv4Address.PrefixLength) · puerta $($_.IPv4DefaultGateway.NextHop) · perfil $((Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue).NetworkCategory)" }
