@@ -12,8 +12,8 @@ pub const ORDER: [usize; 7] = [1, 2, 3, 5, 4, 0, 6];
 
 /// Frase de la franja de cada pestaña.
 fn tab_desc(tab: usize, sub: &str) -> String {
-    let es = ["Usuario, contraseña y seguridad de la cuenta.", "Tema, idioma y todos los sonidos.", "Cómo se ve y se juega cuando entras en otro PC.", "Quién puede usar este PC y cómo, y las reglas de las partidas.", "Atajos de teclado dentro de la partida.", "Qué avisos te salen en Windows.", "Ayuda, comprobaciones y tickets de soporte."];
-    let en_ = ["Username, password and account security.", "Theme, language and every sound.", "How it looks and plays when you join another PC.", "Who can use this PC and how, and game rules.", "Keyboard shortcuts in a game.", "Which notices Windows shows you.", "Help, checks and support tickets."];
+    let es = ["Usuario, contraseña y seguridad de la cuenta.", "Tema, idioma y todos los sonidos.", "Cómo se ve y se juega cuando entras en otro PC.", "Quién puede usar este PC y cómo, y las reglas de las salas.", "Atajos de teclado mientras juegas.", "Qué avisos te salen en Windows.", "Ayuda, comprobaciones y tickets de soporte."];
+    let en_ = ["Username, password and account security.", "Theme, language and every sound.", "How it looks and plays when you join another PC.", "Who can use this PC and how, and room rules.", "Keyboard shortcuts while you play.", "Which notices Windows shows you.", "Help, checks and support tickets."];
     let _ = sub;
     if en() { en_[tab.min(6)].to_string() } else { es[tab.min(6)].to_string() }
 }
@@ -38,8 +38,13 @@ pub struct Data<'a> {
     pub user: String,
     pub notices: usize,
     pub msg: Option<(String, bool)>,
-    /// Texto extra de la vista previa (p. ej. la combinación actual de un atajo).
-    pub preview_extra: &'a str,
+    /// La combinación actual del atajo elegido.
+    pub atajo: &'a str,
+    /// El tema de color puesto.
+    pub tema: &'a str,
+    /// Clave de cada fila y su valor de serie (posición en las opciones, o 0/1), si lo tiene.
+    pub keys: &'a [String],
+    pub serie: &'a [Option<usize>],
     /// Si se está esperando una combinación (atajos): no se mueve la lista.
     pub capturing: bool,
 }
@@ -71,11 +76,17 @@ impl Ajustes {
             let i = i.to_rgba8();
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
-        Self { enter: Anim::new(0.45), tab_at: Anim::new(0.3), forms: (0..7).map(|i| Form::new(&format!("ajustes{i}"))).collect(), logo }
+        Self { enter: Anim::new(0.45), tab_at: Anim::new(0.3), forms: (0..7).map(|i| { let mut f = Form::new(&format!("ajustes{i}")); f.aparte = true; f }).collect(), logo }
     }
 
     pub fn sel(&self, tab: usize) -> usize {
         self.forms[tab.min(6)].sel
+    }
+
+    /// La fila de la que se enseña la vista previa.
+    pub fn mira(&self, tab: usize) -> usize {
+        let f = &self.forms[tab.min(6)];
+        f.encima.unwrap_or(f.sel)
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: &Data, rows: &mut [Row], input: bool) -> (Option<Action>, Option<(usize, Ev)>) {
@@ -166,70 +177,96 @@ impl Ajustes {
         {
             let ti = hover_tab.unwrap_or(d.tab);
             let (a_es, a_en, b_es, b_en) = TABS[ti];
-            let sx = tw.max(380.0) + 10.0;
-            app.line_segment([l.p(sx, 222.0), l.p(1800.0, 222.0)], l.stroke(2.0, G3));
-            app.line_segment([l.p(sx, 256.0), l.p(1800.0, 256.0)], l.stroke(2.0, G3));
-            let dc = l.p(sx + 8.0, 239.0);
-            let dd = l.s(5.0);
-            app.add(Shape::convex_polygon(vec![dc + vec2(0.0, -dd), dc + vec2(dd, 0.0), dc + vec2(0.0, dd), dc + vec2(-dd, 0.0)], B, Stroke::NONE));
-            let k = text(&app, &l, sx + 24.0, 239.0, Align2::LEFT_CENTER, &format!("{:02} · {}", pos_of(ti) + 1, if en() { a_en } else { a_es }), mono(), 14.0, 4.0, B);
-            text(&app, &l, l.inv(k.right_center()).x + 18.0, 239.0, Align2::LEFT_CENTER, &tab_desc(ti, if en() { b_en } else { b_es }), inter(), 16.0, 0.0, G5);
+            let sx = tw.max(380.0) + 26.0;
+            app.line_segment([l.p(sx - 6.0, 256.0), l.p(1830.0, 256.0)], l.stroke(2.0, G3));
+            let _ = (a_es, a_en);
+            text_fit(&app, &l, sx + 4.0, 236.0, Align2::LEFT_CENTER, &tab_desc(ti, if en() { b_en } else { b_es }), inter(), 20.0, 0.0, G5, 1800.0 - sx);
         }
         key(x + 6.0, "E");
 
         // lista
         let ta = self.tab_at.tick(&ctx);
         let lx = 120.0 - 60.0 * (1.0 - ta);
-        let ev = self.forms[d.tab].ui(ui, &l, lx, 270.0, 994.0, 670.0, rows, input && !d.capturing);
+        let ev = self.forms[d.tab].ui(ui, &l, lx, 276.0, 994.0, 670.0, rows, input && !d.capturing);
         if let Some((m, err)) = &d.msg {
             text(&app, &l, 1130.0, 990.0, Align2::LEFT_CENTER, m, inter(), 17.0, 0.0, if *err { B } else { G5 });
         }
 
-        // vista previa
+        // a la derecha, la fila elegida o la que tiene el ratón encima: qué cambia y su ayuda entera
+        let form = &self.forms[d.tab];
+        let i = form.encima.unwrap_or(form.sel);
+        let key = d.keys.get(i).map(|s| s.as_str()).unwrap_or("");
+        let (title, help) = rows.get(i).map(|r| r.texts()).unwrap_or(("", ""));
+        let help = if d.tab == 4 && help.is_empty() { tx("Enter y pulsa la combinación (vale un botón del ratón). Supr la quita. Funciona en la ventana del juego y al juego no le llega.", "Enter and press the combination (a mouse button works). Del removes it. It works in the game window and the game doesn't get it.") } else { help.to_string() };
         let px = 1170.0 + 300.0 * (1.0 - t);
-        let card = [l.p(px, 244.0), l.p(px + 640.0, 266.0), l.p(px + 624.0, 734.0), l.p(px - 12.0, 712.0)];
-        geom::fill(&app, &card.map(|v| v + l.v(16.0, 16.0)), G3);
+        let card = [l.p(px, 290.0), l.p(px + 640.0, 302.0), l.p(px + 626.0, 766.0), l.p(px - 12.0, 754.0)];
+        geom::fill(&app, &card.map(|v| v + l.v(14.0, 14.0)), G3);
         geom::fill(&app, &card, N);
         geom::line(&app, &card, true, l.stroke(5.0, B));
-        text(&app, &l, px + 26.0, 272.0, Align2::LEFT_CENTER, &tx("// VISTA PREVIA", "// PREVIEW"), mono(), 13.0, 4.0, G4);
-        app.circle_filled(l.p(px + 540.0, 286.0), l.s(4.0), G4);
-        text(&app, &l, px + 552.0, 288.0, Align2::LEFT_CENTER, &tx("EN VIVO", "LIVE"), mono(), 13.0, 4.0, B);
-        let (title, help) = rows.get(self.forms[d.tab].sel).map(|r| r.texts()).unwrap_or(("", ""));
-        if d.tab == 0 {
-            // tarjeta del usuario
-            let cr = [l.p(px + 70.0, 340.0), l.p(px + 580.0, 356.0), l.p(px + 574.0, 556.0), l.p(px + 62.0, 540.0)];
-            geom::fill(&app, &cr, Color32::from_rgb(0x1A, 0x1A, 0x1E));
-            geom::line(&app, &cr, true, l.stroke(4.0, B));
-            app.circle_filled(l.p(px + 156.0, 444.0), l.s(60.0), B);
-            let letter: String = d.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            text(&app, &l, px + 156.0, 446.0, Align2::CENTER_CENTER, &letter, inter(), 60.0, 0.0, N);
-            // (el nombre se encoge para no salirse de la tarjeta)
-            let name = d.user.to_uppercase();
-            let g = galley(&app, &l, &name, inter(), 46.0, -1.0, B);
-            let fit = (320.0 / (g.size().x / l.scale).max(1.0)).min(1.0);
-            text(&app, &l, px + 240.0, 432.0, Align2::LEFT_CENTER, &name, inter(), 46.0 * fit, -1.0, B);
-            text(&app, &l, px + 312.0, 600.0, Align2::CENTER_CENTER, &tx("TUS AMIGOS TE AÑADEN CON ESTE NOMBRE", "FRIENDS ADD YOU WITH THIS NAME"), mono(), 13.0, 3.0, G5);
-        } else {
-            // número de la sección y el ajuste elegido en grande
-            text(&app, &l, px + 40.0, 420.0, Align2::LEFT_CENTER, &format!("{:02}", pos_of(d.tab) + 1), bc(), 170.0, 0.0, G3);
-            let job = egui::text::LayoutJob::simple(title.to_uppercase(), l.font(bc(), 44.0), B, l.s(540.0));
-            app.galley(l.p(px + 44.0, 520.0), app.layout_job(job), B);
-            if !d.preview_extra.is_empty() {
-                let r = text(&app, &l, px + 48.0, 660.0, Align2::LEFT_CENTER, d.preview_extra, mono(), 22.0, 2.0, N);
-                let bg = r.expand2(l.v(12.0, 8.0));
-                app.rect_filled(bg, 0.0, B);
-                text(&app, &l, px + 48.0, 660.0, Align2::LEFT_CENTER, d.preview_extra, mono(), 22.0, 2.0, N);
+        let previa = super::previa::tiene(key) || d.tab == 0;
+        text(&app, &l, px + 26.0, 318.0, Align2::LEFT_CENTER, &if previa { tx("// VISTA PREVIA", "// PREVIEW") } else { tx("// AYUDA", "// HELP") }, mono(), 14.0, 4.0, G4);
+        if previa {
+            if d.tab == 0 {
+                // tarjeta del usuario
+                let cr = [l.p(px + 70.0, 380.0), l.p(px + 580.0, 390.0), l.p(px + 574.0, 590.0), l.p(px + 62.0, 580.0)];
+                geom::fill(&app, &cr, Color32::from_rgb(0x1A, 0x1A, 0x1E));
+                geom::line(&app, &cr, true, l.stroke(4.0, B));
+                app.circle_filled(l.p(px + 156.0, 482.0), l.s(60.0), B);
+                let letter: String = d.user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                text(&app, &l, px + 156.0, 484.0, Align2::CENTER_CENTER, &letter, inter(), 60.0, 0.0, N);
+                // (el nombre se encoge para no salirse de la tarjeta)
+                let name = d.user.to_uppercase();
+                let g = galley(&app, &l, &name, inter(), 46.0, -1.0, B);
+                let fit = (320.0 / (g.size().x / l.scale).max(1.0)).min(1.0);
+                text(&app, &l, px + 240.0, 470.0, Align2::LEFT_CENTER, &name, inter(), 46.0 * fit, -1.0, B);
+                let g = ayuda(&app, &l, &tx("Tus amigos te añaden con este nombre.", "Friends add you with this name."), G5, 540.0);
+                app.galley(l.p(px + 70.0, 630.0), g, G5);
+            } else {
+                super::previa::dibuja(&app, &l, px + 14.0, 330.0, key, rows, d.keys, d.atajo, d.tema);
             }
+            // (el nombre se encoge si no cabe)
+            let w = galley(&app, &l, title, inter(), 34.0, -1.0, B).size().x / l.scale;
+            text_fit(&app, &l, px + 4.0, 812.0, Align2::LEFT_CENTER, title, inter(), 34.0 * (620.0 / w.max(1.0)).min(1.0), -1.0, B, 640.0);
+            let g = ayuda(&app, &l, &help, G5, 630.0);
+            let fin = 836.0 + g.size().y / l.scale;
+            app.galley(l.p(px + 4.0, 836.0), g, G5);
+            // valor de ahora y de serie
+            let val = |i: usize, de: Option<usize>| -> String {
+                match rows.get(i) {
+                    Some(Row::Chips { opts, cur, .. }) => opts.get(de.unwrap_or(*cur)).cloned().unwrap_or_default(),
+                    Some(Row::Switch { on, .. }) => if de.map(|d| d == 1).unwrap_or(*on) { tx("SÍ", "YES") } else { "NO".into() },
+                    Some(Row::Button { label, .. }) if key.starts_with("sc:") || key == "colores" => label.clone(),
+                    _ => String::new(),
+                }
+            };
+            let ahora = val(i, None);
+            if !ahora.is_empty() {
+                let y = (fin + 26.0).max(930.0);
+                let r = text(&app, &l, px + 4.0, y, Align2::LEFT_CENTER, &tx("AHORA ", "NOW "), mono(), 15.0, 2.0, G5);
+                let r = text(&app, &l, l.inv(r.right_center()).x, y, Align2::LEFT_CENTER, &ahora, mono(), 15.0, 2.0, B);
+                let x = l.inv(r.right_center()).x;
+                let cola = match d.serie.get(i).copied().flatten() {
+                    Some(s) => { let s = val(i, Some(s)); if s == ahora { tx(" · DE SERIE", " · DEFAULT") } else { tx(&format!(" · DE SERIE {s} · R LO DEVUELVE"), &format!(" · DEFAULT {s} · R RESTORES IT")) } }
+                    None if key.starts_with("sc:") => tx(" · R LO DEVUELVE", " · R RESTORES IT"),
+                    None => String::new(),
+                };
+                text_fit(&app, &l, x, y, Align2::LEFT_CENTER, &cola, mono(), 15.0, 2.0, G5, 1826.0 - x);
+            }
+        } else {
+            let g = galley_wrap(&app, &l, &title.to_uppercase(), bc(), 56.0, 0.0, B, 560.0, 3);
+            let y = 344.0 + g.size().y / l.scale + 16.0;
+            app.galley(l.p(px + 26.0, 344.0), g, B);
+            let mut job = egui::text::LayoutJob::simple(help, l.font(inter(), 27.0), B, l.s(570.0));
+            for s in &mut job.sections {
+                s.format.line_height = Some(s.format.font_id.size * 1.45);
+            }
+            app.galley(l.p(px + 26.0, y), app.layout_job(job), B);
         }
-        text(&app, &l, px + 4.0, 778.0, Align2::LEFT_CENTER, title, inter(), 34.0, -1.0, B);
-        let help = if help.is_empty() && d.tab == 4 { tx("Enter y pulsa la combinación (vale un botón del ratón: central, 4, 5 o la rueda). Supr la quita, R vuelve a la de siempre. Funcionan en la ventana del juego y no le llegan al juego.", "Enter and press the combination (a mouse button works: middle, 4, 5 or the wheel). Del removes it, R restores the default. They work in the game window and the game doesn't get them.") } else { help.to_string() };
-        let job = egui::text::LayoutJob::simple(help, l.font(inter(), 19.0), G5, l.s(620.0));
-        app.galley(l.p(px + 4.0, 806.0), app.layout_job(job), G5);
 
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && free {
             act = Some(Action::Back);
         }
-        text(&app, &l, 314.0, 991.0, Align2::LEFT_CENTER, &tx("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO", "↑↓ SETTING · ← → CHANGE · ENTER · R DEFAULT"), mono(), 13.0, 4.0, G4);
+        text(&app, &l, 314.0, 991.0, Align2::LEFT_CENTER, &tx("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R DE SERIE", "↑↓ SETTING · ← → CHANGE · ENTER · R DEFAULT"), mono(), 15.0, 2.0, G5);
         if !self.enter.done() || !self.tab_at.done() {
             ctx.request_repaint();
         }

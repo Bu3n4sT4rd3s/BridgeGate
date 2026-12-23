@@ -446,8 +446,10 @@ impl Horario {
             }
             // límite al día
             let (lx, lw) = (1180.0, 340.0);
-            put(&tx("LÍMITE AL DÍA", "DAILY LIMIT"), bc(), 24.0, 0.0, B, lx, 200.0, Align2::LEFT_TOP);
-            put(&tx("– / + CAMBIA 15 MIN", "– / + CHANGES 15 MIN"), mono(), 12.0, 2.0, G4, lx + lw, 206.0, Align2::RIGHT_TOP);
+            let (w0, _) = put(&tx("LÍMITE AL DÍA", "DAILY LIMIT"), bc(), 24.0, 0.0, B, lx, 200.0, Align2::LEFT_TOP);
+            let cabe = |s: &str, sp: f32, w: f32| galley(&p, &l, s, mono(), 12.0, sp, G5).size().x / l.scale <= w;
+            let pista = tx("– / + CAMBIA 15 MIN", "– / + CHANGES 15 MIN");
+            put(if cabe(&pista, 2.0, lw - w0 - 14.0) { &pista } else { "± 15 MIN" }, mono(), 12.0, 2.0, G4, lx + lw, 206.0, Align2::RIGHT_TOP);
             geom::fill(&p, &quad(lx, 235.0, lw, 2.0), G3);
             for day in 0..7 {
                 let cy = LIM_ROW0 + day as f32 * ROW_H;
@@ -495,7 +497,7 @@ impl Horario {
                 job.append(&s, 0.0, f);
             }
             let g = p.layout_job(job);
-            p.add(egui::epaint::TextShape::new(m.t(44.0, 690.0), g, G5).with_angle(ang));
+            p.add(egui::epaint::TextShape::new(m.t(44.0, (BH - 30.0 - 16.0 - 14.0 - g.size().y / l.scale).min(690.0)), g, G5).with_angle(ang));
             // pie
             let fy = BH - 30.0 - 16.0;
             let swx = 44.0;
@@ -515,7 +517,6 @@ impl Horario {
                 }
                 sfx::play("interruptor");
             }
-            put(&tx("VARIOS TRAMOS POR DÍA · ARRASTRA BORDES · DOBLE CLIC BORRA", "SEVERAL SLOTS PER DAY · DRAG EDGES · DOUBLE CLICK DELETES"), mono(), 14.0, 2.0, G5, swx + 52.0 + w1 + 22.0, fy + 12.0, Align2::LEFT_CENTER);
             // botones
             let lab_s = tx("GUARDAR [ENTER]", "SAVE [ENTER]");
             let lab_c = tx("COPIAR LUNES A TODOS", "COPY MONDAY TO ALL");
@@ -524,6 +525,14 @@ impl Horario {
             let (ws, wc) = (gs.size().x / l.scale + 36.0, gc.size().x / l.scale + 36.0);
             let xs = BW - 44.0 - ws;
             let xc = xs - 22.0 - wc;
+            // (la pista más larga que quepa hasta los botones)
+            let px = swx + 52.0 + w1 + 22.0;
+            for s in [tx("VARIOS TRAMOS POR DÍA · ARRASTRA BORDES · DOBLE CLIC BORRA", "SEVERAL SLOTS PER DAY · DRAG EDGES · DOUBLE CLICK DELETES"), tx("ARRASTRA BORDES · DOBLE CLIC BORRA", "DRAG EDGES · DOUBLE CLICK DELETES"), tx("DOBLE CLIC BORRA", "DOUBLE CLICK DELETES")] {
+                if galley(&p, &l, &s, mono(), 14.0, 2.0, G5).size().x / l.scale <= xc - 20.0 - px {
+                    put(&s, mono(), 14.0, 2.0, G5, px, fy + 12.0, Align2::LEFT_CENTER);
+                    break;
+                }
+            }
             let hs = inside(xs, fy - 4.0, ws, 36.0);
             let hc = inside(xc, fy - 4.0, wc, 36.0);
             geom::fill(&p, &skq(xs + 5.0, fy - 1.0, ws, 34.0, -12.0), G3);

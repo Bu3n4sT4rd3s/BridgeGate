@@ -663,7 +663,7 @@ impl App {
         let palette = self.palette_of(format!("mi_foto:{}", self.banner_rev), profile::avatar);
         card_ui(ui, &CardData { name: self.prof.name.clone(), json, avatar, banner, palette });
         xp_ui(ui, "", true);
-        help(ui, tx!("Así te ve cualquiera con quien coincidas en Bridge;Gate (amigos, gente de tus partidas).", "That's how anyone you meet on Bridge;Gate sees you (friends, people in your games)."));
+        help(ui, tx!("Así te ve cualquiera con quien coincidas en Bridge;Gate (amigos, gente de tus partidas).", "That's how anyone you meet on Bridge;Gate sees you (friends, people in your sessions)."));
         ui.add_space(8.0);
         ui.heading(tx!("Editar perfil", "Edit profile"));
         let before = (self.prof.name.clone(), self.prof.card.clone());
@@ -738,7 +738,7 @@ impl App {
         for (k, t) in [
             ("hours", tx!("Horas jugadas", "Hours played")),
             ("games", tx!("Mis juegos", "My games")),
-            ("sessions", tx!("Sesiones", "Sessions")),
+            ("sessions", tx!("Partidas", "Sessions")),
             ("partners", tx!("Con quién juego más", "Who I play with most")),
             ("fav_game", tx!("Mi juego favorito", "My favorite game")),
         ] {

@@ -157,7 +157,7 @@ impl Tickets {
         }
         text(&app, &l, 124.0, 172.0, Align2::LEFT_CENTER, &if d.admin { tx("SOPORTE", "SUPPORT") } else { tx("MIS TICKETS", "MY TICKETS") }, bc(), 72.0, 0.0, B);
         let open = d.list.iter().filter(|t| t.status == "abierto").count();
-        text(&app, &l, 124.0, 216.0, Align2::LEFT_CENTER, &if d.admin { tx(&format!("TICKETS DE TODOS · {open} SIN RESPONDER", ), &format!("EVERYONE'S TICKETS · {open} UNANSWERED")) } else { tx("HABLA CON SOPORTE · TE AVISAMOS AL RESPONDER", "TALK TO SUPPORT · WE NOTIFY YOU WHEN WE ANSWER") }, mono(), 14.0, 5.0, G4);
+        text_fit(&app, &l, 124.0, 216.0, Align2::LEFT_CENTER, &if d.admin { tx(&format!("TICKETS DE TODOS · {open} SIN RESPONDER", ), &format!("EVERYONE'S TICKETS · {open} UNANSWERED")) } else { tx("HABLA CON SOPORTE · TE AVISAMOS AL RESPONDER", "TALK TO SUPPORT · WE NOTIFY YOU WHEN WE ANSWER") }, mono(), 14.0, 5.0, G5, 600.0);
         text(&app, &l, 1804.0, 174.0, Align2::RIGHT_CENTER, &tx("ESC · VOLVER A AJUSTES", "ESC · BACK TO SETTINGS"), bcb(), 16.0, 0.0, G4);
         let sel_claude = d.admin && d.list.get(self.sel).is_some_and(|t| t.claude);
         let (rn, wn) = button(ui, &app, &l, 124.0, 256.0, &if sel_claude { tx("QUITAR DE CLAUDE [N]", "REMOVE FROM CLAUDE [N]") } else if d.admin { tx("ENVIAR A CLAUDE [N]", "SEND TO CLAUDE [N]") } else { tx("+ NUEVO TICKET [N]", "+ NEW TICKET [N]") }, true, 22.0, "tk_new");

@@ -4,6 +4,22 @@
     "build": 548,
     "items": [
       [
+        "nuevo",
+        "Ajustes: la vista previa enseña de verdad qué cambia cada opción, con su valor de serie. La tecla R lo devuelve en todos los ajustes que lo tienen (antes solo funcionaba en los atajos)"
+      ],
+      [
+        "nuevo",
+        "Letra más grande y clara en las ayudas de todo el programa"
+      ],
+      [
+        "nuevo",
+        "Accesos: la tabla aprovecha todo el ancho y se lee mejor"
+      ],
+      [
+        "nuevo",
+        "Una palabra para cada cosa: la sala es donde os juntáis, la partida es el rato que juegas y el juego es el programa"
+      ],
+      [
         "arreglo",
         "Al conectarse o abrir un juego, a veces la imagen y el teclado se quedaban parados unos segundos: el PC que comparte estaba mirando otra vez qué juegos tiene. Ahora lo hace aparte"
       ],

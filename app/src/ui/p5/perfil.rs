@@ -265,7 +265,7 @@ impl Perfil {
             let frac = if x.to > x.from { (x.xp.saturating_sub(x.from)) as f32 / (x.to - x.from) as f32 } else { 0.0 };
             progress(&app, l.r(rx + 180.0, 260.0, 300.0, 10.0), frac * t, false);
             let next = text(&app, &l, rx + 480.0, 285.0, Align2::RIGHT_CENTER, &tx(&format!("NV {} →", x.level + 1), &format!("LV {} →", x.level + 1)), mono(), 12.0, 2.0, G4);
-            let room = l.inv(next.left_top()).x - (rx + 180.0) - 10.0;
+            let room = l.inv(next.left_top()).x - (rx + 180.0) - 24.0;
             let xp = format!("{} / {} XP", thousands(x.xp.saturating_sub(x.from)), thousands(x.to - x.from));
             let full = tx(&format!("NV {} · {xp}", x.level), &format!("LV {} · {xp}", x.level));
             // (en ventanas pequeñas no cabe todo: el nivel ya sale junto a la foto)
@@ -378,7 +378,7 @@ impl Perfil {
         // (zz4: en el mío, justo debajo de la tarjeta de rango y alineados con su borde derecho)
         let (mut bx, by) = if d.mine {
             let wof = |lab: &str, prim: bool| galley(&app, &l, lab, bc(), 24.0, 0.0, B).size().x / l.scale + 52.0 + if prim { galley(&app, &l, "[>] ", mono(), 24.0 * 0.7, 0.0, N).size().x / l.scale } else { 0.0 };
-            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS SESIONES", "MY SESSIONS"), false);
+            let mut tw = wof(&tx("EDITAR PERFIL", "EDIT PROFILE"), true) + 16.0 + wof(&tx("MIS PARTIDAS", "MY SESSIONS"), false);
             if d.notices > 0 {
                 tw += 16.0 + wof(&tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false);
             }
@@ -396,7 +396,7 @@ impl Perfil {
                 self.editing = true;
                 self.edit_at = Anim::new(0.3);
             }
-            if btn(ui, tx("MIS SESIONES", "MY SESSIONS"), false, "ses") && free {
+            if btn(ui, tx("MIS PARTIDAS", "MY SESSIONS"), false, "ses") && free {
                 self.sessions = Some((Anim::new(0.25), Default::default()));
             }
             if d.notices > 0 && btn(ui, tx(&format!("AVISOS · {}", d.notices), &format!("NOTICES · {}", d.notices)), false, "avisos") && free {
@@ -523,7 +523,7 @@ impl Perfil {
         for (i, (lab, val)) in d.stats.iter().take(4).enumerate() {
             let x = 704.0 + (i % 2) as f32 * 236.0;
             let y = 652.0 + (i / 2) as f32 * 90.0;
-            text(&app, &l, x, y, Align2::LEFT_CENTER, &lab.to_uppercase(), mono(), 12.0, 4.0, G4);
+            text_fit(&app, &l, x, y, Align2::LEFT_CENTER, &lab.to_uppercase(), mono(), 12.0, 4.0, G5, if i % 2 == 0 { 226.0 } else { 290.0 });
             text(&app, &l, x - 2.0, y + 42.0, Align2::LEFT_CENTER, val, bc(), 58.0, 0.0, B);
         }
         if d.week.len() == 7 {
@@ -654,9 +654,10 @@ impl Perfil {
         for (i, (when, what)) in d.activity.iter().take(4).enumerate() {
             let y = 796.0 + i as f32 * 42.0;
             app.line_segment([l.p(1254.0, y - 21.0), l.p(1812.0, y - 21.0)], l.stroke(1.0, G3));
-            text(&app, &l, 1254.0, y, Align2::LEFT_CENTER, &when.to_uppercase(), mono(), 12.0, 3.0, G4);
+            let w = text(&app, &l, 1254.0, y, Align2::LEFT_CENTER, &when.to_uppercase(), mono(), 12.0, 3.0, G4);
+            let tx0 = (l.inv(w.right_center()).x + 12.0).max(1324.0);
             let clip = app.with_clip_rect(l.r(1320.0, y - 20.0, 494.0, 40.0).intersect(app.clip_rect()));
-            text(&clip, &l, 1324.0, y, Align2::LEFT_CENTER, what, inter(), 18.0, 0.0, B);
+            text(&clip, &l, tx0, y, Align2::LEFT_CENTER, what, inter(), 18.0, 0.0, B);
         }
         if d.activity.is_empty() && d.mine {
             text(&app, &l, 1254.0, 796.0, Align2::LEFT_CENTER, &tx("Aún no hay actividad.", "No activity yet."), inter(), 18.0, 0.0, G4);
@@ -699,7 +700,7 @@ impl Perfil {
         // ---- mis partidas (lista común de sesiones, zz14)
         if let Some((a, mut lista)) = self.sessions {
             let txt = super::sesiones::Textos {
-                title: tx("MIS SESIONES", "MY SESSIONS"),
+                title: tx("MIS PARTIDAS", "MY SESSIONS"),
                 note: tx("Solo lo ves tú: se guarda en este PC y no sale en tu perfil público.", "Only you see this: it's kept on this PC and isn't on your public profile."),
                 heads: [tx("CUÁNDO", "WHEN"), tx("DÓNDE Y A QUÉ", "WHERE AND WHAT"), tx("CUÁNTO", "HOW LONG"), tx("CON QUIÉN", "WITH WHOM")],
                 empty: tx("Aún no hay partidas.", "No sessions yet."),

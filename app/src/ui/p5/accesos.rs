@@ -149,55 +149,55 @@ impl Accesos {
             sfx::set_on(!sfx::on());
         }
         // cabecera
-        text(&app, &l, 104.0, 146.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("COMPARTIR ESTE PC", "SHARE THIS PC"), d.pc.to_uppercase()), mono(), 14.0, 4.0, G4);
+        text_fit(&app, &l, 104.0, 146.0, Align2::LEFT_CENTER, &format!("{} · {}", tx("COMPARTIR ESTE PC", "SHARE THIS PC"), d.pc.to_uppercase()), mono(), 14.0, 4.0, G5, 372.0);
         let gt = galley(&app, &l, &tx("ACCESOS", "ACCESS"), inter(), 66.0, -3.0, B);
         for k in 0..=5 {
             app.galley(l.p(104.0 + 0.6 * k as f32, 156.0), gt.clone(), B);
         }
-        text(&app, &l, 534.0, 171.0, Align2::LEFT_CENTER, &d.summary, mono(), 15.0, 3.0, G5);
-        text(&app, &l, 534.0, 197.0, Align2::LEFT_CENTER, &tx("TAB · CAMBIAR DE ZONA", "TAB · SWITCH ZONE"), mono(), 13.0, 3.0, G4);
+        let r = text(&app, &l, 500.0, 146.0, Align2::LEFT_CENTER, &d.summary, mono(), 15.0, 2.0, B);
+        text(&app, &l, l.inv(r.right_center()).x + 40.0, 146.0, Align2::LEFT_CENTER, &tx("TAB · CAMBIAR DE ZONA", "TAB · SWITCH ZONE"), mono(), 15.0, 2.0, G5);
         // niveles
-        let levels = [(tx("MIS PCS", "MY PCS"), tx("Tus otros PCs.", "Your other PCs.")), (tx("AMIGOS", "FRIENDS"), tx("Tus amigos, en tus partidas.", "Your friends, in your games.")), (tx("CON CÓDIGO", "WITH A CODE"), tx("Quien entra con un código.", "Anyone who has a code."))];
-        let colx = |c: usize| 500.0 + c as f32 * 230.0;
+        let levels = [(tx("MIS PCS", "MY PCS"), tx("Tus otros PCs, con tu misma cuenta.", "Your other PCs, on your account.")), (tx("AMIGOS", "FRIENDS"), tx("Tus amigos, cuando entran en tus salas.", "Your friends, when they join your rooms.")), (tx("CON CÓDIGO", "WITH A CODE"), tx("Quien entra con código sin ser amigo.", "Anyone with a code who isn't your friend."))];
+        let colx = |c: usize| 480.0 + c as f32 * 318.0;
         for (c, (name, help)) in levels.iter().enumerate() {
             // (s_accesos «baja»: caen escalonadas, 600 ms)
             let kb = if reduce_motion() { 1.0 } else { ease(((el - c as f32 * 0.08) / 0.6).clamp(0.0, 1.0)) };
             let x = colx(c);
-            let r = l.r(x, 216.0 - 40.0 * (1.0 - kb), 226.0, 114.0);
+            let r = l.r(x, 170.0 - 40.0 * (1.0 - kb), 312.0, 150.0);
             let on = c == self.col && self.zone == 0;
             let q = skew_quad(r, -6.0).to_vec();
             app.add(Shape::convex_polygon(q, if on { B } else { FILA }, l.stroke(2.0, if on { B } else { G3 })));
             let fg = if on { N } else { B };
-            text(&app, &l, x + 212.0, 234.0, Align2::RIGHT_CENTER, &format!("{:02}", c + 1), bc(), 28.0, 0.0, if on { Color32::from_gray(205) } else { Color32::from_rgb(0x2A, 0x2A, 0x2E) });
-            text(&app, &l, x + 28.0, 248.0, Align2::LEFT_CENTER, name, bc(), 32.0, 0.0, fg);
-            app.galley(l.p(x + 26.0, 274.0), galley_wrap(&app, &l, help, mono(), 12.0, 0.0, if on { G3 } else { G4 }, 180.0, 2), G4);
+            text(&app, &l, x + 280.0, 208.0, Align2::RIGHT_CENTER, &format!("{:02}", c + 1), bc(), 58.0, 0.0, if on { Color32::from_gray(205) } else { Color32::from_rgb(0x2A, 0x2A, 0x2E) });
+            text(&app, &l, x + 30.0, 208.0, Align2::LEFT_CENTER, name, bc(), 40.0, 0.0, fg);
+            app.galley(l.p(x + 24.0, 240.0), ayuda(&app, &l, help, if on { G3 } else { G5 }, 264.0), G5);
             if ui.interact(r, ui.id().with(("acc_col", c)), egui::Sense::click()).clicked() {
                 self.col = c;
                 self.zone = 0;
             }
         }
         // filas
-        let mut y = 356.0;
+        let mut y = 330.0;
         for (i, row) in d.rows.iter().enumerate() {
             if let Some(g) = &row.group {
-                text(&app, &l, 104.0, y + 12.0, Align2::LEFT_CENTER, &format!("// {}", g.to_uppercase()), mono(), 13.0, 4.0, G4);
+                text(&app, &l, 104.0, y + 12.0, Align2::LEFT_CENTER, &format!("// {}", g.to_uppercase()), mono(), 15.0, 2.0, G5);
                 y += 30.0;
             }
             let sel = i == self.row && self.zone == 0;
             // (s_accesos «aparece»: desde la izquierda, escalonadas)
             let ka = if reduce_motion() { 1.0 } else { ease(((el - 0.2 - i as f32 * 0.04) / 0.5).clamp(0.0, 1.0)) };
             let y_row = y;
-            let r = l.r(104.0 - 30.0 * (1.0 - ka), y, 1330.0, 38.0);
+            let r = l.r(104.0 - 30.0 * (1.0 - ka), y, 1330.0, 40.0);
             app.add(Shape::convex_polygon(skew_quad(r, -3.0).to_vec(), if sel { Color32::from_rgb(0x22, 0x22, 0x27) } else { FILA }, Stroke::NONE));
             if sel {
-                app.rect_filled(l.r(104.0, y, 4.0, 38.0), 0.0, B);
+                app.rect_filled(l.r(104.0, y, 4.0, 40.0), 0.0, B);
             }
-            text(&app, &l, 118.0, y + 19.0, Align2::LEFT_CENTER, &row.title, bc(), 22.0, 0.0, if sel { B } else { G5 });
+            text_fit(&app, &l, 120.0, y + 20.0, Align2::LEFT_CENTER, &row.title, bc(), 26.0, 0.0, if sel { B } else { G5 }, 370.0);
             for (c, cell) in row.cells.iter().enumerate() {
-                let cx = colx(c) + 110.0;
-                let g = galley(&app, &l, &cell.text, bc(), 17.0, 0.0, N);
-                let w = (g.size().x / l.scale + 30.0).max(88.0);
-                let cr = l.r(cx - w / 2.0, y + 6.0, w, 26.0);
+                let cx = colx(c) + 156.0;
+                let g = galley(&app, &l, &cell.text, bc(), 22.0, 0.0, N);
+                let w = (g.size().x / l.scale + 30.0).max(if cell.on.is_some() { 110.0 } else { 210.0 });
+                let cr = l.r(cx - w / 2.0, y + 4.0, w, 32.0);
                 // sello al cambiar el valor (1,7 → 1 girando −8°)
                 let now = std::time::Instant::now();
                 let e = self.cells.entry((i, c)).or_insert((cell.text.clone(), cell.on, None));
@@ -212,7 +212,7 @@ impl Accesos {
                 let prot = egui::emath::Rot2::from_angle((-8.0 * (1.0 - ease(kp))).to_radians());
                 let cq: Vec<Pos2> = skew_quad(cr, -10.0).iter().map(|v| cr.center() + prot * ((*v - cr.center()) * ps)).collect();
                 if cell.na {
-                    text(&app, &l, cx, y + 19.0, Align2::CENTER_CENTER, "—", bc(), 18.0, 0.0, G3);
+                    text(&app, &l, cx, y + 20.0, Align2::CENTER_CENTER, "—", bc(), 24.0, 0.0, G4);
                 } else {
                     match cell.on {
                         Some(true) => {
@@ -222,26 +222,26 @@ impl Accesos {
                         }
                         Some(false) => {
                             app.add(Shape::convex_polygon(cq, Color32::TRANSPARENT, l.stroke(2.0, G3)));
-                            let g = galley(&app, &l, &cell.text, bc(), 17.0, 0.0, G4);
-                            app.galley(cr.center() - g.size() / 2.0, g, G4);
+                            let g = galley(&app, &l, &cell.text, bc(), 22.0, 0.0, G5);
+                            app.galley(cr.center() - g.size() / 2.0, g, G5);
                         }
                         None => {
                             app.add(Shape::convex_polygon(cq, Color32::TRANSPARENT, l.stroke(2.0, B)));
-                            let g = galley(&app, &l, &cell.text, bc(), 17.0, 0.0, B);
+                            let g = galley(&app, &l, &cell.text, bc(), 22.0, 0.0, B);
                             app.galley(cr.center() - g.size() / 2.0, g, B);
                         }
                     }
                 }
                 if sel && c == self.col {
                     // esquinas del cursor
-                    let (x0, y0, x1, y1) = (colx(c) + 4.0, y - 4.0, colx(c) + 216.0, y + 42.0);
+                    let (x0, y0, x1, y1) = (colx(c) + 6.0, y - 5.0, colx(c) + 306.0, y + 45.0);
                     let s = l.stroke(4.0, B);
                     for (px, py, sx, sy) in [(x0, y0, 1.0, 1.0), (x1, y0, -1.0, 1.0), (x0, y1, 1.0, -1.0), (x1, y1, -1.0, -1.0)] {
                         app.line_segment([l.p(px, py), l.p(px + 16.0 * sx, py)], s);
                         app.line_segment([l.p(px, py), l.p(px, py + 16.0 * sy)], s);
                     }
                 }
-                let hit = l.r(colx(c), y, 220.0, 38.0);
+                let hit = l.r(colx(c), y, 312.0, 40.0);
                 let resp = ui.interact(hit, ui.id().with(("acc_cell", i, c)), egui::Sense::click());
                 if resp.clicked() {
                     self.row = i;
@@ -253,17 +253,17 @@ impl Accesos {
                 }
             }
             if ka < 1.0 {
-                app.rect_filled(l.r(90.0, y_row - 2.0, 1360.0, 42.0), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (255.0 * (1.0 - ka)) as u8));
+                app.rect_filled(l.r(90.0, y_row - 2.0, 1360.0, 44.0), 0.0, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0C, (255.0 * (1.0 - ka)) as u8));
                 ctx.request_repaint();
             }
-            y += 44.0;
+            y += 46.0;
         }
         // ayuda de la celda elegida
         if let Some(row) = d.rows.get(self.row) {
-            text(&app, &l, 104.0, 968.0, Align2::LEFT_CENTER, &format!("{} · {}", row.title.to_uppercase(), levels[self.col].0), mono(), 14.0, 3.0, B);
-            text(&app, &l, 104.0, 992.0, Align2::LEFT_CENTER, &row.help, inter(), 17.0, 0.0, G5);
+            text_fit(&app, &l, 104.0, 960.0, Align2::LEFT_CENTER, &format!("{} · {}", row.title.to_uppercase(), levels[self.col].0), mono(), 15.0, 2.0, B, 930.0);
+            app.galley(l.p(104.0, 974.0), ayuda(&app, &l, &row.help, G5, 930.0), G5);
         }
-        let (rr, _) = button(ui, &app, &l, 1100.0, 972.0, &tx("VALORES RECOMENDADOS [R]", "RECOMMENDED VALUES [R]"), false, 19.0, "acc_reset");
+        let (rr, _) = button(ui, &app, &l, 1100.0, 960.0, &tx("VALORES RECOMENDADOS [R]", "RECOMMENDED VALUES [R]"), false, 19.0, "acc_reset");
         if rr.clicked() {
             act = Some(Action::Reset);
         }
@@ -278,8 +278,8 @@ impl Accesos {
             job.append(&tx("Aún no tienes amigos ni excepciones. Las excepciones se ponen desde la ficha de cada amigo.", "No friends or exceptions yet. Exceptions are set from each friend's page."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 16.0), color: G4, ..Default::default() });
             app.galley(l.p(px, 176.0), app.layout_job(job), G4);
         }
-        let start = self.person.saturating_sub(8);
-        for (k, pe) in d.people.iter().enumerate().skip(start).take(9) {
+        let start = self.person.saturating_sub(7);
+        for (k, pe) in d.people.iter().enumerate().skip(start).take(8) {
             let y = 168.0 + (k - start) as f32 * 80.0;
             let sel = self.zone == 1 && k == self.person;
             let r = l.r(px, y, 350.0, 70.0);
@@ -326,7 +326,8 @@ impl Accesos {
             }
         }
         if np > 0 {
-            text(&app, &l, px, 900.0, Align2::LEFT_CENTER, &tx("ENTER · SUS EXCEPCIONES", "ENTER · THEIR EXCEPTIONS"), mono(), 13.0, 3.0, G4);
+            let g = ayuda(&app, &l, &tx("Enter en una persona: sus excepciones. Mandan sobre la tabla.", "Enter on a person: their exceptions. They override the table."), G5, 340.0);
+            app.galley(l.p(px, 168.0 + (np - start).min(8) as f32 * 80.0 + 14.0), g, G5);
         }
         if back_button(ui, &app, &l, px, 970.0, &tx("[<] VOLVER A COMPARTIR", "[<] BACK TO SHARE")) {
             act = Some(Action::Back);

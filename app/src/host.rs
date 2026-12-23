@@ -212,7 +212,7 @@ crate::registro::begin(crate::registro::Side::Host);
         let rec = {
             let mut room = self.active.lock().unwrap();
             for m in room.members.iter().filter(|m| m.id != l.id) {
-                *m.kick.lock().unwrap() = Some("el dueño del PC ha terminado la sesión".into());
+                *m.kick.lock().unwrap() = Some("el dueño del PC ha terminado la sala".into());
                 m.stop.store(true, Ordering::SeqCst);
             }
             room.remove(l.id);
@@ -416,7 +416,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 let key = c.peer_key.clone();
                 let shown = cfg.as_ref().map(|p| p.shown_name().to_string()).unwrap_or_else(|| c.peer_name.clone());
                 if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "conexion") {
-                    win::toast::show(&format!("conexion:{shown}"), "Bridge;Gate", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la partida") }, &[]);
+                    win::toast::show(&format!("conexion:{shown}"), "Bridge;Gate", &if first_in_room { format!("«{shown}» se ha conectado a este PC") } else { format!("«{shown}» se ha unido a la sala") }, &[]);
                 }
                 // Relevo del agente: el PC se acaba de desbloquear para este PC1.
                 if !win::desktop::is_agent() && store::service_enabled() {
@@ -517,7 +517,7 @@ crate::registro::end(crate::registro::Side::Host);
                 // (este PC está jugando en otro: no se le puede usar a la vez)
                 if crate::update::BUSY_CLIENT.load(Ordering::SeqCst) {
                     info!("conexión de «{}» rechazada: este PC está en otra sesión", c.shown_name());
-                    return Some("ese PC está ahora en otra sesión (jugando en otro PC): no se puede entrar".into());
+                    return Some("ese PC está ahora jugando en otro PC: no se puede entrar".into());
                 }
                 if win::desktop::is_agent() && !c.locked {
                     info!("conexión de «{}» rechazada: sin permiso con el PC bloqueado", c.shown_name());
@@ -550,7 +550,7 @@ crate::registro::end(crate::registro::Side::Host);
                 let (mode, admin_ask) = {
                     let room = active.lock().unwrap();
                     if room.is_empty() && guest.is_some() {
-                        return Some("ahora no hay ninguna partida en curso en ese PC".into());
+                        return Some("ahora no hay ninguna sala abierta en ese PC".into());
                     }
                     if room.is_empty() || room.by_key(key).is_some() {
                         return None;
@@ -560,7 +560,7 @@ crate::registro::end(crate::registro::Side::Host);
                     }
                     if guest.as_ref().is_some_and(|g| room.banned.contains(&g.device_id)) {
                         info!("«{}» no puede unirse: bloqueado en esta partida", c.shown_name());
-                        return Some("te han bloqueado en esta partida".into());
+                        return Some("te han bloqueado en esta sala".into());
                     }
                     if let Err(why) = room.can_join_as(key, prof.room_max, guest.as_ref().is_some_and(|g| g.spectator), prof.room_spectators) {
                         info!("«{}» no puede unirse: {why}", c.shown_name());
@@ -569,7 +569,7 @@ crate::registro::end(crate::registro::Side::Host);
                     // (Accesos: «Hasta N jugadores» para esta persona)
                     if !guest.as_ref().is_some_and(|g| g.spectator) && room.player_count() + 1 > c.multi_max as usize {
                         info!("«{}» no puede unirse: su máximo es de {} jugadores", c.shown_name(), c.multi_max);
-                        return Some(format!("en este PC solo puedes jugar en partidas de hasta {} jugadores", c.multi_max));
+                        return Some(format!("en este PC solo puedes jugar en salas de hasta {} jugadores", c.multi_max));
                     }
                     // quién puede entrar en las salas (Compartir): con código / amigos (mis PCs siempre)
                     // (la invitación de la partida no es un código: vale aunque los códigos estén cerrados)
@@ -603,7 +603,7 @@ crate::registro::end(crate::registro::Side::Host);
                 };
                 if !ok {
                     info!("«{label}» no ha sido aceptado en la partida");
-                    return Some(if mode == 2 { "el dueño del PC no te ha dejado entrar en la partida".into() } else { "el admin de la partida no te ha dejado entrar".into() });
+                    return Some(if mode == 2 { "el dueño del PC no te ha dejado entrar en la sala".into() } else { "el admin de la sala no te ha dejado entrar".into() });
                 }
                 info!("«{label}» se une a la partida");
                 None
@@ -713,7 +713,7 @@ pub fn run(args: HostArgs) -> Result<()> {
                     let ok = if huella == "#entrar" {
                         win::tray::ask("Bridge;Gate", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
                     } else if huella == "#unirse" {
-                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere unirse a la partida.\n\n¿Dejarle entrar?"))
+                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere unirse a la sala.\n\n¿Dejarle entrar?"))
                     } else {
                         win::tray::ask(
                             "Bridge;Gate — emparejar",
@@ -1539,7 +1539,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 s.desk_why = if !s.want_desktop || win::desktop::is_agent() {
                     String::new()
                 } else if local_guest {
-                    "el dueño está usando ese PC en su propia sesión y no tienes el teclado: solo se ve el juego".into()
+                    "el dueño está usando ese PC en su propia partida y no tienes el teclado: solo se ve el juego".into()
                 } else if !cfg.as_ref().is_some_and(|p| p.desktop) {
                     "ese PC no te ha dado permiso de escritorio (en ese PC: Este PC → este portátil → «Puede ver y controlar el escritorio completo»)".into()
                 } else {
@@ -2138,7 +2138,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let may = s.admin || crate::profile::profile_cached().room_guests_launch;
                     match payload[4] {
                         crate::library::action::LAUNCH | crate::library::action::CLOSE if !may => {
-                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede abrir o cerrar juegos (puedes proponer una votación)".as_bytes());
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la sala puede abrir o cerrar juegos (puedes proponer una votación)".as_bytes());
                         }
                         crate::library::action::LAUNCH if agent => agent_launch(&c_key, &id, &denied),
                         crate::library::action::CLOSE if agent => {
@@ -2184,7 +2184,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                                 Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                             }
                         } else {
-                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la partida puede invitar".as_bytes());
+                            send(&transport, &s.tx, kind::NOTICE, "solo el admin de la sala puede invitar".as_bytes());
                         }
                     }
                     Ok(crate::room::Applied::Code(min, uses, pw, spectator)) => match make_code(min, uses, &pw, spectator) {

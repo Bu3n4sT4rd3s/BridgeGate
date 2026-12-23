@@ -292,7 +292,7 @@ impl Controles {
             let cols = [tx0 + 14.0, tx0 + 14.0 + 314.0, tx0 + 14.0 + 528.0];
             txt(&tx("ACCIÓN", "ACTION"), mono(), 13.0, 3.0, G4, cols[0] - wx + wx, 222.0, Align2::LEFT_TOP);
             txt(&tx("EN EL JUEGO", "IN THE GAME"), mono(), 13.0, 3.0, G4, cols[1], 222.0, Align2::LEFT_TOP);
-            text_fit(&p, &l, wx + cols[2], wy + 222.0, Align2::LEFT_TOP, &tx("TUS TECLAS · ENTER CAMBIA · SUPR QUITA", "YOUR KEYS · ENTER CHANGES · DEL REMOVES"), mono(), 13.0, 3.0, G4, tx0 + tw - cols[2]);
+            text_fit(&p, &l, wx + cols[2], wy + 222.0, Align2::LEFT_TOP, &tx("TUS TECLAS · ENTER CAMBIA · SUPR QUITA", "YOUR KEYS · ENTER SETS · DEL CLEARS"), mono(), 13.0, 3.0, G4, tx0 + tw - cols[2]);
             p.rect_filled(l.r(wx + tx0, wy + 246.0, tw, 2.0), 0.0, G3);
             let top = 254.0;
             let view_h = ((WH - 28.0 - 60.0 - top - 10.0) / ROW_H).floor() * ROW_H;
@@ -434,8 +434,10 @@ impl Controles {
                 sfx::play("interruptor");
             }
             // sensibilidad
-            let (sx, sw) = (dx + 20.0 + 130.0, dw - 40.0 - 130.0 - 90.0);
-            text_fit(&p, &l, wx + dx + 20.0, wy + 304.0, Align2::LEFT_CENTER, &tx("SENSIBILIDAD", "SENSITIVITY"), mono(), 14.0, 2.0, G5, 118.0);
+            let gl = galley_fit(&p, &l, &tx("SENSIBILIDAD", "SENSITIVITY"), mono(), 14.0, 2.0, G5, 160.0);
+            let lw = (gl.size().x / l.scale + 12.0).max(130.0);
+            let (sx, sw) = (dx + 20.0 + lw, dw - 40.0 - lw - 90.0);
+            p.galley(l.p(wx + dx + 20.0, wy + 304.0) - egui::vec2(0.0, gl.size().y / 2.0), gl, G5);
             let k = ((d.sens - 0.2) / 3.8).clamp(0.0, 1.0);
             let lo = if d.look && d.custom { 1.0 } else { 0.4 };
             p.rect_filled(l.r(wx + sx, wy + 301.0, sw, 6.0), 0.0, G3);
@@ -508,7 +510,7 @@ impl Controles {
                     p.rect_stroke(r, 0.0, l.stroke(2.0, G3), egui::StrokeKind::Inside);
                 }
                 let name = match (en(), *name) { (true, "ESPACIO") => "SPACE", (true, "MAY") => "SHF", (_, n) => n };
-                let g = galley(&p, &l, name, mono(), 13.0, 0.0, if on { N } else { G4 });
+                let g = galley(&p, &l, if name == "CTRL" && l.scale < 0.6 { "CTL" } else { name }, mono(), 13.0, 0.0, if on { N } else { G4 });
                 p.galley(r.center() - g.size() / 2.0, g, if on { N } else { G4 });
                 col += span;
             }

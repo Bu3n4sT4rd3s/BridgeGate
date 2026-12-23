@@ -14,6 +14,52 @@ const SV_FPS: &[u32] = &[30, 45, 60];
 const SV_MBPS: &[u32] = &[2, 4, 6, 8, 10, 15, 20];
 const RR_SPEC: &[u8] = &[0, 1, 2, 4, 6, 8, 12, 16];
 
+/// Valor de serie de un ajuste (posición en sus opciones, o 0/1), si volver a él es solo cambiarlo.
+fn de_serie(k: &str) -> Option<usize> {
+    let p = profile::Profile::default();
+    let q = profile::ManualQuality::default();
+    let near = |opts: &[u32], v: u32| opts.iter().enumerate().min_by_key(|(_, o)| (**o as i64 - v as i64).abs()).map(|(i, _)| i);
+    let pct = |v: u8| near(&[0, 20, 40, 60, 80, 100], v as u32);
+    let si = |v: bool| Some(v as usize);
+    match k {
+        "lock" => si(p.lock_on_open),
+        "theme" => Some(0),
+        "sfx_vol" => pct(p.sfx_vol),
+        "sfx_ui" => pct(p.sfx_ui),
+        "sfx" => si(!p.sfx_off),
+        "sfx_nav" => Some(p.sfx_nav as usize),
+        "sfx_hover" => si(!p.sfx_hover_off),
+        "sfx_not" => si(!p.sfx_notices_off),
+        "countdown" => near(&[0, 3, 5, 10, 15, 30], p.connect_countdown),
+        "cd_end" => si(!p.countdown_connect),
+        "q_mode" => si(p.manual_quality.is_some()),
+        "q_res" => Q_RES.iter().position(|h| *h == q.height),
+        "q_fps" => near(Q_FPS, q.fps),
+        "q_mbps" => near(Q_MBPS, q.mbps),
+        "auto_q" => si(p.auto_quality),
+        "battery" => si(p.battery_saver),
+        "sv_res" => SV_RES.iter().position(|h| *h == p.saver.height),
+        "sv_fps" => near(SV_FPS, p.saver.fps),
+        "sv_mbps" => near(SV_MBPS, p.saver.mbps),
+        "stats" => si(p.stats_overlay),
+        "chat" => si(p.chat_overlay),
+        "role" => si(p.role_badge),
+        "privacy" => si(p.privacy_screen),
+        "mute" => si(p.mute_remote),
+        "rr_max" => Some(p.room_max as usize - 1),
+        "rr_appr" => Some(match p.room_approval { 2 => 1, 0 => 2, _ => 0 }),
+        "rr_own" => si(p.own_pcs_direct),
+        "rr_spec" => RR_SPEC.iter().position(|n| *n >= p.room_spectators),
+        "rr_launch" => si(p.room_guests_launch),
+        "rr_inv" => si(p.room_others_invite),
+        "wk_on" => si(p.wake_on),
+        "wk_fr" => si(p.wake_friends),
+        _ if k.starts_with("gq:") => Some(0),
+        _ if k.starts_with("nt:") => si(!p.notif_off.iter().any(|x| x == &k[3..])),
+        _ => None,
+    }
+}
+
 impl App {
     pub(super) fn ajustes_p5_screen(&mut self, ui: &mut egui::Ui, tab: u8) {
         let ctx = ui.ctx().clone();
@@ -109,8 +155,8 @@ impl App {
                 }
                 add("", Row::Group(t("SOBRE EL VÍDEO", "OVER THE VIDEO")));
                 add("stats", Row::Switch { title: t("Estadísticas encima del vídeo", "Stats over the video"), help: t("Retraso, fps, Mbps y pérdida en una esquina.", "Delay, fps, Mbps and loss in a corner."), on: backend::stats_overlay_saved(&self.prof) });
-                add("chat", Row::Switch { title: t("Chat de la partida sobre el vídeo", "Game chat over the video"), help: t("Los mensajes aparecen unos segundos sin abrir el menú.", "Messages show up for a few seconds without opening the menu."), on: self.prof.chat_overlay });
-                add("role", Row::Switch { title: t("Mostrar mi papel en la partida", "Show my role in the game"), help: t("«J2», «Espectador», «Tienes el teclado»… en una esquina.", "«P2», «Spectator», «You have the keyboard»… in a corner."), on: self.prof.role_badge });
+                add("chat", Row::Switch { title: t("Chat de la sala sobre el vídeo", "Room chat over the video"), help: t("Los mensajes aparecen unos segundos sin abrir el menú.", "Messages show up for a few seconds without opening the menu."), on: self.prof.chat_overlay });
+                add("role", Row::Switch { title: t("Mostrar mi papel en la sala", "Show my role in the room"), help: t("«J2», «Espectador», «Tienes el teclado»… en una esquina.", "«P2», «Spectator», «You have the keyboard»… in a corner."), on: self.prof.role_badge });
             }
             3 => {
                 if !self.pc_label_init {
@@ -132,9 +178,9 @@ impl App {
                         add("pin", Row::Password { title: t("PIN o contraseña de Windows", "Windows PIN or password"), help: t("Para desbloquearlo solo. Se guarda cifrado en este PC. Enter para guardar.", "To unlock it by itself. Stored encrypted on this PC. Enter to save."), value: self.pin_input.clone() });
                     }
                 }
-                add("", Row::Group(t("REGLAS DE LA PARTIDA (POR DEFECTO)", "GAME RULES (DEFAULT)")));
-                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("Lo mismo que «Plazas de jugador» en Compartir. El admin puede cambiarlo durante la partida.", "Same as «Player seats» in Share. The admin can change it during the game."), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(1, 8) - 1) as usize });
-                add("rr_appr", Row::Chips { title: t("Quién deja entrar a una partida en curso", "Who lets people into a game in progress"), help: String::new(), opts: vec![t("EL ADMIN", "THE ADMIN"), t("YO", "ME"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match self.prof.room_approval { 2 => 1, 0 => 2, _ => 0 } });
+                add("", Row::Group(t("REGLAS DE LA SALA (POR DEFECTO)", "ROOM RULES (DEFAULT)")));
+                add("rr_max", Row::Chips { title: t("Jugadores a la vez como máximo", "Max players at once"), help: t("Lo mismo que «Plazas de jugador» en Compartir. El admin puede cambiarlo desde la sala.", "Same as «Player seats» in Share. The admin can change it from the room."), opts: (1..=8).map(|n| n.to_string()).collect(), cur: (self.prof.room_max.clamp(1, 8) - 1) as usize });
+                add("rr_appr", Row::Chips { title: t("Quién deja entrar en la sala", "Who lets people into the room"), help: String::new(), opts: vec![t("EL ADMIN", "THE ADMIN"), t("YO", "ME"), t("ENTRAN SIN PEDIR", "THEY JOIN DIRECTLY")], cur: match self.prof.room_approval { 2 => 1, 0 => 2, _ => 0 } });
                 add("rr_own", Row::Switch { title: t("Mis otros PCs entran sin pedir permiso", "My other PCs join without asking"), help: String::new(), on: self.prof.own_pcs_direct });
                 add("rr_spec", Row::Chips { title: t("Espectadores como máximo", "Max spectators"), help: String::new(), opts: RR_SPEC.iter().map(|n| n.to_string()).collect(), cur: RR_SPEC.iter().position(|n| *n >= self.prof.room_spectators).unwrap_or(RR_SPEC.len() - 1) });
                 add("rr_launch", Row::Switch { title: t("Los demás pueden abrir y cambiar de juego", "Others can open and change games"), help: String::new(), on: self.prof.room_guests_launch });
@@ -212,10 +258,11 @@ impl App {
                 }
                 add("", Row::Group(t("CONCEPTOS", "CONCEPTS")));
                 for (a, b) in [
+                    (t("Sala y partida", "Room and session"), t("La sala es el sitio donde os juntáis: plazas, código y chat. La partida es el rato que juegas, solo o con gente.", "The room is where you get together: seats, code and chat. The session is the time you play, alone or with others.")),
                     (t("Jugar en otro PC", "Play on another PC"), t("Usas los juegos de otro de tus PCs desde este: el juego corre allí y lo ves y controlas aquí.", "You use another of your PCs' games from this one: the game runs there and you see and control it here.")),
                     (t("Compartir este PC", "Share this PC"), t("Dejas que tus otros PCs y tus amigos con permiso jueguen en este.", "You let your other PCs and friends with permission play on this one.")),
                     (t("J1, J2, J3, J4", "P1, P2, P3, P4"), t("El número de jugador dentro del juego. J1 es el dueño del PC; los que se unen son J2, J3…", "The player number inside the game. P1 is the PC's owner; those who join are P2, P3…")),
-                    (t("Admin", "Admin"), t("Quien manda en la partida: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the game: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
+                    (t("Admin", "Admin"), t("Quien manda en la sala: deja entrar, da el teclado, cambia las reglas. Por defecto, el dueño.", "Who's in charge of the room: lets people in, gives the keyboard, changes the rules. By default, the owner.")),
                     (t("Tener el teclado", "Having the keyboard"), t("Solo una persona controla el teclado y el ratón a la vez; los demás juegan con mando (su teclado hace de mando).", "Only one person controls the keyboard and mouse at a time; the others play with a controller (their keyboard acts as one).")),
                     (t("Espectador", "Spectator"), t("Ve la partida pero no juega.", "Watches the game but doesn't play.")),
                     (t("Solo el juego / escritorio", "Game only / desktop"), t("Normalmente solo se ve el juego. Ver el escritorio completo necesita permiso del dueño.", "Normally only the game is shown. Seeing the full desktop needs the owner's permission.")),
@@ -242,14 +289,29 @@ impl App {
                 }
             }
         }
-        if let Some(i) = self.p5_ajustes.as_ref().map(|a| a.sel(tab)) {
+        let serie: Vec<Option<usize>> = keys.iter().map(|k| de_serie(k)).collect();
+        if let Some(i) = self.p5_ajustes.as_ref().map(|a| a.mira(tab)) {
             if let Some(k) = keys.get(i).and_then(|k| k.strip_prefix("sc:")) {
                 extra = crate::atajos::effective(&self.prof.shortcuts).iter().find(|x| x.0 == k).and_then(|x| x.1).map(|c| c.label(p5::en())).unwrap_or_default();
             }
         }
-        let data = p5::ajustes::Data { tab, user, notices: self.notice_count(), msg: if !self.msg.is_empty() && tab == 4 { Some((self.msg.clone(), false)) } else { crate::account::message() }, preview_extra: &extra, capturing: self.sc_wait.is_some() };
+        let data = p5::ajustes::Data { tab, user, notices: self.notice_count(), msg: if !self.msg.is_empty() && tab == 4 { Some((self.msg.clone(), false)) } else { crate::account::message() }, atajo: &extra, tema: &self.prof.p5_tema, keys: &keys, serie: &serie, capturing: self.sc_wait.is_some() };
         let scr = self.p5_ajustes.get_or_insert_with(|| Box::new(p5::ajustes::Ajustes::new(&ctx)));
-        let (act, ev) = scr.ui(ui, &data, &mut rows, input && self.p5_tema_sel.is_none());
+        let (act, mut ev) = scr.ui(ui, &data, &mut rows, input && self.p5_tema_sel.is_none());
+        // R: el valor de serie, como si se hubiera elegido en la fila
+        if let (Some(p5::ajustes::Action::Reset(i)), None) = (&act, &ev) {
+            if let Some(s) = serie.get(*i).copied().flatten() {
+                let cambia = match rows.get_mut(*i) {
+                    Some(Row::Chips { cur, .. }) => std::mem::replace(cur, s) != s,
+                    Some(Row::Switch { on, .. }) => std::mem::replace(on, s == 1) != (s == 1),
+                    _ => false,
+                };
+                if cambia {
+                    p5::sfx::play("interruptor");
+                    ev = Some((*i, Ev::Changed));
+                }
+            }
+        }
         if self.sc_wait.is_some() {
             ctx.request_repaint();
         }
@@ -665,7 +727,7 @@ impl App {
         if let Some(h) = &self.host {
             for (id, label) in h.join_asks() {
                 let k = format!("ask:{id}");
-                items.push(Item { unread: !seen(&k), key: k, group: 1, tag: t("TU PARTIDA", "YOUR GAME"), title: t("Quieren unirse a tu partida", "Someone wants to join your game"), body: t(&format!("«{label}» quiere unirse. (Te sale porque eres el admin.)"), &format!("«{label}» wants to join. (You see this because you're the admin.)")), buttons: vec![(t("DEJARLE ENTRAR", "LET THEM IN"), "yes".into()), (t("RECHAZAR", "REJECT"), "no".into())] });
+                items.push(Item { unread: !seen(&k), key: k, group: 1, tag: t("TU SALA", "YOUR ROOM"), title: t("Quieren unirse a tu sala", "Someone wants to join your room"), body: t(&format!("«{label}» quiere unirse. (Te sale porque eres el admin.)"), &format!("«{label}» wants to join. (You see this because you're the admin.)")), buttons: vec![(t("DEJARLE ENTRAR", "LET THEM IN"), "yes".into()), (t("RECHAZAR", "REJECT"), "no".into())] });
             }
         }
         if backend::wake_state().shutdown_pending {
@@ -849,7 +911,7 @@ impl App {
         let l = p5::Lienzo::fit(screen);
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("tema_toasts")));
         let items = [
-            (t("ANA QUIERE UNIRSE", "ANA WANTS TO JOIN"), t("A tu partida en PC-Salón", "Your game on PC-Salón")),
+            (t("ANA QUIERE UNIRSE", "ANA WANTS TO JOIN"), t("A tu sala en PC-Salón", "Your room on PC-Salón")),
             (t("MEDALLA NUEVA", "NEW BADGE"), t("Kilómetros · plata · +50 XP", "Kilometres · silver · +50 XP")),
             (t("KAI SE HA CONECTADO", "KAI IS ONLINE"), t("Está jugando a Ashfall", "Playing Ashfall")),
         ];

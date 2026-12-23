@@ -207,7 +207,7 @@ impl App {
                 let st = if muestra() && st["sessions"].as_u64().unwrap_or(0) == 0 { &sample } else { &st };
                 let stats = vec![
                     (t("horas jugadas", "hours played"), thousands_es(hours)),
-                    (t("sesiones", "sessions"), st["sessions"].as_u64().unwrap_or(0).to_string()),
+                    (t("partidas", "sessions"), st["sessions"].as_u64().unwrap_or(0).to_string()),
                     (t("juegos", "games"), st["games"].as_u64().unwrap_or(0).to_string()),
                     (t("horas con Bridge;Gate", "hours with Bridge;Gate"), thousands_es(st["bg_hours"].as_u64().unwrap_or(0))),
                 ];
@@ -295,7 +295,7 @@ impl App {
                 v.push((t("horas jugadas", "hours played"), shown));
             }
             if let Some(n) = s["sessions"].as_u64() {
-                v.push((t("sesiones", "sessions"), n.to_string()));
+                v.push((t("partidas", "sessions"), n.to_string()));
             }
             if let Some(g) = s["games"].as_u64() {
                 v.push((t("juegos", "games"), g.to_string()));
@@ -368,7 +368,7 @@ impl App {
             }
             add("", Row::Group(t("QUÉ SE VE EN MI PERFIL", "WHAT MY PROFILE SHOWS")));
             add("show_game", Row::Switch { title: t("A qué estoy jugando", "What I'm playing"), help: t("Si lo quitas, nadie lo verá (tampoco tus amigos)", "If off, nobody sees it (not even friends)"), on: self.prof.card.show_game });
-            for (k, es, en) in [("hours", "Horas jugadas", "Hours played"), ("games", "Mis juegos", "My games"), ("sessions", "Sesiones", "Sessions"), ("partners", "Con quién juego más", "Who I play with most"), ("fav_game", "Mi juego favorito", "My favorite game")] {
+            for (k, es, en) in [("hours", "Horas jugadas", "Hours played"), ("games", "Mis juegos", "My games"), ("sessions", "Partidas", "Sessions"), ("partners", "Con quién juego más", "Who I play with most"), ("fav_game", "Mi juego favorito", "My favorite game")] {
                 let on = !self.prof.card.hide.iter().any(|h| h == k);
                 add(k, Row::Switch { title: t(es, en), help: String::new(), on });
             }

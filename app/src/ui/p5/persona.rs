@@ -105,7 +105,7 @@ impl Persona {
             478.0
         };
         // historial
-        text(&app, &l, lx, hist_y, Align2::LEFT_CENTER, &tx("ÚLTIMAS PARTIDAS AQUÍ", "LATEST GAMES HERE"), mono(), 14.0, 5.0, G4);
+        text(&app, &l, lx, hist_y, Align2::LEFT_CENTER, &tx("ÚLTIMAS PARTIDAS AQUÍ", "LATEST SESSIONS HERE"), mono(), 14.0, 5.0, G4);
         app.line_segment([l.p(lx, hist_y + 18.0), l.p(lx + 720.0, hist_y + 18.0)], l.stroke(1.5, G3));
         if d.history.is_empty() {
             text(&app, &l, lx, hist_y + 52.0, Align2::LEFT_CENTER, &tx("Todavía no ha jugado aquí.", "Hasn't played here yet."), inter(), 19.0, 0.0, G4);

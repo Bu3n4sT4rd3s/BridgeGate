@@ -271,14 +271,14 @@ impl App {
                 add("", Row::Info { title: a, value: b });
             }
         } else if tab == 4 {
-            add("back", Row::Button { title: t("Volver a Bridge;Gate", "Back to Bridge;Gate"), help: t("El vídeo se minimiza. Para volver aquí: «Volver a la partida».", "The video is minimized. To come back: «Back to the game»."), label: t("VOLVER", "GO") });
+            add("back", Row::Button { title: t("Volver a Bridge;Gate", "Back to Bridge;Gate"), help: t("El vídeo se minimiza. Para volver aquí: «Volver a la partida».", "The video is minimized. To come back: «Back to the session»."), label: t("VOLVER", "GO") });
             if matches!(status.state.as_str(), "abriendo" | "jugando") {
                 add("ctl", Row::Button { title: t("Abrir mis controles del juego", "Open my game controls"), help: status.name.clone(), label: t("ABRIR", "OPEN") });
             }
             if !host {
                 add("pause", Row::Switch { title: t("Pausa de entrada", "Input pause"), help: t("El juego no recibe nada de tu teclado, ratón ni mando.", "The game gets nothing from your keyboard, mouse or controller."), on: backend::input_paused() });
             }
-            add("disc", Row::Danger { title: if host { t("Terminar sesión", "End session") } else { t("Desconectar", "Disconnect") }, help: if host { t("Los que se hayan unido saldrán.", "Everyone who joined will leave.") } else { String::new() }, label: if host { t("TERMINAR", "END") } else { t("DESCONECTAR", "DISCONNECT") } });
+            add("disc", Row::Danger { title: if host { t("Terminar sala", "End room") } else { t("Desconectar", "Disconnect") }, help: if host { t("Los que se hayan unido saldrán.", "Everyone who joined will leave.") } else { String::new() }, label: if host { t("TERMINAR", "END") } else { t("DESCONECTAR", "DISCONNECT") } });
         } else if tab == 6 {
             let friends: Vec<String> = crate::account::info().map(|i| i.friends.iter().filter(|f| f.devices.iter().any(|d| d.online)).map(|f| f.name.clone()).collect()).unwrap_or_default();
             let friends = if friends.is_empty() && std::env::var_os("PUENTE_P5_MUESTRA").is_some() { vec!["ANA".to_string(), "KAI".to_string()] } else { friends };
