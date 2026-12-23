@@ -157,7 +157,7 @@ impl Accesos {
         text(&app, &l, 534.0, 171.0, Align2::LEFT_CENTER, &d.summary, mono(), 15.0, 3.0, G5);
         text(&app, &l, 534.0, 197.0, Align2::LEFT_CENTER, &tx("TAB · CAMBIAR DE ZONA", "TAB · SWITCH ZONE"), mono(), 13.0, 3.0, G4);
         // niveles
-        let levels = [(tx("MIS PCS", "MY PCS"), tx("Tus otros PCs (tu cuenta).", "Your other PCs (your account).")), (tx("AMIGOS", "FRIENDS"), tx("Tus amigos, cuando entran a tus partidas.", "Your friends, when they join your games.")), (tx("CON CÓDIGO", "WITH A CODE"), tx("Quien entra con un código sin ser tu amigo.", "Whoever comes in with a code without being your friend."))];
+        let levels = [(tx("MIS PCS", "MY PCS"), tx("Tus otros PCs.", "Your other PCs.")), (tx("AMIGOS", "FRIENDS"), tx("Tus amigos, en tus partidas.", "Your friends, in your games.")), (tx("CON CÓDIGO", "WITH A CODE"), tx("Quien entra con un código.", "Anyone who has a code."))];
         let colx = |c: usize| 500.0 + c as f32 * 230.0;
         for (c, (name, help)) in levels.iter().enumerate() {
             // (s_accesos «baja»: caen escalonadas, 600 ms)
@@ -168,12 +168,9 @@ impl Accesos {
             let q = skew_quad(r, -6.0).to_vec();
             app.add(Shape::convex_polygon(q, if on { B } else { FILA }, l.stroke(2.0, if on { B } else { G3 })));
             let fg = if on { N } else { B };
-            text(&app, &l, x + 196.0, 262.0, Align2::RIGHT_CENTER, &format!("{:02}", c + 1), bc(), 58.0, 0.0, if on { Color32::from_gray(205) } else { Color32::from_rgb(0x2A, 0x2A, 0x2E) });
+            text(&app, &l, x + 212.0, 234.0, Align2::RIGHT_CENTER, &format!("{:02}", c + 1), bc(), 28.0, 0.0, if on { Color32::from_gray(205) } else { Color32::from_rgb(0x2A, 0x2A, 0x2E) });
             text(&app, &l, x + 28.0, 248.0, Align2::LEFT_CENTER, name, bc(), 32.0, 0.0, fg);
-            let mut job = egui::text::LayoutJob::default();
-            job.wrap.max_width = l.s(176.0);
-            job.append(help, 0.0, egui::text::TextFormat { font_id: l.font(mono(), 12.0), color: if on { G3 } else { G4 }, ..Default::default() });
-            app.galley(l.p(x + 26.0, 274.0), app.layout_job(job), G4);
+            app.galley(l.p(x + 26.0, 274.0), galley_wrap(&app, &l, help, mono(), 12.0, 0.0, if on { G3 } else { G4 }, 180.0, 2), G4);
             if ui.interact(r, ui.id().with(("acc_col", c)), egui::Sense::click()).clicked() {
                 self.col = c;
                 self.zone = 0;

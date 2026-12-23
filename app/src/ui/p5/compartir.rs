@@ -512,7 +512,7 @@ impl Compartir {
             for (i, (k, v)) in d.pc_lines.iter().take(3).enumerate() {
                 let ry = cy + (i as f32 - (n as f32 - 1.0) / 2.0) * 19.0;
                 text(app, l, cx, ry, Align2::LEFT_CENTER, k, mono(), 13.0, 2.0, G4);
-                text(&vclip, l, vx, ry, Align2::LEFT_CENTER, v, mono(), 13.0, 2.0, B);
+                text_fit(&vclip, l, vx, ry, Align2::LEFT_CENTER, v, mono(), 13.0, 2.0, B, l.inv(ar.min).x - vx - 16.0);
             }
         }
 
@@ -717,7 +717,7 @@ impl Compartir {
         app.add(Shape::convex_polygon(bq, B, Stroke::NONE));
         let (title, hint) = if d.sharing { (tx("CREAR SALA", "CREATE ROOM"), tx("[ENTER] · TU PC YA ESTÁ ABIERTO", "[ENTER] · YOUR PC IS ALREADY OPEN")) } else { (tx("ABRIR Y CREAR SALA", "OPEN AND CREATE ROOM"), tx("[ENTER] · PRIMERO ABRE TU PC", "[ENTER] · OPENS YOUR PC FIRST")) };
         let g1 = galley(app, l, &title, bc(), 50.0, 0.0, N);
-        let g2 = galley(app, l, &hint, mono(), 14.0, 4.0, GRIS_ENTER);
+        let g2 = galley_fit(app, l, &hint, mono(), 14.0, 4.0, GRIS_ENTER, 390.0);
         let tl = c + (l.p(rx + 30.0, by + 22.0 + 25.0) - c) * k;
         text_rot_scaled(app, tl + vec2(g1.size().x * k / 2.0, 0.0), g1, 0.0, N, k);
         let hl = c + (l.p(rx + 30.0, by + 22.0 + 50.0 + 6.0 + 9.0) - c) * k;

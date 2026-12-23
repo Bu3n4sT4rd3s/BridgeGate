@@ -345,7 +345,7 @@ impl Conectar {
                 sfx::play("abrir");
             }
         }
-        text(&app, &l, rx - 4.0, 880.0, Align2::LEFT_CENTER, &tx("CALIDAD, PANTALLA, AUDIO Y MANDOS: EN LOS AJUSTES DE CADA PC", "QUALITY, DISPLAY, AUDIO, CONTROLLERS: IN EACH PC'S SETTINGS"), mono(), 12.0, 2.0, G4);
+        text_fit(&app, &l, rx - 4.0, 880.0, Align2::LEFT_CENTER, &tx("CALIDAD, PANTALLA, AUDIO Y MANDOS: EN LOS AJUSTES DE CADA PC", "QUALITY, DISPLAY, AUDIO, CONTROLLERS: IN EACH PC'S SETTINGS"), mono(), 12.0, 2.0, G4, 1826.0 - (rx - 4.0));
         if let Some((m, err)) = &d.server_msg {
             text(&app, &l, rx - 4.0, 916.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
         }

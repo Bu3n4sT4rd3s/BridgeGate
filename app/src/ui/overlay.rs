@@ -235,7 +235,7 @@ impl App {
             add("vd", Row::Switch { title: t("Pantalla virtual", "Virtual display"), help: t("Una pantalla invisible en el otro PC con tu resolución, aunque sus monitores sean otros.", "An invisible screen on the other PC at your resolution, whatever its monitors."), on: backend::virtual_display() });
             let k = backend::sensitivity() as f32;
             add("sens", Row::Chips { title: t("Sensibilidad del ratón", "Mouse sensitivity"), help: if (k - 1.0).abs() < 0.01 { t("Igual que en este PC.", "Same as on this PC.") } else { format!("{k:.2}×") }, opts: SENS.iter().map(|s| format!("{s}×")).collect(), cur: SENS.iter().enumerate().min_by(|a, b| (a.1 - k).abs().total_cmp(&(b.1 - k).abs())).map(|(i, _)| i).unwrap_or(2) });
-            add("stats", Row::Switch { title: t("Estadísticas encima del vídeo", "Stats over the video"), help: "CTRL + MAYÚS + I".into(), on: backend::stats_overlay() });
+            add("stats", Row::Switch { title: t("Estadísticas encima del vídeo", "Stats over the video"), help: t("CTRL + MAYÚS + I", "CTRL + SHIFT + I"), on: backend::stats_overlay() });
             add("", Row::Group(t("CALIDAD", "QUALITY")));
             let qhelp = if backend::pc_quality_own() { t("Este PC tiene su propia calidad, que manda sobre esta.", "This PC has its own quality, which overrides this.") } else { String::new() };
             add("q_mode", Row::Chips { title: t("Calidad", "Quality"), help: qhelp, opts: vec![t("AUTOMÁTICA", "AUTOMATIC"), t("A MANO", "MANUAL")], cur: self.prof.manual_quality.is_some() as usize });

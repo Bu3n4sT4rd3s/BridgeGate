@@ -128,7 +128,7 @@ impl Ajustes {
             app.galley(r.min + l.v(8.0, 2.0), g, N);
             x + r.width() / l.scale
         };
-        let mut x = key(tw.max(380.0) + 10.0, "Q") + 14.0;
+        let mut x = key(tw.max(380.0) + 26.0, "Q") + 14.0;
         // (zz3 ?p=6: número pequeño encima y el nombre; el subtítulo, en una franja debajo)
         let mut hover_tab: Option<usize> = None;
         for (pos, &i) in ORDER.iter().enumerate() {
@@ -226,7 +226,7 @@ impl Ajustes {
         let job = egui::text::LayoutJob::simple(help, l.font(inter(), 19.0), G5, l.s(620.0));
         app.galley(l.p(px + 4.0, 806.0), app.layout_job(job), G5);
 
-        if back_button(ui, &app, &l, 108.0, 990.0, &tx("[<] VOLVER", "[<] BACK")) && free {
+        if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && free {
             act = Some(Action::Back);
         }
         text(&app, &l, 314.0, 991.0, Align2::LEFT_CENTER, &tx("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R POR DEFECTO", "↑↓ SETTING · ← → CHANGE · ENTER · R DEFAULT"), mono(), 13.0, 4.0, G4);

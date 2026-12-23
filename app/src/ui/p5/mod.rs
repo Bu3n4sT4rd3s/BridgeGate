@@ -329,6 +329,33 @@ pub fn galley_wrap(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32
     p.layout_job(job)
 }
 
+/// Una línea que cabe en `max_w` (unidades del lienzo). En ventanas pequeñas la letra no baja de su
+/// mínimo y el texto ocupa más: primero se junta y, si ni así, termina en «…».
+#[allow(clippy::too_many_arguments)]
+pub fn galley_fit(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let g = galley(p, l, text, fam.clone(), px, spacing, color);
+    let (over, n) = (g.size().x / l.scale - max_w, text.chars().count().max(1) as f32);
+    if over <= 0.0 {
+        return g;
+    }
+    if over < spacing * n {
+        return galley(p, l, text, fam, px, (spacing - over / n - 0.05).max(0.0), color);
+    }
+    let mut job = LayoutJob::default();
+    job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, ..Default::default() });
+    job.wrap = egui::text::TextWrapping { max_width: l.s(max_w.max(10.0)), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.layout_job(job)
+}
+
+/// Como `text`, sin pasar de `max_w` (unidades del lienzo).
+#[allow(clippy::too_many_arguments)]
+pub fn text_fit(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32) -> Rect {
+    let g = galley_fit(p, l, text, fam, px, spacing, color, max_w);
+    let r = anchor.anchor_size(l.p(x, y), g.size());
+    p.galley(r.min, g, color);
+    r
+}
+
 /// Escribe un texto con la esquina `anchor` en (x, y) del lienzo. Devuelve su caja en pantalla.
 #[allow(clippy::too_many_arguments)]
 /// Título grueso y apretado (como «font:900» del prototipo): Inter pintada varias veces desplazada.
@@ -742,6 +769,13 @@ pub fn chrome_skip(ctx: &egui::Context) {
     }
 }
 
+/// De dónde a dónde va el HUD (lienzo): en una ventana más ancha que el diseño, hasta sus bordes, para
+/// que los botones de la ventana queden en la esquina.
+pub fn hud_edges(l: &Lienzo) -> (f32, f32) {
+    let r = app_rect(l);
+    ((l.inv(r.min).x.min(60.0) + 30.0).round(), (l.inv(r.max).x.max(1860.0) - 30.0).round())
+}
+
 /// Ancho (lienzo) que el HUD deja a la derecha para los botones de la ventana.
 pub fn chrome_buttons_w() -> f32 {
     if chrome().is_some() { 3.0 * 40.0 + 14.0 } else { 0.0 }
@@ -760,7 +794,7 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
     };
     // botones: tres chips inclinados de 34×26 al final del HUD
     let cy = 70.0 + 22.0;
-    let right = 1830.0;
+    let right = hud_edges(l).1;
     let mut x = right - 34.0;
     for (i, kind) in [2usize, 1, 0].iter().enumerate() {
         let _ = i;
@@ -895,7 +929,8 @@ pub struct HudClicks {
 pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     let mut out = HudClicks::default();
     // (en coordenadas de la app: x = 60 + 30, y = 50 + 20, alto 44)
-    let (x0, y0, x1, hgt) = (90.0, 70.0, 1830.0, 44.0);
+    let (x0, x1) = hud_edges(l);
+    let (y0, hgt) = (70.0, 44.0);
     let cy = y0 + hgt / 2.0;
     let mut x = x0;
     if let Some(t) = h.logo {

@@ -324,7 +324,7 @@ impl Avisos {
             text(&clip, &l, x0 + 28.0, y + 74.0, Align2::LEFT_CENTER, body, inter(), 17.0, 0.0, G5.gamma_multiply(a));
             ctx.request_repaint();
         }
-        text(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · N UPDATES · ESC CLOSE"), mono(), 12.0, 4.0, G4);
+        text_fit(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · N UPDATES · ESC CLOSE"), mono(), 12.0, 4.0, G4, 1830.0 - (px - 60.0));
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && input {
             act = Some(Action::Back);
         }

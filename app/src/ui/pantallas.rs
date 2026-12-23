@@ -1569,7 +1569,11 @@ impl App {
         let data = p5::inicio::Data {
             friend_avatars,
             ops,
-            status: tx!("INICIO :: {on} PCs en línea · {} amigos conectados", "HOME :: {on} PCs online · {} friends online", online.len()),
+            status: {
+                let n = online.len();
+                let (pc, fr) = (if on == 1 { "PC" } else { "PCs" }, if n == 1 { tx!("amigo conectado", "friend online") } else { tx!("amigos conectados", "friends online") });
+                tx!("INICIO :: {on} {pc} en línea · {n} {fr}", "HOME :: {on} {pc} online · {n} {fr}")
+            },
             notices: self.notice_count(),
             friends,
             back,

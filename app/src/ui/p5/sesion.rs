@@ -335,8 +335,8 @@ impl Sesion {
                 let after = (xp.saturating_sub(from)) as f32 / span;
                 let a = ((tt - 0.9 - shown as f32 * 0.35) / 0.8).clamp(0.0, 1.0);
                 let f = before + (after - before) * ease(a);
-                text(&app, &l, 1174.0, by, Align2::LEFT_CENTER, &format!("NV {lv}"), bcb(), 28.0, 0.0, B);
-                text(&app, &l, 1814.0, by, Align2::RIGHT_CENTER, &format!("NV {}", lv + 1), bcb(), 28.0, 0.0, G4);
+                text(&app, &l, 1174.0, by, Align2::LEFT_CENTER, &tx(&format!("NV {lv}"), &format!("LV {lv}")), bcb(), 28.0, 0.0, B);
+                text(&app, &l, 1814.0, by, Align2::RIGHT_CENTER, &tx(&format!("NV {}", lv + 1), &format!("LV {}", lv + 1)), bcb(), 28.0, 0.0, G4);
                 let bar = l.r(1174.0, by + 24.0, 640.0, 14.0);
                 app.rect_filled(bar, 0.0, G3);
                 app.rect_filled(l.r(1174.0, by + 24.0, 640.0 * before.clamp(0.0, 1.0), 14.0), 0.0, G5);

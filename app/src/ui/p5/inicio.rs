@@ -457,7 +457,7 @@ impl Inicio {
         let (ox, orot) = (500.0 * (1.0 - k), 10.0 * (1.0 - k));
         let alpha = tp.min(1.0);
         let fade = |c: Color32| c.gamma_multiply(alpha);
-        text(p, l, x0 + ox, y0, Align2::LEFT_TOP, "// VISTA PREVIA", mono(), 16.0, 3.0, fade(G4));
+        text(p, l, x0 + ox, y0, Align2::LEFT_TOP, if en() { "// PREVIEW" } else { "// VISTA PREVIA" }, mono(), 16.0, 3.0, fade(G4));
         // tarjeta: al cambiar de opción entra girada desde la derecha (200 ms)
         let ct = (self.title_at.elapsed().as_secs_f32() / 0.2).clamp(0.0, 1.0);
         let ck = if motion { back(ct) } else { 1.0 };

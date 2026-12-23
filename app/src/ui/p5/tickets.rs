@@ -201,13 +201,13 @@ impl Tickets {
             app.add(Shape::convex_polygon(q, if on { B } else { Color32::from_rgb(0x15, 0x15, 0x18) }, Stroke::NONE));
             let fg = if on { N } else { B };
             let clip = app.with_clip_rect(l.r(x + 10.0, y, 520.0, 46.0).intersect(app.clip_rect()));
-            text(&clip, &l, x + 26.0, y + 30.0, Align2::LEFT_CENTER, &tk.subject, bcb(), 26.0, 0.0, fg);
+            text_fit(&clip, &l, x + 26.0, y + 30.0, Align2::LEFT_CENTER, &tk.subject, bcb(), 26.0, 0.0, fg, 496.0);
             text(&app, &l, x + 536.0, y + 85.0, Align2::RIGHT_CENTER, &format!("#{} · {}", tk.id.trim_start_matches('#'), tk.when.to_uppercase()), mono(), 12.0, 3.0, if on { G3 } else { G4 });
             if let Some(m) = tk.msgs.last() {
                 let who = if m.mine { tx("Tú", "You") } else { tx("Soporte", "Support") };
-                let s: String = format!("{who}: {}", m.text).chars().take(56).collect();
+                let s: String = format!("{who}: {}", m.text.replace('\n', " ")).chars().take(200).collect();
                 let clip = app.with_clip_rect(l.r(x + 10.0, y + 46.0, 520.0, 28.0).intersect(app.clip_rect()));
-                text(&clip, &l, x + 22.0, y + 58.0, Align2::LEFT_CENTER, &s, mono(), 13.0, 0.0, if on { G3 } else { G5 });
+                text_fit(&clip, &l, x + 22.0, y + 58.0, Align2::LEFT_CENTER, &s, mono(), 13.0, 0.0, if on { G3 } else { G5 }, 500.0);
             }
             let st = status_name(&tk.status);
             let g = galley(&app, &l, &st, bc(), 14.0, 0.0, B);

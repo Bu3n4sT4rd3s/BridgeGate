@@ -1769,7 +1769,7 @@ impl App {
             let rows = outputs().into_iter().map(|(out, name, key)| p5::controles::Row {
                 out,
                 action: gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| action_name(key)),
-                game: name.to_string(),
+                game: crate::controls::label(name, en()),
                 keys: if e.choice.custom { e.choice.layout.keys_for(out) } else { def.keys_for(out) },
             }).collect();
             let waiting = match e.wait { Some(Wait::Out(o)) => Some(o), _ => None };
@@ -1916,7 +1916,7 @@ impl App {
                         for (out, _, key) in outputs() {
                             ui.label(gi.acciones.get(key).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| action_name(key)));
                             let ks = e.choice.layout.keys_for(out);
-                            ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| key_name(*k)).collect::<Vec<_>>().join(" · ") });
+                            ui.label(if ks.is_empty() { "—".to_string() } else { ks.iter().map(|k| crate::controls::key_label(*k, en())).collect::<Vec<_>>().join(" · ") });
                             ui.horizontal(|ui| {
                                 let w = waiting == Some(Wait::Out(out));
                                 if ui.add(egui::Button::new(if w { tx!("Pulsa una tecla…", "Press a key…") } else { tx!("Asignar", "Assign") }).selected(w)).clicked() {

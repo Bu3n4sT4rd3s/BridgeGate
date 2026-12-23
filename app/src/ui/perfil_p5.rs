@@ -203,6 +203,8 @@ impl App {
                 }).collect();
                 let st = profile::stats_json(&me);
                 let hours = x.as_ref().and_then(|x| x["hours"].as_u64()).unwrap_or(0).max(st["hours"].as_u64().unwrap_or(0));
+                let sample = serde_json::json!({ "sessions": 146, "games": 23, "bg_hours": 188 });
+                let st = if muestra() && st["sessions"].as_u64().unwrap_or(0) == 0 { &sample } else { &st };
                 let stats = vec![
                     (t("horas jugadas", "hours played"), thousands_es(hours)),
                     (t("sesiones", "sessions"), st["sessions"].as_u64().unwrap_or(0).to_string()),

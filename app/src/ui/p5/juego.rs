@@ -111,10 +111,11 @@ impl Juego {
         app.add(Shape::convex_polygon(pq, B, Stroke::NONE));
         text(&app, &l, 245.0, 929.0, Align2::LEFT_CENTER, "▶", bc(), 34.0, 0.0, N);
         let gj = text(&app, &l, 288.0, 931.0, Align2::LEFT_CENTER, &tx("JUGAR", "PLAY"), bc(), 44.0, 0.0, N);
-        text(&app, &l, l.inv(gj.right_center()).x + 18.0, 942.0, Align2::LEFT_CENTER, &match &d.opens_with {
+        let hx = l.inv(gj.right_center()).x + 18.0;
+        text_fit(&app, &l, hx, 942.0, Align2::LEFT_CENTER, &match &d.opens_with {
                 Some(e) => format!("{} {}", tx("SE ABRE CON", "OPENS WITH"), e.to_uppercase()),
                 None => tx("ENTER EN LA CARÁTULA", "ENTER ON THE COVER").to_string(),
-            }, mono(), 13.0, 3.0, G3);
+            }, mono(), 13.0, 3.0, G3, 214.0 + 430.0 - 14.0 - hx);
         let rp = ui.interact(pr, ui.id().with("juego_jugar"), egui::Sense::click());
         if rp.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);

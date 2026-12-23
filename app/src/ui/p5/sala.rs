@@ -382,7 +382,7 @@ impl Sala {
         p.add(Shape::convex_polygon(skew_quad(back, -8.0).iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
         p.add(Shape::convex_polygon(skew_quad(back, -8.0).to_vec(), B, Stroke::NONE));
         text(&p, &l, lx + 150.0, 948.0, Align2::CENTER_CENTER, &tx("▶ VOLVER AL JUEGO", "▶ BACK TO THE GAME"), bcb(), 32.0, 0.0, N);
-        text(&p, &l, lx, 990.0, Align2::LEFT_CENTER, "CTRL + MAYÚS + O · ESC", mono(), 12.0, 4.0, G5);
+        text(&p, &l, lx, 990.0, Align2::LEFT_CENTER, &tx("CTRL + MAYÚS + O · ESC", "CTRL + SHIFT + O · ESC"), mono(), 12.0, 4.0, G5);
         let rb = ui.interact(back, ui.id().with("sala_back"), egui::Sense::click());
         if rb.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -718,7 +718,7 @@ impl Sala {
         if resp.changed() && d.chat_input.chars().count() > before {
             sfx::play("teclear");
         }
-        text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, "CTRL + MAYÚS + T", bcb(), 15.0, 0.0, G4);
+        text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, &tx("CTRL + MAYÚS + T", "CTRL + SHIFT + T"), bcb(), 15.0, 0.0, G4);
         if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
             *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
             sfx::play_ex("msg_enviado", 0.0, 0.45);
