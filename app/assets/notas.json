@@ -1,8 +1,24 @@
 [
   {
     "fecha": "23.12",
-    "build": 547,
+    "build": 548,
     "items": [
+      [
+        "nuevo",
+        "Ajustes: la vista previa enseña de verdad qué cambia cada opción, con su valor de serie. La tecla R lo devuelve en todos los ajustes que lo tienen (antes solo funcionaba en los atajos)"
+      ],
+      [
+        "nuevo",
+        "Letra más grande y clara en las ayudas de todo el programa"
+      ],
+      [
+        "nuevo",
+        "Accesos: la tabla aprovecha todo el ancho y se lee mejor"
+      ],
+      [
+        "nuevo",
+        "Una palabra para cada cosa: la sala es donde os juntáis, la partida es el rato que juegas y el juego es el programa"
+      ],
       [
         "arreglo",
         "Al conectarse o abrir un juego, a veces la imagen y el teclado se quedaban parados unos segundos: el PC que comparte estaba mirando otra vez qué juegos tiene. Ahora lo hace aparte"
@@ -18,6 +34,14 @@
       [
         "arreglo",
         "La comprobación del PC ya no da por mala la captura de pantalla cuando hay un aviso de administrador abierto"
+      ],
+      [
+        "arreglo",
+        "Textos que se cortaban, se pisaban o se salían de su sitio, sobre todo con la ventana pequeña (Accesos, Perfil, Compartir, Controles, Avisos, Tickets…), y textos que seguían en español en la versión en inglés"
+      ],
+      [
+        "arreglo",
+        "En pantallas muy anchas, los botones de la ventana quedan en la esquina y el fondo del Perfil llega a los bordes"
       ],
       [
         "nuevo",

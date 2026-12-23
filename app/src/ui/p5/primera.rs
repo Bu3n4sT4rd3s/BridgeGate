@@ -77,7 +77,7 @@ pub enum Action {
 const PAPER2: Color32 = Color32::from_rgb(0xE2, 0xE1, 0xDC);
 const LINE: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA0);
 const MUTE: Color32 = Color32::from_rgb(0x55, 0x55, 0x5C);
-const MUTE2: Color32 = Color32::from_rgb(0x77, 0x77, 0x7F);
+const MUTE2: Color32 = Color32::from_rgb(0x76, 0x76, 0x7E);
 
 /// Logo de la primera vez (gris, como en el HUD: el diseño es monocromo).
 pub fn logo_color(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -531,7 +531,7 @@ pub fn lock(ui: &mut egui::Ui, user: &str, pw: &mut String, msg: Option<(String,
     app.circle_filled(c, l.s(110.0), N);
     let letter: String = user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
     app.text(c, Align2::CENTER_CENTER, letter, l.font(inter(), 110.0), B);
-    text(&app, &l, 645.0, 443.0, Align2::LEFT_CENTER, &tx("BRIDGE;GATE ESTÁ BLOQUEADO EN ESTE PC", "BRIDGE;GATE IS LOCKED ON THIS PC"), mono(), 13.0, 5.0, G4);
+    text(&app, &l, 645.0, 443.0, Align2::LEFT_CENTER, &tx("BRIDGE;GATE ESTÁ BLOQUEADO EN ESTE PC", "BRIDGE;GATE IS LOCKED ON THIS PC"), mono(), 13.0, 5.0, G4_PAPEL);
     text(&app, &l, 643.0, 488.0, Align2::LEFT_CENTER, &tx(&format!("CONTRASEÑA DE LA CUENTA «{}»", user.to_uppercase()), &format!("PASSWORD OF THE ACCOUNT «{}»", user.to_uppercase())), bcb(), 64.0, 0.0, N);
     let fr = l.r(645.0, 540.0, 555.0, 57.0);
     app.add(Shape::convex_polygon(skew_quad(fr, -10.0).to_vec(), N, Stroke::NONE));

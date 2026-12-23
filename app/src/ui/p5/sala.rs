@@ -93,7 +93,7 @@ pub enum Action {
     CloseGame,
 }
 
-pub const TABS: [(&str, &str); 6] = [("PARTIDA", "GAME"), ("JUEGOS", "GAMES"), ("IMAGEN Y SONIDO", "PICTURE AND SOUND"), ("PC", "PC"), ("BRIDGE;GATE", "BRIDGE;GATE"), ("DESCONECTAR", "DISCONNECT")];
+pub const TABS: [(&str, &str); 6] = [("SALA", "ROOM"), ("JUEGOS", "GAMES"), ("IMAGEN Y SONIDO", "PICTURE AND SOUND"), ("PC", "PC"), ("BRIDGE;GATE", "BRIDGE;GATE"), ("DESCONECTAR", "DISCONNECT")];
 
 pub struct Sala {
     enter: Anim,
@@ -332,7 +332,7 @@ impl Sala {
         geom::fill(&p, &dark, Color32::from_rgba_unmultiplied(0x0B, 0x0B, 0x0D, 246));
         p.line_segment([dark[0], dark[3]], l.stroke(4.0, B));
         p.line_segment([dark[0] + l.v(26.0, 0.0), dark[3] + l.v(26.0, 0.0)], l.stroke(1.5, G3));
-        let status = format!("{} :: {} · {} {} {}", tx("PARTIDA", "GAME"), if en() { TABS[self.tab].1 } else { TABS[self.tab].0 }.to_lowercase(), d.game.to_lowercase(), tx("en", "on"), d.pc.to_lowercase());
+        let status = format!("{} :: {} · {} {} {}", tx("SALA", "ROOM"), if en() { TABS[self.tab].1 } else { TABS[self.tab].0 }.to_lowercase(), d.game.to_lowercase(), tx("en", "on"), d.pc.to_lowercase());
         // (encima del juego no va la barra de la app con fecha y hora: una cabecera ligera con el
         // logo, una placa con la pestaña y a la derecha cómo cerrarlo)
         {
@@ -356,7 +356,7 @@ impl Sala {
         }
         // ---- izquierda
         let lx = 104.0 - 200.0 * (1.0 - t);
-        let head = if d.local { tx("SESIÓN EN ESTE PC", "SESSION ON THIS PC") } else { tx("JUGANDO EN", "PLAYING ON") };
+        let head = if d.local { tx("SALA EN ESTE PC", "ROOM ON THIS PC") } else { tx("JUGANDO EN", "PLAYING ON") };
         text(&p, &l, lx, 160.0, Align2::LEFT_CENTER, &format!("{head} · {}", d.pc.to_uppercase()), mono(), 14.0, 5.0, G5);
         let clip_l = p.with_clip_rect(l.r(60.0, 170.0, 560.0, 80.0));
         text(&clip_l, &l, lx - 2.0, 204.0, Align2::LEFT_CENTER, &if d.game.is_empty() { tx("CONECTADO", "CONNECTED") } else { d.game.to_uppercase() }, inter(), 60.0, -3.0, B);
@@ -375,14 +375,14 @@ impl Sala {
             let r = l.r(lx, 940.0 - 120.0 - h, 360.0, h);
             p.rect_filled(r, 0.0, Color32::from_black_alpha(200));
             for (i, s) in d.stats.iter().enumerate() {
-                text(&p, &l, lx + 14.0, 940.0 - 120.0 - h + 22.0 + i as f32 * 24.0, Align2::LEFT_CENTER, s, mono(), 13.0, 2.0, B);
+                text_fit(&p, &l, lx + 14.0, 940.0 - 120.0 - h + 22.0 + i as f32 * 24.0, Align2::LEFT_CENTER, s, mono(), 13.0, 2.0, B, 336.0);
             }
         }
         let back = l.r(lx, 920.0, 300.0, 56.0);
         p.add(Shape::convex_polygon(skew_quad(back, -8.0).iter().map(|v| *v + l.v(6.0, 6.0)).collect(), G3, Stroke::NONE));
         p.add(Shape::convex_polygon(skew_quad(back, -8.0).to_vec(), B, Stroke::NONE));
         text(&p, &l, lx + 150.0, 948.0, Align2::CENTER_CENTER, &tx("▶ VOLVER AL JUEGO", "▶ BACK TO THE GAME"), bcb(), 32.0, 0.0, N);
-        text(&p, &l, lx, 990.0, Align2::LEFT_CENTER, "CTRL + MAYÚS + O · ESC", mono(), 12.0, 4.0, G5);
+        text(&p, &l, lx, 990.0, Align2::LEFT_CENTER, &tx("CTRL + MAYÚS + O · ESC", "CTRL + SHIFT + O · ESC"), mono(), 12.0, 4.0, G5);
         let rb = ui.interact(back, ui.id().with("sala_back"), egui::Sense::click());
         if rb.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -398,7 +398,7 @@ impl Sala {
             if d.local && (i == 2 || i == 3) {
                 continue;
             }
-            let (es, en_) = if d.local && i == 5 { (&"TERMINAR SESIÓN", &"END SESSION") } else { (es, en_) };
+            let (es, en_) = if d.local && i == 5 { (&"TERMINAR SALA", &"END ROOM") } else { (es, en_) };
             let on = i == self.tab;
             // (con las 6 pestañas, más juntas: «Desconectar» no debe tocar el chat de «Partida»)
             let y = 256.0 + row as f32 * if d.local { 86.0 } else { 66.0 };
@@ -455,7 +455,7 @@ impl Sala {
     fn partida(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, cx: f32, d: &mut Data, order: &[usize], input: bool, act: &mut Option<Action>) {
         let ctx = ui.ctx().clone();
         let players = d.players.iter().filter(|pl| !pl.spectator).count();
-        let tw = heavy(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("PARTIDA", "GAME"), 40.0, B);
+        let tw = heavy(p, l, cx, 172.0, Align2::LEFT_CENTER, &tx("SALA", "ROOM"), 40.0, B);
         let mut x = l.inv(tw.right_center()).x + 18.0;
         let st = match d.status.as_str() {
             "menu" => tx("EN EL MENÚ", "IN THE MENU"),
@@ -637,7 +637,7 @@ impl Sala {
         geom::line(p, &box_, true, l.stroke(4.0, B));
         // desplazamiento de lo que va pegado a la izquierda a la altura `yy` (por el corte)
         let shift = |yy: f32| (cut_x(yy) - lx0).max(0.0);
-        text(p, l, cx - 306.0 + shift(top + 30.0), top + 40.0, Align2::LEFT_CENTER, &tx("CHAT DE LA SESIÓN", "SESSION CHAT"), mono(), 13.0, 5.0, G4);
+        text(p, l, cx - 306.0 + shift(top + 30.0), top + 40.0, Align2::LEFT_CENTER, &tx("CHAT DE LA SALA", "ROOM CHAT"), mono(), 13.0, 5.0, G4);
         let clip = p.with_clip_rect(l.r(cx - 330.0, top + 56.0, 1160.0, 952.0 - top - 66.0));
         let mut yy = 936.0;
         if let Some(n) = self.chat_n {
@@ -718,7 +718,7 @@ impl Sala {
         if resp.changed() && d.chat_input.chars().count() > before {
             sfx::play("teclear");
         }
-        text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, "CTRL + MAYÚS + T", bcb(), 15.0, 0.0, G4);
+        text(p, l, 1800.0, 990.0, Align2::RIGHT_CENTER, &tx("CTRL + MAYÚS + T", "CTRL + SHIFT + T"), bcb(), 15.0, 0.0, G4);
         if resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) && !d.chat_input.trim().is_empty() {
             *act = Some(Action::Chat(std::mem::take(d.chat_input).trim().to_string()));
             sfx::play_ex("msg_enviado", 0.0, 0.45);
@@ -780,7 +780,7 @@ impl Sala {
             text(p, l, o.x + 730.0, o.y + 40.0, Align2::RIGHT_CENTER, &tx("ESC CERRAR", "ESC CLOSE"), mono(), 12.0, 3.0, G3);
             let switches: [(String, bool, RoomCmd); 4] = [
                 (tx("Bloquear los mandos de los demás", "Lock the others' controllers"), d.pads_locked, RoomCmd::LockPads { on: !d.pads_locked }),
-                (tx("Cerrar la partida (no entra nadie más)", "Close the game (nobody else joins)"), d.closed, RoomCmd::Close { closed: !d.closed }),
+                (tx("No dejar entrar a nadie más", "Don't let anyone else in"), d.closed, RoomCmd::Close { closed: !d.closed }),
                 (tx("Los demás pueden cambiar de juego", "Others can change the game"), d.guests_launch, RoomCmd::GuestsLaunch { on: !d.guests_launch }),
                 (tx("Los demás pueden invitar", "Others can invite"), d.others_invite, RoomCmd::OthersInvite { on: !d.others_invite }),
             ];

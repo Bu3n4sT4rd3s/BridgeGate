@@ -171,7 +171,7 @@ impl Avisos {
         let tw = text(&app, &l, px + 124.0, 152.0, Align2::LEFT_CENTER, &tx("AVISOS", "NOTICES"), inter(), 64.0, -3.0, B);
         text(&app, &l, l.inv(tw.right_center()).x + 18.0, 168.0, Align2::LEFT_CENTER, &tx(&format!("{} AVISOS · {unread} SIN LEER", d.items.len()), &format!("{} NOTICES · {unread} UNREAD", d.items.len())), mono(), 13.0, 4.0, G4);
         // pestañas
-        let names = [tx("TODOS", "ALL"), tx("PETICIONES", "REQUESTS"), tx("PARTIDA", "GAME"), tx("SISTEMA", "SYSTEM")];
+        let names = [tx("TODOS", "ALL"), tx("PETICIONES", "REQUESTS"), tx("PARTIDA", "SESSION"), tx("SISTEMA", "SYSTEM")];
         let mut x = px + 30.0;
         for (i, nm) in names.iter().enumerate() {
             let c = if i == 0 { d.items.len() } else { d.items.iter().filter(|it| it.group as usize + 1 == i).count() };
@@ -252,7 +252,7 @@ impl Avisos {
             }
             let on = i == self.sel;
             let has_b = !it.buttons.is_empty();
-            let h = if has_b { 128.0 } else { 92.0 };
+            let h = if has_b { 136.0 } else { 92.0 };
             // entrada: desde la derecha, escalonada (500 ms)
             let t0 = *self.seen.entry(it.key.clone()).or_insert(if fresh { now + std::time::Duration::from_millis(((i - first) as u64) * 50) } else { now });
             let ea = if reduce_motion() { 1.0 } else { (now.saturating_duration_since(t0).as_secs_f32() / 0.5).clamp(0.0, 1.0) };
@@ -278,9 +278,9 @@ impl Avisos {
             let tr = l.r(x0 + 26.0, y + 12.0, g.size().x / l.scale + 16.0, 20.0);
             clip.rect_filled(tr, 0.0, if on { N } else { B });
             clip.galley(tr.center() - g.size() / 2.0, g, N);
-            text(&clip, &l, x0 + 28.0, y + 48.0, Align2::LEFT_CENTER, &it.title, bcb(), 26.0, 0.0, fg);
+            text(&clip, &l, x0 + 28.0, y + 47.0, Align2::LEFT_CENTER, &it.title, bcb(), 26.0, 0.0, fg);
             let bclip = clip.with_clip_rect(l.r(x0, y, 1780.0 - x0, h).intersect(clip.clip_rect()));
-            text(&bclip, &l, x0 + 28.0, y + 74.0, Align2::LEFT_CENTER, &it.body, inter(), 17.0, 0.0, if on { G3 } else { G5 });
+            text(&bclip, &l, x0 + 28.0, y + 75.0, Align2::LEFT_CENTER, &it.body, inter(), 17.0, 0.0, if on { G3 } else { G5 });
             // (la tarjeta, antes que sus botones: si no, quedaba encima y se tragaba el clic de «CERRAR»)
             let rr = egui::Rect::from_min_max(cr[0], cr[2]);
             if ui.interact(rr, ui.id().with(("av_it", i)), egui::Sense::click()).clicked() && input && !on {
@@ -291,7 +291,7 @@ impl Avisos {
             let mut bx = x0 + 26.0;
             for (bi, (lab, id)) in it.buttons.iter().enumerate() {
                 let main = on && bi == self.bsel;
-                let (rb, w) = if on { button_light(ui, &clip, &l, bx, y + 90.0, lab, main, 17.0, &format!("av_b{i}_{bi}")) } else { button(ui, &clip, &l, bx, y + 90.0, lab, bi == 0, 17.0, ("av_b", i, bi)) };
+                let (rb, w) = if on { button_light(ui, &clip, &l, bx, y + 98.0, lab, main, 17.0, &format!("av_b{i}_{bi}")) } else { button(ui, &clip, &l, bx, y + 98.0, lab, bi == 0, 17.0, ("av_b", i, bi)) };
                 if rb.clicked() && input {
                     act = Some(Action::Button(it.key.clone(), id.clone()));
                 }
@@ -324,7 +324,7 @@ impl Avisos {
             text(&clip, &l, x0 + 28.0, y + 74.0, Align2::LEFT_CENTER, body, inter(), 17.0, 0.0, G5.gamma_multiply(a));
             ctx.request_repaint();
         }
-        text(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · N UPDATES · ESC CLOSE"), mono(), 12.0, 4.0, G4);
+        text_fit(&app, &l, px - 60.0, 1012.0, Align2::LEFT_CENTER, &tx("↑↓ AVISO · ← → BOTÓN · ENTER · Q E FILTRO · N ACTUALIZACIONES · ESC CERRAR", "↑↓ NOTICE · ← → BUTTON · ENTER · Q E FILTER · N UPDATES · ESC CLOSE"), mono(), 12.0, 4.0, G4, 1830.0 - (px - 60.0));
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && input {
             act = Some(Action::Back);
         }

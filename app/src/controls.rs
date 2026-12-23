@@ -417,8 +417,45 @@ pub fn key_name(sc: u16) -> String {
     })
 }
 
+/// `key_name`, y los nombres de `outputs`, en el idioma de la ventana. (El nombre en español es además
+/// la clave de `GameInfo::teclado`: por eso no se cambia allí.)
+pub fn key_label(sc: u16, en: bool) -> String {
+    label(&key_name(sc), en)
+}
+
+pub fn label(name: &str, en: bool) -> String {
+    if !en {
+        return name.to_string();
+    }
+    const T: [(&str, &str); 24] = [
+        ("Clic izq.", "Left click"), ("Clic der.", "Right click"), ("Clic central", "Middle click"), ("Rueda arriba", "Wheel up"), ("Rueda abajo", "Wheel down"),
+        ("Retroceso", "Backspace"), ("Mayús der.", "Right Shift"), ("Mayús", "Shift"), ("Espacio", "Space"), ("Bloq Mayús", "Caps Lock"), ("Ctrl der.", "Right Ctrl"), ("Enter num.", "Num Enter"),
+        ("Inicio", "Home"), ("Fin", "End"), ("RePág", "Page Up"), ("AvPág", "Page Down"), ("Supr", "Del"), ("Pulsar stick izq.", "Press left stick"), ("Pulsar stick der.", "Press right stick"),
+        ("Ratón ", "Mouse "), ("Tecla ", "Key "), ("Stick izq. ", "Left stick "), ("Stick der. ", "Right stick "), ("Cruceta ", "D-pad "),
+    ];
+    if let Some((_, e)) = T.iter().find(|(s, _)| *s == name) {
+        return e.to_string();
+    }
+    T.iter().filter(|(s, _)| s.ends_with(' ')).find_map(|(s, e)| name.strip_prefix(s).map(|r| format!("{e}{r}"))).unwrap_or_else(|| name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nombres_en_ingles() {
+        use super::{MOUSE, key_label, key_name, label, outputs};
+        assert_eq!(key_label(0x39, false), "Espacio");
+        assert_eq!([key_label(0x39, true), key_label(0x36, true), key_label(MOUSE + 3, true)], ["Space", "Right Shift", "Mouse 4"]);
+        assert_eq!(label("Stick izq. ↑", true), "Left stick ↑");
+        // ninguno se queda en español
+        let es = ["izq", "der.", "Mayús", "Espacio", "Clic", "Rueda", "Ratón", "Tecla", "Cruceta", "Pulsar", "Supr", "Pág", "Inicio", "Retroceso"];
+        let all = (0..0x160).chain(MOUSE..MOUSE + 40).map(key_name).chain(outputs().into_iter().map(|o| o.1.to_string()));
+        for n in all {
+            let t = label(&n, true);
+            assert!(!es.iter().any(|e| t.contains(e)) && t != "Fin", "{n} → {t}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -344,7 +344,7 @@ pub fn paint_loading(hwnd: HWND, t: f32, sub: &str) {
         let band = |dx2: i32, dy2: i32| [POINT { x: -s(40.0) + dx + dx2, y: cy - bh / 2 + dy2 + sk }, POINT { x: w + s(40.0) + dx + dx2, y: cy - bh / 2 + dy2 - sk }, POINT { x: w + s(40.0) + dx + dx2, y: cy + bh / 2 + dy2 - sk }, POINT { x: -s(40.0) + dx + dx2, y: cy + bh / 2 + dy2 + sk }];
         poly(&band(s(14.0), s(14.0)), G3);
         poly(&band(0, 0), B);
-        let title = if crate::ui::en() { "JOINING THE SESSION" } else { "CONECTANDO CON LA SESIÓN" };
+        let title = if crate::ui::en() { "CONNECTING" } else { "CONECTANDO" };
         txt(title, s(96.0), true, N, RECT { left: dx, top: cy - s(52.0), right: w + dx, bottom: cy + s(60.0) }, true);
         // barrido negro que recorre la banda
         let p = (t * 0.7).fract();

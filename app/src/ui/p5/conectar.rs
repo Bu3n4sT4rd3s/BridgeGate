@@ -256,7 +256,7 @@ impl Conectar {
         } else {
             let mut job = egui::text::LayoutJob::default();
             job.wrap.max_width = l.s(600.0);
-            job.append(&tx("Aún no tienes otros PCs en tu cuenta. Instala Bridge;Gate en otro PC y añádelo con N, o entra en la partida de alguien con un código (C).", "You don't have other PCs in your account yet. Install Bridge;Gate on another PC and add it with N, or join someone's game with a code (C)."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 24.0), color: G5, line_height: Some(l.s(34.0)), ..Default::default() });
+            job.append(&tx("Aún no tienes otros PCs en tu cuenta. Instala Bridge;Gate en otro PC y añádelo con N, o entra en la sala de alguien con un código (C).", "You don't have other PCs in your account yet. Install Bridge;Gate on another PC and add it with N, or join someone's room with a code (C)."), 0.0, egui::text::TextFormat { font_id: l.font(inter(), 24.0), color: G5, line_height: Some(l.s(34.0)), ..Default::default() });
             app.galley(l.p(rx, 230.0), app.layout_job(job), G5);
         }
         // lista (zz3_ronda ?p=2): cabecera, filas inclinadas con rombo de estado; la elegida, blanca
@@ -345,7 +345,7 @@ impl Conectar {
                 sfx::play("abrir");
             }
         }
-        text(&app, &l, rx - 4.0, 880.0, Align2::LEFT_CENTER, &tx("CALIDAD, PANTALLA, AUDIO Y MANDOS: EN LOS AJUSTES DE CADA PC", "QUALITY, DISPLAY, AUDIO, CONTROLLERS: IN EACH PC'S SETTINGS"), mono(), 12.0, 2.0, G4);
+        text_fit(&app, &l, rx - 4.0, 880.0, Align2::LEFT_CENTER, &tx("CALIDAD, PANTALLA, AUDIO Y MANDOS: EN LOS AJUSTES DE CADA PC", "QUALITY, DISPLAY, AUDIO, CONTROLLERS: IN EACH PC'S SETTINGS"), mono(), 12.0, 2.0, G4, 1826.0 - (rx - 4.0));
         if let Some((m, err)) = &d.server_msg {
             text(&app, &l, rx - 4.0, 916.0, Align2::LEFT_CENTER, m, inter(), 18.0, 0.0, if *err { B } else { G5 });
         }
@@ -859,7 +859,7 @@ impl Conectar {
             fg.add(Shape::convex_polygon(vec![pos2(rr.left() + l.s(20.0), rr.top() + l.s(3.0)), pos2(rr.right() - l.s(3.0), rr.top() + l.s(3.0)), pos2(rr.right() - l.s(3.0), rr.bottom() - l.s(20.0)), pos2(rr.right() - l.s(20.0), rr.bottom() - l.s(3.0)), pos2(rr.left() + l.s(3.0), rr.bottom() - l.s(3.0)), pos2(rr.left() + l.s(3.0), rr.top() + l.s(20.0))], Color32::from_rgb(0x14, 0x14, 0x16), Stroke::NONE));
             let o = l.inv(rr.min);
             text(&fg, l, o.x + 40.0, o.y + 50.0, Align2::LEFT_CENTER, &tx("ENTRAR CON UN CÓDIGO", "JOIN WITH A CODE"), bc(), 40.0, 0.0, B);
-            text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &tx("Para entrar en la partida de alguien: te lo da quien te invita.", "To join someone's game: the person inviting you gives it to you."), inter(), 18.0, 0.0, G5);
+            text(&fg, l, o.x + 40.0, o.y + 96.0, Align2::LEFT_CENTER, &tx("Para entrar en la sala de alguien: te lo da quien te invita.", "To join someone's room: the person inviting you gives it to you."), inter(), 18.0, 0.0, G5);
             // (el foco, un fotograma después: la tecla C que lo abrió no se escribe en el campo)
             if !fresh && !ctx.text_edit_focused() && code.is_empty() && pw.is_empty() && a.start.elapsed().as_secs_f32() < 0.3 {
                 focus_field(&ctx, "con_codigo");

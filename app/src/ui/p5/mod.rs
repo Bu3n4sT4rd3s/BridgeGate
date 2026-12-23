@@ -20,6 +20,7 @@ pub mod juego;
 pub mod medalla;
 pub mod medallas;
 pub mod pc;
+pub mod previa;
 pub mod perfil;
 pub mod persona;
 pub mod trans;
@@ -138,6 +139,8 @@ pub const N: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
 pub const NEGRO: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
 pub const G3: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x40);
 pub const G4: Color32 = Color32::from_rgb(0x77, 0x77, 0x7F);
+/// G4 sobre papel (fondo claro), donde sí se lee: no pasa a G5 (ver `legible`).
+pub const G4_PAPEL: Color32 = Color32::from_rgb(0x76, 0x76, 0x7E);
 pub const G5: Color32 = Color32::from_rgb(0xB4, 0xB4, 0xBA);
 pub const B: Color32 = Color32::from_rgb(0xF1, 0xF0, 0xEC);
 pub const FILA: Color32 = Color32::from_rgb(0x15, 0x15, 0x17);
@@ -296,10 +299,17 @@ impl Lienzo {
         pos2((p.x - self.origin.x) / self.scale, (p.y - self.origin.y) / self.scale)
     }
     pub fn font(&self, fam: FontFamily, px: f32) -> FontId {
-        // (en ventana el diseño se dibuja al ~65 %: las letras más pequeñas no bajan de 8,5 pt)
+        // (en ventana el diseño se dibuja al ~65 %: hay un mínimo real de letra, zz24: 10 en los rótulos
+        // en mono, 12 en las frases y 8,5 en lo demás)
         // (tamaños redondeados: con cualquier tamaño de ventana salían tamaños nuevos sin fin y egui
         // rasterizaba todas las letras otra vez: tirones de segundos al cambiar de tamaño)
-        let s = (px * self.scale).max(if px >= 8.0 { 8.5 } else { 1.0 });
+        let min = match &fam {
+            FontFamily::Name(n) if px >= 11.0 && &**n == "mono" => 10.0,
+            FontFamily::Name(n) if px >= 14.0 && &**n == "inter" => 12.0,
+            _ if px >= 8.0 => 8.5,
+            _ => 1.0,
+        };
+        let s = (px * self.scale).max(min);
         FontId::new(if s < 24.0 { (s * 2.0).round() / 2.0 } else { s.round() }, fam)
     }
     pub fn stroke(&self, px: f32, c: Color32) -> Stroke {
@@ -313,7 +323,25 @@ impl Lienzo {
 /// toda la pantalla) no salgan pixeladas.
 pub const TEX: egui::TextureOptions = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
 
+/// El gris de los rótulos que hay que leer: G4 sobre negro no llega al contraste mínimo (4,1:1) y se
+/// queda para los adornos («// VISTA PREVIA», números) y las letras grandes (zz24).
+fn legible(text: &str, fam: &FontFamily, px: f32, color: Color32) -> Color32 {
+    let mono = matches!(fam, FontFamily::Name(n) if &**n == "mono");
+    if color == G4 && mono && px <= 16.0 && !text.starts_with("//") && text.chars().any(char::is_alphabetic) { G5 } else { color }
+}
+
+/// Frase de ayuda (zz24): Inter 20, interlineado 1,4 y nunca por debajo de 12 px de verdad.
+pub fn ayuda(p: &Painter, l: &Lienzo, text: &str, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let font_id = l.font(inter(), 20.0);
+    let line = font_id.size * 1.4;
+    let mut job = LayoutJob::default();
+    job.append(text, 0.0, TextFormat { font_id, color, line_height: Some(line), ..Default::default() });
+    job.wrap.max_width = l.s(max_w.max(40.0));
+    p.layout_job(job)
+}
+
 pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Arc<egui::Galley> {
+    let color = legible(text, &fam, px, color);
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
     p.layout_job(job)
@@ -327,6 +355,33 @@ pub fn galley_wrap(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
     job.wrap = egui::text::TextWrapping { max_width: l.s(max_w.max(40.0)), max_rows: rows.max(1), break_anywhere: false, overflow_character: Some('…') };
     p.layout_job(job)
+}
+
+/// Una línea que cabe en `max_w` (unidades del lienzo). En ventanas pequeñas la letra no baja de su
+/// mínimo y el texto ocupa más: primero se junta y, si ni así, termina en «…».
+#[allow(clippy::too_many_arguments)]
+pub fn galley_fit(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32) -> Arc<egui::Galley> {
+    let g = galley(p, l, text, fam.clone(), px, spacing, color);
+    let (over, n) = (g.size().x / l.scale - max_w, text.chars().count().max(1) as f32);
+    if over <= 0.0 {
+        return g;
+    }
+    if over < spacing * n {
+        return galley(p, l, text, fam, px, (spacing - over / n - 0.05).max(0.0), color);
+    }
+    let mut job = LayoutJob::default();
+    job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, ..Default::default() });
+    job.wrap = egui::text::TextWrapping { max_width: l.s(max_w.max(10.0)), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    p.layout_job(job)
+}
+
+/// Como `text`, sin pasar de `max_w` (unidades del lienzo).
+#[allow(clippy::too_many_arguments)]
+pub fn text_fit(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32) -> Rect {
+    let g = galley_fit(p, l, text, fam, px, spacing, color, max_w);
+    let r = anchor.anchor_size(l.p(x, y), g.size());
+    p.galley(r.min, g, color);
+    r
 }
 
 /// Escribe un texto con la esquina `anchor` en (x, y) del lienzo. Devuelve su caja en pantalla.
@@ -742,6 +797,13 @@ pub fn chrome_skip(ctx: &egui::Context) {
     }
 }
 
+/// De dónde a dónde va el HUD (lienzo): en una ventana más ancha que el diseño, hasta sus bordes, para
+/// que los botones de la ventana queden en la esquina.
+pub fn hud_edges(l: &Lienzo) -> (f32, f32) {
+    let r = app_rect(l);
+    ((l.inv(r.min).x.min(60.0) + 30.0).round(), (l.inv(r.max).x.max(1860.0) - 30.0).round())
+}
+
 /// Ancho (lienzo) que el HUD deja a la derecha para los botones de la ventana.
 pub fn chrome_buttons_w() -> f32 {
     if chrome().is_some() { 3.0 * 40.0 + 14.0 } else { 0.0 }
@@ -760,7 +822,7 @@ fn window_controls(ctx: &egui::Context, l: &Lienzo, win: Rect, maxd: bool) {
     };
     // botones: tres chips inclinados de 34×26 al final del HUD
     let cy = 70.0 + 22.0;
-    let right = 1830.0;
+    let right = hud_edges(l).1;
     let mut x = right - 34.0;
     for (i, kind) in [2usize, 1, 0].iter().enumerate() {
         let _ = i;
@@ -895,7 +957,8 @@ pub struct HudClicks {
 pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
     let mut out = HudClicks::default();
     // (en coordenadas de la app: x = 60 + 30, y = 50 + 20, alto 44)
-    let (x0, y0, x1, hgt) = (90.0, 70.0, 1830.0, 44.0);
+    let (x0, x1) = hud_edges(l);
+    let (y0, hgt) = (70.0, 44.0);
     let cy = y0 + hgt / 2.0;
     let mut x = x0;
     if let Some(t) = h.logo {
@@ -977,7 +1040,7 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
         let a = if reduce_motion() { 1.0 } else { 0.75 + 0.25 * (t * std::f32::consts::PI).cos() };
         let ga = text(p, l, x + 22.0, cy, egui::Align2::LEFT_CENTER, "◀", bcb(), 20.0, 0.0, N.gamma_multiply(a));
         let gx = l.inv(ga.right_top()).x + 10.0;
-        let gl = text(p, l, gx, cy, egui::Align2::LEFT_CENTER, if en() { "BACK TO THE GAME" } else { "VOLVER A LA PARTIDA" }, bcb(), 20.0, 0.0, N);
+        let gl = text(p, l, gx, cy, egui::Align2::LEFT_CENTER, if en() { "BACK TO THE SESSION" } else { "VOLVER A LA PARTIDA" }, bcb(), 20.0, 0.0, N);
         text(p, l, l.inv(gl.right_top()).x + 16.0, cy + 1.0, egui::Align2::LEFT_CENTER, match (cfg!(target_os = "macos"), en()) { (true, true) => "CMD + SHIFT + O", (true, false) => "CMD + MAYÚS + O", (false, true) => "CTRL + SHIFT + O", _ => "CTRL + MAYÚS + O" }, mono(), 11.0, 2.0, G3);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1602,10 +1665,10 @@ pub fn text_field(ui: &mut egui::Ui, l: &Lienzo, x: f32, y: f32, w: f32, label: 
     ui.put(fr, te)
 }
 
-/// Fila de ajuste (t_juego / u_pc): placa oscura, título BC y ayuda Mono; la elegida, blanca.
-/// Devuelve la respuesta (clic = elegir).
+/// Fila de ajuste (t_juego / u_pc): placa oscura y título BC; la elegida, blanca. La ayuda, si se
+/// enseña (ver `form`), debajo del título. Devuelve la respuesta (clic = elegir).
 #[allow(clippy::too_many_arguments)]
-pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, h: f32, title: &str, help: &str, selected: bool, id: impl std::hash::Hash + std::fmt::Debug) -> egui::Response {
+pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, h: f32, title: &str, help: Option<Arc<egui::Galley>>, selected: bool, id: impl std::hash::Hash + std::fmt::Debug) -> egui::Response {
     let r = l.r(x, y, w, h);
     let resp = ui.interact(r, ui.id().with(("p5set", id)), egui::Sense::click());
     hover_own(&resp);
@@ -1621,17 +1684,10 @@ pub fn setting_row(ui: &egui::Ui, p: &Painter, l: &Lienzo, x: f32, y: f32, w: f3
         p.add(Shape::convex_polygon(q, FILA, Stroke::NONE));
     }
     let fg = if selected { N } else { B };
-    let g = galley(p, l, title, bc(), 23.0, 0.0, fg);
-    let ty = if help.is_empty() { r.center().y - g.size().y / 2.0 } else { r.top() + l.s(6.0) };
-    p.galley(pos2(r.left() + l.s(18.0), ty), g, fg);
-    if !help.is_empty() {
-        // (una línea; si no cabe, termina en «…»)
-        let col = if selected { G3 } else { G4 };
-        let mut job = egui::text::LayoutJob::default();
-        job.append(help, 0.0, egui::text::TextFormat { font_id: l.font(mono(), 12.0), color: col, extra_letter_spacing: l.s(1.0), ..Default::default() });
-        job.wrap = egui::text::TextWrapping { max_width: r.width() - l.s(40.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let g = p.layout_job(job);
-        p.galley(pos2(r.left() + l.s(18.0), r.bottom() - l.s(6.0) - g.size().y), g, col);
+    let g = galley(p, l, title, bc(), 24.0, 0.0, fg);
+    p.galley(pos2(r.left() + l.s(18.0), r.top() + l.s(h.min(form::ALTO) / 2.0) - g.size().y / 2.0), g, fg);
+    if let Some(g) = help {
+        p.galley(pos2(r.left() + l.s(18.0), r.top() + l.s(form::ALTO - 4.0)), g, G5);
     }
     resp
 }

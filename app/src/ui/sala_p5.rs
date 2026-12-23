@@ -146,7 +146,7 @@ impl App {
             }
             None => (Vec::new(), false, String::new(), String::new()),
         };
-        let mut reqs: Vec<Req> = asks.iter().map(|(id, label, _)| Req { text: t(&format!("«{label}» quiere unirse a la partida"), &format!("«{label}» wants to join the game")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
+        let mut reqs: Vec<Req> = asks.iter().map(|(id, label, _)| Req { text: t(&format!("«{label}» quiere unirse a la sala"), &format!("«{label}» wants to join the room")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
         if let (Some(r), true) = (&room, admin) {
             for m in r.members.iter().filter(|m| m.id != r.you && (m.wants_play || m.wants_keyboard)) {
                 reqs.push(if m.wants_play {
@@ -498,7 +498,7 @@ impl App {
             let tex = self.avatar_tex(ctx);
             players.push(Player { id: 0, name: if muestra || self.prof.name.is_empty() { "JUGADOR".into() } else { self.prof.name.clone() }, sub: t("tú", "you"), user: String::new(), slot: 1, admin: true, keyboard: true, spectator: false, muted: false, me: true, queued: 0, avatar: tex, banner: self.user_banner_tex(ctx, &crate::account::my_name().unwrap_or_default()), frame: self.user_frame(&crate::account::my_name().unwrap_or_default()) });
         }
-        let mut reqs: Vec<Req> = asks.iter().map(|(id, label)| Req { text: t(&format!("«{label}» quiere unirse a la partida"), &format!("«{label}» wants to join the game")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
+        let mut reqs: Vec<Req> = asks.iter().map(|(id, label)| Req { text: t(&format!("«{label}» quiere unirse a la sala"), &format!("«{label}» wants to join the room")), yes: RoomCmd::Approve { id: *id, ok: true }, no: RoomCmd::Approve { id: *id, ok: false } }).collect();
         if let Some(r) = &room {
             for m in r.members.iter().filter(|m| m.id != r.you && (m.wants_play || m.wants_keyboard)) {
                 reqs.push(if m.wants_play {
@@ -578,9 +578,9 @@ impl App {
         let mut end = false;
         if self.p5_sala_disc {
             let b = [t("TERMINAR", "END"), t("CANCELAR", "CANCEL")];
-            let title = t("¿Terminar la sesión?", "End the session?");
+            let title = t("¿Terminar la sala?", "End the room?");
             let body = t("Los que se hayan unido saldrán. El juego sigue abierto en este PC.", "Everyone who joined will leave. The game stays open on this PC.");
-            match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "terminar_local", tag: &t("TERMINAR SESIÓN", "END SESSION"), title: &title, code: None, big: None, bar: None, body: &body, buttons: &b }) {
+            match p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "terminar_local", tag: &t("TERMINAR SALA", "END ROOM"), title: &title, code: None, big: None, bar: None, body: &body, buttons: &b }) {
                 Some(0) => {
                     end = true;
                     self.p5_sala_disc = false;
@@ -696,7 +696,7 @@ impl App {
             reserved_tex: Vec::new(),
             admin: true,
             can_invite: true,
-            reqs: vec![Req { text: t("«LUCÍA» quiere unirse a la partida", "«LUCÍA» wants to join the game"), yes: RoomCmd::Approve { id: 9, ok: true }, no: RoomCmd::Approve { id: 9, ok: false } }],
+            reqs: vec![Req { text: t("«LUCÍA» quiere unirse a la sala", "«LUCÍA» wants to join the room"), yes: RoomCmd::Approve { id: 9, ok: true }, no: RoomCmd::Approve { id: 9, ok: false } }],
             vote: None,
             last_vote: None,
             chat: vec![("ANA".into(), t("¿otra partida?", "another round?")), (me_label.clone(), t("venga, la última", "ok, last one")), (String::new(), t("KAI mira la partida", "KAI is watching"))],

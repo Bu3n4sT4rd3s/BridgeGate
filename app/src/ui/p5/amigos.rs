@@ -532,7 +532,7 @@ impl Amigos {
                 if together.1 > 0 {
                     // (con juego, a la derecha de su carátula; si no, en su propia franja)
                     let (sx0, sy0) = if game.is_empty() { (x, y) } else { (x + 150.0, y - 90.0) };
-                    for (i, (v, k)) in [(format!("{} H", (together.0 + 1800) / 3600), tx("HORAS JUNTOS", "HOURS TOGETHER")), (together.1.to_string(), tx("SESIONES", "SESSIONS"))].iter().enumerate() {
+                    for (i, (v, k)) in [(format!("{} H", (together.0 + 1800) / 3600), tx("HORAS JUNTOS", "HOURS TOGETHER")), (together.1.to_string(), tx("PARTIDAS", "SESSIONS"))].iter().enumerate() {
                         let cx = sx0 + i as f32 * 200.0;
                         text(p, l, cx, sy0 + 6.0, Align2::LEFT_CENTER, k, mono(), 12.0, 3.0, G4);
                         heavy(p, l, cx, sy0 + 40.0, Align2::LEFT_CENTER, v, 40.0, B);
@@ -545,7 +545,7 @@ impl Amigos {
                 text(p, l, x, y + 10.0, Align2::LEFT_CENTER, &tx("SUS PCS", "THEIR PCS"), mono(), 14.0, 4.0, G4);
                 y += 30.0;
                 for dv in devices.iter().take(4) {
-                    let st = if !dv.online { tx("APAGADO", "OFF") } else if !game.is_empty() && dv.status.to_lowercase().contains(&game.to_lowercase()) { tx("EN PARTIDA", "IN A GAME") } else { dv.status.clone() };
+                    let st = if !dv.online { tx("APAGADO", "OFF") } else if !game.is_empty() && dv.status.to_lowercase().contains(&game.to_lowercase()) { tx("EN PARTIDA", "IN A SESSION") } else { dv.status.clone() };
                     text(p, l, x, y + 14.0, Align2::LEFT_CENTER, &format!("{}  ·  {}", dv.label.to_uppercase(), st.to_uppercase()), mono(), 15.0, 2.0, if dv.online { B } else { G4 });
                     // (encenderlo: desde Conectar)
                     y += 34.0;

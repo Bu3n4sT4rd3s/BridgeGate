@@ -810,7 +810,7 @@ impl Room {
             return Ok(());
         }
         if self.banned.contains(key) {
-            return Err("te han bloqueado en esta partida".into());
+            return Err("te han bloqueado en esta sala".into());
         }
         if self.closed {
             return Err("la partida está cerrada: no entra nadie más".into());
@@ -908,7 +908,7 @@ impl Room {
                         self.banned.insert(ident);
                     }
                 }
-                *kick.lock().unwrap() = Some(if ban { "te han bloqueado en esta partida".into() } else { "te han expulsado de la partida".into() });
+                *kick.lock().unwrap() = Some(if ban { "te han bloqueado en esta sala".into() } else { "te han expulsado de la sala".into() });
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 Applied::Nothing
             }
