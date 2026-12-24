@@ -30,6 +30,8 @@ adb shell appops set $PKG REQUEST_INSTALL_PACKAGES allow
 adb shell settings put global hide_error_dialogs 1
 adb shell am start -W -n $PKG/android.app.NativeActivity; sleep 25
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1; sleep 1
+# (un cambio que la app no gestiona: Android cierra su pantalla y abre otra en el mismo proceso)
+adb shell settings put secure font_weight_adjustment 300; sleep 12; cap 00-otra-pantalla
 key DPAD_RIGHT; key ENTER 3
 adb shell input text "$CUENTA"; sleep 1
 key ENTER 2; key DPAD_DOWN; key ENTER 20
@@ -44,7 +46,7 @@ for i in $(seq 12); do
   [ "$(ver)" != "$V0" ] && break
 done
 V1=$(ver); cap 04-instalada
-reg > $O/antes.log
+reg > $O/antes.log; L0=$(wc -l < $O/antes.log)
 sleep 4; adb shell am force-stop $PKG; adb shell am start -W -n $PKG/android.app.NativeActivity; sleep 35
 cap 05-nueva; C1=$(cuenta); reg > $O/puente.log
 ok() { if eval "$2"; then echo "$1 OK"; else echo "$1 FALTA"; fi; }
@@ -55,5 +57,5 @@ ok() { if eval "$2"; then echo "$1 OK"; else echo "$1 FALTA"; fi; }
   echo "pantallas abiertas en el mismo proceso: $(grep -c 'Bridge;Gate para Android' $O/antes.log)"
   ok "la cuenta se conserva" "[ -n '$C0' ] && [ '$C0' = '$C1' ]"
   ok "arranca la nueva" "grep -q 'compilación $NUEVA' $O/puente.log"
-  ok "ya no ofrece nada" "! tail -20 $O/puente.log | grep -q 'se ofrece la compilación'"; } | tee $O/resultado.txt
+  ok "ya no ofrece nada" "! tail -n +$((L0+1)) $O/puente.log | grep -q 'se ofrece la compilación'"; } | tee $O/resultado.txt
 exit 0
