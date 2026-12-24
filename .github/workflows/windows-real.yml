@@ -1,0 +1,123 @@
+name: windows de verdad
+
+# Un Windows de GitHub con el Bridge;Gate publicado (modo --prueba-host: cuenta de usar y tirar
+# zzprueba-h-…, acepta los aparatos que piden vincularse, juego de prueba), para probar los clientes
+# de móvil contra el programa de verdad y no contra «puente-vita anfitrion». Sin gráfica ni sonido.
+# No publica nada. El repositorio es público: los registros salen sin las IP.
+on:
+  push:
+    branches: [ios]
+    paths: [".github/workflows/windows-real.yml", "crates/movil/prueba-windows.sh"]
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: "Cuánto tiempo está encendido"
+        type: string
+        default: "30"
+      emulador:
+        description: "Probarlo con el emulador de Android"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      MINUTOS: ${{ inputs.minutos || '30' }}
+    steps:
+      - name: Bridge;Gate publicado
+        run: |
+          curl.exe -fsSL -o p.zip "https://github.com/${{ github.repository }}/releases/download/descargar/puente-windows.zip"
+          Expand-Archive p.zip -DestinationPath C:\bg\bin
+          New-Item -ItemType Directory -Force C:\bg\juego, C:\bg\salida\pc2\appdata, C:\bg\salida\pc2\localappdata | Out-Null
+          Copy-Item C:\bg\bin\juego-prueba.exe C:\bg\juego\
+          Set-Content C:\bg\bin\no-actualizar.txt "prueba"
+          $id = '{0:x6}' -f ([int64]"${{ github.run_id }}" % 16777216)
+          [IO.File]::WriteAllText("C:\bg\salida\id.txt", $id)
+          Write-Host "cuenta: zzprueba-h-$id"
+          # (driver de mandos virtuales, como en un PC de verdad)
+          $v = Start-Process C:\bg\bin\ViGEmBus_1.22.0_x64_x86_arm64.exe -ArgumentList "/exenoui","/qn" -PassThru
+          if (-not $v.WaitForExit(120000)) { $v.Kill() }
+          Write-Host "ViGEmBus: codigo $($v.ExitCode), servicio $((Get-Service ViGEmBus -ErrorAction SilentlyContinue).Status)"
+          New-NetFirewallRule -DisplayName "bg prueba" -Direction Inbound -Action Allow -Program C:\bg\bin\puente.exe | Out-Null
+      - name: Encendido
+        run: |
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public static class X { [StructLayout(LayoutKind.Sequential)] public struct S { public uint n; public ushort b; public byte lt, rt; public short lx, ly, rx, ry; }
+            [DllImport("xinput1_4.dll")] public static extern uint XInputGetState(uint i, out S s); }
+          "@
+          function Limpio($l) { $l -replace '\b\d{1,3}(\.\d{1,3}){3}\b','[IP]' -replace '\[[0-9a-fA-F]*:[0-9a-fA-F:]+\]','[IPv6]' }
+          $env:APPDATA = "C:\bg\salida\pc2\appdata"; $env:LOCALAPPDATA = "C:\bg\salida\pc2\localappdata"
+          $env:PUENTE_LOG_NAME = "prueba-pc2.log"; $env:PUENTE_PRUEBA = "1"; $env:PUENTE_RELE = "no"
+          $p = Start-Process C:\bg\bin\puente.exe -ArgumentList "--prueba-host","C:\bg\salida","C:\bg\juego\juego-prueba.exe" -WorkingDirectory C:\bg\bin -PassThru
+          $fin = (Get-Date).AddMinutes([double]$env:MINUTOS); $vistas = 0; $antes = @{}; $juego = 0
+          while ((Get-Date) -lt $fin -and -not $p.HasExited) {
+            for ($i = 0; $i -lt 4; $i++) {
+              $s = New-Object X+S
+              $r = [X]::XInputGetState($i, [ref]$s)
+              $t = if ($r -eq 0) { "mando $i`: botones {0:x4} LT {1} RT {2} izq ({3}, {4}) der ({5}, {6})" -f $s.b, $s.lt, $s.rt, $s.lx, $s.ly, $s.rx, $s.ry } else { "mando $i`: no" }
+              if ($antes[$i] -ne $t) { if ($antes.ContainsKey($i) -or $r -eq 0) { "$(Get-Date -Format HH:mm:ss) $t" | Tee-Object -Append C:\bg\mandos.txt }; $antes[$i] = $t }
+            }
+            if (((++$n) % 50) -eq 0) {
+              $log = Get-ChildItem C:\bg -Recurse -Filter prueba-pc2.log | Select-Object -First 1
+              if ($log) { $l = @(Get-Content $log.FullName); if ($l.Count -gt $vistas) { $l[$vistas..($l.Count-1)] | ForEach-Object { Limpio $_ }; $vistas = $l.Count } }
+              $g = @(Get-Content C:\bg\salida\juego.log -ErrorAction SilentlyContinue); if ($g.Count -gt $juego) { Write-Host "juego: $($g.Count) lineas · $($g[-1])"; $juego = $g.Count }
+            }
+            Start-Sleep -Milliseconds 50
+          }
+          Write-Host "termina: $(if ($p.HasExited) { "codigo $($p.ExitCode)" } else { 'por tiempo' })"
+          if (-not $p.HasExited) { $p.Kill() }
+      - name: Recoger
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force fuera | Out-Null
+          Copy-Item C:\bg\mandos.txt, C:\bg\salida\juego.log fuera\ -ErrorAction SilentlyContinue
+          Get-ChildItem C:\bg -Recurse -Filter *.log | Where-Object { $_.Name -ne 'juego.log' } | ForEach-Object {
+            (Get-Content $_.FullName) -replace '\b\d{1,3}(\.\d{1,3}){3}\b','[IP]' -replace '\[[0-9a-fA-F]*:[0-9a-fA-F:]+\]','[IPv6]' | Set-Content "fuera\$($_.Name)"
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-real
+          path: fuera
+          retention-days: 7
+
+  emulador:
+    if: github.event_name == 'push' || inputs.emulador
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: La app ya compilada (la última de android.yml en esta rama)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh run list --workflow android.yml --branch ios --status success -L 1 --json databaseId -q '.[0].databaseId')
+          gh run download $id -n puente-android-apk -D crates/movil/apk
+          printf 'CUENTA=zzprueba-h-%06x\n' $(( ${{ github.run_id }} % 16777216 )) >> $GITHUB_ENV
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          script: bash crates/movil/prueba-windows.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulador-windows
+          path: fotos
+          retention-days: 7
