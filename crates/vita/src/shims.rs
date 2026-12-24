@@ -88,8 +88,18 @@ pub mod xp {
         }
     }
     /// Diferencia con UTC (s). La Vita no da la zona horaria por std: de momento, UTC.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn utc_offset() -> i64 {
         0
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn utc_offset() -> i64 {
+        let t = crate::store::now_secs() as libc::time_t;
+        // SAFETY: `tm` es solo números (vale a cero) y localtime_r escribe en él.
+        unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&t, &mut tm).is_null() { 0 } else { tm.tm_gmtoff as i64 }
+        }
     }
 }
 

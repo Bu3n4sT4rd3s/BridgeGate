@@ -89,6 +89,15 @@ o "tecla Escape" 3
 for i in 1 2 3 4 5; do o "tecla ArrowDown" 0.5; done
 o "tecla Enter" 4; cap 16-ajustes
 o "tecla E" 2; o "tecla E" 2; cap 17-ajustes-jugar
+# quitar el aparato de la cuenta (el último botón de Cuenta; pide confirmar) → otra vez la Bienvenida
+o "tecla Q" 2; o "tecla Q" 2
+for i in 1 2 3 4 5 6; do o "tecla ArrowDown" 0.4; done
+cap 18-quitar
+o "tecla Enter" 2; cap 19-seguro
+o "tecla Enter" 25; cap 20-bienvenida
+ok "quitar de la cuenta" "grep '^cuenta .*equipos' $H | tail -1 | grep -qv iPhone"
+ok "sonidos de los menús" "! grep -q 'sin altavoz' '$REG'"
+ok "registro sin IPs" "grep -q 'IP local' '$REG' && ! grep -qE '([0-9]{1,3}\.){3}[0-9]{1,3}:' '$REG'"
 cp "$REG" $O/puente.log; cp "$DATOS/Documents/panic.txt" $O/ 2>/dev/null
 xcrun simctl spawn $UDID log show --last 15m --style compact --predicate 'process == "puente"' 2>/dev/null | tail -300 > $O/sistema.txt
 cp ~/Library/Logs/DiagnosticReports/puente* $O/ 2>/dev/null

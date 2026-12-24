@@ -512,6 +512,15 @@ impl App {
                 add("pw", Row::Password { title: t("Nueva contraseña", "New password"), help: t("4 caracteres como mínimo.", "At least 4 characters."), value: self.f_pw_new.clone() });
                 add("pw2", Row::Password { title: t("Repítela", "Repeat it"), help: String::new(), value: self.f_pw_new2.clone() });
                 add("pw_ok", Row::Button { title: t("Cambiar la contraseña", "Change the password"), help: String::new(), label: t("CAMBIAR", "CHANGE") });
+                if cfg!(any(target_os = "android", target_os = "ios")) {
+                    add("", Row::Group(t("QUITAR DE MI CUENTA", "REMOVE FROM MY ACCOUNT")));
+                    let label = match self.quitar_cuenta {
+                        0 => t("QUITAR", "REMOVE"),
+                        1 => t("¿SEGURO?", "SURE?"),
+                        _ => t("QUITANDO…", "REMOVING…"),
+                    };
+                    add("quitar", Row::Button { title: t("Quitar este móvil de la cuenta", "Remove this phone from the account"), help: t("Dejará de ver tus PCs. Podrás volver a vincularlo o usar otra cuenta.", "It will stop seeing your PCs. You can link it again or use another account."), label });
+                }
             }
             1 => {
                 add("", Row::Group(t("IDIOMA", "LANGUAGE")));
@@ -528,7 +537,7 @@ impl App {
                 add("q_res", Row::Info { title: t("Resolución", "Resolution"), value: if cfg!(any(target_os = "android", target_os = "ios")) { "1280×720 · H.264 / HEVC".into() } else { "960×544 · H.264".into() } });
                 add("q_fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: t("60 va más suave pero gasta más batería y Wi-Fi.", "60 is smoother but uses more battery and Wi-Fi."), opts: vec!["30 FPS".into(), "60 FPS".into()], cur: if c.fps >= 60 { 1 } else { 0 } });
                 add("q_mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: if cfg!(any(target_os = "android", target_os = "ios")) { t("Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less.") } else { t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical.") }, opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
-                add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: t("Arriba a la izquierda mientras juegas.", "Top left while you play."), on: c.stats });
+                add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: if cfg!(any(target_os = "android", target_os = "ios")) { t("Abajo a la izquierda mientras juegas.", "Bottom left while you play.") } else { t("Arriba a la izquierda mientras juegas.", "Top left while you play.") }, on: c.stats });
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
                     add("", Row::Group(t("CONTROLES", "CONTROLS")));
@@ -627,6 +636,20 @@ impl App {
                         self.msg = t("Las contraseñas no coinciden o son cortas.", "Passwords don't match or are too short.");
                     }
                 }
+                (_, "quitar") if e == Ev::Pressed => {
+                    if info.devices.len() <= 1 {
+                        // (el servidor borra la cuenta entera al quitar su último equipo)
+                        self.msg = t("Es el único equipo de la cuenta: si lo quitas, la cuenta se borra. Vincula antes otro.", "It's the only device on the account: removing it would delete the account. Link another one first.");
+                    } else if self.quitar_cuenta == 0 {
+                        self.quitar_cuenta = 1;
+                    } else if self.quitar_cuenta == 1
+                        && let Some(yo) = crate::account::my_device_id()
+                    {
+                        self.quitar_cuenta = 2;
+                        crate::account::send(AccReq::Unlink { device: yo });
+                        p5::sfx::play("confirmar");
+                    }
+                }
                 (Row::Chips { cur, .. }, "lang") => {
                     c.lang = if *cur == 1 { "en".into() } else { String::new() };
                     save = true;
@@ -690,12 +713,14 @@ impl App {
         match act {
             Some(p5::ajustes::Action::Back) => {
                 self.msg.clear();
+                self.quitar_cuenta = 0;
                 self.ajustes = None;
                 self.ir(Pantalla::Inicio);
             }
             Some(p5::ajustes::Action::Tab(i)) => {
                 self.ajustes_tab = i;
                 self.msg.clear();
+                self.quitar_cuenta = 0;
             }
             _ => {}
         }
@@ -911,7 +936,7 @@ impl App {
                 add("voz", Row::Switch { title: t("Hablar con los demás", "Talk to the others"), help: t("Voz de la sala.", "Room voice."), on: voz.load(Ordering::Relaxed) });
                 add("mic", Row::Switch { title: t("Micrófono para el juego", "Microphone for the game"), help: t("El juego del otro PC oye tu micrófono.", "The game on the other PC hears your microphone."), on: mic.load(Ordering::Relaxed) });
                 add("", Row::Group(t("PANTALLA", "SCREEN")));
-                add("stats", Row::Switch { title: t("Datos de la conexión", "Connection info"), help: t("Arriba a la izquierda.", "Top left."), on: c.stats });
+                add("stats", Row::Switch { title: t("Datos de la conexión", "Connection info"), help: if cfg!(any(target_os = "android", target_os = "ios")) { t("Abajo a la izquierda.", "Bottom left.") } else { t("Arriba a la izquierda.", "Top left.") }, on: c.stats });
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: String::new(), on: c.rear_triggers });
                 }

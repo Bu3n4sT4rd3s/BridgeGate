@@ -12,12 +12,13 @@ typedef struct {
     Altavoz altavoz;
     Micro micro;
     void *ctx;
+    bool menus;
     int16_t *buf; // (micrófono)
 } Canal;
 
 // Los canales abiertos: tras una interrupción (una llamada, Siri) hay que volver a arrancarlos.
 static NSMutableArray<NSValue *> *abiertos;
-static int micros;
+static int micros, juegos; // (juegos: altavoces del juego o de la voz, no los de los menús)
 
 static NSObject *cerrojo(void) {
     static NSObject *o;
@@ -50,6 +51,9 @@ static void sesion(void) {
                   mode:AVAudioSessionModeDefault
                options:AVAudioSessionCategoryOptionDefaultToSpeaker | AVAudioSessionCategoryOptionAllowBluetoothA2DP | AVAudioSessionCategoryOptionMixWithOthers
                  error:&e];
+    } else if (juegos == 0) {
+        // (solo los sonidos de los menús: callan con el interruptor de silencio)
+        [s setCategory:AVAudioSessionCategoryAmbient error:&e];
     } else {
         [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeDefault options:AVAudioSessionCategoryOptionMixWithOthers error:&e];
     }
@@ -86,14 +90,16 @@ static void soltar(Canal *c) {
     free(c);
 }
 
-static void *abrir(Altavoz altavoz, Micro micro, void *ctx) {
+static void *abrir(Altavoz altavoz, Micro micro, void *ctx, bool menus) {
     @synchronized(cerrojo()) {
         if (micro) micros++;
+        else if (!menus) juegos++;
         sesion();
         Canal *c = calloc(1, sizeof(Canal));
         c->altavoz = altavoz;
         c->micro = micro;
         c->ctx = ctx;
+        c->menus = menus;
         AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};
         AudioComponent comp = AudioComponentFindNext(NULL, &d);
         OSStatus r = comp ? AudioComponentInstanceNew(comp, &c->au) : -1;
@@ -125,10 +131,9 @@ static void *abrir(Altavoz altavoz, Micro micro, void *ctx) {
         if (r != noErr) {
             NSLog(@"audio: no se pudo abrir (%d)", (int)r);
             soltar(c);
-            if (micro) {
-                micros--;
-                sesion();
-            }
+            if (micro) micros--;
+            else if (!menus) juegos--;
+            if (!menus) sesion();
             return NULL;
         }
         [abiertos addObject:[NSValue valueWithPointer:c]];
@@ -139,23 +144,27 @@ static void *abrir(Altavoz altavoz, Micro micro, void *ctx) {
 }
 
 void *pa_altavoz(Altavoz cb, void *ctx) {
-    return abrir(cb, NULL, ctx);
+    return abrir(cb, NULL, ctx, false);
+}
+
+// Los sonidos de los menús (crates/vita/cpal-shim).
+void *pa_altavoz_menus(Altavoz cb, void *ctx) {
+    return abrir(cb, NULL, ctx, true);
 }
 
 void *pa_micro(Micro cb, void *ctx) {
-    return abrir(NULL, cb, ctx);
+    return abrir(NULL, cb, ctx, false);
 }
 
 void pa_cerrar(void *h) {
     @synchronized(cerrojo()) {
         Canal *c = h;
         [abiertos removeObject:[NSValue valueWithPointer:c]];
-        BOOL era_micro = c->micro != NULL;
+        BOOL era_micro = c->micro != NULL, menus = c->menus;
         soltar(c);
-        if (era_micro) {
-            micros--;
-            sesion();
-        }
+        if (era_micro) micros--;
+        else if (!menus) juegos--;
+        if (!menus) sesion();
         if (!abiertos.count) {
             [AVAudioSession.sharedInstance setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
         } else {

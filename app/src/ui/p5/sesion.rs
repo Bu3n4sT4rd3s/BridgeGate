@@ -50,7 +50,11 @@ fn local_offset() -> i64 {
         }
         d * 60
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        crate::xp::utc_offset()
+    }
+    #[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
     {
         0
     }

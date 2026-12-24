@@ -63,6 +63,8 @@ pub struct App {
     pub(crate) ajustes_tab: usize,
     pub(crate) f_pw_new: String,
     pub(crate) f_pw_new2: String,
+    /// (móvil) Quitar este aparato de la cuenta: 1 = falta confirmar, 2 = pedido al servidor.
+    pub(crate) quitar_cuenta: u8,
     /// Avisos: capa sobre el Inicio, y los ya vistos.
     pub(crate) avisos: Option<Box<p5::avisos::Avisos>>,
     pub(crate) vistos: std::collections::HashSet<String>,
@@ -122,6 +124,7 @@ impl App {
             ajustes_tab: 1,
             f_pw_new: String::new(),
             f_pw_new2: String::new(),
+            quitar_cuenta: 0,
             avisos: None,
             vistos: Default::default(),
             sala: None,
@@ -170,6 +173,12 @@ impl App {
             Pantalla::Primera if info.as_ref().is_some_and(|i| i.name.is_some()) && self.primera.as_ref().is_some_and(|p| p.done_at.is_some_and(|t| t.elapsed() > Duration::from_secs(2))) => {
                 self.primera = None;
                 self.ir(Pantalla::Inicio);
+            }
+            // (quitado de la cuenta desde Ajustes: otra vez a la Bienvenida)
+            Pantalla::Ajustes if self.quitar_cuenta == 2 && info.as_ref().is_some_and(|i| i.name.is_none()) => {
+                self.quitar_cuenta = 0;
+                (self.ajustes, self.primera) = (None, None);
+                self.ir(Pantalla::Primera);
             }
             _ => {}
         }
@@ -508,7 +517,7 @@ impl App {
         self.ir(Pantalla::Conectar);
     }
 
-    /// Sobre el vídeo: los datos de la sesión (arriba a la izquierda) y cómo salir.
+    /// Sobre el vídeo: los datos de la sesión (a la izquierda, arriba o abajo) y cómo salir.
     fn jugando(&mut self, ui: &mut egui::Ui) {
         let screen = ui.max_rect();
         let l = p5::Lienzo::fit(screen);
@@ -527,7 +536,10 @@ impl App {
         drop(e);
         if crate::cfg::get().stats && self.sala.is_none() {
             let g = p5::galley(&p, &l, &txt, p5::mono(), 20.0, 1.0, p5::B);
-            let r = egui::Rect::from_min_size(l.p(16.0, 12.0), g.size() + egui::vec2(l.s(16.0), l.s(8.0)));
+            let tam = g.size() + egui::vec2(l.s(16.0), l.s(8.0));
+            // (en el móvil, abajo: arriba están L2 y la pestaña SALA del mando táctil)
+            let min = if cfg!(any(target_os = "android", target_os = "ios")) { l.p(16.0, 1068.0) - egui::vec2(0.0, tam.y) } else { l.p(16.0, 12.0) };
+            let r = egui::Rect::from_min_size(min, tam);
             p.rect_filled(r, 0.0, egui::Color32::from_black_alpha(150));
             p.galley(r.min + egui::vec2(l.s(8.0), l.s(4.0)), g, p5::B);
         }

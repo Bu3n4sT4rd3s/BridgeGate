@@ -1,5 +1,6 @@
 //! El trozo de la API de cpal que usa `app/src/ui/p5/sfx.rs`, sobre el altavoz de la Vita
-//! (SceAudio, un puerto VOICE estéreo a 48 kHz). Fuera de la Vita no hay altavoz.
+//! (SceAudio, un puerto VOICE estéreo a 48 kHz). En iOS, el altavoz de
+//! `crates/movil/ios/audio.m`; en lo demás no hay.
 use std::fmt;
 use std::time::Duration;
 
@@ -18,7 +19,48 @@ pub type StreamError = Error;
 
 pub struct Host;
 pub struct Device;
+#[cfg(target_os = "ios")]
+pub struct Stream(*mut std::ffi::c_void, *mut ios::Canal);
+#[cfg(target_os = "ios")]
+impl Drop for Stream {
+    fn drop(&mut self) {
+        // SAFETY: abiertos juntos en build_output_stream; tras pa_cerrar no hay más llamadas.
+        unsafe {
+            ios::pa_cerrar(self.0);
+            drop(Box::from_raw(self.1));
+        }
+    }
+}
+
+/// El altavoz de iOS (RemoteIO, `crates/movil/ios/audio.m`): i16 estéreo a 48 kHz.
+#[cfg(target_os = "ios")]
+mod ios {
+    use std::ffi::c_void;
+    pub struct Canal {
+        pub data: Box<dyn FnMut(&mut [f32], &super::OutputCallbackInfo) + Send>,
+        pub f: Vec<f32>,
+    }
+    unsafe extern "C" {
+        pub fn pa_altavoz_menus(cb: extern "C" fn(*mut c_void, *mut i16, usize), ctx: *mut c_void) -> *mut c_void;
+        pub fn pa_cerrar(h: *mut c_void);
+    }
+    pub extern "C" fn sacar(ctx: *mut c_void, out: *mut i16, fotogramas: usize) {
+        // SAFETY: `ctx` es el `Canal` de este altavoz y `out` tiene 2 canales.
+        let (c, out) = unsafe { (&mut *(ctx as *mut Canal), std::slice::from_raw_parts_mut(out, fotogramas * 2)) };
+        if c.f.len() < out.len() {
+            c.f.resize(out.len(), 0.0);
+        }
+        let f = &mut c.f[..out.len()];
+        (c.data)(f, &super::OutputCallbackInfo);
+        for (o, x) in out.iter_mut().zip(f) {
+            *o = (x.clamp(-1.0, 1.0) * 32767.0) as i16;
+        }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
 pub struct Stream(#[allow(dead_code)] Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+#[cfg(not(target_os = "ios"))]
 impl Drop for Stream {
     fn drop(&mut self) {
         if let Some(r) = &self.0 {
@@ -61,14 +103,30 @@ pub mod traits {
     }
     impl HostTrait for Host {
         fn default_output_device(&self) -> Option<Device> {
-            if cfg!(target_os = "vita") { Some(Device) } else { None }
+            if cfg!(any(target_os = "vita", target_os = "ios")) { Some(Device) } else { None }
         }
     }
     impl DeviceTrait for Device {
         fn default_output_config(&self) -> Result<SupportedStreamConfig, DefaultStreamConfigError> {
             Ok(SupportedStreamConfig(StreamConfig { channels: 2, sample_rate: 48000 }))
         }
-        #[cfg(not(target_os = "vita"))]
+        #[cfg(target_os = "ios")]
+        fn build_output_stream<D, E>(&self, _config: StreamConfig, data: D, _error: E, _timeout: Option<Duration>) -> Result<Stream, BuildStreamError>
+        where
+            D: FnMut(&mut [f32], &OutputCallbackInfo) + Send + 'static,
+            E: FnMut(StreamError) + Send + 'static,
+        {
+            let c = Box::into_raw(Box::new(ios::Canal { data: Box::new(data), f: vec![0.0; 8192] }));
+            // SAFETY: `c` solo lo toca el hilo de audio hasta que `pa_cerrar` vuelve (en Drop).
+            let h = unsafe { ios::pa_altavoz_menus(ios::sacar, c.cast()) };
+            if h.is_null() {
+                // SAFETY: sin altavoz no hay llamadas pendientes: `c` vuelve a ser nuestro.
+                drop(unsafe { Box::from_raw(c) });
+                return Err(Error("no se pudo abrir el altavoz del iPhone"));
+            }
+            Ok(Stream(h, c))
+        }
+        #[cfg(not(any(target_os = "vita", target_os = "ios")))]
         fn build_output_stream<D, E>(&self, _config: StreamConfig, _data: D, _error: E, _timeout: Option<Duration>) -> Result<Stream, BuildStreamError>
         where
             D: FnMut(&mut [f32], &OutputCallbackInfo) + Send + 'static,
