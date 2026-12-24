@@ -1,6 +1,6 @@
 //! El trozo de la API de cpal que usa `app/src/ui/p5/sfx.rs`, sobre el altavoz de la Vita
 //! (SceAudio, un puerto VOICE estéreo a 48 kHz). En iOS, el altavoz de
-//! `crates/movil/ios/audio.m`; en lo demás no hay.
+//! `crates/movil/ios/audio.m`; en Android, AAudio; en lo demás no hay.
 use std::fmt;
 use std::time::Duration;
 
@@ -58,6 +58,77 @@ mod ios {
     }
 }
 
+/// El altavoz de Android (AAudio): solo está abierto mientras suena algo, para no gastar batería con
+/// la app quieta o en segundo plano; si se corta (al quitar unos auriculares), se abre otro.
+#[cfg(target_os = "android")]
+mod android {
+    use ndk::audio::{AudioDirection, AudioFormat, AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// Fotogramas por trozo: 10 ms a 48 kHz.
+    const TROZO: usize = 480;
+    /// Trozos en silencio antes de cerrar el altavoz (1 s).
+    const CALLADO: u32 = 100;
+
+    fn abrir() -> Option<AudioStream> {
+        let s = AudioStreamBuilder::new()
+            .ok()?
+            .direction(AudioDirection::Output)
+            .sample_rate(48_000)
+            .channel_count(2)
+            .format(AudioFormat::PCM_I16)
+            .performance_mode(AudioPerformanceMode::LowLatency)
+            .sharing_mode(AudioSharingMode::Shared)
+            .usage(AudioUsage::Game)
+            .open_stream()
+            .ok()?;
+        // (poco búfer: el sonido tiene que ir pegado al toque)
+        let _ = s.set_buffer_size_in_frames((s.frames_per_burst() * 2).max(TROZO as i32 * 2));
+        s.request_start().ok()?;
+        Some(s)
+    }
+
+    /// ¿Se ha escrito el trozo entero? (bloquea hasta que hay sitio: marca el ritmo)
+    fn escribir(s: &AudioStream, trozo: &[i16]) -> bool {
+        let mut i = 0;
+        while i < trozo.len() {
+            // SAFETY: quedan `(len - i) / 2` fotogramas de 2 canales i16 desde `i`.
+            match unsafe { s.write(trozo[i..].as_ptr().cast(), ((trozo.len() - i) / 2) as i32, 200_000_000) } {
+                Ok(n) if n > 0 => i += n as usize * 2,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub fn sonar(mut data: impl FnMut(&mut [f32], &super::OutputCallbackInfo), run: &AtomicBool) {
+        let (mut f, mut s) = (vec![0f32; TROZO * 2], vec![0i16; TROZO * 2]);
+        let mut altavoz: Option<AudioStream> = None;
+        let mut callado = 0;
+        while run.load(Ordering::Relaxed) {
+            data(&mut f, &super::OutputCallbackInfo);
+            for (o, x) in s.iter_mut().zip(&f) {
+                *o = (x.clamp(-1.0, 1.0) * 32767.0) as i16;
+            }
+            callado = if s.iter().all(|v| *v == 0) { callado + 1 } else { 0 };
+            if callado == 0 && altavoz.is_none() {
+                altavoz = abrir();
+            } else if callado > CALLADO {
+                altavoz = None;
+            }
+            match &altavoz {
+                Some(a) => {
+                    if !escribir(a, &s) {
+                        altavoz = None;
+                    }
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
 #[cfg(not(target_os = "ios"))]
 pub struct Stream(#[allow(dead_code)] Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
 #[cfg(not(target_os = "ios"))]
@@ -103,7 +174,7 @@ pub mod traits {
     }
     impl HostTrait for Host {
         fn default_output_device(&self) -> Option<Device> {
-            if cfg!(any(target_os = "vita", target_os = "ios")) { Some(Device) } else { None }
+            if cfg!(any(target_os = "vita", target_os = "ios", target_os = "android")) { Some(Device) } else { None }
         }
     }
     impl DeviceTrait for Device {
@@ -126,7 +197,18 @@ pub mod traits {
             }
             Ok(Stream(h, c))
         }
-        #[cfg(not(any(target_os = "vita", target_os = "ios")))]
+        #[cfg(target_os = "android")]
+        fn build_output_stream<D, E>(&self, _config: StreamConfig, data: D, _error: E, _timeout: Option<Duration>) -> Result<Stream, BuildStreamError>
+        where
+            D: FnMut(&mut [f32], &OutputCallbackInfo) + Send + 'static,
+            E: FnMut(StreamError) + Send + 'static,
+        {
+            let run = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let r = run.clone();
+            std::thread::Builder::new().name("sfx-android".into()).spawn(move || android::sonar(data, &r)).map_err(|_| Error("hilo del altavoz"))?;
+            Ok(Stream(Some(run)))
+        }
+        #[cfg(not(any(target_os = "vita", target_os = "ios", target_os = "android")))]
         fn build_output_stream<D, E>(&self, _config: StreamConfig, _data: D, _error: E, _timeout: Option<Duration>) -> Result<Stream, BuildStreamError>
         where
             D: FnMut(&mut [f32], &OutputCallbackInfo) + Send + 'static,

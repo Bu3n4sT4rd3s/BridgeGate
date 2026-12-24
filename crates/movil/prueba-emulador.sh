@@ -153,6 +153,12 @@ key ENTER 4
 cap 13-ajustes
 key E 2
 cap 14-ajustes-jugar
+# sonidos de los menús: con una tecla se abre un altavoz (uso «juego») y, callado 1 s, se cierra
+altavoz() { adb shell dumpsys audio | grep -E 'AudioPlaybackConfiguration' | grep 'USAGE_GAME'; }
+key DPAD_DOWN 0.2; altavoz | tee $O/sfx-suena.txt; sleep 4; altavoz | tee $O/sfx-callado.txt
+key DPAD_UP 1
+adb shell dumpsys audio > $O/audio.txt
+{ grep -q 'state:started' $O/sfx-suena.txt && ! grep -q 'state:started' $O/sfx-callado.txt && echo "sonidos de los menús OK" || echo "sonidos de los menús FALTA"; } | tee $O/sfx-resultado.txt
 # DE SERIE: Fotogramas a 60 (→) y el botón lo devuelve a 30
 fps() { adb exec-out run-as $PKG cat files/vita.json | tr -d ' \r' | grep -oE '"fps":[0-9]+' | cut -d: -f2; }
 key DPAD_RIGHT 1.5; F1=$(fps)
