@@ -1,5 +1,19 @@
 [
   {
+    "fecha": "25.12",
+    "build": 555,
+    "items": [
+      [
+        "arreglo",
+        "Móvil: al volver a abrir la app, la cuenta y los PCs a veces salían desconectados a ratos"
+      ],
+      [
+        "arreglo",
+        "Móvil: una actualización podía descargarse dos veces a la vez"
+      ]
+    ]
+  },
+  {
     "fecha": "24.12",
     "build": 554,
     "items": [
