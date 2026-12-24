@@ -1,5 +1,39 @@
 [
   {
+    "fecha": "24.12",
+    "build": 554,
+    "items": [
+      [
+        "nuevo",
+        "Móvil: los menús ya tienen sonido"
+      ],
+      [
+        "nuevo",
+        "Móvil: en Ajustes › Cuenta puedes quitar este móvil de tu cuenta"
+      ],
+      [
+        "arreglo",
+        "Móvil: la sala se quedaba bloqueada al tocar «Opciones» desde otra pestaña"
+      ],
+      [
+        "arreglo",
+        "Móvil: el reloj marcaba otra hora"
+      ],
+      [
+        "arreglo",
+        "Móvil: al cerrar «Opciones», el toque ya no llega al chat de debajo"
+      ],
+      [
+        "arreglo",
+        "Móvil: los datos de la partida ya no tapan los botones de arriba, y en Conectar se lee el nombre entero del PC"
+      ],
+      [
+        "seguridad",
+        "Móvil: el registro para pedir ayuda ya no guarda direcciones IP"
+      ]
+    ]
+  },
+  {
     "fecha": "23.12",
     "build": 550,
     "items": [
