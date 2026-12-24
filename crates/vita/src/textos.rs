@@ -154,6 +154,10 @@ const PALABRAS_MANDO: &[(&str, &str)] = &[("ENTER", "A"), ("INTRO", "A"), ("Ente
 const ENTEROS_TACTIL: &[(&str, &str)] = &[("Q · E", ""), ("Q", ""), ("E", ""), ("[Q]", ""), ("[E]", "")];
 #[cfg(any(target_os = "android", target_os = "ios"))]
 const FRASES_TACTIL: &[(&str, &str)] = &[
+    ("Pulsa N para añadir uno.", "Toca «+ AÑADIR AMIGO»."),
+    ("Press N to add one.", "Tap «+ ADD FRIEND»."),
+    ("Sin grupos. Pulsa N para crear uno.", "Sin grupos."),
+    ("No groups. Press N to create one.", "No groups."),
     // (sin tecla R: en Android sale como botón)
     (" · R LO DEVUELVE", ""),
     (" · R RESTORES IT", ""),

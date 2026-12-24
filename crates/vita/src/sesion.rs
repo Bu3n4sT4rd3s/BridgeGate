@@ -212,6 +212,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
     // diagnóstico de los primeros 30 s: cuánto vídeo llega y cuánto sale del decodificador
     let (mut dg_t, mut dg_rx, mut dg_key, mut dg_idr) = (Instant::now(), 0u32, 0u32, 0u32);
     let mut dg_inicio: Option<Instant> = None;
+    let (mut red_ms, mut red_pierde, mut red_perdidos) = (0u64, 0u64, 0u64);
 
     while running.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -248,6 +249,19 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
             );
             (dg_t, dg_rx, dg_key, dg_idr) = (Instant::now(), 0, 0, 0);
         }
+        // (después, un resumen cada 10 s durante toda la partida: para buscar tirones de red)
+        if dg_inicio.is_some_and(|t| t.elapsed() >= Duration::from_secs(30)) && dg_t.elapsed() >= Duration::from_secs(10) {
+            let (kbps, dec) = (estado.lock().unwrap().kbps, decodificados.swap(0, Ordering::Relaxed));
+            info!(
+                "red ({} s): {dg_rx} fotogramas, {dec} decodificados, {} perdidos, claves pedidas {dg_idr}, {kbps} kbps, peor segundo: {} ms y {:.1} % de pérdida",
+                dg_t.elapsed().as_secs(),
+                reasm.frames_lost - red_perdidos,
+                red_ms / 1000,
+                red_pierde as f32 / 10.0
+            );
+            (dg_t, dg_rx, dg_key, dg_idr) = (Instant::now(), 0, 0, 0);
+            (red_ms, red_pierde, red_perdidos) = (0, 0, reasm.frames_lost);
+        }
         // mando de la Vita: en cada cambio y cada 100 ms (si se pierde uno, el siguiente lo arregla)
         if configured.is_some() {
             let p = *pad.lock().unwrap();
@@ -277,6 +291,7 @@ fn bucle(conn: Connected, pc_id: String, estado: Arc<Mutex<Estado>>, pad: Arc<Mu
             let mut e = estado.lock().unwrap();
             e.loss_permille = if total > 0 { sec_lost * 1000 / total } else { 0 };
             e.kbps = (sec_bytes * 8 / 1000) as u32;
+            (red_ms, red_pierde) = (red_ms.max(e.rtt_us), red_pierde.max(e.loss_permille));
             (sec_recv, sec_lost, sec_bytes, sec_t) = (0, 0, 0, now);
         }
         // juego (cursor dibujado) y que se vea siempre el vídeo

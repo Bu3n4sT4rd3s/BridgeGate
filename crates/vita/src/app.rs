@@ -340,6 +340,9 @@ impl App {
             (labels[4].clone(), tx("Tu Perfil", "Your Profile"), perfil_txt),
             (labels[5].clone(), tx("Ajustes", "Settings"), tx("Idioma, sonidos, imagen y controles de la Vita.", "Language, sounds, picture and Vita controls.")),
         ];
+        // (el Inicio parte estos textos en líneas por su cuenta, sin pasar por `p5::galley`)
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let ops = ops.map(|(a, b, c)| (a, b, crate::textos::adaptar(&c).into_owned()));
         let user = crate::account::info().and_then(|i| i.name).unwrap_or_default();
         let notices = self.avisos_items().iter().filter(|i| i.unread).count();
         let back = self.sesion.as_ref().filter(|s| s.viva()).map(|s| {

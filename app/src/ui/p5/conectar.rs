@@ -694,8 +694,8 @@ impl Conectar {
         };
         #[allow(unused_mut)]
         let mut gt = build(px);
-        // (en la Vita: si el nombre no cabe al lado del ping, más pequeño en vez de cortado)
-        #[cfg(target_os = "vita")]
+        // (en la Vita y en el móvil: si el nombre no cabe al lado del ping, más pequeño en vez de cortado)
+        #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
         {
             // (medido con el nombre entero, no con las letras que se están descifrando: así el
             // tamaño no cambia en cada fotograma)

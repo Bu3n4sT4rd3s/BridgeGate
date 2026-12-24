@@ -68,7 +68,10 @@ o "toca 932 706" 2; cap 10-otra-pestana
 o "toca 330 420" 2.5
 for n in 1 2 3; do o "toca 2158 282" 2.5; done
 sleep 4; cap 11-opciones
-o "toca 300 1000" 1.5
+# CERRAR (justo encima del campo del chat): no lo enfoca. Si lo enfocara, este texto saldría en el chat
+o "toca 1500 892" 2; cap 11-cerrada
+o "texto atravesado" 1; o "tecla Enter" 3
+ok "cerrar opciones no toca el chat" "! grep -q '^orden hecha: chat atravesado' $H"
 C=$(grep '^orden hecha: chat' $H | awk '{print $4}' | tr '\n' ' ' | sed 's/ $//')
 S=$(grep '^orden hecha: sala' $H | grep -oE 'true|false' | tr '\n' ' ' | sed 's/ $//')
 ok "chat con pérdidas" "[ '$C' = 'mensaje1 mensaje2 mensaje3 mensaje4 mensaje5' ]"
@@ -103,6 +106,7 @@ cap 18-quitar
 o "tecla Enter" 2; cap 19-seguro
 o "tecla Enter" 25; cap 20-bienvenida
 ok "quitar de la cuenta" "grep '^cuenta .*equipos' $H | tail -1 | grep -qv iPhone"
+ok "resumen de red" "grep -q 'red (1[0-9] s)' '$REG'"
 ok "sonidos de los menús" "! grep -q 'sin altavoz' '$REG'"
 ok "registro sin IPs" "grep -q 'IP local' '$REG' && ! grep -qE '([0-9]{1,3}\.){3}[0-9]{1,3}:' '$REG'"
 cp "$REG" $O/puente.log; cp "$DATOS/Documents/panic.txt" $O/ 2>/dev/null

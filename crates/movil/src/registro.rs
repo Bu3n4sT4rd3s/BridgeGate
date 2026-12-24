@@ -106,6 +106,10 @@ impl Subscriber for Lite {
 }
 
 pub fn init(path: &std::path::Path) {
+    // (que no crezca sin fin: pasado 2 MB, se guarda aparte y se empieza otro)
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 2_000_000) {
+        let _ = std::fs::rename(path, path.with_file_name("puente-anterior.log"));
+    }
     let f = std::fs::OpenOptions::new().create(true).append(true).open(path).ok();
     let _ = tracing::subscriber::set_global_default(Lite(Mutex::new(f)));
 }

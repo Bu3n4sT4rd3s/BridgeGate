@@ -758,6 +758,8 @@ impl Sala {
     #[allow(clippy::too_many_arguments)]
     fn chat_movil(&mut self, ui: &mut egui::Ui, p: &Painter, l: &Lienzo, d: &mut Data, cx: f32, top: f32, h: f32, input: bool, act: &mut Option<Action>) {
         let ctx = ui.ctx().clone();
+        // (con la ficha o las opciones encima, el toque es de ellas: no enfoca el chat de debajo)
+        let input = input && self.ficha.is_none() && self.options.is_none();
         let r = l.r(cx, top, 1080.0, h);
         p.rect_filled(r.translate(l.v(10.0, 10.0)), 0.0, G3);
         p.rect_filled(r, 0.0, D1);
@@ -810,6 +812,7 @@ impl Sala {
         let before = d.chat_input.chars().count();
         let te = egui::TextEdit::singleline(d.chat_input)
             .id(id)
+            .interactive(input)
             .frame(egui::Frame::NONE)
             .font(l.font(mono(), 24.0))
             .text_color(B)
