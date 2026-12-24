@@ -50,7 +50,7 @@ o "izq 280 208 500" 1.2; o "der 2120 208 500" 1.2; o "izq 705 700 500" 3
 grep 'mando: botones' $H | tail -n +$((N0+1)) > $O/mando-tactil.txt
 for b in 1000 2000 4000 8000 0100 0200 0001; do ok "táctil $b" "grep -q 'botones $b' $O/mando-tactil.txt"; done
 # la sala
-o "toca 1200 5" 3
+o "izq 1200 38" 3   # (la pestaña va pegada arriba, no al lienzo centrado)
 cap 08-sala
 for m in mando teclado tactil; do o "modo $m" 2; cap 08-sala-$m; done
 o "sala muestra" 2.5; cap 09-sala-muestra
@@ -67,6 +67,7 @@ S=$(grep '^orden hecha: sala' $H | grep -oE 'true|false' | tr '\n' ' ' | sed 's/
 ok "chat con pérdidas" "[ '$C' = 'mensaje1 mensaje2 mensaje3 mensaje4 mensaje5' ]"
 ok "órdenes de la sala con pérdidas" "[ '$S' = 'true false true' ]"
 echo "sin confirmar: $(grep -c 'SIN confirmar' $H)" | tee -a $R
+ok "la sala se abre al tocarla" "[ -n '$S$C' ]"
 o "atras" 2
 # un mando físico (simulado): A
 N0=$(grep -c 'mando: botones' $H)
@@ -77,6 +78,9 @@ cap 12-video2
 xcrun simctl launch $UDID com.apple.Preferences; sleep 6
 xcrun simctl launch $UDID $ID; sleep 10
 cap 13-vuelta
+N0=$(grep -c 'mando: botones' $H)
+o "mando 2000 500" 3
+ok "sigue conectado al volver del segundo plano" "grep 'mando: botones' $H | tail -n +$((N0+1)) | grep -q 'botones 2000'"
 # otra vez desde el Inicio, ya vinculado
 abrir; sleep 20
 cap 14-inicio
