@@ -328,6 +328,11 @@ impl Entrada {
             return;
         }
         if !self.hay_mando {
+            // (cuenta desde que se usa, como en Android: uno conectado sin tocar no quita el mando
+            // táctil; el simulador siempre trae uno)
+            if botones == 0 && !central && ejes.iter().all(|v| v.abs() < 0.3) {
+                return;
+            }
             tracing::info!("mando conectado");
             self.hay_mando = true;
         }

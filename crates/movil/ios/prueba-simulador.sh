@@ -15,6 +15,8 @@ print(x[-1],file=sys.stderr); print(x[-1][2])')
 [ -n "$UDID" ] || exit 1
 xcrun simctl boot $UDID; xcrun simctl bootstatus $UDID -b
 xcrun simctl install $UDID $APP || exit 1
+# (sin el aviso de bienvenida del teclado, que tapa la pantalla)
+xcrun simctl spawn $UDID defaults write com.apple.keyboard.preferences DidShowContinuousPathIntroduction -bool true
 xcrun simctl privacy $UDID grant microphone $ID
 P=/tmp/ordenes.txt
 abrir() { : > $P; SIMCTL_CHILD_PUENTE_PRUEBA=$P xcrun simctl launch --terminate-running-process $UDID $ID; }
