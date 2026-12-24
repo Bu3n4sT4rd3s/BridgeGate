@@ -9,7 +9,7 @@ use eframe::egui;
 use egui::{Align2, Key};
 
 // La sala del móvil (Android: crates/movil, spec-android §4) usa el estado y los datos de aquí.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "../../../../crates/movil/src/sala_movil.rs"]
 pub mod movil;
 
@@ -83,11 +83,11 @@ pub struct Data<'a> {
     pub in_game: bool,
     pub notices: usize,
     /// (Android) el micro de la voz encendido (botón MICRO del chat).
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub micro: bool,
     /// (Android) la votación en marcha para su franja (spec-android §5): quién la propone, qué se
     /// vota, votos a favor, votos que hacen falta y segundos que quedan.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub vote_meta: Option<(String, String, u8, u8, u8)>,
 }
 
@@ -104,7 +104,7 @@ pub enum Action {
     Controls,
     CloseGame,
     /// (Android) encender o apagar el micro de la voz.
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     Micro,
 }
 
@@ -194,7 +194,7 @@ impl Sala {
         self.enter = Anim::new(0.45);
     }
 
-    #[cfg_attr(target_os = "android", allow(unreachable_code, unused_mut))]
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(unreachable_code, unused_mut))]
     pub fn ui(&mut self, ui: &mut egui::Ui, mut d: Data, input: bool) -> Option<Action> {
         let ctx = ui.ctx().clone();
         let screen = ui.max_rect();
@@ -341,7 +341,7 @@ impl Sala {
             focus_field(&ctx, "sala_chat");
         }
         // (en el móvil, la sala de spec-android §4; el teclado y el mando, como aquí arriba)
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         return self.ui_movil(ui, d, &order, input, typing, act);
         let el = self.enter.start.elapsed().as_secs_f32();
         let t = if reduce_motion() { 1.0 } else { ease((el / 0.45).clamp(0.0, 1.0)) };

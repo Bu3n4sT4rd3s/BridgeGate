@@ -525,23 +525,23 @@ impl App {
             2 => {
                 add("", Row::Group(t("IMAGEN", "PICTURE")));
                 // (claves q_*: las de la vista previa de Ajustes)
-                add("q_res", Row::Info { title: t("Resolución", "Resolution"), value: if cfg!(target_os = "android") { "1280×720 · H.264 / HEVC".into() } else { "960×544 · H.264".into() } });
+                add("q_res", Row::Info { title: t("Resolución", "Resolution"), value: if cfg!(any(target_os = "android", target_os = "ios")) { "1280×720 · H.264 / HEVC".into() } else { "960×544 · H.264".into() } });
                 add("q_fps", Row::Chips { title: t("Fotogramas", "Frame rate"), help: t("60 va más suave pero gasta más batería y Wi-Fi.", "60 is smoother but uses more battery and Wi-Fi."), opts: vec!["30 FPS".into(), "60 FPS".into()], cur: if c.fps >= 60 { 1 } else { 0 } });
-                add("q_mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: if cfg!(target_os = "android") { t("Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less.") } else { t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical.") }, opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
+                add("q_mbps", Row::Chips { title: t("Mbps máximos", "Max Mbps"), help: if cfg!(any(target_os = "android", target_os = "ios")) { t("Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less.") } else { t("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "The Vita's Wi-Fi is 2.4 GHz: 8 is typical.") }, opts: MBPS.iter().map(|m| format!("{m} MBPS")).collect(), cur: MBPS.iter().position(|m| *m >= c.mbps).unwrap_or(2) });
                 add("stats", Row::Switch { title: t("Datos de la conexión en pantalla", "Connection info on screen"), help: t("Arriba a la izquierda mientras juegas.", "Top left while you play."), on: c.stats });
-                #[cfg(not(target_os = "android"))]
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
                     add("", Row::Group(t("CONTROLES", "CONTROLS")));
                     add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: t("Mitad izquierda = L2, mitad derecha = R2.", "Left half = L2, right half = R2."), on: c.rear_triggers });
                 }
                 // (Android, spec-android: «MIS CONTROLES» también aquí, en Mandos)
-                #[cfg(target_os = "android")]
+                #[cfg(any(target_os = "android", target_os = "ios"))]
                 {
                     add("", Row::Group(t("MANDOS", "CONTROLLERS")));
                     add("mis_controles", Row::Button { title: t("Mis controles", "My controls"), help: t("El mando táctil: posición, tamaño, opacidad y disposición.", "The touch controller: position, size, opacity and layout."), label: t("EDITAR", "EDIT") });
                 }
                 add("", Row::Group(t("VOZ", "VOICE")));
-                add("voz", Row::Switch { title: t("Micrófono en la voz de la sala al entrar", "Microphone in room voice on join"), help: if cfg!(target_os = "android") { t("Se puede cambiar en la sala (pestaña SALA).", "You can change it in the room (ROOM tab).") } else { t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT).") }, on: c.voice_default });
+                add("voz", Row::Switch { title: t("Micrófono en la voz de la sala al entrar", "Microphone in room voice on join"), help: if cfg!(any(target_os = "android", target_os = "ios")) { t("Se puede cambiar en la sala (pestaña SALA).", "You can change it in the room (ROOM tab).") } else { t("Se puede cambiar en la sala (START + SELECT).", "You can change it in the room (START + SELECT).") }, on: c.voice_default });
             }
             3 => {
                 add("", Row::Note { title: t("La Vita no comparte su pantalla", "The Vita doesn't share its screen"), help: t("Desde la Vita juegas en tus PCs; nadie puede jugar en la Vita desde otro equipo.", "From the Vita you play on your PCs; nobody can play on the Vita from another device.") });
@@ -559,12 +559,18 @@ impl App {
                 add("", Row::Group(t("ESTA VITA", "THIS VITA")));
                 add("", Row::Info { title: t("Compilación", "Build"), value: crate::update::BUILD.to_string() });
                 add("", Row::Info { title: t("Servidor", "Server"), value: if crate::account::online() { t("CONECTADO", "CONNECTED") } else { t("SIN CONEXIÓN", "OFFLINE") } });
-                add("", Row::Note { title: t("Registro", "Log"), help: "ux0:data/puente/puente.log".into() });
+                add("", Row::Note { title: t("Registro", "Log"), help: if cfg!(target_os = "ios") { t("App Archivos → En mi iPhone → Bridge;Gate → puente.log", "Files app → On My iPhone → Bridge;Gate → puente.log") } else { "ux0:data/puente/puente.log".into() } });
                 add("", Row::Group(t("ACTUALIZACIONES", "UPDATES")));
-                add("avisar_ver", Row::Switch { title: t("Avisar cuando haya versión nueva", "Tell me when there's a new version"), help: t("Nunca se instala sola ni durante una partida.", "It never installs by itself or during a session."), on: c.avisar_versiones });
-                match crate::actualizar::ofrecida() {
-                    Some(b) => add("act_inst", Row::Button { title: format!("{} {b}", t("Instalar la versión", "Install version")), help: if cfg!(target_os = "android") { t("Se descarga y se abre el instalador de Android.", "It downloads and opens the Android installer.") } else { t("Se descarga, se instala y Bridge;Gate se vuelve a abrir.", "It downloads, installs and Bridge;Gate opens again.") }, label: t("INSTALAR", "INSTALL") }),
-                    None => add("act_mirar", Row::Button { title: t("Buscar versión nueva", "Check for a new version"), help: String::new(), label: t("BUSCAR", "CHECK") }),
+                // (iOS no deja que una app se actualice sola)
+                #[cfg(target_os = "ios")]
+                add("", Row::Note { title: t("Las versiones nuevas se instalan a mano", "New versions are installed by hand"), help: t("Con la misma app con la que instalaste esta.", "With the same app you used to install this one.") });
+                #[cfg(not(target_os = "ios"))]
+                {
+                    add("avisar_ver", Row::Switch { title: t("Avisar cuando haya versión nueva", "Tell me when there's a new version"), help: t("Nunca se instala sola ni durante una partida.", "It never installs by itself or during a session."), on: c.avisar_versiones });
+                    match crate::actualizar::ofrecida() {
+                        Some(b) => add("act_inst", Row::Button { title: format!("{} {b}", t("Instalar la versión", "Install version")), help: if cfg!(any(target_os = "android", target_os = "ios")) { t("Se descarga y se abre el instalador de Android.", "It downloads and opens the Android installer.") } else { t("Se descarga, se instala y Bridge;Gate se vuelve a abrir.", "It downloads, installs and Bridge;Gate opens again.") }, label: t("INSTALAR", "INSTALL") }),
+                        None => add("act_mirar", Row::Button { title: t("Buscar versión nueva", "Check for a new version"), help: String::new(), label: t("BUSCAR", "CHECK") }),
+                    }
                 }
             }
         }
@@ -726,8 +732,8 @@ impl App {
             (e.room.clone(), e.chat.iter().rev().take(30).rev().map(|(_, f, x)| (f.clone(), x.clone())).collect::<Vec<_>>(), e.games.clone(), e.status.clone(), e.notice.clone().map(|n| n.0), stats, s.peer_name.clone(), s.mic.clone(), s.voz.clone(), s.ordenes.clone())
         };
         // (prueba del emulador: una sala de muestra; ver `android::muestra_sala`)
-        #[cfg(target_os = "android")]
-        let (room, chat, games, status) = if crate::android::muestra_sala() { sala_de_muestra() } else { (room, chat, games, status) };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let (room, chat, games, status) = if crate::muestra_sala() { sala_de_muestra() } else { (room, chat, games, status) };
         let in_game = matches!(status.state.as_str(), "abriendo" | "jugando");
         let (players, admin, me_label, role) = match &room {
             Some(r) => {
@@ -765,7 +771,7 @@ impl App {
         }
         let vote = room.as_ref().and_then(|r| r.vote.as_ref().map(|v| (format!("{} · {} {}/{} · {} s", v.text, t("sí", "yes"), v.yes, v.needed, v.secs_left), !r.me().is_some_and(|m| m.spectator), v.mine)));
         // (Android: la franja de la votación lleva cada dato en su sitio: spec-android §5)
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let vote_meta = room.as_ref().and_then(|r| r.vote.as_ref().map(|v| (v.by.clone(), v.text.clone(), v.yes, v.needed, v.secs_left)));
         let mut sorted = games.clone();
         crate::library::sort_games(&mut sorted, 1);
@@ -813,9 +819,9 @@ impl App {
             search: &mut search,
             in_game,
             notices: 0,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             micro: voz.load(std::sync::atomic::Ordering::Relaxed),
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             vote_meta,
         };
         let mut ui = root.new_child(egui::UiBuilder::new().max_rect(screen));
@@ -852,14 +858,14 @@ impl App {
                 self.sala_form = None;
             }
             // (en el móvil DESCONECTAR ya pide dos toques: spec-android §4)
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             Some(Action::Disconnect) => {
                 self.sala = None;
                 self.salir_partida();
             }
-            #[cfg(not(target_os = "android"))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Some(Action::Disconnect) => self.sala_disc = true,
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             Some(Action::Micro) => {
                 let on = !voz.load(std::sync::atomic::Ordering::Relaxed);
                 voz.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -879,7 +885,7 @@ impl App {
                 let _ = ordenes.send(Orden::CerrarJuego);
             }
             // (Android: «MIS CONTROLES» = editar el mando táctil)
-            #[cfg(target_os = "android")]
+            #[cfg(any(target_os = "android", target_os = "ios"))]
             Some(Action::Controls) => {
                 self.sala = None;
                 self.editar_mando = true;
@@ -906,7 +912,7 @@ impl App {
                 add("mic", Row::Switch { title: t("Micrófono para el juego", "Microphone for the game"), help: t("El juego del otro PC oye tu micrófono.", "The game on the other PC hears your microphone."), on: mic.load(Ordering::Relaxed) });
                 add("", Row::Group(t("PANTALLA", "SCREEN")));
                 add("stats", Row::Switch { title: t("Datos de la conexión", "Connection info"), help: t("Arriba a la izquierda.", "Top left."), on: c.stats });
-                if !cfg!(target_os = "android") {
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
                     add("rear", Row::Switch { title: t("L2/R2 en el panel trasero", "L2/R2 on the rear touchpad"), help: String::new(), on: c.rear_triggers });
                 }
             }
@@ -926,7 +932,7 @@ impl App {
         }
         let title = match tab { 2 => t("IMAGEN Y SONIDO", "PICTURE AND SOUND"), 4 => "BRIDGE;GATE".to_string(), _ => t("ESE PC", "THAT PC") };
         // (en el móvil, la lista genérica de spec-android §5: filas de 120 px que se desplazan con el dedo)
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let ev = {
             let l = p5::sala::movil::lienzo(screen);
             p5::sala::movil::titulo_formulario(&root.painter_at(screen), screen, &title);
@@ -934,7 +940,7 @@ impl App {
             let _ = &form;
             p5::sala::movil::lista::lista(&mut ui, &l, &format!("sala_tab{tab}"), &mut rows, input)
         };
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let ev = {
             let l = p5::Lienzo::fit(screen);
             let cr = p5::sala::content_rect(&l);
@@ -968,7 +974,7 @@ impl App {
 
 /// Con qué juegas (el papel de la sala): la Vita; en el móvil, el mando táctil, un mando o el teclado.
 fn rol_aparato() -> String {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         return match crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed) {
             crate::textos::MODO_TECLADO => t("JUEGAS CON EL TECLADO", "PLAYING ON THE KEYBOARD"),
@@ -982,11 +988,11 @@ fn rol_aparato() -> String {
 
 /// Sala de muestra para la prueba del emulador (como `PUENTE_P5_SALA` del PC): 4 plazas con tú de
 /// admin, otra persona con el teclado, alguien reconectando y un espectador; chat y juegos.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn sala_de_muestra() -> (Option<crate::room::RoomView>, Vec<(String, String)>, Vec<crate::library::Game>, crate::library::GameStatus) {
     use crate::room::{MemberView, RoomView};
     let m = |id, user: &str, slot, admin, keyboard, spectator| MemberView { id, user: user.into(), device: String::new(), admin, keyboard, spectator, slot, pcs: 1, ..Default::default() };
-    let v = crate::android::muestra_variante();
+    let v = crate::muestra_variante();
     let mut members = vec![m(1, "ANA", 1, false, true, false), m(2, "JUGADOR", 2, true, false, false), m(4, "KAI", 0, false, false, true)];
     // (spec-android §5: una petición de jugar o una votación en marcha)
     if v == "peticion" {

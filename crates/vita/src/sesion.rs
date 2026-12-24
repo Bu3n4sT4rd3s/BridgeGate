@@ -71,18 +71,18 @@ impl Sesion {
 
 /// Lo que se pide al otro PC: la pantalla de la Vita, H.264 y un caudal que aguanta su Wi-Fi.
 /// (en Android, 1280×720: los móviles decodifican más y su Wi-Fi suele ser de 5 GHz)
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const ANCHO: u32 = 960;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const ALTO: u32 = 544;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub const ANCHO: u32 = 1280;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub const ALTO: u32 = 720;
 
 /// Los códecs que se piden, del mejor al peor: la Vita solo H.264; Android, HEVC si el móvil lo decodifica.
 fn codecs() -> Vec<String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     if video::soporta("hevc") {
         return vec!["hevc".into(), "h264".into()];
     }

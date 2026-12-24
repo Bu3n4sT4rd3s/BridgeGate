@@ -48,12 +48,12 @@ impl Yuv {
     }
 }
 
-#[cfg(not(any(target_os = "vita", target_os = "android")))]
+#[cfg(not(any(target_os = "vita", target_os = "android", target_os = "ios")))]
 pub struct Decoder {
     pub hardware: bool,
 }
 
-#[cfg(not(any(target_os = "vita", target_os = "android")))]
+#[cfg(not(any(target_os = "vita", target_os = "android", target_os = "ios")))]
 impl Decoder {
     pub fn new(_codec: &str) -> Result<Self> {
         bail!("sin decodificador fuera de la Vita")
@@ -78,6 +78,13 @@ pub use vita::Decoder;
 mod android;
 #[cfg(target_os = "android")]
 pub use android::{Decoder, soporta};
+
+// iOS (crates/movil): VideoToolbox.
+#[cfg(target_os = "ios")]
+#[path = "../../movil/src/video_ios.rs"]
+mod ios;
+#[cfg(target_os = "ios")]
+pub use ios::{Decoder, soporta};
 
 #[cfg(target_os = "vita")]
 mod vita {

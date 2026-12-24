@@ -43,6 +43,13 @@ if-addrs = { package = "if-addrs-vita", path = "../vita/if-addrs-shim" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 cpal = { package = "cpal-vita", path = "../vita/cpal-shim" }
 
+# (iOS: OpenGL ES con EAGL; la biblioteca estática se enlaza con ios/*.m en ios/compilar.sh)
+[target.'cfg(target_os = "ios")'.dependencies]
+glow = "0.17"
+egui_glow = { version = "0.37", default-features = false }
+libc = "0.2"
+opus = "0.3"
+
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 ndk = { version = "0.9", features = ["media", "audio", "api-level-28"] }

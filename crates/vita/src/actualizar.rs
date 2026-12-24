@@ -132,6 +132,10 @@ pub fn mirar_ya() {
 
 /// Hilo de las actualizaciones (una vez al arrancar).
 pub fn empezar() {
+    if cfg!(target_os = "ios") {
+        info!("actualizaciones: en iOS se instalan a mano");
+        return;
+    }
     if crate::update::BUILD == 0 {
         info!("actualizaciones: compilación sin número (de pruebas): no se buscan");
         return;

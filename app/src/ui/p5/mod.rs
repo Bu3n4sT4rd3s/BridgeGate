@@ -335,9 +335,9 @@ pub fn ayuda(p: &Painter, l: &Lienzo, text: &str, color: Color32, max_w: f32) ->
     let font_id = l.font(inter(), 20.0);
     let line = font_id.size * 1.4;
     // (en la Vita y en Android, las teclas del PC se cambian por sus botones)
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let adaptado = crate::textos::adaptar(text);
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let text = &*adaptado;
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id, color, line_height: Some(line), ..Default::default() });
@@ -349,9 +349,9 @@ pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spa
     // (en la Vita y en Android, las teclas del PC se cambian por sus botones)
     // (una letra suelta solo es una tecla en las cajitas Mono de las pestañas: en un título recortado,
     // letra a letra, la «E» de AJUSTES no es la tecla E)
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let adaptado;
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let text = if text.chars().count() <= 1 && fam != mono() {
         text
     } else {
@@ -369,9 +369,9 @@ pub fn galley(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spa
 #[allow(clippy::too_many_arguments)]
 pub fn galley_wrap(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32, rows: usize) -> Arc<egui::Galley> {
     // (en la Vita y en Android, las teclas del PC se cambian por sus botones)
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let adaptado = crate::textos::adaptar(text);
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let text = &*adaptado;
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), ..Default::default() });
@@ -391,9 +391,9 @@ pub fn galley_fit(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32,
     if over < spacing * n {
         return galley(p, l, text, fam, px, (spacing - over / n - 0.05).max(0.0), color);
     }
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let adaptado = crate::textos::adaptar(text);
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     let text = &*adaptado;
     let mut job = LayoutJob::default();
     job.append(text, 0.0, TextFormat { font_id: l.font(fam, px), color, ..Default::default() });
@@ -406,7 +406,7 @@ pub fn galley_fit(p: &Painter, l: &Lienzo, text: &str, fam: FontFamily, px: f32,
 pub fn text_fit(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32, max_w: f32) -> Rect {
     let g = galley_fit(p, l, text, fam, px, spacing, color, max_w);
     let r = anchor.anchor_size(l.p(x, y), g.size());
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::atajos::nota_texto(text, r);
     p.galley(r.min, g, color);
     r
@@ -419,7 +419,7 @@ pub fn text_fit(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, t
 pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &str, px: f32, color: Color32) -> Rect {
     let g = galley(p, l, s, inter(), px, -px * 0.07, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::atajos::nota_texto(s, r);
     let n = (px / 10.0).round().max(2.0) as i32;
     for k in 0..=n {
@@ -431,7 +431,7 @@ pub fn heavy(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, s: &
 pub fn text(p: &Painter, l: &Lienzo, x: f32, y: f32, anchor: egui::Align2, text: &str, fam: FontFamily, px: f32, spacing: f32, color: Color32) -> Rect {
     let g = galley(p, l, text, fam, px, spacing, color);
     let r = anchor.anchor_size(l.p(x, y), g.size());
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::atajos::nota_texto(text, r);
     // (solo lo que se ve a medias en horizontal: lo que queda fuera del todo no se ve, y lo cortado por
     // arriba o abajo suele ser una lista con desplazamiento)
@@ -503,7 +503,7 @@ pub fn text_k(p: &Painter, l: &Lienzo, x: f32, y: f32, align: egui::Align2, s: &
     let g = galley(p, l, s, fam, px, spacing, color);
     let size = g.size() * k;
     let r = align.anchor_size(l.p(x, y), size);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::atajos::nota_texto(s, r);
     text_rot_scaled(p, r.center(), g, 0.0, color, k);
     r
@@ -1101,7 +1101,7 @@ pub fn hud(ui: &egui::Ui, p: &Painter, l: &Lienzo, h: &Hud) -> HudClicks {
 pub fn chip(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, label: &str, filled: bool, id: &str) -> (f32, bool) {
     let w = galley(p, l, label, bc(), 20.0, 0.0, B).size().x / l.scale + 24.0;
     let r = l.r(right - w, cy - 16.0, w, 32.0);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::atajos::nota_texto(label, r);
     let resp = ui.interact(r, ui.id().with(id), egui::Sense::click());
     hover_own(&resp);
@@ -1144,7 +1144,7 @@ pub fn chip_quiet(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, cy: f32, l
 /// tecla; en la Vita y Android, su botón o `None` (sin cajita: el elemento se toca). Ver
 /// `crates/vita/src/textos.rs`.
 pub fn key_cap(k: &str) -> Option<String> {
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     {
         return crate::textos::tecla_visible(k);
     }
@@ -1155,7 +1155,7 @@ pub fn key_cap(k: &str) -> Option<String> {
 /// Un texto que no pasa por `galley` (la pista de un campo): en la Vita y Android, con las teclas
 /// adaptadas igual que el resto; en el PC, tal cual.
 pub fn adapt(s: String) -> String {
-    #[cfg(any(target_os = "vita", target_os = "android"))]
+    #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
     {
         return crate::textos::adaptar(&s).into_owned();
     }
@@ -1166,7 +1166,7 @@ pub fn adapt(s: String) -> String {
 /// La tecla de AVISOS en el chip apagado: [V] en el PC, [△] en la Vita; en Android según lo último
 /// usado (táctil: nada, el chip se toca; mando: [Y]; teclado: [V]).
 fn chip_quiet_key() -> &'static str {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         match crate::textos::MODO.load(std::sync::atomic::Ordering::Relaxed) {
             crate::textos::MODO_TACTIL => "",
@@ -1174,7 +1174,7 @@ fn chip_quiet_key() -> &'static str {
             _ => " [V]",
         }
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         if cfg!(target_os = "vita") { " [△]" } else { " [V]" }
     }
@@ -1388,7 +1388,7 @@ const SHOW_KEYS_HELP: bool = false;
 
 pub fn keys_help(p: &Painter, l: &Lienzo, keys: &[(&str, &str)]) {
     // (Android: estos atajos salen como botones con su nombre; ver crates/movil/src/atajos.rs)
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     crate::atajos::nota_lista(keys);
     // (el usuario las quitó: «no sirven para nada»; se deja la función por si vuelven)
     if !SHOW_KEYS_HELP {

@@ -8,7 +8,7 @@ use eframe::egui;
 use egui::{Align2, Key};
 
 // El Inicio del móvil (Android: crates/movil, spec-android §2) usa las letras, la cinta y los iconos de aquí.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "../../../../crates/movil/src/inicio_movil.rs"]
 pub mod movil;
 

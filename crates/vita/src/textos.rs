@@ -63,7 +63,7 @@ const PALABRAS: &[(&str, &str)] = &[
 // - teclado físico: los textos del PC tal cual (con sus letras);
 // - mando: el símbolo del botón del mando (A B X Y, LB RB, SELECT/START);
 // - táctil: sin letras de teclas (los atajos se tocan).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 pub static MODO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MODO_TACTIL);
 pub const MODO_TACTIL: u8 = 0;
 pub const MODO_MANDO: u8 = 1;
@@ -71,17 +71,17 @@ pub const MODO_TECLADO: u8 = 2;
 
 /// Lo que dice «Vita» en las pantallas de la Vita (compartidas): en Android, el móvil. En todos los
 /// modos (también con teclado físico) y antes que las teclas. De lo más largo a lo más corto.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const FRASES_DISPOSITIVO: &[(&str, &str)] = &[
     ("El Wi-Fi de la Vita es de 2,4 GHz: 8 es lo normal.", "Con Wi-Fi de 5 GHz, 10-15 va bien; con datos móviles, menos."),
     ("The Vita's Wi-Fi is 2.4 GHz: 8 is typical.", "On 5 GHz Wi-Fi, 10-15 works well; on mobile data, less."),
-    ("De momento se instalan a mano (VPK nuevo con VitaShell).", "De momento se instalan a mano (APK nuevo)."),
-    ("For now they're installed by hand (new VPK with VitaShell).", "For now they're installed by hand (new APK)."),
+    ("De momento se instalan a mano (VPK nuevo con VitaShell).", if cfg!(target_os = "ios") { "De momento se instalan a mano." } else { "De momento se instalan a mano (APK nuevo)." }),
+    ("For now they're installed by hand (new VPK with VitaShell).", if cfg!(target_os = "ios") { "For now they're installed by hand." } else { "For now they're installed by hand (new APK)." }),
     ("Cualquiera con esta Vita podría usarla.", "Cualquiera con este móvil podría usarlo."),
     ("Anyone with this Vita could use it.", "Anyone with this phone could use it."),
     ("960×544 · H.264", "1280×720 · H.264 / HEVC"),
-    ("en línea · PS Vita", "en línea · Android"),
-    ("online · PS Vita", "online · Android"),
+    ("en línea · PS Vita", if cfg!(target_os = "ios") { "en línea · iOS" } else { "en línea · Android" }),
+    ("online · PS Vita", if cfg!(target_os = "ios") { "online · iOS" } else { "online · Android" }),
     ("PS VITA", "ESTE MÓVIL"),
     ("DE LA VITA", "DEL MÓVIL"),
     ("de la Vita", "del móvil"),
@@ -102,7 +102,7 @@ const FRASES_DISPOSITIVO: &[(&str, &str)] = &[
     ("this Vita", "this phone"),
 ];
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const FRASES_MANDO: &[(&str, &str)] = &[
     // (sin tecla R: en Android sale como botón)
     (" · R LO DEVUELVE", ""),
@@ -141,14 +141,14 @@ const FRASES_MANDO: &[(&str, &str)] = &[
     ("[ENTER]", "[A]"),
     ("[TAB]", "[X]"),
 ];
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const ENTEROS_MANDO: &[(&str, &str)] = &[("Q", "LB"), ("E", "RB"), ("[Q]", "[LB]"), ("[E]", "[RB]")];
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const PALABRAS_MANDO: &[(&str, &str)] = &[("ENTER", "A"), ("INTRO", "A"), ("Enter", "A"), ("Intro", "A"), ("ESC", "B"), ("Esc", "B"), ("TAB", "X"), ("Tab", "X")];
 /// En táctil, las cajitas que solo son una tecla de moverse (las pestañas se tocan) no dicen nada.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const ENTEROS_TACTIL: &[(&str, &str)] = &[("Q · E", ""), ("Q", ""), ("E", ""), ("[Q]", ""), ("[E]", "")];
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const FRASES_TACTIL: &[(&str, &str)] = &[
     // (sin tecla R: en Android sale como botón)
     (" · R LO DEVUELVE", ""),
@@ -178,7 +178,7 @@ const FRASES_TACTIL: &[(&str, &str)] = &[
 /// - Vita: el botón (✕ ◯ □ △ SELECT L R) o nada si la tecla no tiene botón.
 /// - Android: con teclado, la tecla; con mando, su botón (A B X Y SELECT LB RB) o nada; táctil, nada.
 pub fn tecla_visible(k: &str) -> Option<String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         return match MODO.load(std::sync::atomic::Ordering::Relaxed) {
             MODO_TECLADO => Some(k.to_string()),
@@ -251,7 +251,7 @@ pub fn atajos_de_linea(s: &str) -> Vec<(&str, &str)> {
 /// Una línea de ayuda sin teclado: en táctil se quitan los trozos de teclas (moverse no hace falta y
 /// los atajos de letra salen como botones); con mando, las teclas de moverse pasan a sus botones y
 /// los atajos de letra se quitan (salen como botones), salvo los que tienen botón (V → Y, N → SELECT).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
 fn linea_ayuda(s: &str, modo: u8) -> String {
     // «ENTER · SUS EXCEPCIONES»: la tecla sola y lo que hace; en táctil sobra entera
     let segs: Vec<&str> = s.split(" · ").collect();
@@ -288,7 +288,7 @@ fn linea_ayuda(s: &str, modo: u8) -> String {
 }
 
 /// Quita las etiquetas de teclas «[X]» (hasta 6 caracteres sin espacios) con el espacio de delante.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn sin_teclas(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -313,7 +313,7 @@ fn sin_teclas(s: &str) -> String {
 }
 
 /// Quita las etiquetas «[X]» de una letra (o «/») que no tiene botón en el mando (V, N, Q, E sí).
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn sin_teclas_sin_boton(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -333,7 +333,7 @@ fn sin_teclas_sin_boton(s: &str) -> String {
 }
 
 static CACHE: Mutex<Option<HashMap<String, Option<&'static str>>>> = Mutex::new(None);
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", target_os = "ios"))]
 static CACHE_MODO: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(255);
 
 pub fn adaptar(s: &str) -> Cow<'_, str> {
@@ -341,7 +341,7 @@ pub fn adaptar(s: &str) -> Cow<'_, str> {
         return Cow::Borrowed(s);
     }
     let mut g = CACHE.lock().unwrap();
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         use std::sync::atomic::Ordering::Relaxed;
         let modo = MODO.load(Relaxed);
@@ -372,7 +372,7 @@ pub fn adaptar(s: &str) -> Cow<'_, str> {
 }
 
 fn cambiar(s: &str) -> Option<String> {
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let modo = MODO.load(std::sync::atomic::Ordering::Relaxed);
         let tactil = modo == MODO_TACTIL;

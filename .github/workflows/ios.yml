@@ -1,0 +1,90 @@
+name: ios
+
+# Cliente de iOS (crates/movil): compila la app en un Mac de GitHub, la arranca en el simulador de
+# iPhone y, con un PC de pruebas en el mismo Mac (puente-vita anfitrion, cuenta de pruebas zzprueba…
+# del servidor real), prueba vincular, conectar, el vídeo y el mando táctil. No publica nada: la
+# .ipa (sin firmar) queda como artefacto.
+on:
+  push:
+    branches: [ios]
+    paths: ["crates/movil/**", "crates/vita/**", "crates/proto/**", "app/src/*.rs", "app/src/ui/p5/**", "app/assets/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios
+  cancel-in-progress: true
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Vídeo de prueba (H.264)
+        run: |
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
+          ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -t 4 -c:v libx264 -profile:v main -tune zerolatency -g 30 -bf 0 -x264-params aud=1:repeat-headers=1 -pix_fmt yuv420p -b:v 3M -f h264 prueba.h264
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-prueba
+          path: prueba.h264
+          retention-days: 1
+
+  ios:
+    needs: video
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: video-prueba
+          path: /tmp/video
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/movil/target
+            crates/vita/target
+          key: ios-${{ hashFiles('crates/movil/Cargo.lock', 'crates/vita/Cargo.lock') }}
+          restore-keys: ios-
+      - name: Herramientas
+        run: |
+          xcodebuild -version
+          command -v cmake >/dev/null || brew install cmake
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustc --version
+      - name: Compilar para el simulador
+        run: |
+          export PUENTE_BUILD=$(grep -o '"build": *[0-9]*' app/assets/notas.json | grep -o '[0-9]*' | sort -n | tail -1)
+          echo "PUENTE_BUILD=$PUENTE_BUILD" >> $GITHUB_ENV
+          crates/movil/ios/compilar.sh simulador
+      - name: Compilar para el iPhone
+        run: crates/movil/ios/compilar.sh movil
+      - uses: actions/upload-artifact@v4
+        with:
+          name: puente-ios-ipa
+          path: crates/movil/ios/salida/puente-ios.ipa
+      - name: PC de pruebas
+        working-directory: crates/vita
+        run: |
+          cargo build --release
+          mkdir -p /tmp/anfitrion
+          CUENTA=zzpruebaios${{ github.run_number }}x${{ github.run_attempt }}
+          echo "CUENTA=$CUENTA" >> $GITHUB_ENV
+          PW=$(head -c 12 /dev/urandom | base64 | tr -dc a-zA-Z0-9)
+          PUENTE_SALA=1 PUENTE_PIERDE_ORDENES=50 nohup ./target/release/puente-vita anfitrion /tmp/anfitrion $CUENTA "$PW" /tmp/video/prueba.h264 > /tmp/anfitrion.log 2>&1 &
+          sleep 15; cat /tmp/anfitrion.log
+      - name: Simulador
+        run: bash crates/movil/ios/prueba-simulador.sh
+      - name: Registro del PC de pruebas
+        if: always()
+        run: mkdir -p fotos; cp /tmp/anfitrion.log fotos/ 2>/dev/null; tail -60 /tmp/anfitrion.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: puente-ios-pruebas
+          path: fotos

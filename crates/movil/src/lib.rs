@@ -1,7 +1,8 @@
-//! Bridge;Gate para Android (cliente). Es el mismo cliente que la Vita (crates/vita: la app, la
+//! Bridge;Gate para Android e iOS (cliente). Es el mismo cliente que la Vita (crates/vita: la app, la
 //! sesión de juego y las pantallas P5 incluidas sin copiar) con lo propio de Android:
 //! EGL + egui_glow para pintar, la pantalla táctil y los mandos (android-activity), el
-//! decodificador de vídeo del sistema (MediaCodec) y el sonido (AAudio). Ver investigacion/android.md.
+//! decodificador de vídeo del sistema (MediaCodec) y el sonido (AAudio). En iOS, lo del sistema (UIKit,
+//! EAGL, VideoToolbox, AudioUnit) está en `ios/*.m` y llama a `ios.rs`.
 #![allow(clippy::all, dead_code, unused_imports, unused_variables, unused_mut)]
 
 // --- El cliente de la Vita (todo lo que no es de la consola) ---
@@ -72,21 +73,38 @@ use shims::{encendido, pads, portatil, profile, update, win, xp};
 #[allow(unused_imports)]
 use win as _win;
 
-// --- Lo de Android ---
+// --- Lo de cada sistema ---
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
-mod entrada;
-#[cfg(target_os = "android")]
-mod pintor;
+mod instalar;
 #[cfg(target_os = "android")]
 mod permisos;
 #[cfg(target_os = "android")]
-mod mando_tactil;
+mod pintor;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+#[path = "pintor_ios.rs"]
+mod pintor;
 #[cfg(target_os = "android")]
+pub(crate) use android::{muestra_sala, muestra_variante};
+#[cfg(target_os = "ios")]
+pub(crate) use ios::{muestra_sala, muestra_variante};
+
+// --- Lo común del móvil (Android e iOS) ---
+#[cfg(any(target_os = "android", target_os = "ios"))]
 mod atajos;
-#[cfg(target_os = "android")]
-mod instalar;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod entrada;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mando_tactil;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod marco;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod pintor_video;
+#[cfg(any(target_os = "ios", test))]
+mod nal;
 mod registro;
 
 use std::sync::{Arc, Mutex};

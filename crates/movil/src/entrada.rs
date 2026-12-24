@@ -1,11 +1,13 @@
-//! Entrada de Android → egui y → el mando para el otro PC.
+//! Entrada del móvil (Android; el estado y el mando, también en iOS) → egui y → el mando para el otro PC.
 //! - Pantalla táctil (y ratón): el puntero de egui.
 //! - Mando (Bluetooth/USB): en los menús, como en la Vita y en el PC (cruceta/stick = flechas,
 //!   A = Intro, B = Escape, LB/RB = Q/E, Y = avisos, X = Tab, Select = N); en la partida, el
 //!   mando entero va al otro PC como un mando de Xbox.
 //! - Atrás: Escape en los menús; en la partida abre la sala (como Ctrl+Mayús+O en el PC).
 //! - Teclado (físico o en pantalla): texto y teclas.
+#[cfg(target_os = "android")]
 use android_activity::input::{Axis, InputEvent, KeyAction, KeyMapChar, Keycode, MotionAction, Source};
+#[cfg(target_os = "android")]
 use android_activity::AndroidApp;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2};
 
@@ -26,6 +28,8 @@ pub struct Entrada {
     pub hay_mando: bool,
     /// Atrás o START+SELECT o el botón central del mando en la partida: abrir/cerrar la sala.
     pub sala: bool,
+    /// Botón central del mando, para notar cuándo se pulsa (iOS).
+    central: bool,
     /// Stick izquierdo como flechas en los menús (con repetición).
     stick_dir: [bool; 4],
     stick_rep: [f64; 4],
@@ -38,6 +42,7 @@ fn key(k: Key, pressed: bool, repeat: bool) -> Event {
 }
 
 /// Botón del mando → bit XInput.
+#[cfg(target_os = "android")]
 fn bit(k: Keycode) -> u16 {
     match k {
         Keycode::DpadUp => 0x0001,
@@ -59,6 +64,7 @@ fn bit(k: Keycode) -> u16 {
 }
 
 /// Tecla (o botón) → la tecla de egui en los menús.
+#[cfg(target_os = "android")]
 fn tecla_menu(k: Keycode) -> Option<Key> {
     Some(match k {
         Keycode::DpadUp => Key::ArrowUp,
@@ -95,6 +101,7 @@ fn modo(m: u8) {
     }
 }
 
+#[cfg(target_os = "android")]
 fn es_mando(s: Source) -> bool {
     let v: u32 = s.into();
     v & 0x0000_0401 == 0x0000_0401 || v & 0x0100_0010 == 0x0100_0010
@@ -102,6 +109,7 @@ fn es_mando(s: Source) -> bool {
 
 impl Entrada {
     /// Un evento de Android. `jugando`: el mando va al otro PC y no mueve los menús.
+    #[cfg(target_os = "android")]
     pub fn evento(&mut self, app: &AndroidApp, ev: &InputEvent, jugando: bool, t: f64) -> bool {
         match ev {
             InputEvent::MotionEvent(m) => {
@@ -267,6 +275,99 @@ impl Entrada {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Un dedo o el ratón (posición en píxeles). `fase`: 0 = baja, 1 = se mueve, 2 = sube, 3 = cancelado.
+    #[allow(dead_code)]
+    pub fn dedo(&mut self, fase: i32, id: i32, x: f32, y: f32) {
+        let k = self.ppp.max(0.1);
+        let pos = pos2(x / k, y / k);
+        if fase < 2 {
+            modo(crate::textos::MODO_TACTIL);
+            match self.dedos.iter_mut().find(|d| d.0 == id) {
+                Some(d) => d.1 = pos,
+                None => self.dedos.push((id, pos)),
+            }
+        } else {
+            self.dedos.retain(|d| d.0 != id);
+        }
+        // (el puntero de egui: solo el primer dedo)
+        match fase {
+            0 if self.toque.is_none() => {
+                self.toque = Some(id);
+                self.ultimo = pos;
+                self.eventos.push(Event::PointerMoved(pos));
+                self.eventos.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            }
+            1 if self.toque == Some(id) => {
+                self.ultimo = pos;
+                self.eventos.push(Event::PointerMoved(pos));
+            }
+            2 | 3 if self.toque == Some(id) => {
+                self.toque = None;
+                self.eventos.push(Event::PointerButton { pos: self.ultimo, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                self.eventos.push(Event::PointerGone);
+            }
+            _ => {}
+        }
+    }
+
+    /// El estado entero del mando, leído en cada fotograma (iOS). Botones en la máscara de XInput;
+    /// `ejes`: stick izquierdo x/y, derecho x/y (abajo = +), gatillos.
+    #[allow(dead_code)]
+    pub fn mando(&mut self, conectado: bool, botones: u16, central: bool, ejes: [f32; 6], jugando: bool, sala_abierta: bool) {
+        if !conectado {
+            if self.hay_mando {
+                tracing::info!("mando desconectado");
+                self.hay_mando = false;
+                self.botones = 0;
+                self.ejes = [0.0; 6];
+                modo(crate::textos::MODO_TACTIL);
+            }
+            return;
+        }
+        if !self.hay_mando {
+            tracing::info!("mando conectado");
+            self.hay_mando = true;
+        }
+        let antes = self.botones;
+        if botones != antes || ejes.iter().any(|v| v.abs() > 0.3) {
+            modo(crate::textos::MODO_MANDO);
+        }
+        let nuevos = botones & !antes;
+        self.botones = botones;
+        self.ejes = ejes;
+        let ss = 0x0030;
+        let central_nuevo = central && !std::mem::replace(&mut self.central, central);
+        if !central {
+            self.central = false;
+        }
+        if jugando {
+            if central_nuevo || (nuevos & ss != 0 && botones & ss == ss) {
+                self.sala = true;
+            }
+            // (con la sala abierta, el mando mueve la sala, no el juego)
+            if !sala_abierta {
+                return;
+            }
+        }
+        for (b, k) in [
+            (0x0001u16, Key::ArrowUp),
+            (0x0002, Key::ArrowDown),
+            (0x0004, Key::ArrowLeft),
+            (0x0008, Key::ArrowRight),
+            (0x1000, Key::Enter),
+            (0x2000, Key::Escape),
+            (0x0100, Key::Q),
+            (0x0200, Key::E),
+            (0x8000, Key::V),
+            (0x4000, Key::Tab),
+            (0x0020, Key::N),
+        ] {
+            if (botones ^ antes) & b != 0 {
+                self.eventos.push(key(k, botones & b != 0, false));
+            }
         }
     }
 

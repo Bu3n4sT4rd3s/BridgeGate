@@ -199,7 +199,7 @@ impl Ajustes {
         let key = d.keys.get(i).map(|s| s.as_str()).unwrap_or("");
         let (title, help) = rows.get(i).map(|r| r.texts()).unwrap_or(("", ""));
         let help = if d.tab == 4 && help.is_empty() { tx("Enter y pulsa la combinación (vale un botón del ratón). Supr la quita. Funciona en la ventana del juego y al juego no le llega.", "Enter and press the combination (a mouse button works). Del removes it. It works in the game window and the game doesn't get it.") } else { help.to_string() };
-        #[cfg(any(target_os = "vita", target_os = "android"))]
+        #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
         let help = crate::textos::adaptar(&help).into_owned();
         let px = 1170.0 + 300.0 * (1.0 - t);
         let card = [l.p(px, 290.0), l.p(px + 640.0, 302.0), l.p(px + 626.0, 766.0), l.p(px - 12.0, 754.0)];

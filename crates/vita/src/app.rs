@@ -351,10 +351,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let ini = self.inicio.get_or_insert_with(|| Box::new(p5::inicio::Inicio::new(&ctx, &labels)));
         let input = input && self.avisos.is_none();
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let act = ini.ui(ui, &data, input);
         // (Android: el Inicio del móvil, con sus atajos BUSCAR · CHAT · MICRO)
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let act = {
             let a = ini.ui_movil(ui, &data, input);
             match p5::inicio::movil::atajo() {
