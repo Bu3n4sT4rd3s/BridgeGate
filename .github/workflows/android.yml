@@ -16,6 +16,10 @@ on:
         description: "Probar en el emulador la beta publicada en vez de la recién compilada"
         type: boolean
         default: false
+      desde:
+        description: "Probar solo la actualización desde la app: número de la ejecución con la beta anterior (artefacto puente-android-apk)"
+        type: string
+        default: ""
 
 jobs:
   apk:
@@ -86,6 +90,16 @@ jobs:
         run: |
           curl -fsSL -o crates/movil/apk/puente-android.apk "https://github.com/${{ github.repository }}/releases/download/descargar/BridgeGate-Android-beta.apk"
           sha256sum crates/movil/apk/puente-android.apk
+      - name: La beta anterior
+        if: inputs.desde
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DESDE: ${{ inputs.desde }}
+        run: |
+          gh run download "$DESDE" -n puente-android-apk -D /tmp/anterior
+          mv /tmp/anterior/puente-android.apk crates/movil/apk/anterior.apk
+          sha256sum crates/movil/apk/anterior.apk
+          echo "NUEVA=${{ needs.apk.outputs.n }}" >> $GITHUB_ENV
       - name: PC de pruebas (Linux)
         working-directory: crates/vita
         run: |
@@ -113,7 +127,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
-          script: bash crates/movil/prueba-emulador.sh
+          script: bash crates/movil/${{ inputs.desde && 'prueba-actualizar.sh' || 'prueba-emulador.sh' }}
       - name: Registro del PC de pruebas
         if: always()
         run: cp /tmp/anfitrion.log fotos/ 2>/dev/null; tail -60 /tmp/anfitrion.log || true
