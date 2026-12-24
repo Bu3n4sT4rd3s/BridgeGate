@@ -98,9 +98,9 @@ o "tecla Enter" 4; cap 15-biblioteca
 o "tecla Escape" 3
 for i in 1 2 3 4 5; do o "tecla ArrowDown" 0.5; done
 o "tecla Enter" 4; cap 16-ajustes
-o "tecla E" 2; o "tecla E" 2; cap 17-ajustes-jugar
+o "tecla E" 2; o "tecla E" 2; cap 17-ajustes-compartir
 # quitar el aparato de la cuenta (el último botón de Cuenta; pide confirmar) → otra vez la Bienvenida
-o "tecla Q" 2; o "tecla Q" 2
+o "tecla E" 2; o "tecla E" 2; o "tecla E" 2   # (Compartir → Avisos → Atajos → Cuenta)
 for i in 1 2 3 4 5 6; do o "tecla ArrowDown" 0.4; done
 cap 18-quitar
 o "tecla Enter" 2; cap 19-seguro
