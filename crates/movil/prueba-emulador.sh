@@ -12,6 +12,7 @@ key() { adb shell input keyevent "$1"; sleep "${2:-1}"; }
 adb shell getprop ro.product.cpu.abilist
 adb install -r crates/movil/apk/puente-android.apk || exit 1
 adb logcat -c
+adb shell cmd alarm set-timezone Europe/Madrid; adb shell date; date -u
 # (el emulador a veces enseña «Pixel Launcher isn't responding» y se come las teclas: sin diálogos)
 adb shell settings put global hide_error_dialogs 1
 cerrar_dialogos() { adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1; }
@@ -108,6 +109,9 @@ for n in 1 2 3 4 5; do
 done
 sleep 8
 cap 07i-chat
+# (OPCIONES desde otra pestaña: tiene que verse; antes se abría sin verse y bloqueaba la sala)
+toca 932 706 2.5
+cap 07i-otra-pestana
 toca 330 420 2.5    # OPCIONES DE LA SALA
 for n in 1 2 3; do adb shell input tap 2172 295; sleep 2.5; done   # No dejar entrar a nadie más: sí, no, sí
 sleep 4
@@ -166,6 +170,7 @@ cap 17-guardado
 adb logcat -d -s puente:V > $O/logcat-puente.txt
 adb logcat -d | grep -iE 'puente|FATAL|AndroidRuntime|libc|DEBUG|crash' | tail -400 > $O/logcat.txt
 adb exec-out run-as $PKG cat files/puente.log > $O/puente.log 2>/dev/null
+{ grep -q 'IP local' $O/puente.log && ! grep -qE '([0-9]{1,3}\.){3}[0-9]{1,3}:' $O/puente.log && echo "registro sin IPs OK" || echo "registro sin IPs FALTA"; } | tee $O/ips-resultado.txt
 adb exec-out run-as $PKG cat files/panic.txt > $O/panic.txt 2>/dev/null
 adb shell dumpsys gfxinfo $PKG | head -40 > $O/gfxinfo.txt
 ls -la $O

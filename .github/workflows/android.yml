@@ -11,6 +11,11 @@ on:
     branches: [android]
     paths: ["crates/movil/**", "crates/vita/**", "crates/proto/**", "app/src/*.rs", "app/src/ui/p5/**", "app/assets/**", ".github/workflows/android.yml"]
   workflow_dispatch:
+    inputs:
+      publicada:
+        description: "Probar en el emulador la beta publicada en vez de la recién compilada"
+        type: boolean
+        default: false
 
 jobs:
   apk:
@@ -76,6 +81,11 @@ jobs:
             crates/vita/target
           key: vita-linux-${{ hashFiles('crates/vita/Cargo.lock') }}
           restore-keys: vita-linux-
+      - name: La beta publicada
+        if: inputs.publicada
+        run: |
+          curl -fsSL -o crates/movil/apk/puente-android.apk "https://github.com/${{ github.repository }}/releases/download/descargar/BridgeGate-Android-beta.apk"
+          sha256sum crates/movil/apk/puente-android.apk
       - name: PC de pruebas (Linux)
         working-directory: crates/vita
         run: |
