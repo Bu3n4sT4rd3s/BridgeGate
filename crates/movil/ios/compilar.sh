@@ -16,7 +16,7 @@ S=ios/salida/$1; APP=$S/Puente.app
 rm -rf "$S"; mkdir -p "$APP"
 xcrun -sdk $sdk clang -target $trip -fobjc-arc -O2 -Wall -Iios ios/main.m ios/video.m ios/audio.m \
   target/$t/release/libpuente.a -dead_strip -o "$APP/puente" \
-  -framework UIKit -framework Foundation -framework QuartzCore -framework OpenGLES -framework GameController \
+  -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework OpenGLES -framework GameController \
   -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AudioToolbox -framework AVFoundation -framework Security
 xcrun -sdk $sdk strip -x "$APP/puente"
 sed -e "s/@N@/${PUENTE_BUILD:-0}/g; s/@PLATAFORMA@/$plat/; s/@SDK@/$sdk/" ios/Info.plist > "$APP/Info.plist"

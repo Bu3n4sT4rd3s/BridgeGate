@@ -82,7 +82,7 @@ jobs:
         run: bash crates/movil/ios/prueba-simulador.sh
       - name: Registro del PC de pruebas
         if: always()
-        run: mkdir -p fotos; cp /tmp/anfitrion.log fotos/ 2>/dev/null; tail -60 /tmp/anfitrion.log || true
+        run: mkdir -p fotos; cp /tmp/anfitrion.log fotos/ 2>/dev/null || true; tail -60 /tmp/anfitrion.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
