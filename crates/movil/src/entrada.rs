@@ -35,6 +35,10 @@ pub struct Entrada {
     stick_rep: [f64; 4],
     /// Todos los dedos en la pantalla (id, posición en puntos): para el mando táctil.
     pub dedos: Vec<(i32, Pos2)>,
+    /// Dedos que han bajado desde el último fotograma, y los de ellos que ya se han levantado: un toque
+    /// más corto que un fotograma se enseña uno entero (si no, el mando táctil no lo vería).
+    nuevos: Vec<i32>,
+    por_soltar: Vec<i32>,
 }
 
 fn key(k: Key, pressed: bool, repeat: bool) -> Event {
@@ -108,6 +112,34 @@ fn es_mando(s: Source) -> bool {
 }
 
 impl Entrada {
+    fn posar(&mut self, id: i32, pos: Pos2) {
+        self.por_soltar.retain(|i| *i != id);
+        match self.dedos.iter_mut().find(|d| d.0 == id) {
+            Some(d) => d.1 = pos,
+            None => {
+                self.dedos.push((id, pos));
+                self.nuevos.push(id);
+            }
+        }
+    }
+
+    fn levantar(&mut self, id: i32) {
+        if self.nuevos.contains(&id) {
+            self.por_soltar.push(id);
+        } else {
+            self.dedos.retain(|d| d.0 != id);
+        }
+    }
+
+    /// Los dedos de este fotograma (los que ya se levantaron, por última vez).
+    pub fn dedos_fotograma(&mut self) -> Vec<(i32, Pos2)> {
+        let d = self.dedos.clone();
+        self.nuevos.clear();
+        let fuera = std::mem::take(&mut self.por_soltar);
+        self.dedos.retain(|d| !fuera.contains(&d.0));
+        d
+    }
+
     /// Un evento de Android. `jugando`: el mando va al otro PC y no mueve los menús.
     #[cfg(target_os = "android")]
     pub fn evento(&mut self, app: &AndroidApp, ev: &InputEvent, jugando: bool, t: f64) -> bool {
@@ -154,19 +186,19 @@ impl Entrada {
                 // táctil o ratón: el puntero de egui (solo el primer dedo) y todos los dedos
                 let k = self.ppp.max(0.1);
                 match m.action() {
-                    MotionAction::Cancel => self.dedos.clear(),
-                    MotionAction::Up => self.dedos.clear(),
+                    MotionAction::Cancel | MotionAction::Up => {
+                        for id in self.dedos.iter().map(|d| d.0).collect::<Vec<_>>() {
+                            self.levantar(id);
+                        }
+                    }
                     MotionAction::PointerUp => {
                         let id = m.pointer_at_index(m.pointer_index()).pointer_id();
-                        self.dedos.retain(|d| d.0 != id);
+                        self.levantar(id);
                     }
                     MotionAction::Down | MotionAction::PointerDown | MotionAction::Move => {
                         let ps: Vec<(i32, Pos2)> = m.pointers().map(|p| (p.pointer_id(), pos2(p.x() / k, p.y() / k))).collect();
                         for (id, pos) in ps {
-                            match self.dedos.iter_mut().find(|d| d.0 == id) {
-                                Some(d) => d.1 = pos,
-                                None => self.dedos.push((id, pos)),
-                            }
+                            self.posar(id, pos);
                         }
                     }
                     _ => {}
@@ -285,12 +317,9 @@ impl Entrada {
         let pos = pos2(x / k, y / k);
         if fase < 2 {
             modo(crate::textos::MODO_TACTIL);
-            match self.dedos.iter_mut().find(|d| d.0 == id) {
-                Some(d) => d.1 = pos,
-                None => self.dedos.push((id, pos)),
-            }
+            self.posar(id, pos);
         } else {
-            self.dedos.retain(|d| d.0 != id);
+            self.levantar(id);
         }
         // (el puntero de egui: solo el primer dedo)
         match fase {

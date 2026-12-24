@@ -112,7 +112,7 @@ impl Marco {
         let mut input = crate::raw_input(t, events, w, h);
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ent.ppp);
         let mut salida = None;
-        let dedos = ent.dedos.clone();
+        let dedos = ent.dedos_fotograma();
         let hay_mando = ent.hay_mando;
         let botones_atajos = !mando_activo && !(jugando && self.app.sala.is_none()) && !quiere;
         let (app, mando, usuario, atajo) = (&mut self.app, &mut self.mando, &self.usuario, &mut self.atajo_pendiente);
