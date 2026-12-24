@@ -337,7 +337,7 @@ fn servir(c: Connected, aus: &[(bool, Vec<u8>)], fps: u32, (w, h): (u32, u32)) -
             }
             kind::PAD => {
                 if let Some(p) = PadState::decode(payload) {
-                    if pad_prev.is_none_or(|q| q.buttons != p.buttons || q.lt != p.lt || q.rt != p.rt || (q.lx / 8192, q.ly / 8192) != (p.lx / 8192, p.ly / 8192)) {
+                    if pad_prev.is_none_or(|q| q.buttons != p.buttons || q.lt != p.lt || q.rt != p.rt || [q.lx, q.ly, q.rx, q.ry].map(|v| v / 8192) != [p.lx, p.ly, p.rx, p.ry].map(|v| v / 8192)) {
                         println!("mando: botones {:04x} LT {} RT {} izq ({}, {}) der ({}, {})", p.buttons, p.lt, p.rt, p.lx, p.ly, p.rx, p.ry);
                         pad_prev = Some(p);
                     }

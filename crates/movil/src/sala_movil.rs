@@ -292,6 +292,12 @@ impl Sala {
                 tocado = *n == 2;
                 match n {
                     0 => {
+                        // (la tarjeta se dibuja en la pestaña SALA: desde otra se abriría sin verse
+                        // y dejaría la sala bloqueada)
+                        if self.tab != 0 {
+                            self.tab = 0;
+                            act = Some(Action::Tab(0));
+                        }
                         self.options = Some(0);
                         sfx::play("abrir");
                     }

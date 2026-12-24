@@ -49,6 +49,11 @@ o "der 2105 625 500" 1.2; o "der 2245 495 500" 1.2; o "der 1965 495 500" 1.2; o 
 o "izq 280 208 500" 1.2; o "der 2120 208 500" 1.2; o "izq 705 700 500" 3
 grep 'mando: botones' $H | tail -n +$((N0+1)) > $O/mando-tactil.txt
 for b in 1000 2000 4000 8000 0100 0200 0001; do ok "táctil $b" "grep -q 'botones $b' $O/mando-tactil.txt"; done
+# los sticks: arrastrar a la derecha y arriba
+o "izq 300 450 700 90 0" 1.5; o "izq 300 450 700 0 -90" 1.5; o "der 1680 830 700 90 0" 1.5; o "der 1680 830 700 0 -90" 3
+grep 'mando: botones' $H | tail -n +$((N0+1)) > $O/mando-tactil.txt
+ok "stick izquierdo" "grep -qE 'izq \([1-9][0-9]{4}, 0\)' $O/mando-tactil.txt && grep -qE 'izq \(0, [1-9][0-9]{4}\)' $O/mando-tactil.txt"
+ok "stick derecho" "grep -qE 'der \([1-9][0-9]{4}, 0\)' $O/mando-tactil.txt && grep -qE 'der \(0, [1-9][0-9]{4}\)' $O/mando-tactil.txt"
 # la sala
 o "izq 1200 38" 3   # (la pestaña va pegada arriba, no al lienzo centrado)
 cap 08-sala
@@ -58,6 +63,8 @@ o "sala nada" 1.5
 # chat y órdenes con pérdidas a propósito: cada una llega, una sola vez y en orden
 for n in 1 2 3 4 5; do o "toca 1626 888"; o "texto mensaje$n" 0.8; o "tecla Enter"; done
 sleep 8; cap 10-chat
+# (OPCIONES desde otra pestaña: tiene que verse, no bloquear la sala)
+o "toca 932 706" 2; cap 10-otra-pestana
 o "toca 330 420" 2.5
 for n in 1 2 3; do o "toca 2158 282" 2.5; done
 sleep 4; cap 11-opciones

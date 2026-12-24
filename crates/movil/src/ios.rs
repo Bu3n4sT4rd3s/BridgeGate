@@ -191,6 +191,7 @@ pub unsafe extern "C" fn puente_registro(t: *const c_char) {
 // `simctl` no sabe tocar la pantalla: con PUENTE_PRUEBA=<archivo> al arrancar (solo se puede poner
 // desde Xcode o simctl), la app hace las órdenes que se van añadiendo al archivo, una por línea:
 //   toca X Y [ms] (en el lienzo de 2400×1080, centrado) · izq|der X Y [ms] (mando táctil, por su lado)
+//   (con «ms DX DY», arrastra)
 //   · tecla NOMBRE · texto LO QUE SEA · atras · mando BOTONES(hex) [ms]
 //   modo tactil|mando|teclado|nada · sala muestra|voto|votado|peticion|nada
 
@@ -210,6 +211,7 @@ struct Prueba {
     leido: usize,
     cola: std::collections::VecDeque<String>,
     dedo: Option<(f32, f32, f64)>,
+    arrastre: Option<(f32, f32)>,
     botones: u16,
     hasta: f64,
     modo: Option<u8>,
@@ -220,13 +222,17 @@ impl Prueba {
     fn nueva() -> Option<Self> {
         let archivo = std::env::var_os("PUENTE_PRUEBA")?.into();
         tracing::info!("prueba del simulador");
-        Some(Self { archivo, leido: 0, cola: Default::default(), dedo: None, botones: 0, hasta: 0.0, modo: None, t_leer: 0.0 })
+        Some(Self { archivo, leido: 0, cola: Default::default(), dedo: None, arrastre: None, botones: 0, hasta: 0.0, modo: None, t_leer: 0.0 })
     }
 
     fn tick(&mut self, m: &mut Marco, w: f32, h: f32) {
         let t = m.t();
         if let Some(modo) = self.modo {
             crate::textos::MODO.store(modo, Relaxed);
+        }
+        if let (Some((x, y, _)), Some((dx, dy))) = (&mut self.dedo, self.arrastre.take()) {
+            (*x, *y) = (*x + dx, *y + dy);
+            m.ent.dedo(1, 99, *x, *y);
         }
         if let Some((x, y, fin)) = self.dedo {
             if t < fin {
@@ -270,6 +276,8 @@ impl Prueba {
                 };
                 m.ent.dedo(0, 99, x, y);
                 self.dedo = Some((x, y, t + ms as f64 / 1000.0));
+                let (dx, dy) = (n(0.0) * k, n(0.0) * k);
+                self.arrastre = (dx != 0.0 || dy != 0.0).then_some((dx, dy));
             }
             "tecla" => {
                 if let Some(k) = Key::from_name(resto) {
