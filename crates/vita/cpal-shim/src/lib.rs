@@ -62,7 +62,7 @@ mod ios {
 /// la app quieta o en segundo plano; si se corta (al quitar unos auriculares), se abre otro.
 #[cfg(target_os = "android")]
 mod android {
-    use ndk::audio::{AudioDirection, AudioFormat, AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage};
+    use ndk::audio::{AudioDirection, AudioError, AudioFormat, AudioPerformanceMode, AudioSharingMode, AudioStream, AudioStreamBuilder, AudioUsage};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
@@ -96,6 +96,8 @@ mod android {
             // SAFETY: quedan `(len - i) / 2` fotogramas de 2 canales i16 desde `i`.
             match unsafe { s.write(trozo[i..].as_ptr().cast(), ((trozo.len() - i) / 2) as i32, 200_000_000) } {
                 Ok(n) if n > 0 => i += n as usize * 2,
+                // (ndk 0.9 toma por error los fotogramas escritos: solo da por bueno el 0)
+                Err(AudioError::__Unknown(n)) if n > 0 => i += n as usize * 2,
                 _ => return false,
             }
         }
@@ -105,22 +107,26 @@ mod android {
     pub fn sonar(mut data: impl FnMut(&mut [f32], &super::OutputCallbackInfo), run: &AtomicBool) {
         let (mut f, mut s) = (vec![0f32; TROZO * 2], vec![0i16; TROZO * 2]);
         let mut altavoz: Option<AudioStream> = None;
-        let mut callado = 0;
+        let (mut callado, mut fallos) = (0, 0);
         while run.load(Ordering::Relaxed) {
             data(&mut f, &super::OutputCallbackInfo);
             for (o, x) in s.iter_mut().zip(&f) {
                 *o = (x.clamp(-1.0, 1.0) * 32767.0) as i16;
             }
             callado = if s.iter().all(|v| *v == 0) { callado + 1 } else { 0 };
-            if callado == 0 && altavoz.is_none() {
+            // (si falla varias veces seguidas, no se insiste hasta el sonido siguiente)
+            if callado == 0 && altavoz.is_none() && fallos < 3 {
                 altavoz = abrir();
+                fallos += altavoz.is_none() as u32;
             } else if callado > CALLADO {
                 altavoz = None;
+                fallos = 0;
             }
             match &altavoz {
                 Some(a) => {
                     if !escribir(a, &s) {
                         altavoz = None;
+                        fallos += 1;
                     }
                 }
                 None => std::thread::sleep(Duration::from_millis(10)),
