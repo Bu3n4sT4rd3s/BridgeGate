@@ -1855,12 +1855,16 @@ pub fn focus_field(ctx: &egui::Context, id: &str) {
 /// Logo de una plataforma (los SVG de `zs_plataformas.html`, ya pasados a `plataformas.png`):
 /// fila de arriba sobre fondo claro; `inv` = la de abajo, para la fila elegida (fondo oscuro).
 pub fn plat_logo(ctx: &egui::Context, p: &Painter, r: Rect, name: &str, inv: bool) {
-    static TEX: std::sync::OnceLock<Option<egui::TextureHandle>> = std::sync::OnceLock::new();
-    let tex = TEX.get_or_init(|| {
-        image::load_from_memory(include_bytes!("../../../assets/p5/plataformas.png")).ok().map(|i| {
+    // (guardada en el contexto: en Android la app puede empezar otro en el mismo proceso)
+    let id = egui::Id::new("p5_plataformas");
+    let guardada = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
+    let tex = guardada.unwrap_or_else(|| {
+        let t = image::load_from_memory(include_bytes!("../../../assets/p5/plataformas.png")).ok().map(|i| {
             let i = i.to_rgba8();
             ctx.load_texture("p5_plataformas", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
-        })
+        });
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
     });
     let Some(t) = tex else { return };
     let n = name.to_lowercase();

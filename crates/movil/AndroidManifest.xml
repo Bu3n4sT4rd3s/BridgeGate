@@ -29,7 +29,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale|touchscreen|mcc|mnc|colorMode"
             android:windowSoftInputMode="adjustNothing">
             <meta-data android:name="android.app.lib_name" android:value="puente" />
             <intent-filter>

@@ -100,6 +100,12 @@ struct Texturas {
 
 static TEX: Mutex<Option<Texturas>> = Mutex::new(None);
 
+/// Suelta las texturas (la interfaz empieza de cero); se vuelven a cargar al pedirlas.
+#[allow(dead_code)]
+pub fn olvidar() {
+    *TEX.lock().unwrap() = None;
+}
+
 fn cargar(name: &str) -> Option<egui::ColorImage> {
     let data = std::fs::read(ruta(name)).ok().filter(|d| !d.is_empty())?;
     let img = image::load_from_memory(&data).ok()?;

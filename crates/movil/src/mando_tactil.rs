@@ -615,8 +615,12 @@ fn pintar(p: &Painter, c: &Control, r: Rect, s: f32, op: f32, on: bool, knob: Op
 
 /// El logo del HUD en gris claro (grayscale + brillo 1,4, como el prototipo), cargado una vez.
 fn logo_gris(ctx: &egui::Context) -> egui::TextureHandle {
-    static LOGO: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::new();
-    LOGO.get_or_init(|| {
+    // (guardado en el propio contexto: si Android abre otra pantalla, la textura es otra)
+    let id = egui::Id::new("movil_logo_gris");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    let t = {
         let i = image::load_from_memory(include_bytes!("../../../app/assets/p5/logo.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
         let mut px = i.as_raw().clone();
         for c in px.chunks_exact_mut(4) {
@@ -627,6 +631,7 @@ fn logo_gris(ctx: &egui::Context) -> egui::TextureHandle {
             c[2] = y;
         }
         ctx.load_texture("movil_logo_gris", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &px), p5::TEX)
-    })
-    .clone()
+    };
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
 }

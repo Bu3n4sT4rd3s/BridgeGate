@@ -36,11 +36,21 @@ impl Marco {
     pub fn new() -> Self {
         let ctx = egui::Context::default();
         crate::estilo(&ctx);
-        if let Err(e) = crate::empezar_cuenta() {
+        // (Android puede cerrar la pantalla y abrir otra en el mismo proceso: la cuenta y las
+        // actualizaciones siguen en marcha y no se abren dos veces; con dos, se quitaban el sitio en el
+        // servidor una a otra y la versión nueva se descargaba dos veces a la vez)
+        static UNA: std::sync::Once = std::sync::Once::new();
+        let mut primera = false;
+        UNA.call_once(|| primera = true);
+        if primera && let Err(e) = crate::empezar_cuenta() {
             tracing::error!("cuenta: {e:#}");
         }
+        // (las texturas son de la pantalla de antes)
+        crate::caratulas::olvidar();
         let app = app::App::new();
-        crate::actualizar::empezar();
+        if primera {
+            crate::actualizar::empezar();
+        }
         let mut ent = Entrada::default();
         ent.ppp = 1.0;
         Self { ctx, app, ent, mando: MandoTactil::new(), usuario: String::new(), t_usuario: Instant::now() - Duration::from_secs(10), atajo_pendiente: None, t0: Instant::now() }
