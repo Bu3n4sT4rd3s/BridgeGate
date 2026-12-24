@@ -217,7 +217,9 @@ jobs:
           netsh advfirewall firewall add rule name="Puente prueba cruzada" dir=in action=allow program="$base\bin\puente.exe" profile=any | Out-Null
           $extra = @()
           if ("${{ inputs.mac }}" -eq "true") { $extra = @("mac"); Write-Host "PC1 con el cliente de Mac (simulado)" }
-          if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; $env:PUENTE_PRUEBA_DELANTE = "1"; $env:PUENTE_PRUEBA_FOTOS_ESQ = "1"; Write-Host "PC1 con el esqueleto (prototipo), ventana delante" }
+          # (siempre delante, como al jugar: pequeña y sin foco, Windows la para ~500 ms cada pocos segundos)
+          $env:PUENTE_PRUEBA_DELANTE = "1"
+          if ("${{ inputs.esqueleto }}" -eq "true") { $env:PUENTE_ESQUELETO = "1"; $env:PUENTE_PRUEBA_FOTOS_ESQ = "1"; Write-Host "PC1 con el esqueleto (prototipo)" }
           if ("${{ inputs.video }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; $env:PUENTE_PRUEBA_FILM = "1"; Remove-Item Env:PUENTE_PRUEBA_FOTOS_ESQ -ErrorAction SilentlyContinue; Write-Host "juego con vídeo de verdad: se graba lo que se pinta" }
           if ("${{ inputs.grande }}" -eq "true") { $env:PUENTE_PRUEBA_GRANDE = "1"; Remove-Item Env:PUENTE_PRUEBA_FILM -ErrorAction SilentlyContinue }
           if ("${{ inputs.sin_pc2 }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; Write-Host "anfitrión aparte (juego de verdad): se mide aunque no se reconozca el juego" }

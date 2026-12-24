@@ -205,3 +205,51 @@ pub fn letterbox(src: (u32, u32), dst: (u32, u32)) -> RECT {
     let y = (dst.1 as i32 - h) / 2;
     RECT { left: x, top: y, right: x + w, bottom: y + h }
 }
+
+/// Sonda de las pruebas: color del centro de una textura (BGRA o NV12), para saber dónde se pone
+/// negra una imagen. Espera a la GPU: solo en la autoprueba.
+#[derive(Default)]
+pub struct Probe {
+    stage: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)>,
+    was_black: Option<bool>,
+    logged: u32,
+}
+
+impl Probe {
+    /// (b, g, r) si es BGRA; (y, u, v) si es NV12. `size`: tamaño útil de la imagen.
+    pub fn center(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, slice: u32, size: (u32, u32)) -> Result<[u8; 3]> {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut d) };
+        if self.stage.as_ref().is_none_or(|(_, s)| (s.Width, s.Height, s.Format) != (d.Width, d.Height, d.Format)) {
+            let desc = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, MipLevels: 1, ArraySize: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, ..d };
+            let mut t = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut t))? };
+            self.stage = Some((t.context("textura de la sonda")?, desc));
+        }
+        let st = &self.stage.as_ref().unwrap().0;
+        let (x, y) = ((size.0.min(d.Width) / 2) as usize & !1, (size.1.min(d.Height) / 2) as usize & !1);
+        unsafe {
+            ctx.CopySubresourceRegion(st, 0, 0, 0, 0, tex, slice * d.MipLevels.max(1), None);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.Map(st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let (p, pitch) = (m.pData as *const u8, m.RowPitch as usize);
+            let c = if d.Format == DXGI_FORMAT_NV12 {
+                let uv = p.add(pitch * d.Height as usize + pitch * (y / 2) + x);
+                [*p.add(pitch * y + x), *uv, *uv.add(1)]
+            } else {
+                let q = p.add(pitch * y + x * 4);
+                [*q, *q.add(1), *q.add(2)]
+            };
+            ctx.Unmap(st, 0);
+            Ok(c)
+        }
+    }
+
+    /// ¿Hay que anotarlo? Cuando pasa de negro a no negro (o al revés), con tope.
+    pub fn changed(&mut self, black: bool) -> bool {
+        let ch = self.was_black.replace(black) != Some(black);
+        self.logged += ch as u32;
+        ch && self.logged <= 200
+    }
+}

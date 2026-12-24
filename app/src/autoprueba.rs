@@ -130,8 +130,20 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     // el juego, en su propia carpeta (Puente reconoce el juego por los procesos de su carpeta)
     let game_dir = out.join("juego");
     std::fs::create_dir_all(&game_dir)?;
-    let game_exe_copy = game_dir.join("juego-prueba.exe");
-    std::fs::copy(game_exe, &game_exe_copy).context("no encuentro juego-prueba.exe")?;
+    // (prueba con un juego de verdad: `PUENTE_PRUEBA_JUEGO_REAL=ruta\del\juego.exe`, en su carpeta;
+    // las comprobaciones que dependen del juego de prueba —teclas, segundo juego— fallarán)
+    let real = std::env::var("PUENTE_PRUEBA_JUEGO_REAL").ok().map(std::path::PathBuf::from).filter(|p| p.is_file());
+    let game_exe_copy = match real {
+        Some(p) => {
+            info!("autoprueba: con un juego de verdad: {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+            p
+        }
+        None => {
+            let c = game_dir.join("juego-prueba.exe");
+            std::fs::copy(game_exe, &c).context("no encuentro juego-prueba.exe")?;
+            c
+        }
+    };
     // capturas de todas las pantallas de la ventana (datos de ejemplo)
     let mut steps = Vec::new();
     if let Some(key) = cross {
@@ -438,7 +450,12 @@ pub fn host(out: &Path, game_exe: &Path) -> Result<()> {
     let _ = std::fs::create_dir_all(out.join("juego2"));
     let _ = std::fs::copy(game_exe, &game2);
     crate::win::library::save_customs(&[
-        crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) },
+        // (un juego de verdad no sabe qué hacer con el registro del juego de prueba: sin argumentos)
+        crate::win::library::Custom {
+            name: GAME_NAME.into(),
+            exe: game_exe.display().to_string(),
+            args: if std::env::var_os("PUENTE_PRUEBA_JUEGO_REAL").is_some() { String::new() } else { format!("\"{}\"", game_log.display()) },
+        },
         crate::win::library::Custom { name: GAME_NAME_2.into(), exe: game2.display().to_string(), args: format!("\"{}\"", game_log.display()) },
     ])?;
     // un emulador de mentira (el juego de prueba con el nombre de Eden), su configuración y una ROM
@@ -579,7 +596,7 @@ fn run_session(conn: crate::connect::Connected) -> Session {
         let r = if portable() {
             crate::portatil::run(Some((1280, 720)), 30, 6, "auto", conn, Some(link))
         } else {
-            crate::client::run(crate::client::ClientArgs { res: Some((1280, 720)), fps: 30, mbps: 6, codec: "auto".into() }, conn, Some(link))
+            crate::client::run(crate::client::ClientArgs { res: Some((1280, 720)), fps: std::env::var("PUENTE_PRUEBA_FPS").ok().and_then(|v| v.parse().ok()).unwrap_or(30), mbps: 6, codec: "auto".into() }, conn, Some(link))
         };
         if let Err(e) = r {
             sh.lock().unwrap().error = Some(format!("{e:#}"));
@@ -636,6 +653,76 @@ pub fn client(out: &Path, name: &str) -> Result<()> {
     std::process::exit(0);
 }
 
+/// `PUENTE_PRUEBA_LATIDO=ms`: tramos alternos sin y con el latido (4 de cada), con la llegada de cada
+/// paquete apuntada en «red.csv». Para saber si los parones con datos del móvil son la radio, que se
+/// duerme entre imágenes. (Sin pintar el esqueleto: se mide lo que llega.)
+fn latido_steps(c: &mut Client, secs: u64) {
+    let Some(ms) = std::env::var("PUENTE_PRUEBA_LATIDO").ok().and_then(|v| v.parse::<u64>().ok()).filter(|&v| (2..=100).contains(&v)) else { return };
+    crate::client::test_skel_paint(false);
+    crate::client::test_net_log(true);
+    for i in 0..8u64 {
+        let on = i % 2 == 1;
+        crate::client::test_latido(if on { ms } else { 0 });
+        std::thread::sleep(Duration::from_secs(2));
+        crate::client::test_net_mark(if on { ms } else { 0 });
+        crate::client::test_measure_start();
+        std::thread::sleep(Duration::from_secs(secs));
+        let m = crate::client::test_measure_stop();
+        c.check(&format!("vídeo medido (tramo {}, {})", i + 1, if on { format!("latido {ms} ms") } else { "sin latido".into() }), m.as_ref().map_or(0, |m| m.frames()) > 0, m.map(|m| m.report()).unwrap_or_default());
+    }
+    crate::client::test_latido(0);
+    crate::client::test_net_log(false);
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        crate::client::test_net_save(&d.join("red.csv"));
+    }
+}
+
+/// `PUENTE_PRUEBA_RECONEXIONES=N`: conectar, abrir el juego, verlo y cortar, N veces seguidas (para
+/// cazar un parón que sale de vez en cuando al reconectar). Para en la primera que falle.
+fn many_reconnects(c: &mut Client, out: &Path, st: &Store, host_id: &str) {
+    let n: u32 = std::env::var("PUENTE_PRUEBA_RECONEXIONES").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(40);
+    let mut good = 0;
+    let mut why = String::new();
+    for i in 0..n {
+        // (el servidor deja pocas conexiones por minuto: una cada 9 s como mucho)
+        let lap = Instant::now();
+        let Some(join) = wait_for(Duration::from_secs(20), || crate::account::my_pcs().into_iter().find(|p| p.id == host_id).and_then(|p| p.join)) else {
+            why = "no se ve el PC2".into();
+            break;
+        };
+        let conn = match crate::connect::connect_owner(st, &crate::connect::ServerInfo::default(), &join) {
+            Ok(x) => x,
+            Err(e) => {
+                why = format!("conectar: {e:#}");
+                break;
+            }
+        };
+        let s = run_session(conn);
+        let game = wait_for(Duration::from_secs(15), || s.shared.lock().unwrap().games.iter().find(|g| g.name == GAME_NAME).cloned());
+        if let Some(g) = &game {
+            let _ = s.cmds.send(Cmd::LaunchId(g.id.clone()));
+        }
+        let shot = out.join("pc1a-reconexion.png");
+        let seen = game.is_some() && wait_for(Duration::from_secs(15), || t_shot(&shot).filter(|&r| r > 0.25)).is_some();
+        if !seen {
+            why = format!("en la {}.ª no se ve el juego · {}", i + 1, t_stats());
+            // (que al vigía del PC2 le dé tiempo a anotar dónde está)
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        s.shared.lock().unwrap().quit = true;
+        wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
+        std::thread::sleep(Duration::from_secs(2));
+        if !seen {
+            break;
+        }
+        good += 1;
+        std::thread::sleep(Duration::from_secs(9).saturating_sub(lap.elapsed()));
+    }
+    if n > 0 {
+        c.check("reconectar muchas veces", good == n, format!("{good} de {n} {why}"));
+    }
+}
+
 /// pc1a: pide vincularse a la cuenta del PC2, la cuenta lo acepta y se conecta a «su» PC2.
 fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
     let h = user_name(out, 'h');
@@ -687,29 +774,52 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let ratio = wait_for(Duration::from_secs(20), || t_shot(&shot).filter(|&r| r > 0.25));
         let last = t_shot(&shot).unwrap_or(0.0);
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
-        if round == 1 && ratio.is_some() && !portable() {
+        // (con un juego de verdad en el anfitrión no hay fondo de color que reconocer: se mide igual,
+        // tras dejarle 20 s para cargar)
+        let real = std::env::var("PUENTE_MEDIR_SIEMPRE").is_ok_and(|v| v == "1");
+        if round == 1 && (ratio.is_some() || real) && !portable() {
             // Medida del vídeo de verdad (en la prueba cruzada, por la red real entre los dos PCs).
             // (tras 4 s: al abrir el juego el PC2 cambia a capturar solo su ventana y hay un hueco
             // de arranque que no es de la red; ese ya lo cuenta su registro «envío: hueco máx…»)
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(Duration::from_secs(if real { 20 } else { 4 }));
             // (con el esqueleto del prototipo: primero sin pintarlo y luego pintándolo, en la misma conexión)
             let ab = crate::client::skel_wanted();
+            // (cuánto dura cada tramo: `PUENTE_PRUEBA_MEDIR_S`, 15 s si no)
+            let secs: u64 = std::env::var("PUENTE_PRUEBA_MEDIR_S").ok().and_then(|v| v.parse().ok()).filter(|&v| (5..=300).contains(&v)).unwrap_or(15);
+            latido_steps(c, secs);
             if ab {
                 crate::client::test_skel_paint(false);
             }
             crate::client::test_measure_start();
-            std::thread::sleep(Duration::from_secs(15));
+            std::thread::sleep(Duration::from_secs(secs));
             let m = crate::client::test_measure_stop();
             let frames = m.as_ref().map_or(0, |m| m.frames());
-            c.check(if ab { "vídeo medido (15 s, sin pintar el esqueleto)" } else { "vídeo medido (15 s)" }, frames > 0, m.map(|m| m.report()).unwrap_or_default());
+            c.check(&if ab { format!("vídeo medido ({secs} s, sin pintar el esqueleto)") } else { format!("vídeo medido ({secs} s)") }, frames > 0, m.map(|m| m.report()).unwrap_or_default());
             if ab {
                 crate::client::test_skel_paint(true);
                 crate::client::test_measure_start();
-                std::thread::sleep(Duration::from_secs(15));
+                let film = std::env::var_os("PUENTE_PRUEBA_FILM").is_some();
+                crate::win::render::FILMING.store(film, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(Duration::from_secs(secs));
+                crate::win::render::FILMING.store(false, std::sync::atomic::Ordering::SeqCst);
                 let sk = crate::client::test_skel_measured();
+                let gs = crate::client::test_guess_measured();
                 let m = crate::client::test_measure_stop();
                 let frames = m.as_ref().map_or(0, |m| m.frames());
-                c.check("vídeo medido (15 s, con esqueleto)", frames > 0, format!("{} · esqueleto pintado {sk} veces", m.map(|m| m.report()).unwrap_or_default()));
+                c.check(&format!("vídeo medido ({secs} s, con esqueleto)"), frames > 0, format!("{} · esqueleto pintado {sk} veces · adivinadas {gs} (aparte; máx {:.1} ms)", m.map(|m| m.report()).unwrap_or_default(), crate::client::GUESS_MAX_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0));
+            }
+            // (y con el colchón adaptable, sin esqueleto: `PUENTE_PRUEBA_COLCHON=1`)
+            if std::env::var("PUENTE_PRUEBA_COLCHON").is_ok_and(|v| v == "1") {
+                crate::client::test_skel_paint(false);
+                crate::client::test_colchon(true);
+                std::thread::sleep(Duration::from_secs(3)); // (que aprenda cómo tiembla la red)
+                crate::client::test_measure_start();
+                std::thread::sleep(Duration::from_secs(secs));
+                let m = crate::client::test_measure_stop();
+                let frames = m.as_ref().map_or(0, |m| m.frames());
+                c.check(&format!("vídeo medido ({secs} s, con colchón)"), frames > 0, format!("{} · colchón {} ms al final", m.map(|m| m.report()).unwrap_or_default(), crate::client::colchon_ms()));
+                crate::client::test_colchon(false);
+                crate::client::test_skel_paint(true);
             }
         }
         let before = game_log_lines(out).len();
@@ -743,6 +853,8 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
             c.check("desconectar cierra el juego", closed.is_some(), "");
             wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
             std::thread::sleep(Duration::from_secs(2));
+            drop(s);
+            many_reconnects(c, out, &st, &host_id);
         } else {
             let q_before = game_log_lines(out).iter().filter(|x| *x == "Q").count();
             let _ = s.cmds.send(Cmd::Close);
@@ -1546,7 +1658,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         let _ = std::fs::write(out.join("sync").join("pc1-mac"), "1");
     }
     let mut child = c.spawn().context("no se pudo abrir el pc1a")?;
-    let done = wait_for(Duration::from_secs(420), || child.try_wait().ok().flatten());
+    let done = wait_for(Duration::from_secs(if std::env::var_os("PUENTE_PRUEBA_RECONEXIONES").is_some() || std::env::var_os("PUENTE_PRUEBA_LATIDO").is_some() { 660 } else { 420 }), || child.try_wait().ok().flatten());
     if done.is_none() {
         let _ = child.kill();
     }
@@ -1566,7 +1678,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with("fallo-") {
+                if n.starts_with("fallo-") || ((n.starts_with("esq-") || n.starts_with("adiv-")) && n.ends_with(".png")) || n.starts_with("film") || n == "red.csv" {
                     link.put_file(&format!("pc1-{n}"), &e.path());
                 }
             }

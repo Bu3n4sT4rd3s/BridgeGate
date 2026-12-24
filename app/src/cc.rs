@@ -55,6 +55,8 @@ pub struct RateController {
     last_decrease: Option<Instant>,
     last_congestion: Option<Instant>,
     last_level_change: Instant,
+    /// Por debajo de cuántos bits por punto se encoge desde cada escalón.
+    down: [f64; SCALES.len()],
     /// Bajada por un pico de retraso suelto: cuándo y a cuánto se iba. Si la cola se vacía enseguida
     /// (la Wi-Fi buscando redes, una pausa de la radio), se vuelve a lo de antes.
     spike: Option<(Instant, f64)>,
@@ -97,9 +99,17 @@ impl RateController {
             last_decrease: None,
             last_congestion: None,
             last_level_change: now,
+            down: [BPP_DOWN; SCALES.len()],
             spike: None,
             last_restore: None,
         }
+    }
+
+    /// Prototipo de nitidez: se encoge menos. Con HEVC y el realce del PC1, a la misma velocidad se ve
+    /// mejor uno o dos escalones más grande (investigacion/plan-nitidez.md).
+    pub fn sharp(mut self) -> Self {
+        self.down = [0.043, 0.021, 0.016, 0.018, BPP_DOWN];
+        self
     }
 
     /// Entra en un vídeo que ya va a `kbps` para otros: empieza por ahí (o por su máximo) y no por el
@@ -242,7 +252,7 @@ impl RateController {
         // el máximo elegido por el usuario (no porque la pantalla esté quieta y se envíe poco).
         let congested = self.last_congestion.is_some_and(|t| now - t < Duration::from_secs(10));
         let at_max = self.kbps >= self.max_kbps as f64 * 0.95;
-        if (congested || at_max) && self.spike.is_none() && self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
+        if (congested || at_max) && self.spike.is_none() && self.bpp(self.level, self.fps_div) < self.down[self.level] && since_change > Duration::from_secs(3) {
             if self.level < last {
                 self.level += 1;
                 self.last_level_change = now;
@@ -254,7 +264,7 @@ impl RateController {
             if self.fps_div == 2 && self.bpp(self.level, 1) > BPP_DOWN * 1.3 {
                 self.fps_div = 1;
                 self.last_level_change = now;
-            } else if self.fps_div == 1 && self.level > 0 && self.bpp(self.level - 1, 1) > BPP_UP {
+            } else if self.fps_div == 1 && self.level > 0 && self.bpp(self.level - 1, 1) > self.down[self.level - 1] * BPP_UP / BPP_DOWN {
                 self.level -= 1;
                 self.last_level_change = now;
             }
@@ -314,6 +324,23 @@ mod tests {
             d = c.on_feedback(&fb(340, 60, 4_000.0, 60), d.kbps as f64, ms(i));
         }
         assert!(d.kbps <= 4_000, "{d:?}");
+    }
+
+    #[test]
+    fn con_nitidez_se_encoge_menos() {
+        // máximo de 1 Mbps a 720p60 en red limpia: hoy acaba en 640×360; con nitidez, en 1064×600
+        let run = |mut c: RateController, t0: Instant| {
+            let mut d = c.decision();
+            for i in 1..=600 {
+                d = c.on_feedback(&fb(100, 0, d.kbps as f64, 2), d.kbps as f64, t0 + Duration::from_millis(100 * i));
+            }
+            d
+        };
+        let t0 = Instant::now();
+        for (kbps, hoy, nuevo) in [(500, 4, 2), (1_000, 3, 1), (2_000, 1, 1), (4_000, 0, 0)] {
+            let c = || RateController::new(kbps, (1280, 720), 60, t0);
+            assert_eq!((run(c(), t0).level, run(c().sharp(), t0).level), (hoy, nuevo), "{kbps}");
+        }
     }
 
     #[test]
