@@ -61,10 +61,17 @@ pub struct RateController {
     /// (la Wi-Fi buscando redes, una pausa de la radio), se vuelve a lo de antes.
     spike: Option<(Instant, f64)>,
     last_restore: Option<Instant>,
+    /// Desde cuándo llega bastante menos de lo que se envía.
+    short_since: Option<Instant>,
 }
 
 /// Lo que puede durar un pico suelto antes de tomarlo por falta de ancho de banda.
 const SPIKE: Duration = Duration::from_millis(1200);
+
+/// Con la pantalla casi quieta (menos de `FEW_KBPS` y del 30 % de lo permitido) van unos pocos paquetes
+/// por informe: que falten algunos no dice cuánto aguanta la red, salvo que dure al menos `FEW_TIME`.
+const FEW_KBPS: f64 = 1_000.0;
+const FEW_TIME: Duration = Duration::from_millis(500);
 
 /// Bits por píxel y frame por debajo de los cuales la imagen se emborrona (H.264/HEVC aprox.).
 const BPP_DOWN: f64 = 0.045;
@@ -102,6 +109,7 @@ impl RateController {
             down: [BPP_DOWN; SCALES.len()],
             spike: None,
             last_restore: None,
+            short_since: None,
         }
     }
 
@@ -178,6 +186,9 @@ impl RateController {
         let n = self.recent.len() as f64;
         let (sent_avg, delivered_avg) = self.recent.iter().fold((0.0, 0.0), |a, r| (a.0 + r.0 / n, a.1 + r.1 / n));
         let short = delivered_avg > 0.0 && delivered_avg < sent_avg * 0.8;
+        self.short_since = if short { self.short_since.or(Some(now)) } else { None };
+        let few = sent_avg < FEW_KBPS && sent_avg < self.kbps * 0.3;
+        let short = short && (!few || self.short_since.is_some_and(|t| now - t >= FEW_TIME));
 
         // Pérdidas sueltas (típicas de la Wi-Fi) las arregla el FEC: solo cuentan si son muchas.
         // Pérdidas con la cola vacía (Wi-Fi, ráfagas): cuenta la media, no una muestra suelta (una
@@ -519,5 +530,40 @@ mod tests {
             d = c.on_feedback(&fb(130, 0, 3_000.0, 120), d.kbps as f64, ms(i));
         }
         assert!(d.kbps <= 3_000 && d.level > 0, "{d:?}");
+    }
+
+    /// Pruebas del 24-12: 720p30 casi sin movimiento (0,5 Mbps de 8). El retraso sube a
+    /// 25 ms y luego a 68 ms, justo cuando llega menos de lo enviado, y se pasa solo.
+    #[test]
+    fn con_poco_movimiento_un_bache_no_hunde_la_calidad() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(8_000, (1280, 720), 30, t0);
+        for i in 1..=3000u64 {
+            let f = match i % 300 {
+                100 => fb(5, 0, 500.0, 25),
+                101..=103 => fb(5, 0, 480.0, 18),
+                104 => fb(3, 0, 200.0, 68),
+                105 => fb(9, 0, 950.0, 30),
+                _ => fb(5, 0, 500.0, 5),
+            };
+            let d = c.on_feedback(&f, 500.0, t0 + Duration::from_millis(100 * i));
+            assert!(d.level == 0 && d.kbps >= 2_500, "informe {i}: {d:?}");
+        }
+    }
+
+    /// Lo mismo, pero la red se queda de verdad en 250 kbps: tiene que bajar igual, y pronto.
+    #[test]
+    fn con_poco_movimiento_una_red_hundida_si_baja() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(8_000, (1280, 720), 30, t0);
+        let ms = |i: u64| t0 + Duration::from_millis(100 * i);
+        for i in 1..=100 {
+            c.on_feedback(&fb(5, 0, 500.0, 5), 500.0, ms(i));
+        }
+        let mut d = c.decision();
+        for i in 101..=112 {
+            d = c.on_feedback(&fb(3, 0, 250.0, ((i - 100) * 50) as u32), 500.0, ms(i));
+        }
+        assert_eq!(d.kbps, 500, "{d:?}");
     }
 }

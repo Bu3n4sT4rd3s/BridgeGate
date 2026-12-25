@@ -202,10 +202,11 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
             }
         }
         for (name, mut child, t) in children {
-            let done = wait_for(Duration::from_secs(300).saturating_sub(t.elapsed()), || child.try_wait().ok().flatten());
+            // (margen para que el pc1a llegue tarde o mida más rato)
+            let done = wait_for(Duration::from_secs(600).saturating_sub(t.elapsed()), || child.try_wait().ok().flatten());
             if done.is_none() {
                 let _ = child.kill();
-                steps.push(Step { role: name.into(), step: "terminar a tiempo".into(), ok: false, detail: "más de 5 min: se corta".into(), secs: t.elapsed().as_secs_f32() });
+                steps.push(Step { role: name.into(), step: "terminar a tiempo".into(), ok: false, detail: "más de 10 min: se corta".into(), secs: t.elapsed().as_secs_f32() });
             }
             let res: Vec<Step> = std::fs::read(out.join(name).join("resultado.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
             if res.is_empty() {
@@ -1070,7 +1071,7 @@ fn guest_inner(c: &mut Client, out: &Path) -> Result<()> {
     if !own_account(c, 'b', "PC1-B")? {
         return Ok(());
     }
-    if !wait_flag(out, "a-jugando", 240) {
+    if !wait_flag(out, "a-jugando", 480) {
         c.check("jugar juntos: esperar a que el admin esté jugando", false, "");
         return Ok(());
     }
@@ -1159,7 +1160,7 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
     if !own_account(c, 'c', "PC1-C")? {
         return Ok(());
     }
-    if !wait_flag(out, "a-listo-j2", 300) {
+    if !wait_flag(out, "a-listo-j2", 540) {
         c.check("amigos: esperar a pc1a", false, "");
         return Ok(());
     }
@@ -1323,10 +1324,11 @@ fn files_clipboard_steps(c: &mut Client, out: &Path, s: &Session) {
     s.shared.lock().unwrap().clipboard = true;
     std::thread::sleep(Duration::from_millis(800));
     let text = format!("puente-pc1-{:08x}", rand::random::<u32>());
-    crate::win::clipboard::set_text(&text);
+    // (otro programa puede tenerlo ocupado: si no se copia aquí, no es que no llegue al PC2)
+    let copied = wait_for(Duration::from_secs(5), || (crate::win::clipboard::set_text(&text) && crate::win::clipboard::get_text().as_deref() == Some(&text)).then_some(()));
     let _ = std::fs::write(out.join("sync").join("a-portapapeles"), &text);
     let (ok, d) = get_result(out, "h-portapapeles", 40);
-    c.check("portapapeles: lo copiado en el PC1 llega al PC2", ok, d);
+    c.check("portapapeles: lo copiado en el PC1 llega al PC2", ok, if copied.is_some() { d } else { format!("{d} · en el PC1 no se pudo copiar") });
     let back = wait_for(Duration::from_secs(30), || std::fs::read_to_string(out.join("sync").join("h-portapapeles-texto")).ok().filter(|t| !t.is_empty()));
     let got = back.as_ref().and_then(|t| wait_for(Duration::from_secs(10), || crate::win::clipboard::get_text().filter(|g| g == t)));
     c.check("portapapeles: lo copiado en el PC2 llega al PC1", got.is_some(), back.map(|t| format!("esperado {t} · aquí: {}", crate::win::clipboard::get_text().unwrap_or_default())).unwrap_or_else(|| "el PC2 no lo ha copiado".into()));
