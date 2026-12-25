@@ -37,6 +37,8 @@ adb shell input text "$CUENTA"; sleep 1
 key ENTER 2; key DPAD_DOWN; key ENTER 20
 C0=$(cuenta)
 sleep 15; cap 01-aviso
+adb shell input tap 1778 960; sleep 3; cap 01-notas   # VER NOTAS: solo las del móvil
+key BACK 3; cap 01-notas-cerradas
 adb shell input tap 1654 960; sleep 3; cap 02-descargando   # ACTUALIZAR YA
 for i in $(seq 12); do
   sleep 5; cap 03-paso-$i

@@ -31,10 +31,30 @@ pub fn parse(b: &[u8]) -> Vec<Version> {
     v
 }
 
-/// Todas las notas que trae este programa (de la más nueva a la más antigua).
+/// Cómo empiezan las líneas de la app del móvil en `notas.json` (que es uno para todos).
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+const MOVIL: &str = "Móvil:";
+
+/// Solo lo del móvil: sus líneas, y sin las versiones que se quedan vacías.
+#[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+fn solo_movil(mut v: Vec<Version>) -> Vec<Version> {
+    for x in &mut v {
+        x.items.retain(|(_, s)| s.starts_with(MOVIL));
+    }
+    v.retain(|x| !x.items.is_empty());
+    v
+}
+
+/// Todas las notas que trae este programa (de la más nueva a la más antigua). En el móvil, solo las
+/// suyas.
 pub fn all() -> &'static [Version] {
     static V: OnceLock<Vec<Version>> = OnceLock::new();
-    V.get_or_init(|| parse(include_bytes!("../assets/notas.json")))
+    V.get_or_init(|| {
+        let v = parse(include_bytes!("../assets/notas.json"));
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let v = solo_movil(v);
+        v
+    })
 }
 
 /// Las versiones con `from_excl < build <= to_incl` (de la más nueva a la más antigua).
@@ -84,5 +104,17 @@ mod tests {
         let v = parse(br#"[{"build":3,"fecha":"x","items":[["raro","a"],["nuevo","b"]]},{"build":2,"items":[["raro","a"]]}]"#);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].items.len(), 1);
+    }
+
+    #[test]
+    fn solo_las_del_movil() {
+        let v = solo_movil(parse(r#"[{"build":3,"items":[["nuevo","Móvil: a"],["nuevo","b"],["arreglo","En el Móvil: c"]]},{"build":2,"items":[["nuevo","b"]]},{"build":1,"items":[["arreglo","Móvil: d"]]}]"#.as_bytes()));
+        assert_eq!(v.iter().map(|x| (x.build, x.items.len())).collect::<Vec<_>>(), [(3, 1), (1, 1)]);
+        assert_eq!(v[0].items[0].1, "Móvil: a");
+        assert!(solo_movil(Vec::new()).is_empty());
+        // (las que trae el programa: hay del móvil y son menos que todas)
+        let m = solo_movil(parse(include_bytes!("../assets/notas.json")));
+        assert!(!m.is_empty() && m.len() < parse(include_bytes!("../assets/notas.json")).len());
+        assert!(m.iter().flat_map(|x| &x.items).all(|(_, s)| s.starts_with(MOVIL)));
     }
 }

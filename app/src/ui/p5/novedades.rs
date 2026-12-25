@@ -222,6 +222,12 @@ impl Modal {
         Modal { enter: Instant::now(), offer, from, to, base, hist, full: false, mixed: false, filt: None, open, more: HashSet::new(), scroll: 0.0, target: 0.0, list_t0: Instant::now(), rows: Vec::new(), content_h: 0.0, counts: [0; 4], dirty: true, mark_seen, manual: false }
     }
 
+    /// ¿Se puede pasar de las nuevas al historial y volver? (En el móvil, sin notas de la nueva solo
+    /// hay historial.)
+    fn cambia_historial(&self) -> bool {
+        !self.hist.is_empty() && !self.manual && !(cfg!(any(target_os = "android", target_os = "ios")) && self.base.is_empty())
+    }
+
     fn vers(&self) -> &[Version] {
         if self.full { &self.hist } else { &self.base }
     }
@@ -361,7 +367,7 @@ impl Modal {
             if k(Key::Tab) > 0.0 {
                 self.toggle_mode();
             }
-            if k(Key::H) > 0.0 && !self.hist.is_empty() && !self.manual {
+            if k(Key::H) > 0.0 && self.cambia_historial() {
                 self.toggle_full();
             }
             let mv = (k(Key::ArrowDown) - k(Key::ArrowUp)) * 60.0 + scroll_steps(&ctx, "p5_notas") as f32 * 50.0;
@@ -644,7 +650,7 @@ impl Modal {
                 close = true;
             }
         }
-        if !self.hist.is_empty() && !self.manual {
+        if self.cambia_historial() {
             let hl = if self.full { tx("SOLO LAS NUEVAS [H]", "ONLY THE NEW ONES [H]") } else { tx("HISTORIAL COMPLETO [H]", "FULL HISTORY [H]") };
             let w2 = tf.width(&p, &hl, bc(), 22.0, 0.0) + 56.0;
             let r2 = Rect::from_min_size(pos2(r.right() + 16.0, 733.0), vec2(w2, 34.0));
@@ -741,6 +747,10 @@ fn toast_ui(ui: &mut egui::Ui, screen: Rect, t: &Toast) -> Option<u8> {
     let mut act = None;
     let mut hand = false;
     for (i, lab) in [tx("ACTUALIZAR YA", "UPDATE NOW"), tx("VER NOTAS", "SEE NOTES"), tx("LUEGO", "LATER")].iter().enumerate() {
+        // (en el móvil, sin notas que enseñar no hay VER NOTAS)
+        if i == 1 && cfg!(any(target_os = "android", target_os = "ios")) && t.notes.is_empty() && crate::notas::all().is_empty() {
+            continue;
+        }
         let (px, hh) = if i == 0 { (20.0, 26.0) } else { (18.0, 28.0) };
         let w = tf.width(&p, lab, bc(), px, 0.0) + 28.0 + if i == 0 { 0.0 } else { 4.0 };
         let r = Rect::from_min_size(pos2(x, c - hh / 2.0), vec2(w, hh));
@@ -928,7 +938,16 @@ pub fn show(ctx: &egui::Context, can_a: bool, can_b: bool) {
                 hist.sort_by(|a, b| b.build.cmp(&a.build));
                 crate::update::OFFER_VIEWING.store(true, std::sync::atomic::Ordering::Relaxed);
                 let from = if crate::update::BUILD > 0 { crate::update::BUILD } else { build.saturating_sub(1) };
-                st.modal = Some(Modal::new(true, from, build, notes, hist, false));
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                let sin_nuevas = notes.is_empty();
+                #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(unused_mut))]
+                let mut m = Modal::new(true, from, build, notes, hist, false);
+                // (en el móvil, sin las notas de la nueva se abre en el historial, no en una lista vacía)
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    m.full = sin_nuevas;
+                }
+                st.modal = Some(m);
             }
             Some(2) => {
                 sfx::play("volver");
