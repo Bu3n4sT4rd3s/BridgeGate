@@ -180,7 +180,18 @@ jobs:
           open("upd/ultima.txt", "w").write(m + "\n" + key.sign(m.encode()).hex() + "\n")
           print(m)
           PY
+          # Las notas del móvil (el servidor las sirve junto al paquete): solo las líneas «Móvil:»
+          gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/app/assets/notas.json?ref=$GITHUB_SHA" > notas-todas.json
+          python3 - <<'PY'
+          import json, os
+          v = json.load(open("notas-todas.json", encoding="utf-8"))
+          for x in v:
+              x["items"] = [i for i in x["items"] if i[1].startswith("Móvil:")]
+          v = [x for x in v if x["items"]]
+          assert any(x["build"] == int(os.environ["N"]) for x in v), "sin notas «Móvil:» de esta versión"
+          json.dump(v, open("upd/notas.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          PY
           gh release delete "android-$N" --repo "$REPO" -y --cleanup-tag 2>/dev/null || true
-          gh release create "android-$N" upd/puente-android-$N.apk upd/ultima.txt --repo "$REPO" --target "${{ github.sha }}" --title "Bridge;Gate para Android $N" --notes "Actualización de la beta de Android." --draft
+          gh release create "android-$N" upd/puente-android-$N.apk upd/ultima.txt upd/notas.json --repo "$REPO" --target "${{ github.sha }}" --title "Bridge;Gate para Android $N" --notes "Actualización de la beta de Android." --draft
           cp upd/puente-android-$N.apk upd/BridgeGate-Android-beta.apk
           gh release upload descargar upd/BridgeGate-Android-beta.apk --repo "$REPO" --clobber

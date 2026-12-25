@@ -1,6 +1,28 @@
 [
   {
     "fecha": "25.12",
+    "build": 556,
+    "items": [
+      [
+        "arreglo",
+        "Móvil: las notas de versión solo enseñan lo del móvil, no lo del PC"
+      ],
+      [
+        "arreglo",
+        "Móvil: el nombre largo de un juego ya no se corta en la sala"
+      ],
+      [
+        "arreglo",
+        "Móvil: en Conectar, la gráfica y el procesador del PC ya no se salen de su ficha"
+      ],
+      [
+        "arreglo",
+        "Móvil: en Ajustes, «R de serie» solo sale si hay algo que devolver"
+      ]
+    ]
+  },
+  {
+    "fecha": "25.12",
     "build": 555,
     "items": [
       [
