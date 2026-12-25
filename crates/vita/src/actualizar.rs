@@ -224,10 +224,11 @@ fn base() -> String {
     format!("/v1/actualizacion/{SISTEMA}")
 }
 
-/// Notas de las versiones entre esta y `build` (las del PC: `notas.json` del servidor).
+/// Notas de las versiones entre esta y `build`: las de este sistema (`<sistema>/notas.json` del
+/// servidor). Si no están, ninguna: las del PC hablan de cosas que aquí no hay.
 fn notas(build: u32) -> Vec<crate::notas::Version> {
     let mut b = Vec::new();
-    match http_get("/v1/actualizacion/notas.json", &mut b, 256 * 1024, |_, _| {}) {
+    match http_get(&format!("{}/notas.json", base()), &mut b, 256 * 1024, |_, _| {}) {
         Ok(_) => crate::notas::between_in(&crate::notas::parse(&b), crate::update::BUILD, build),
         Err(e) => {
             info!("actualizaciones: sin notas ({e:#})");
