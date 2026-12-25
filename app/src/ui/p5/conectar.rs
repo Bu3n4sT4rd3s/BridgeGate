@@ -779,7 +779,8 @@ impl Conectar {
         let mut yy = y0 + 166.0;
         for (a, b) in &rows {
             text(&cp, l, x0 + 32.0, yy, Align2::LEFT_CENTER, a, mono(), 16.0, 1.0, Color32::from_rgb(0x6A, 0x6A, 0x70));
-            text(&cp, l, x0 + 32.0 + lw + 18.0, yy, Align2::LEFT_CENTER, b, mono(), 16.0, 1.0, N);
+            // (el valor no se sale de la ficha: se junta y, si ni así, acaba en «…»)
+            text_fit(&cp, l, x0 + 32.0 + lw + 18.0, yy, Align2::LEFT_CENTER, b, mono(), 16.0, 1.0, N, w - 32.0 - lw - 18.0 - 24.0);
             yy += 24.0;
         }
         // nota (#nota)

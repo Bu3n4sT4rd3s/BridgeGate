@@ -269,7 +269,17 @@ impl Ajustes {
         if back_button(ui, &app, &l, 108.0, 976.0, &tx("[<] VOLVER", "[<] BACK")) && free {
             act = Some(Action::Back);
         }
-        text(&app, &l, 314.0, 991.0, Align2::LEFT_CENTER, &tx("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R DE SERIE", "↑↓ SETTING · ← → CHANGE · ENTER · R DEFAULT"), mono(), 15.0, 2.0, G5);
+        // (en la Vita y los móviles la R es un botón a la vista: solo si la fila tiene algo que devolver)
+        #[cfg(any(target_os = "vita", target_os = "android", target_os = "ios"))]
+        let con_r = d.serie.get(i).copied().flatten().is_some_and(|s| match rows.get(i) {
+            Some(Row::Chips { cur, .. }) => *cur != s,
+            Some(Row::Switch { on, .. }) => *on != (s == 1),
+            _ => false,
+        });
+        #[cfg(not(any(target_os = "vita", target_os = "android", target_os = "ios")))]
+        let con_r = true;
+        let teclas = if con_r { tx("↑↓ AJUSTE · ← → CAMBIAR · ENTER · R DE SERIE", "↑↓ SETTING · ← → CHANGE · ENTER · R DEFAULT") } else { tx("↑↓ AJUSTE · ← → CAMBIAR · ENTER", "↑↓ SETTING · ← → CHANGE · ENTER") };
+        text(&app, &l, 314.0, 991.0, Align2::LEFT_CENTER, &teclas, mono(), 15.0, 2.0, G5);
         if !self.enter.done() || !self.tab_at.done() {
             ctx.request_repaint();
         }

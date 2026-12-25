@@ -89,7 +89,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
                 if publicado.elapsed() > Duration::from_secs(20) {
                     let join = crate::account::JoinInfo::new(&ident2, &crate::account::my_label(), "")?;
-                    let json = serde_json::json!({ "pc": crate::account::my_label(), "game": "", "players": 0, "join": serde_json::to_string(&join)?, "hw": { "gpu": "PRUEBA", "cpu": "LINUX", "res": format!("{w}×{h}") } }).to_string();
+                    let json = serde_json::json!({ "pc": crate::account::my_label(), "game": "", "players": 0, "join": serde_json::to_string(&join)?, "hw": { "gpu": "Microsoft Basic Render Driver", "cpu": "Xeon de prueba 8370C", "res": format!("{w}×{h}") } }).to_string();
                     crate::account::publish_status(&json);
                     let pcs: Vec<String> = info.devices.iter().map(|d| format!("{}{}", d.label, if d.online { "" } else { " (apagado)" })).collect();
                     println!("cuenta «{cuenta}»: equipos {pcs:?}");

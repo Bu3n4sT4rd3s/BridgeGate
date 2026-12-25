@@ -261,7 +261,16 @@ impl Sala {
         {
             let clip = p.with_clip_rect(l.r(0.0, 80.0, 760.0, 130.0));
             let title = if d.game.is_empty() { tx("CONECTADO", "CONNECTED") } else { d.game.to_uppercase() };
-            heavy(&clip, &l, lx, 144.0, Align2::LEFT_CENTER, &title, 96.0, B);
+            // (un nombre largo se encoge hasta la mitad; si ni así cabe, acaba en «…»)
+            let ancho = |s: &str, px: f32| galley(&clip, &l, s, inter(), px, -px * 0.07, B).size().x / l.scale + px * 0.05;
+            let hueco = 760.0 - 130.0 - 8.0;
+            let px = (96.0 * hueco / ancho(&title, 96.0).max(1.0)).clamp(48.0, 96.0);
+            let mut corto = title.clone();
+            while ancho(&corto, px) > hueco && corto.chars().count() > 2 {
+                let n = corto.trim_end_matches('…').chars().count() - 1;
+                corto = format!("{}…", title.chars().take(n).collect::<String>().trim_end());
+            }
+            heavy(&clip, &l, lx, 144.0, Align2::LEFT_CENTER, &corto, px, B);
         }
         let players = d.players.iter().filter(|pl| !pl.spectator).count();
         let info = if d.time.is_empty() { format!("{players} / {} {}", d.max, tx("JUGADORES", "PLAYERS")) } else { format!("{} · {players} / {} {}", d.time.to_uppercase(), d.max, tx("JUGADORES", "PLAYERS")) };
