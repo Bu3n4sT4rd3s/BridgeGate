@@ -1033,7 +1033,13 @@ fn sala_de_muestra() -> (Option<crate::room::RoomView>, Vec<(String, String)>, V
         max: 4,
         max_spectators: 4,
         status: "jugando".into(),
-        game: "Iron Tide".into(),
+        // (nombres largos: en la sala tienen que encogerse o acabar en «…», nunca cortarse)
+        game: match v {
+            "voto" => "Carreras de prueba",
+            "peticion" => "Juego de prueba con un nombre larguísimo: edición completa",
+            _ => "Iron Tide",
+        }
+        .into(),
         reserved: vec![(3, "MARCOS".into(), 105)],
         ..Default::default()
     };
@@ -1045,6 +1051,6 @@ fn sala_de_muestra() -> (Option<crate::room::RoomView>, Vec<(String, String)>, V
         .collect();
     let mut st = crate::library::GameStatus::default();
     st.state = "jugando".into();
-    st.name = "Iron Tide".into();
+    st.name = room.game.clone();
     (Some(room), chat, games, st)
 }
