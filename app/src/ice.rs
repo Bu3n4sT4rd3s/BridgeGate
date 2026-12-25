@@ -86,6 +86,9 @@ pub struct Transport {
     probe_key: [u8; 32],
     probe_ok: Mutex<HashMap<[u8; 8], (Path, Instant)>>,
     last_maint: Mutex<Instant>,
+    /// De dónde llegan de verdad las sondas (firmadas) del otro PC: si está detrás de otro router,
+    /// no es ninguna de las direcciones que anuncia.
+    seen: Mutex<Vec<SocketAddr>>,
     /// Relay forzado (para probar el respaldo aunque haya ruta directa).
     force_relay: bool,
     stun: Option<SocketAddr>,
@@ -193,6 +196,7 @@ impl Transport {
             path: RwLock::new(None),
             probe_key: probe_key(stream_secret),
             probe_ok: Mutex::new(HashMap::new()),
+            seen: Mutex::new(Vec::new()),
             last_maint: Mutex::new(Instant::now()),
             force_relay,
             stun: turn_cfg,
@@ -211,6 +215,7 @@ impl Transport {
             path: RwLock::new(None),
             probe_key: probe_key(stream_secret),
             probe_ok: Mutex::new(HashMap::new()),
+            seen: Mutex::new(Vec::new()),
             last_maint: Mutex::new(Instant::now()),
             force_relay: false,
             stun,
@@ -371,7 +376,15 @@ impl Transport {
             return; // sonda falsa
         }
         match pkt[1] {
-            PROBE_REQ => self.send_on(path, &self.probe_packet(PROBE_RESP, &nonce)),
+            PROBE_REQ => {
+                self.send_on(path, &self.probe_packet(PROBE_RESP, &nonce));
+                if let Path::Direct(a) = path {
+                    let mut seen = self.seen.lock().unwrap();
+                    if seen.len() < 8 && !seen.contains(&a) {
+                        seen.push(a);
+                    }
+                }
+            }
             PROBE_RESP => {
                 self.probe_ok.lock().unwrap().insert(nonce, (path, Instant::now()));
             }
@@ -449,6 +462,13 @@ impl Transport {
             if last_round.elapsed() > Duration::from_millis(100) {
                 for (n, p, prio) in self.punch(remote) {
                     tried.insert(n, (p, prio));
+                }
+                // (y a las direcciones desde las que nos sondea, si no son de las anunciadas)
+                let seen = self.seen.lock().unwrap().clone();
+                for a in seen.into_iter().filter(|a| !self.force_relay && !remote.iter().any(|c| c.addr == *a)) {
+                    let nonce: [u8; 8] = rand::random();
+                    self.send_on(Path::Direct(a), &self.probe_packet(PROBE_REQ, &nonce));
+                    tried.insert(nonce, (Path::Direct(a), 82));
                 }
                 last_round = Instant::now();
             }
@@ -542,6 +562,28 @@ mod tests {
         let mut buf = [0u8; 64];
         let (n, _) = a.recv(&mut buf, Duration::from_secs(2)).unwrap().unwrap();
         assert_eq!(&buf[..n], b"pong");
+    }
+
+    /// Pruebas del 25-12: el portátil estaba detrás de otro router. Él llegaba al otro invitado, pero
+    /// el otro no a él: ninguna de sus direcciones anunciadas servía.
+    #[test]
+    fn detras_de_otro_router_tambien_se_encuentran() {
+        let secret = [6u8; 32];
+        let a = Transport::new_p2p(None, &secret).unwrap();
+        let b = Transport::new_p2p(None, &secret).unwrap();
+        let at = |t: &Transport| SocketAddr::new("127.0.0.1".parse().unwrap(), t.sock.local_addr().unwrap().port());
+        let to_b = [Candidate { kind: CandKind::Host, addr: at(&b) }];
+        let bad = [Candidate { kind: CandKind::Host, addr: "127.0.0.1:9".parse().unwrap() }];
+        let real_a = at(&a);
+        let tb = std::thread::spawn(move || b.connect(&bad, Duration::from_secs(3)).unwrap());
+        a.connect(&to_b, Duration::from_secs(3)).unwrap();
+        // (a ya ha terminado, pero sigue contestando)
+        let mut buf = [0u8; 64];
+        let t0 = Instant::now();
+        while !tb.is_finished() && t0.elapsed() < Duration::from_secs(4) {
+            let _ = a.recv(&mut buf, Duration::from_millis(20));
+        }
+        assert_eq!(tb.join().unwrap(), Path::Direct(real_a));
     }
 
     #[test]

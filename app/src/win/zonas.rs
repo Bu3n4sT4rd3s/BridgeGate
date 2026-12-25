@@ -388,27 +388,30 @@ impl Guess {
         pass(c, &ps[6], &self.flow.2, L1, [None, Some(&self.now[0].1), Some(&self.prev[0].1), Some(&self.g2[1].1)]);
     }
 
-    /// Compila los sombreadores en otro hilo (tarda: en el arranque retrasaba la primera imagen).
-    fn compile_async() -> std::sync::mpsc::Receiver<Result<Vec<Vec<u8>>>> {
+    /// Compila los sombreadores en otro hilo (tarda: en el arranque retrasaba la primera imagen), y ahí
+    /// mismo se los da a la gráfica: su controlador los vuelve a traducir, y hacerlo al pintar paraba la
+    /// imagen 0,7 s en una gráfica integrada (prueba 135).
+    fn compile_async(device: &ID3D11Device) -> std::sync::mpsc::Receiver<Result<Vec<ID3D11PixelShader>>> {
         let (tx, rx) = std::sync::mpsc::channel();
+        let device = device.clone();
         std::thread::spawn(move || {
             let t = std::time::Instant::now();
-            let r = PASSES.iter().map(|&e| compile(HLSL_GUESS, e, s!("ps_4_0")).map(|b| bytes(&b).to_vec())).collect::<Result<Vec<_>>>();
-            tracing::debug!("esqueleto: sombreadores de adivinar compilados en {} ms", t.elapsed().as_millis());
+            let r = PASSES
+                .iter()
+                .map(|&e| {
+                    let b = compile(HLSL_GUESS, e, s!("ps_4_0"))?;
+                    let mut p = None;
+                    unsafe { device.CreatePixelShader(bytes(&b), None, Some(&mut p))? };
+                    p.context("sombreador")
+                })
+                .collect::<Result<Vec<_>>>();
+            tracing::info!("esqueleto: sombreadores de adivinar listos en {} ms (en otro hilo)", t.elapsed().as_millis());
             let _ = tx.send(r);
         });
         rx
     }
 
-    fn new(device: &ID3D11Device, code: &[Vec<u8>]) -> Result<Self> {
-        let ps = code
-            .iter()
-            .map(|b| {
-                let mut p = None;
-                unsafe { device.CreatePixelShader(b, None, Some(&mut p))? };
-                p.context("sombreador")
-            })
-            .collect::<Result<Vec<_>>>()?;
+    fn new(device: &ID3D11Device, ps: Vec<ID3D11PixelShader>) -> Result<Self> {
         let t = |s| flow_texture(device, s);
         Ok(Self { ps, now: [t(L0)?, t(L1)?, t(L2)?], prev: [t(L0)?, t(L1)?, t(L2)?], g3: [t(L3)?, t(L3)?], g2: [t(L2)?, t(L2)?], flow: t(L1)?, smooth: [t(L1)?, t(L1)?, t(L1)?], conf: [t(L0)?, t(L0)?], done: 0, timer: GpuTimer::new(device)?, slow: 0, times: 0 })
     }
@@ -514,7 +517,7 @@ pub struct Zonas {
     prev_cap: u64,
     guess: Option<Guess>,
     /// Los sombreadores de adivinar, compilándose.
-    guess_rx: Option<std::sync::mpsc::Receiver<Result<Vec<Vec<u8>>>>>,
+    guess_rx: Option<std::sync::mpsc::Receiver<Result<Vec<ID3D11PixelShader>>>>,
     /// Imágenes pintadas con zonas (para el registro).
     pub painted: u64,
 }
@@ -567,7 +570,7 @@ impl Zonas {
                 prev: None,
                 prev_cap: 0,
                 guess: None,
-                guess_rx: Some(Guess::compile_async()),
+                guess_rx: Some(Guess::compile_async(device)),
                 painted: 0,
             })
         }
@@ -665,7 +668,7 @@ impl Zonas {
     fn poll(&mut self) {
         if let Some(r) = self.guess_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.guess_rx = None;
-            match r.and_then(|code| Guess::new(&self.device, &code)) {
+            match r.and_then(|ps| Guess::new(&self.device, ps)) {
                 Ok(g) => {
                     tracing::info!("esqueleto: movimiento por niveles listo");
                     self.guess = Some(g);

@@ -1248,10 +1248,7 @@ fn net_loop(
         if let Some(u) = tiles.tick(net::mono_us()) {
             let _ = render.send(RenderMsg::Tiles(u));
         }
-        // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
-        if relay.poll() {
-            reasm.restart();
-        }
+        relay.poll();
         let (n, from_link) = match relay.next_from_link() {
             Some(p) if p.len() <= buf.len() => {
                 buf[..p.len()].copy_from_slice(&p);
@@ -1273,6 +1270,11 @@ fn net_loop(
             }
             let max = relay.g_max_seq;
             let Some((seq, p)) = relay.open(&mut buf[..n]) else { continue };
+            // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
+            if from_link && relay.arrived() {
+                info!("reenvío: el vídeo llega ahora por el otro invitado");
+                reasm.restart();
+            }
             if seq > max {
                 if max > 0 {
                     let gap = (seq - max - 1).min(10_000) as u32;
