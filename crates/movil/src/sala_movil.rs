@@ -266,7 +266,8 @@ impl Sala {
             let hueco = 760.0 - 130.0 - 8.0;
             let px = (96.0 * hueco / ancho(&title, 96.0).max(1.0)).clamp(48.0, 96.0);
             let mut corto = title.clone();
-            while ancho(&corto, px) > hueco && corto.chars().count() > 2 {
+            // (encogido a la medida puede pasarse por el redondeo: «…» solo con la letra ya al mínimo)
+            while px <= 48.0 && ancho(&corto, px) > hueco && corto.chars().count() > 2 {
                 let n = corto.trim_end_matches('…').chars().count() - 1;
                 corto = format!("{}…", title.chars().take(n).collect::<String>().trim_end());
             }
