@@ -30,6 +30,7 @@ mod controls;
 mod keypad;
 mod latencia;
 mod library;
+mod losetas;
 mod net;
 mod ordenes;
 mod pacer;

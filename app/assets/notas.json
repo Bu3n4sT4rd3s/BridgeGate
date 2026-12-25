@@ -1,5 +1,31 @@
 [
   {
+    "fecha": "26.12",
+    "build": 557,
+    "items": [
+      [
+        "arreglo",
+        "Con varios invitados, uno podía quedarse hasta 6 segundos con la imagen parada cuando otro empezaba a pasarle el vídeo"
+      ],
+      [
+        "arreglo",
+        "Dos invitados se conectan entre sí aunque uno esté detrás de otro router"
+      ],
+      [
+        "arreglo",
+        "Con la imagen casi quieta, un bache muy corto de la red ya no baja la calidad de golpe"
+      ],
+      [
+        "rendimiento",
+        "La imagen se pinta sin esperar a la pantalla: menos parones en portátiles"
+      ],
+      [
+        "rendimiento",
+        "Windows ya no frena Bridge;Gate cuando su ventana no está delante"
+      ]
+    ]
+  },
+  {
     "fecha": "24.12",
     "build": 553,
     "items": [

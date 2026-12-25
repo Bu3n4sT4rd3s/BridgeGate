@@ -55,14 +55,23 @@ pub struct RateController {
     last_decrease: Option<Instant>,
     last_congestion: Option<Instant>,
     last_level_change: Instant,
+    /// Por debajo de cuántos bits por punto se encoge desde cada escalón.
+    down: [f64; SCALES.len()],
     /// Bajada por un pico de retraso suelto: cuándo y a cuánto se iba. Si la cola se vacía enseguida
     /// (la Wi-Fi buscando redes, una pausa de la radio), se vuelve a lo de antes.
     spike: Option<(Instant, f64)>,
     last_restore: Option<Instant>,
+    /// Desde cuándo llega bastante menos de lo que se envía.
+    short_since: Option<Instant>,
 }
 
 /// Lo que puede durar un pico suelto antes de tomarlo por falta de ancho de banda.
 const SPIKE: Duration = Duration::from_millis(1200);
+
+/// Con la pantalla casi quieta (menos de `FEW_KBPS` y del 30 % de lo permitido) van unos pocos paquetes
+/// por informe: que falten algunos no dice cuánto aguanta la red, salvo que dure al menos `FEW_TIME`.
+const FEW_KBPS: f64 = 1_000.0;
+const FEW_TIME: Duration = Duration::from_millis(500);
 
 /// Bits por píxel y frame por debajo de los cuales la imagen se emborrona (H.264/HEVC aprox.).
 const BPP_DOWN: f64 = 0.045;
@@ -97,9 +106,18 @@ impl RateController {
             last_decrease: None,
             last_congestion: None,
             last_level_change: now,
+            down: [BPP_DOWN; SCALES.len()],
             spike: None,
             last_restore: None,
+            short_since: None,
         }
+    }
+
+    /// Prototipo de nitidez: se encoge menos. Con HEVC y el realce del PC1, a la misma velocidad se ve
+    /// mejor uno o dos escalones más grande (investigacion/plan-nitidez.md).
+    pub fn sharp(mut self) -> Self {
+        self.down = [0.043, 0.021, 0.016, 0.018, BPP_DOWN];
+        self
     }
 
     /// Entra en un vídeo que ya va a `kbps` para otros: empieza por ahí (o por su máximo) y no por el
@@ -168,6 +186,9 @@ impl RateController {
         let n = self.recent.len() as f64;
         let (sent_avg, delivered_avg) = self.recent.iter().fold((0.0, 0.0), |a, r| (a.0 + r.0 / n, a.1 + r.1 / n));
         let short = delivered_avg > 0.0 && delivered_avg < sent_avg * 0.8;
+        self.short_since = if short { self.short_since.or(Some(now)) } else { None };
+        let few = sent_avg < FEW_KBPS && sent_avg < self.kbps * 0.3;
+        let short = short && (!few || self.short_since.is_some_and(|t| now - t >= FEW_TIME));
 
         // Pérdidas sueltas (típicas de la Wi-Fi) las arregla el FEC: solo cuentan si son muchas.
         // Pérdidas con la cola vacía (Wi-Fi, ráfagas): cuenta la media, no una muestra suelta (una
@@ -242,7 +263,7 @@ impl RateController {
         // el máximo elegido por el usuario (no porque la pantalla esté quieta y se envíe poco).
         let congested = self.last_congestion.is_some_and(|t| now - t < Duration::from_secs(10));
         let at_max = self.kbps >= self.max_kbps as f64 * 0.95;
-        if (congested || at_max) && self.spike.is_none() && self.bpp(self.level, self.fps_div) < BPP_DOWN && since_change > Duration::from_secs(3) {
+        if (congested || at_max) && self.spike.is_none() && self.bpp(self.level, self.fps_div) < self.down[self.level] && since_change > Duration::from_secs(3) {
             if self.level < last {
                 self.level += 1;
                 self.last_level_change = now;
@@ -254,7 +275,7 @@ impl RateController {
             if self.fps_div == 2 && self.bpp(self.level, 1) > BPP_DOWN * 1.3 {
                 self.fps_div = 1;
                 self.last_level_change = now;
-            } else if self.fps_div == 1 && self.level > 0 && self.bpp(self.level - 1, 1) > BPP_UP {
+            } else if self.fps_div == 1 && self.level > 0 && self.bpp(self.level - 1, 1) > self.down[self.level - 1] * BPP_UP / BPP_DOWN {
                 self.level -= 1;
                 self.last_level_change = now;
             }
@@ -314,6 +335,23 @@ mod tests {
             d = c.on_feedback(&fb(340, 60, 4_000.0, 60), d.kbps as f64, ms(i));
         }
         assert!(d.kbps <= 4_000, "{d:?}");
+    }
+
+    #[test]
+    fn con_nitidez_se_encoge_menos() {
+        // máximo de 1 Mbps a 720p60 en red limpia: hoy acaba en 640×360; con nitidez, en 1064×600
+        let run = |mut c: RateController, t0: Instant| {
+            let mut d = c.decision();
+            for i in 1..=600 {
+                d = c.on_feedback(&fb(100, 0, d.kbps as f64, 2), d.kbps as f64, t0 + Duration::from_millis(100 * i));
+            }
+            d
+        };
+        let t0 = Instant::now();
+        for (kbps, hoy, nuevo) in [(500, 4, 2), (1_000, 3, 1), (2_000, 1, 1), (4_000, 0, 0)] {
+            let c = || RateController::new(kbps, (1280, 720), 60, t0);
+            assert_eq!((run(c(), t0).level, run(c().sharp(), t0).level), (hoy, nuevo), "{kbps}");
+        }
     }
 
     #[test]
@@ -492,5 +530,40 @@ mod tests {
             d = c.on_feedback(&fb(130, 0, 3_000.0, 120), d.kbps as f64, ms(i));
         }
         assert!(d.kbps <= 3_000 && d.level > 0, "{d:?}");
+    }
+
+    /// Pruebas del 24-12: 720p30 casi sin movimiento (0,5 Mbps de 8). El retraso sube a
+    /// 25 ms y luego a 68 ms, justo cuando llega menos de lo enviado, y se pasa solo.
+    #[test]
+    fn con_poco_movimiento_un_bache_no_hunde_la_calidad() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(8_000, (1280, 720), 30, t0);
+        for i in 1..=3000u64 {
+            let f = match i % 300 {
+                100 => fb(5, 0, 500.0, 25),
+                101..=103 => fb(5, 0, 480.0, 18),
+                104 => fb(3, 0, 200.0, 68),
+                105 => fb(9, 0, 950.0, 30),
+                _ => fb(5, 0, 500.0, 5),
+            };
+            let d = c.on_feedback(&f, 500.0, t0 + Duration::from_millis(100 * i));
+            assert!(d.level == 0 && d.kbps >= 2_500, "informe {i}: {d:?}");
+        }
+    }
+
+    /// Lo mismo, pero la red se queda de verdad en 250 kbps: tiene que bajar igual, y pronto.
+    #[test]
+    fn con_poco_movimiento_una_red_hundida_si_baja() {
+        let t0 = Instant::now();
+        let mut c = RateController::new(8_000, (1280, 720), 30, t0);
+        let ms = |i: u64| t0 + Duration::from_millis(100 * i);
+        for i in 1..=100 {
+            c.on_feedback(&fb(5, 0, 500.0, 5), 500.0, ms(i));
+        }
+        let mut d = c.decision();
+        for i in 101..=112 {
+            d = c.on_feedback(&fb(3, 0, 250.0, ((i - 100) * 50) as u32), 500.0, ms(i));
+        }
+        assert_eq!(d.kbps, 500, "{d:?}");
     }
 }

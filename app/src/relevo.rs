@@ -26,6 +26,9 @@ pub struct Relay {
     serve: Vec<(u32, Arc<Transport>)>,
     /// Enlace del que recibo el vídeo: (id, paquetes, parar).
     from: Option<(u32, mpsc::Receiver<Vec<u8>>, Arc<AtomicBool>)>,
+    /// Ya ha llegado vídeo por ese enlace. Hasta entonces sigue valiendo el directo: el host no deja de
+    /// mandarlo hasta que los dos invitados le dicen que están conectados (y puede que uno no lo esté).
+    flowing: bool,
     /// Enlaces preparándose: (id, para pasarles los candidatos del otro).
     pending: Vec<(u32, mpsc::Sender<Vec<String>>)>,
     done_tx: mpsc::Sender<(u32, bool, Arc<Transport>)>,
@@ -35,7 +38,7 @@ pub struct Relay {
 impl Default for Relay {
     fn default() -> Self {
         let (done_tx, done_rx) = mpsc::channel();
-        Self { group: None, g_max_seq: 0, serve: Vec::new(), from: None, pending: Vec::new(), done_tx, done_rx }
+        Self { group: None, g_max_seq: 0, serve: Vec::new(), from: None, flowing: false, pending: Vec::new(), done_tx, done_rx }
     }
 }
 
@@ -50,7 +53,13 @@ fn send_host(tx: &Mutex<Crypto>, sock: &Transport, m: &RelayMsg) {
 impl Relay {
     /// ¿El vídeo llega ahora por otro invitado? (entonces el directo se ignora)
     pub fn via_link(&self) -> bool {
-        self.from.is_some()
+        self.from.is_some() && self.flowing
+    }
+
+    /// Ha llegado un paquete bueno por el enlace. Devuelve true si es el primero (desde aquí el vídeo
+    /// llega por él: se empieza de cero).
+    pub fn arrived(&mut self) -> bool {
+        !std::mem::replace(&mut self.flowing, true)
     }
 
     /// Un mensaje del host. Devuelve true si cambia de dónde llega el vídeo.
@@ -106,8 +115,10 @@ impl Relay {
                     if let Some((_, _, stop)) = self.from.take() {
                         stop.store(true, Ordering::SeqCst);
                     }
-                    info!("reenvío: el vídeo vuelve a llegar directo del host");
-                    return true;
+                    // (si no llegó nada por el enlace, el directo no se ha dejado nunca)
+                    let was = std::mem::take(&mut self.flowing);
+                    info!("reenvío: {}", if was { "el vídeo vuelve a llegar directo del host" } else { "se deja el enlace; el vídeo seguía llegando directo" });
+                    return was;
                 }
                 false
             }
@@ -115,12 +126,21 @@ impl Relay {
         }
     }
 
-    /// Enlaces que han terminado de prepararse. Devuelve true si el vídeo pasa a llegar por uno.
-    pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+    /// Enlaces que han terminado de prepararse.
+    pub fn poll(&mut self) {
         while let Ok((id, serve, t)) = self.done_rx.try_recv() {
             self.pending.retain(|(i, _)| *i != id);
             if serve {
+                // (hay que seguir leyendo: el otro puede estar aún sondeando y espera respuesta)
+                let w = Arc::downgrade(&t);
+                let _ = std::thread::Builder::new().name("relevo-tx".into()).spawn(move || {
+                    let mut buf = vec![0u8; 2048];
+                    while let Some(t) = w.upgrade() {
+                        if t.recv(&mut buf, Duration::from_millis(20)).is_err() {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                    }
+                });
                 self.serve.push((id, t));
                 continue;
             }
@@ -144,9 +164,8 @@ impl Relay {
             if let Some((_, _, old)) = self.from.replace((id, prx, stop)) {
                 old.store(true, Ordering::SeqCst);
             }
-            changed = true;
+            self.flowing = false;
         }
-        changed
     }
 
     /// Un paquete que ha llegado por el enlace (si hay).
@@ -166,5 +185,30 @@ impl Relay {
         let g = self.group.as_mut()?;
         let (k, p) = g.open(pkt)?;
         (k == kind::VIDEO_G).then_some((g.last_seq, p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Con un solo lado del enlace en marcha, el directo tiene que seguir valiendo.
+    #[test]
+    fn el_directo_vale_hasta_que_llega_algo_por_el_enlace() {
+        let sock = Arc::new(Transport::new_p2p(None, &[1; 32]).unwrap());
+        let tx = Arc::new(Mutex::new(Crypto::new(&[2; 32], Dir::ClientToHost)));
+        let stop = serde_json::to_vec(&RelayMsg::Stop { id: 7 }).unwrap();
+        let mut r = Relay::default();
+        let link = |r: &mut Relay| {
+            r.done_tx.send((7, false, Arc::new(Transport::new_p2p(None, &[3; 32]).unwrap()))).unwrap();
+            r.poll();
+        };
+        link(&mut r);
+        assert!(!r.via_link());
+        assert!(!r.on_msg(&stop, &tx, &sock), "no se ha cambiado: no hay que empezar de cero");
+        link(&mut r);
+        assert!(r.arrived() && r.via_link());
+        assert!(!r.arrived(), "solo el primero");
+        assert!(r.on_msg(&stop, &tx, &sock) && !r.via_link());
     }
 }

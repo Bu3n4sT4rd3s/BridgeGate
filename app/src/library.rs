@@ -692,6 +692,7 @@ impl ClipState {
         let t = read().ok()?; // (ocupado: en la próxima vuelta)
         self.seq = s;
         let t = t.filter(|t| *t != self.last && t.len() <= 100_000)?;
+        tracing::info!("portapapeles: se manda lo copiado aquí ({} bytes)", t.len()); // (nunca el texto)
         self.last = t.clone();
         Some(t)
     }
@@ -701,8 +702,10 @@ impl ClipState {
         if t == self.last {
             self.pending = None;
         } else if write(&t) {
+            tracing::info!("portapapeles: puesto lo del otro PC ({} bytes)", t.len());
             (self.seq, self.last, self.pending) = (seq(), t, None);
         } else {
+            tracing::info!("portapapeles: ocupado por otro programa; se reintenta");
             self.pending = Some((t, 0));
         }
     }
