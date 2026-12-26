@@ -1,6 +1,16 @@
 [
   {
     "fecha": "26.12",
+    "build": 558,
+    "items": [
+      [
+        "nuevo",
+        "Ajustes › Jugar: «Más nitidez con poca red», en pruebas y apagado de serie. Si la red va justa, la imagen de otro PC se ve más definida"
+      ]
+    ]
+  },
+  {
+    "fecha": "26.12",
     "build": 557,
     "items": [
       [

@@ -37,6 +37,7 @@ fn de_serie(k: &str) -> Option<usize> {
         "q_fps" => near(Q_FPS, q.fps),
         "q_mbps" => near(Q_MBPS, q.mbps),
         "auto_q" => si(p.auto_quality),
+        "nitidez" => si(p.nitidez),
         "battery" => si(p.battery_saver),
         "sv_res" => SV_RES.iter().position(|h| *h == p.saver.height),
         "sv_fps" => near(SV_FPS, p.saver.fps),
@@ -136,6 +137,10 @@ impl App {
                             add(&format!("gq:{n}"), Row::Chips { title: n.clone(), help: String::new(), opts: vec![format!("AUTO ({auto})"), t("COMPETITIVO", "COMPETITIVE"), "NORMAL".into(), t("TRANQUILO", "CALM")], cur });
                         }
                     }
+                }
+                // (solo el cliente de Windows sabe hacerlo)
+                if cfg!(windows) || std::env::var_os("PUENTE_P5_MUESTRA").is_some() {
+                    add("nitidez", Row::Switch { title: t("Más nitidez con poca red (en pruebas)", "Sharper picture on slow networks (testing)"), help: t("Si la red va justa, la imagen de otro PC se ve más definida. Se aplica la próxima vez que te conectes; los dos PCs necesitan la última versión.", "When the network struggles, the picture from another PC looks sharper. Applies the next time you connect; both PCs need the latest version."), on: self.prof.nitidez });
                 }
                 add("battery", Row::Switch { title: t("Ahorro con batería", "Battery saver"), help: t("Si el portátil está desenchufado, baja la calidad para que la batería dure más. Al enchufarlo vuelve sola.", "When the laptop is unplugged, quality drops so the battery lasts longer. It goes back when plugged in."), on: self.prof.battery_saver });
                 if self.prof.battery_saver {
@@ -434,6 +439,10 @@ impl App {
                 (_, k) if k.starts_with("pcq:") => self.screen = Screen::PcCfg(k[4..].to_string()),
                 (_, k) if k.starts_with("pcr:") => {
                     self.prof.pc_quality.remove(&k[4..]);
+                    save = true;
+                }
+                (Row::Switch { on, .. }, "nitidez") => {
+                    self.prof.nitidez = *on;
                     save = true;
                 }
                 (Row::Switch { on, .. }, "battery") => {

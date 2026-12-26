@@ -1867,6 +1867,10 @@ impl App {
                 });
             }
         }
+        if cfg!(windows) {
+            changed |= ui.checkbox(&mut self.prof.nitidez, tx!("Más nitidez con poca red (en pruebas)", "Sharper picture on slow networks (testing)")).changed();
+            help(ui, tx!("Si la red va justa, la imagen de otro PC se ve más definida. Se aplica la próxima vez que te conectes; los dos PCs necesitan la última versión.", "When the network struggles, the picture from another PC looks sharper. Applies the next time you connect; both PCs need the latest version."));
+        }
         changed |= ui.checkbox(&mut self.prof.battery_saver, tx!("Ahorro con batería", "Battery saver")).changed();
         help(ui, tx!("Si este portátil está desenchufado, baja la calidad para que la batería dure más. Al enchufarlo vuelve sola.", "When this laptop is unplugged, quality drops so the battery lasts longer. It goes back when plugged in."));
         if self.prof.battery_saver {
