@@ -23,6 +23,10 @@ on:
         description: "Prototipo «Esqueleto y Detalle»: el PC1 pide el esqueleto y mide 15 s sin pintarlo y 15 s pintándolo"
         type: boolean
         default: false
+      por_servidor:
+        description: "Solo el PC1 y el PC2, obligados a pasar por el relay del servidor (coturn), más de 12 min"
+        type: boolean
+        default: false
       sin_pc2:
         description: "El anfitrión no es el PC2 sino otro PC que se lanza aparte con la misma clave (p. ej. pcvia con un juego de verdad)"
         type: boolean
@@ -133,7 +137,7 @@ jobs:
     needs: preparar
     if: ${{ !inputs.sin_pc2 }}
     runs-on: [self-hosted, windows, puente]
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
@@ -166,8 +170,9 @@ jobs:
           }
           Get-NetConnectionProfile | ForEach-Object { Write-Host "red del PC2: $($_.InterfaceAlias) · perfil $($_.NetworkCategory)" }
           if ("${{ inputs.clavado }}" -eq "true") { $env:PUENTE_PRUEBA_CLAVADO = "1" }
+          if ("${{ inputs.por_servidor }}" -eq "true") { $env:PUENTE_PRUEBA_TURN = "1" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList "--en-sesion", "--cruzada-pc2", "$base\salida", "$base\bin\juego-prueba.exe", $key -PassThru -NoNewWindow
-          if (-not $p.WaitForExit(960000)) { $p.Kill(); Write-Host "::warning::la prueba no acaba en 16 min" }
+          if (-not $p.WaitForExit($(if ($env:PUENTE_PRUEBA_TURN) { 1380000 } else { 960000 }))) { $p.Kill(); Write-Host "::warning::la prueba no acaba a tiempo" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
           Get-Content "$base\salida\informe.md" -ErrorAction SilentlyContinue
@@ -180,7 +185,7 @@ jobs:
     name: PC1 · se conecta al PC2
     needs: preparar
     runs-on: [puente-pc1]
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write   # (la Release de la actualización está en borrador: con «read» da 404)
     steps:
@@ -223,6 +228,7 @@ jobs:
           if ("${{ inputs.video }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; $env:PUENTE_PRUEBA_FILM = "1"; Remove-Item Env:PUENTE_PRUEBA_FOTOS_ESQ -ErrorAction SilentlyContinue; Write-Host "juego con vídeo de verdad: se graba lo que se pinta" }
           if ("${{ inputs.grande }}" -eq "true") { $env:PUENTE_PRUEBA_GRANDE = "1"; Remove-Item Env:PUENTE_PRUEBA_FILM -ErrorAction SilentlyContinue }
           if ("${{ inputs.sin_pc2 }}" -eq "true") { $env:PUENTE_MEDIR_SIEMPRE = "1"; Write-Host "anfitrión aparte (juego de verdad): se mide aunque no se reconozca el juego" }
+          if ("${{ inputs.por_servidor }}" -eq "true") { $env:PUENTE_PRUEBA_TURN = "1"; Write-Host "PC1 obligado a ir por el relay del servidor" }
           $perd = "$env:PERDIDAS"
           if ("${{ inputs.perdidas_ord }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ORDENES = "${{ inputs.perdidas_ord }}" }
           if ("${{ inputs.perdidas_esq }}" -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_ESQUELETO = "${{ inputs.perdidas_esq }}" }
@@ -237,7 +243,7 @@ jobs:
           if ("${{ inputs.medir_s }}" -match '^[0-9]+$') { $env:PUENTE_PRUEBA_MEDIR_S = "${{ inputs.medir_s }}" }
           if ($perd -match '^[0-9.]+(,[0-9.]+)?$') { $env:PUENTE_PERDIDA_DETALLE = $perd; Write-Host "PC1 con pérdidas provocadas: $perd" }
           $p = Start-Process -FilePath "$base\bin\puente.exe" -ArgumentList (@("--en-sesion", "--cruzada-pc1", "$base\salida", $(if ("${{ inputs.internet }}" -eq "true") { "internet" } else { "${{ needs.preparar.outputs.ip }}" }), $key) + $extra) -PassThru -NoNewWindow
-          if (-not $p.WaitForExit(840000)) { $p.Kill(); Write-Host "::warning::el PC1 no acaba en 14 min" }
+          if (-not $p.WaitForExit($(if ($env:PUENTE_PRUEBA_TURN) { 1320000 } else { 840000 }))) { $p.Kill(); Write-Host "::warning::el PC1 no acaba a tiempo" }
           Get-Process juego-prueba -ErrorAction SilentlyContinue | Stop-Process -Force
           netsh advfirewall firewall delete rule name="Puente prueba cruzada" | Out-Null
           Get-Content "$base\bin\prueba-cruzada-pc1.log" -Tail 40 -ErrorAction SilentlyContinue

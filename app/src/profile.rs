@@ -200,6 +200,9 @@ pub struct Profile {
     /// Calidad según el juego (competitivo / normal / tranquilo).
     #[serde(default = "default_true")]
     pub auto_quality: bool,
+    /// Más nitidez con poca red (en pruebas): esqueleto, nitidez y losetas al ver otro PC.
+    #[serde(default)]
+    pub nitidez: bool,
     /// Compartir este PC (No = nadie puede conectarse; los que estén, salen).
     #[serde(default = "default_true")]
     pub sharing: bool,
@@ -268,6 +271,7 @@ impl Default for Profile {
             pc_quality: HashMap::new(),
             pc_mode: HashMap::new(),
             auto_quality: true,
+            nitidez: false,
             game_quality: HashMap::new(),
         }
     }

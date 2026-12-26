@@ -187,7 +187,7 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     if ready.is_some() {
         let mut children = Vec::new();
         let mac = MAC.load(std::sync::atomic::Ordering::SeqCst);
-        let names: &[&str] = if cross.is_some() { &["pc1b", "pc1c"] } else { &["pc1a", "pc1b", "pc1c"] };
+        let names: &[&str] = if turn_only() { &[] } else if cross.is_some() { &["pc1b", "pc1c"] } else { &["pc1a", "pc1b", "pc1c"] };
         for &name in names {
             let mut c = Command::new(&exe);
             c.arg("--prueba-cliente").arg(out).arg(name);
@@ -217,7 +217,7 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
         if cross.is_some() {
             // el pc1a del PC1 de verdad: deja su resultado aquí al acabar
             let t = Instant::now();
-            let fin = wait_flag(out, "pc1-fin", 480);
+            let fin = wait_flag(out, "pc1-fin", if turn_only() { 1080 } else { 480 });
             let res: Vec<Step> = std::fs::read(out.join("pc1a").join("resultado.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
             if !fin || res.is_empty() {
                 steps.push(Step { role: "pc1a".into(), step: "el PC1 de verdad deja su resultado".into(), ok: false, detail: if fin { "vacío".into() } else { "no ha llegado (¿el PC1 no llegó a conectarse?)".into() }, secs: t.elapsed().as_secs_f32() });
@@ -232,7 +232,9 @@ fn run_with(out: &Path, game_exe: &Path, cross: Option<&str>) -> Result<bool> {
     // J4: historial de partidas en el PC2
     let hist: Vec<serde_json::Value> = std::fs::read(out.join("pc2").join("appdata").join("Puente").join("partidas.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
     let with_b = hist.iter().any(|r| r["players"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str().is_some_and(|x| x.contains("zzprueba-b")))));
-    steps.push(Step { role: "pc2".into(), step: "historial: guarda las partidas con quién jugó".into(), ok: with_b, detail: format!("{} partidas", hist.len()), secs: started.elapsed().as_secs_f32() });
+    if !turn_only() {
+        steps.push(Step { role: "pc2".into(), step: "historial: guarda las partidas con quién jugó".into(), ok: with_b, detail: format!("{} partidas", hist.len()), secs: started.elapsed().as_secs_f32() });
+    }
     // ¿Sigue vivo el PC2? (si se cerró de golpe, decirlo)
     match host.try_wait() {
         Ok(Some(st)) => steps.push(Step { role: "pc2".into(), step: "seguir funcionando hasta el final".into(), ok: false, detail: format!("se cerró de golpe ({st})"), secs: started.elapsed().as_secs_f32() }),
@@ -654,6 +656,28 @@ pub fn client(out: &Path, name: &str) -> Result<()> {
     std::process::exit(0);
 }
 
+/// `PUENTE_PRUEBA_TURN=1`: la partida va obligada por el relay del servidor (coturn) y dura más de
+/// 10 min, para cruzar todas sus renovaciones: permisos (4 min), reserva (5), canales (8) y clave de
+/// sesión (10). Solo juegan el PC1 y el PC2: sin los otros jugadores ni el resto de pasos.
+pub fn turn_only() -> bool {
+    std::env::var("PUENTE_PRUEBA_TURN").is_ok_and(|v| v == "1")
+}
+
+/// 12 tramos de 1 min: en cada uno tiene que llegar vídeo y, al acabar, una tecla al juego.
+fn turn_steps(c: &mut Client, out: &Path) {
+    for i in 1..=12 {
+        crate::client::test_measure_start();
+        std::thread::sleep(Duration::from_secs(60));
+        let m = crate::client::test_measure_stop();
+        c.check(&format!("por el servidor: vídeo, minuto {i}"), m.as_ref().map_or(0, |m| m.frames()) > 0, m.map(|m| m.report()).unwrap_or_default());
+        let before = game_log_lines(out).len();
+        t_input(InputEvent::Key { scancode: 0x1E, down: true });
+        t_input(InputEvent::Key { scancode: 0x1E, down: false });
+        let got = wait_for(Duration::from_secs(6), || key_arrived(out, before, 65).then_some(()));
+        c.check(&format!("por el servidor: tecla, minuto {i}"), got.is_some(), "");
+    }
+}
+
 /// `PUENTE_PRUEBA_LATIDO=ms`: tramos alternos sin y con el latido (4 de cada), con la llegada de cada
 /// paquete apuntada en «red.csv». Para saber si los parones con datos del móvil son la radio, que se
 /// duerme entre imágenes. (Sin pintar el esqueleto: se mide lo que llega.)
@@ -758,7 +782,14 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         if !c.check(&format!("conectar a mi PC sin emparejar{tag}"), conn.is_ok(), conn.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default()) {
             return Ok(());
         }
-        let s = run_session(conn?);
+        let conn = conn?;
+        if turn_only() {
+            let path = conn.transport.path();
+            if !c.check("por el servidor: la ruta es el relay", matches!(path, Some(crate::ice::Path::Relay(_))), if path.is_some() { "" } else { "sin ruta" }) {
+                return Ok(());
+            }
+        }
+        let s = run_session(conn);
         let game = wait_for(Duration::from_secs(20), || s.shared.lock().unwrap().games.iter().find(|g| g.name == GAME_NAME).cloned());
         let n = s.shared.lock().unwrap().games.len();
         if !c.check(&format!("recibir la biblioteca{tag}"), game.is_some(), format!("{n} juegos")) {
@@ -775,6 +806,14 @@ fn owner_steps(c: &mut Client, out: &Path) -> Result<()> {
         let ratio = wait_for(Duration::from_secs(20), || t_shot(&shot).filter(|&r| r > 0.25));
         let last = t_shot(&shot).unwrap_or(0.0);
         c.check(&format!("ver el juego en el PC1{tag}"), ratio.is_some(), format!("{:.0} % de la imagen es el juego · {}", ratio.unwrap_or(last) * 100.0, t_stats()));
+        if turn_only() {
+            turn_steps(c, out);
+            s.shared.lock().unwrap().quit = true;
+            let closed = wait_for(Duration::from_secs(15), || game_log_lines(out).iter().any(|x| x == "Q").then_some(()));
+            c.check("desconectar cierra el juego", closed.is_some(), "");
+            wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
+            return Ok(());
+        }
         // (con un juego de verdad en el anfitrión no hay fondo de color que reconocer: se mide igual,
         // tras dejarle 20 s para cargar)
         let real = std::env::var("PUENTE_MEDIR_SIEMPRE").is_ok_and(|v| v == "1");
@@ -1660,7 +1699,7 @@ pub fn cross_pc1(out: &Path, ip: &str, key: &str) -> Result<bool> {
         let _ = std::fs::write(out.join("sync").join("pc1-mac"), "1");
     }
     let mut child = c.spawn().context("no se pudo abrir el pc1a")?;
-    let done = wait_for(Duration::from_secs(if std::env::var_os("PUENTE_PRUEBA_RECONEXIONES").is_some() || std::env::var_os("PUENTE_PRUEBA_LATIDO").is_some() { 660 } else { 420 }), || child.try_wait().ok().flatten());
+    let done = wait_for(Duration::from_secs(if turn_only() { 960 } else if std::env::var_os("PUENTE_PRUEBA_RECONEXIONES").is_some() || std::env::var_os("PUENTE_PRUEBA_LATIDO").is_some() { 660 } else { 420 }), || child.try_wait().ok().flatten());
     if done.is_none() {
         let _ = child.kill();
     }

@@ -721,6 +721,12 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         "auto" => vec!["h264".into()],
         c => vec![c.to_string()],
     };
+    let (skel, sharp, tiles) = (skel_wanted(), sharp_wanted(), tiles_wanted());
+    ASKED_SHARP.store(sharp, Ordering::Relaxed);
+    ASKED_TILES.store(tiles, Ordering::Relaxed);
+    if skel || sharp {
+        info!("más nitidez con poca red: activada (esqueleto {skel} · nitidez {sharp} · losetas {tiles})");
+    }
     let hello = Hello {
         version: net::PROTO_VERSION,
         width: res.0,
@@ -732,9 +738,9 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         build: crate::update::BUILD,
         kbd: crate::win::kbd::current_klid(),
         relay: true,
-        skel: skel_wanted(),
-        sharp: sharp_wanted(),
-        tiles: tiles_wanted(),
+        skel,
+        sharp,
+        tiles,
     };
     ASKED_H.store(res.1, Ordering::Relaxed);
     info!("conectado con «{}»; pidiendo {}x{} {} fps {} Mbps {}", conn.peer_name, res.0, res.1, args.fps, args.mbps, codecs.join("/"));
@@ -1400,7 +1406,7 @@ fn net_loop(
                     }
                 }
             }
-            kind::TILE | kind::TILE_STATE if tiles_wanted() => {
+            kind::TILE | kind::TILE_STATE if ASKED_TILES.load(Ordering::Relaxed) => {
                 if let Some((u, ack)) = tiles.push(k, payload, net::mono_us()) {
                     let _ = render.send(RenderMsg::Tiles(u));
                     tx.lock().unwrap().seal(kind::TILE_ACK, &ack, &mut out);
@@ -1953,7 +1959,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     decoder = Some(Decoder::new(hw.as_ref(), &cfg.codec)?);
                     skel_dec = None;
                     skel_img = None;
-                    if sharp_wanted()
+                    if ASKED_SHARP.load(Ordering::Relaxed)
                         && let AnyRenderer::Gpu(r) = &mut renderer
                     {
                         r.fps = cfg.fps;
@@ -3003,18 +3009,23 @@ fn update_title(hwnd: HWND) {
 // ---------------------------------------------------------------- autoprueba
 
 /// Autoprueba en marcha (PC1 y PC2 en el mismo Windows de GitHub).
-/// Prototipo «Esqueleto y Detalle» (opción oculta): `PUENTE_ESQUELETO=1` o el archivo
-/// `C:\ProgramData\Puente\esqueleto`.
+/// «Esqueleto y Detalle»: con «Más nitidez con poca red» (Ajustes › Jugar), `PUENTE_ESQUELETO=1` o el
+/// archivo `C:\ProgramData\Puente\esqueleto`.
 pub fn skel_wanted() -> bool {
-    std::env::var("PUENTE_ESQUELETO").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("esqueleto").exists())
+    crate::profile::profile_cached().nitidez || std::env::var("PUENTE_ESQUELETO").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("esqueleto").exists())
 }
 
 /// El alto de vídeo pedido al conectar (para saber cuánto se ha encogido).
 static ASKED_H: AtomicU32 = AtomicU32::new(0);
 
-/// Prototipo «nitidez» (opción oculta): `PUENTE_NITIDEZ=1` o el archivo `C:\ProgramData\Puente\nitidez`.
+/// Lo que se pidió al conectar: cambiar el ajuste a mitad de partida no toca la conexión en marcha.
+static ASKED_SHARP: AtomicBool = AtomicBool::new(false);
+static ASKED_TILES: AtomicBool = AtomicBool::new(false);
+
+/// Nitidez: con «Más nitidez con poca red» (Ajustes › Jugar), `PUENTE_NITIDEZ=1` o el archivo
+/// `C:\ProgramData\Puente\nitidez`.
 pub fn sharp_wanted() -> bool {
-    std::env::var("PUENTE_NITIDEZ").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("nitidez").exists())
+    crate::profile::profile_cached().nitidez || std::env::var("PUENTE_NITIDEZ").is_ok_and(|v| v == "1") || crate::store::service_dir().parent().is_some_and(|d| d.join("nitidez").exists())
 }
 
 /// Losetas: van con la nitidez (`PUENTE_LOSETAS=0` las quita, para comparar).

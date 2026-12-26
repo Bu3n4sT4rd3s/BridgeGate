@@ -612,6 +612,9 @@ pub fn connect_owner(store: &Store, server: &ServerInfo, join: &crate::account::
 }
 
 fn connect_with(store: &Store, server: &ServerInfo, host_id: &str, host_noise: &str, host_name: &str, auth: Ctrl, force_relay: bool) -> Result<Connected> {
+    // (prueba cruzada «por el servidor»: ver `autoprueba::turn_only`)
+    #[cfg(windows)]
+    let force_relay = force_relay || crate::autoprueba::turn_only();
     let id = store.identity()?;
     let mut cs = ClientSig::open(server, host_id)?;
     let (ini, ik1) = IkInitiator::start(&id.noise_private()?, &B64.decode(host_noise)?, &Hello { name: id.name.clone(), version: PROTO_VERSION })?;
