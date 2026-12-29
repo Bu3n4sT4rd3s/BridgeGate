@@ -12,6 +12,9 @@ use std::{
 use tracing::{debug, warn};
 
 const ALLOC_REFRESH: Duration = Duration::from_secs(300); // la reserva dura 600 s
+/// Con la ruta directa en uso, al servidor solo se le habla cada varios minutos, y muchos routers olvidan antes
+/// el puerto: el siguiente paquete sale por otro y la reserva (la ruta de repuesto) deja de valer.
+const KEEP: Duration = Duration::from_secs(20);
 const PERM_REFRESH: Duration = Duration::from_secs(240); // los permisos duran 300 s
 const CHANNEL_REFRESH: Duration = Duration::from_secs(480); // los canales duran 600 s
 
@@ -36,6 +39,9 @@ pub struct TurnClient {
     permissions: HashMap<IpAddr, Instant>,
     pending: HashMap<[u8; 12], Pending>,
     last_alloc_refresh: Instant,
+    last_keep: Instant,
+    /// El servidor ya no conoce la reserva (437): no se sigue pidiendo nada.
+    gone: bool,
 }
 
 fn txid() -> [u8; 12] {
@@ -116,6 +122,8 @@ impl TurnClient {
                             permissions: HashMap::new(),
                             pending: HashMap::new(),
                             last_alloc_refresh: Instant::now(),
+                            last_keep: Instant::now(),
+                            gone: false,
                         });
                     }
                     match p.error_code() {
@@ -241,6 +249,11 @@ impl TurnClient {
                         self.send_request(sock, what);
                     }
                 }
+                Some(437) => {
+                    if !std::mem::replace(&mut self.gone, true) {
+                        warn!("la ruta de repuesto por el servidor ya no vale (reserva perdida)");
+                    }
+                }
                 code => warn!("petición TURN rechazada (error {code:?})"),
             },
             _ => {}
@@ -250,6 +263,14 @@ impl TurnClient {
 
     /// Mantener vivos reserva, permisos y canales. Llamar a menudo (es barato).
     pub fn maintain(&mut self, sock: &UdpSocket) {
+        if self.gone {
+            return;
+        }
+        if self.last_keep.elapsed() > KEEP {
+            self.last_keep = Instant::now();
+            let m = Msg::new(stun::BINDING, stun::CLASS_REQUEST, txid());
+            let _ = sock.send_to(m.bytes(), to_sock_addr(sock, self.server));
+        }
         if self.last_alloc_refresh.elapsed() > ALLOC_REFRESH {
             self.last_alloc_refresh = Instant::now();
             self.send_request(sock, Pending::Refresh(600));

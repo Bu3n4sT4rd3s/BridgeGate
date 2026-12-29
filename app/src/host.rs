@@ -2678,6 +2678,10 @@ struct Sink {
     /// Últimos frames enviados con su número en NVENC (para recuperar sin keyframe).
     sent_ts: std::collections::VecDeque<(u32, u64)>,
     last_rfi: Option<(u32, u8)>,
+    /// El próximo frame ya no usa lo que este invitado perdió: se le marca como de recuperación.
+    recovering: bool,
+    /// Última clave que se le envió (número y cuándo).
+    last_key: Option<(u32, Instant)>,
     /// Bytes realmente enviados desde el último informe (para distinguir "red llena" de "nada que enviar").
     sent_bytes: u64,
     sent_t: Instant,
@@ -2699,6 +2703,13 @@ struct Sink {
 }
 
 impl Sink {
+    /// Se le acaba de enviar una clave y aún no ha podido llegarle: otra no arregla nada y, con la red
+    /// llena, la llena más (en un corte se mandaban hasta 10 en 5 s).
+    fn key_on_the_way(&self) -> bool {
+        let delay = self.last.0.max(self.sec.0 as f64 / 1000.0).clamp(0.0, 550.0);
+        self.last_key.is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(150 + delay as u64))
+    }
+
     fn new(transport: Arc<Transport>, tx: Arc<Mutex<Crypto>>, shared: Arc<Shared>, hello: Hello, exit: Arc<SinkExit>) -> Self {
         let (w, h, fps) = share_key(&hello);
         let mut rc = RateController::new(hello.bitrate_kbps.clamp(500, 150_000), (w, h), fps, Instant::now());
@@ -2716,6 +2727,8 @@ impl Sink {
             exit,
             sent_ts: Default::default(),
             last_rfi: None,
+            recovering: false,
+            last_key: None,
             sent_bytes: 0,
             sent_t: Instant::now(),
             since: Instant::now(),
@@ -2897,6 +2910,7 @@ impl Relaying {
             if s.id == l.follower && s.relayed {
                 s.relayed = false;
                 s.last_rfi = None;
+                s.last_key = None;
                 s.shared.idr.store(true, Ordering::SeqCst); // (otra vez directo: empieza con keyframe)
             }
         }
@@ -2947,6 +2961,7 @@ impl Relaying {
                             }
                         }
                         // (desde ya, el seguidor lo recibe del otro: empieza con keyframe)
+                        sinks[0].last_key = None;
                         sinks[0].shared.idr.store(true, Ordering::SeqCst);
                         info!("reenvío: un invitado recibe ahora el vídeo a través de otro (menos subida para este PC)");
                     }
@@ -3778,16 +3793,21 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
         let mut idr = first;
         why[0] += first as u64;
         for sk in sinks.iter() {
-            let asked = sk.shared.idr.swap(false, Ordering::SeqCst);
+            let mut asked = sk.shared.idr.swap(false, Ordering::SeqCst);
+            if asked && !first && sk.key_on_the_way() {
+                sk.shared.idr.store(true, Ordering::SeqCst); // (en un momento, si la sigue pidiendo)
+                asked = false;
+            }
             why[1] += (asked && !idr) as u64;
             idr |= asked;
         }
         // Recuperación sin keyframe: que NVENC deje de usar el frame perdido (y lo que salió de él)
         // y el siguiente se apoye en uno que el PC1 sí tiene. Si es demasiado viejo, keyframe.
-        // (con varios invitados, una sola vez para todos: lo invalidado se acumula, así que el
-        // frame de recuperación solo usa frames que tienen todos)
-        let mut recovery = false;
+        // (con varios invitados, una sola vez para todos; pero solo se marca como de recuperación a
+        // quien ya la pidió: otro puede haber perdido algo anterior que aquí aún no se sabe, y si diera
+        // por buena esta imagen pintaría sobre una que no tiene —todo gris— hasta la siguiente clave)
         let mut invalid: Vec<u64> = Vec::new();
+        let mut asked_by: Vec<usize> = Vec::new();
         let dpb = enc.dpb() as u64;
         let relay = relaying.active();
         // (a quien recibe a través de otro le llega la numeración de ese otro)
@@ -3805,12 +3825,16 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             {
                 sinks[k].last_rfi = Some((lost, attempt));
                 let sent_ts = &sinks[if sinks[k].relayed { relay_i.unwrap_or(k) } else { k }].sent_ts;
-                let from = sent_ts.iter().position(|&(id, _)| id == lost);
-                match from {
-                    Some(i) if enc.rfi() && i > 0 && enc.last_ts().saturating_sub(sent_ts[i - 1].1) + 1 < dpb => {
-                        invalid.extend(sent_ts.iter().skip(i).map(|&(_, t)| t));
+                // (los de la cadena de reenvío reciben los mismos paquetes, con la misma marca)
+                let chain = relay_i.is_some_and(|r| sinks[k].relayed || r == k);
+                match net::rfi_invalid(sent_ts, lost, enc.last_ts(), dpb, chain).filter(|_| enc.rfi()) {
+                    Some(v) => {
+                        invalid.extend(v);
+                        asked_by.push(if sinks[k].relayed { relay_i.unwrap_or(k) } else { k });
                     }
-                    _ => {
+                    // (la clave que lo arregla ya va de camino)
+                    None if sinks[k].key_on_the_way() && sinks[k].last_key.is_some_and(|(id, _)| newer_id(id, lost)) => {}
+                    None => {
                         why[2] += !idr as u64;
                         idr = true;
                         info!("red: pérdida demasiado vieja para recuperarla sin keyframe (frame {lost})");
@@ -3822,7 +3846,9 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             invalid.sort_unstable();
             invalid.dedup();
             if enc.invalidate(&invalid) {
-                recovery = true;
+                for k in asked_by {
+                    sinks[k].recovering = true;
+                }
             } else {
                 why[3] += 1;
                 idr = true;
@@ -4011,14 +4037,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
         out_kbps = out_kbps * 0.9 + 0.1 * (frame_bits as f64 * (fps / decision.fps_div) as f64 / 1000.0);
         for p in packets {
             n_bytes += p.data.len() as u64;
-            let flags = if p.key {
-                net::FLAG_KEY
-            } else if std::mem::take(&mut recovery) {
-                n_rec += 1;
-                net::FLAG_RECOVERY
-            } else {
-                0
-            };
+            n_rec += (!p.key && sinks.iter().any(|s| s.recovering)) as u64;
             // (FEC de la cadena de reenvío: lo que necesite el peor de ella)
             let chain_fec = relay.as_ref().map(|(r, _)| {
                 sinks.iter().filter(|s| s.id == *r || s.relayed).fold((0, 0), |a, s| (a.0.max(s.decision.fec_pct), a.1.max(s.decision.fec_min)))
@@ -4038,6 +4057,18 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 let (fec_pct, fec_min) = match (group, chain_fec) {
                     (Some(_), Some(f)) => f,
                     _ => (sk.decision.fec_pct, sk.decision.fec_min),
+                };
+                let rec = std::mem::take(&mut sk.recovering);
+                if p.key {
+                    sk.last_key = Some((id, Instant::now()));
+                    sk.shared.idr.store(false, Ordering::SeqCst); // (lo que pidió antes ya va aquí)
+                }
+                let flags = if p.key {
+                    net::FLAG_KEY
+                } else if rec {
+                    net::FLAG_RECOVERY
+                } else {
+                    0
                 };
                 let frags = net::fragment_min(id, flags, capture_us, enc_us, &p.data, fec_pct, fec_min as usize);
                 let bytes = frags.iter().map(|f| f.len() as u64).sum::<u64>();

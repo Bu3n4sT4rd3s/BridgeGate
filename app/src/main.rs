@@ -72,6 +72,23 @@ uso:
   puente --cliente [ID_PC2] [--res ANCHOxALTO] [--fps N] [--mbps N] [--codec auto|h264|hevc] [--relay]
   (o sin opciones, para ver el menú)";
 
+/// Hay otra ventana de Bridge;Gate abierta y esta es un doble clic más (no una que la sustituye al actualizar).
+#[cfg(windows)]
+fn already_open() -> bool {
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let plain = std::env::args().skip(1).all(|a| matches!(a.as_str(), "--sin-actualizar" | "--segundo-plano" | "--host"));
+    if !plain || std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() || std::env::var_os("PUENTE_REABIERTA").is_some() {
+        return false;
+    }
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Local\\PuenteVentana")) } {
+        Ok(h) => {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(h) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 fn init_logging() {
     use tracing_subscriber::{Layer, filter::Targets, fmt, layer::SubscriberExt, util::SubscriberInitExt};
     // Solo nuestros mensajes (INFO+); de las librerías, solo avisos y errores.
@@ -80,7 +97,12 @@ fn init_logging() {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| ".".into());
-    let name = std::env::var("PUENTE_LOG_NAME").unwrap_or_else(|_| "puente.log".into());
+    let mut name = std::env::var("PUENTE_LOG_NAME").unwrap_or_else(|_| "puente.log".into());
+    // (Bridge;Gate ya está abierto: esta copia solo le dice que se enseñe; vaciaría el registro en marcha)
+    #[cfg(windows)]
+    if name == "puente.log" && already_open() {
+        name = "puente-segunda.log".into();
+    }
     // (el agente se abre y se cierra a menudo: su log y el del servicio se acumulan)
     let path = dir.join(&name);
     let file = if name.contains("agente") || name.contains("servicio") {
@@ -121,7 +143,9 @@ fn init_logging() {
                 let _ = writeln!(f, "—— registro nuevo ——");
             }
         }
-        f
+        drop(f);
+        // (siempre al final: si otro proceso lo vacía, no queda un hueco de ceros delante)
+        std::fs::OpenOptions::new().append(true).open(&path).ok()
     };
     // Sin consola (la ventana normal): lo que Rust escribe al caerse (desbordamiento de pila…)
     // va a un archivo, que se mira al abrir la próxima vez.
@@ -130,7 +154,7 @@ fn init_logging() {
         use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, SetStdHandle};
         let h = GetStdHandle(STD_ERROR_HANDLE);
         let has = h.as_ref().is_ok_and(|h| !h.is_invalid() && !h.0.is_null());
-        if !has && !name.contains("agente") && !name.contains("servicio") {
+        if !has && !name.contains("agente") && !name.contains("servicio") && !name.contains("segunda") {
             if let Ok(f) = std::fs::File::create(dir.join("puente-stderr.txt")) {
                 use std::os::windows::io::IntoRawHandle;
                 let _ = SetStdHandle(STD_ERROR_HANDLE, windows::Win32::Foundation::HANDLE(f.into_raw_handle()));

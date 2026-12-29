@@ -1032,6 +1032,20 @@ impl Recovery {
     }
 }
 
+/// Lo que el codificador debe dejar de usar para que quien perdió `lost` pueda seguir sin keyframe.
+/// `sent`: (número, marca del codificador) de lo enviado; `dpb`: cuántas referencias guarda. None: demasiado
+/// viejo. `deep` (varios que reciben los mismos paquetes, con la misma marca de recuperación): todo lo que
+/// se pueda hacia atrás, por si otro de ellos perdió algo anterior y su petición aún no ha llegado.
+pub fn rfi_invalid(sent: &std::collections::VecDeque<(u32, u64)>, lost: u32, last_ts: u64, dpb: u64, deep: bool) -> Option<Vec<u64>> {
+    // (tiene que quedar una anterior que el que la pide aún guarde)
+    let ok = |i: usize| i > 0 && last_ts.saturating_sub(sent[i - 1].1) + 1 < dpb;
+    let mut i = sent.iter().position(|&(id, _)| id == lost).filter(|&i| ok(i))?;
+    while deep && ok(i - 1) {
+        i -= 1;
+    }
+    Some(sent.iter().skip(i).map(|&(_, t)| t).collect())
+}
+
 /// `a` es posterior a `b` (con vuelta de contador).
 fn newer(a: u32, b: u32) -> bool {
     a != b && a.wrapping_sub(b) < u32::MAX / 2
@@ -1551,6 +1565,62 @@ mod tests {
         assert!(!r.waiting_key());
         assert_eq!(rec.poll(&mut r, 1200), Ask::Nothing);
         assert_eq!(r.push(&fragment(7, false, 0, 0, b"p", 0)[0]), Reassembled::Frame);
+    }
+
+    /// Dos invitados con el mismo vídeo pierden casi a la vez: el B el 4 y el A el 6, y la petición del A
+    /// llega antes. Devuelve si el B ha acabado decodificando algo que se apoya en lo que no tiene.
+    fn dos_pierden_a_la_vez(only_who_asked: bool, deep: bool) -> bool {
+        let mut b = Reassembler { rfi: true, ..Default::default() };
+        let mut rec = Recovery::default();
+        let mut sent = VecDeque::new();
+        let mut has = std::collections::HashSet::new(); // (lo que el B ha podido decodificar bien)
+        let mut broken = false;
+        let mut push = |b: &mut Reassembler, sent: &mut VecDeque<(u32, u64)>, id: u32, reference: u32, flags: u8| {
+            sent.push_back((id, id as u64));
+            if id == 4 {
+                return; // (perdido)
+            }
+            if b.push(&fragment_min(id, flags, 0, 0, b"p", 0, 0)[0]) == Reassembled::Frame {
+                if id == 1 || has.contains(&reference) {
+                    has.insert(id);
+                } else {
+                    broken = true;
+                }
+            }
+        };
+        push(&mut b, &mut sent, 1, 0, FLAG_KEY);
+        for id in 2..=5 {
+            push(&mut b, &mut sent, id, id - 1, 0);
+        }
+        assert_eq!(rec.poll(&mut b, 1000), Ask::Rfi(4, 0));
+        push(&mut b, &mut sent, 6, 5, 0);
+        push(&mut b, &mut sent, 7, 6, 0);
+        // la petición del A (perdió el 6): el 8 se apoya en la última que no se ha invalidado
+        let inv = rfi_invalid(&sent, 6, 7, 16, deep).unwrap();
+        let reference = inv[0] as u32 - 1;
+        push(&mut b, &mut sent, 8, reference, if only_who_asked { 0 } else { FLAG_RECOVERY });
+        push(&mut b, &mut sent, 9, 8, 0);
+        // la del B
+        let inv = rfi_invalid(&sent, 4, 9, 16, false).unwrap();
+        push(&mut b, &mut sent, 10, inv[0] as u32 - 1, FLAG_RECOVERY);
+        assert!(!b.waiting_key(), "al final se recupera");
+        broken
+    }
+
+    #[test]
+    fn la_recuperacion_de_otro_no_vale() {
+        assert!(dos_pierden_a_la_vez(false, false), "como era: el B pinta sobre una imagen que no tiene");
+        assert!(!dos_pierden_a_la_vez(true, false), "solo se marca a quien la pidió");
+        assert!(!dos_pierden_a_la_vez(false, true), "cadena de reenvío: misma marca para todos, pero más atrás");
+    }
+
+    #[test]
+    fn invalidar_deja_una_referencia_que_se_guarda() {
+        let sent: VecDeque<(u32, u64)> = (1..=20).map(|i| (i + 100, i as u64)).collect();
+        assert_eq!(rfi_invalid(&sent, 118, 20, 5, false), Some(vec![18, 19, 20]));
+        assert_eq!(rfi_invalid(&sent, 118, 20, 6, true), Some(vec![17, 18, 19, 20]));
+        assert_eq!(rfi_invalid(&sent, 110, 20, 5, false), None, "demasiado vieja");
+        assert_eq!(rfi_invalid(&sent, 101, 20, 64, true), None, "no queda ninguna anterior");
     }
 
     #[test]
