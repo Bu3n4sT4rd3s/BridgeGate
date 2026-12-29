@@ -24,7 +24,7 @@ services:
       - ./actualizaciones:/actualizaciones:ro
 
   coturn:
-    image: coturn/coturn:4.7
+    image: coturn/coturn:4.19.2-r0-debian@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
     container_name: puente-coturn
     network_mode: host          # rango UDP de relay sin NAT de Docker (menos latencia)
     restart: unless-stopped

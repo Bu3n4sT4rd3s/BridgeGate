@@ -63,7 +63,30 @@ pub struct RateController {
     last_restore: Option<Instant>,
     /// Desde cuándo llega bastante menos de lo que se envía.
     short_since: Option<Instant>,
+    /// Lo que entrega la red de media cuando va bien (lenta).
+    usual_kbps: f64,
+    cut: Option<Cut>,
+    /// Última vuelta rápida, y hasta cuándo no se intenta otra (la última salió mal).
+    came_back: Option<Instant>,
+    no_fast_until: Option<Instant>,
 }
+
+/// Corte de la red en curso: cuándo empezó, a cuánto se iba antes, desde cuándo vuelve a ir limpia y si
+/// ya se ha probado con parte de lo de antes.
+struct Cut {
+    since: Instant,
+    before: f64,
+    calm: Option<Instant>,
+    tried: bool,
+}
+
+/// Lo que puede durar un corte para volver deprisa a lo de antes: una Wi-Fi que se corta 2-4 s y sigue
+/// igual de bien no ha perdido ancho de banda, y subir poco a poco eran unos 25 s viéndose borroso.
+const CUT: Duration = Duration::from_secs(12);
+/// Cuánto tiene que ir limpia antes de cada paso (primero a un 40 % de lo de antes, luego al 75 %).
+const CUT_CALM: Duration = Duration::from_millis(800);
+/// Si al volver deprisa la red se llena otra vez, era ancho de banda de verdad: no se repite en un rato.
+const CUT_RETRY: Duration = Duration::from_secs(90);
 
 /// Lo que puede durar un pico suelto antes de tomarlo por falta de ancho de banda.
 const SPIKE: Duration = Duration::from_millis(1200);
@@ -110,6 +133,10 @@ impl RateController {
             spike: None,
             last_restore: None,
             short_since: None,
+            usual_kbps: 0.0,
+            cut: None,
+            came_back: None,
+            no_fast_until: None,
         }
     }
 
@@ -198,6 +225,18 @@ impl RateController {
         let severe = qd_ms > 40.0 || loss_q > 0.15;
         // (pérdidas sin cola: la Wi-Fi; bajar el bitrate no las arregla, el FEC sí)
         let mild = qd_ms > 20.0 || loss_q > 0.06;
+        let clean = qd_ms < 15.0 && !short && fb.received > 0 && fb.lost * 50 <= fb.received + fb.lost;
+        if severe && (self.cut.as_ref().is_some_and(|c| c.tried) || self.came_back.is_some_and(|t| now - t < Duration::from_secs(8))) {
+            self.no_fast_until = Some(now + CUT_RETRY);
+            self.came_back = None;
+            self.cut = None;
+        } else if severe && self.cut.is_none() && self.no_fast_until.is_none_or(|t| now >= t) {
+            // (sin pasar de lo que se estaba entregando; con la pantalla quieta, como mucho la mitad del máximo)
+            let before = self.kbps.min((self.usual_kbps * 1.2).max(self.max_kbps as f64 * 0.5));
+            self.cut = Some(Cut { since: now, before, calm: None, tried: false });
+        } else if clean && self.cut.is_none() {
+            self.usual_kbps += (delivered_kbps - self.usual_kbps) * 0.02;
+        }
         if self.spike.is_some_and(|(t, _)| now - t > SPIKE) || (loss > 0.05 && self.spike.is_some()) {
             self.spike = None; // (no era un pico: es la red de verdad)
         }
@@ -249,10 +288,44 @@ impl RateController {
                 self.kbps = (self.kbps * 0.995).max(limit); // poco a poco hacia lo demostrado
             }
         }
+        self.after_cut(clean, now);
         self.kbps = self.kbps.clamp(self.min_kbps as f64, self.max_kbps as f64);
 
         self.adapt_level(now);
         self.decision()
+    }
+
+    /// Tras un corte corto, vuelve deprisa a lo de antes: en dos pasos, por si la red ya no da para tanto.
+    fn after_cut(&mut self, clean: bool, now: Instant) {
+        let Some(c) = self.cut.as_mut() else { return };
+        if now - c.since > CUT {
+            self.cut = None;
+            return;
+        }
+        c.calm = if clean { c.calm.or(Some(now)) } else { None };
+        if c.calm.is_none_or(|t| now - t < CUT_CALM) {
+            return;
+        }
+        let before = c.before;
+        if !c.tried {
+            c.tried = true;
+            c.calm = Some(now);
+            self.kbps = self.kbps.max(before * 0.4);
+            // (lo perdido fue el corte: no hace falta seguir gastando la mitad en paridad)
+            self.loss_ewma = self.loss_ewma.min(0.02);
+            return;
+        }
+        self.cut = None;
+        self.came_back = Some(now);
+        self.kbps = self.kbps.max(before * 0.75);
+        // La resolución, de una vez a la que corresponde (cada cambio es un codificador y una imagen
+        // completa nuevos: subiendo de escalón en escalón eran cuatro).
+        let fits = |l: usize| self.bpp(l, 1) > self.down[l] * BPP_UP / BPP_DOWN;
+        if let Some(l) = (0..self.level).find(|&l| fits(l)) {
+            self.level = l;
+            self.fps_div = 1;
+            self.last_level_change = now;
+        }
     }
 
     fn adapt_level(&mut self, now: Instant) {
@@ -565,5 +638,56 @@ mod tests {
             d = c.on_feedback(&fb(3, 0, 250.0, ((i - 100) * 50) as u32), 500.0, ms(i));
         }
         assert_eq!(d.kbps, 500, "{d:?}");
+    }
+
+    /// Una red simulada: `cap` kbps y una cola de hasta 500 ms. Devuelve por informe (100 ms) la decisión
+    /// y el retraso.
+    fn simulate(secs: u64, mbps_max: u32, cap: impl Fn(u64) -> f64) -> Vec<(Decision, f64)> {
+        let t0 = Instant::now();
+        let mut c = RateController::new(mbps_max * 1000, (1920, 1080), 60, t0);
+        let (mut queue, mut out) = (0.0f64, Vec::new()); // (kbit en cola)
+        for i in 1..=secs * 10 {
+            let sent = c.decision().kbps as f64 * 0.8;
+            let cap = cap(i);
+            queue += sent * 0.1;
+            let got = queue.min(cap * 0.1);
+            queue -= got;
+            let lost = (queue - 12_000.0 * 0.5).max(0.0); // (lo que no cabe en el router)
+            queue -= lost;
+            let qd = if cap > 0.0 { (queue / cap * 1000.0).min(600.0) } else { 600.0 };
+            if got > 0.0 {
+                let pk = |kbit: f64| (kbit / 10.0).round() as u32;
+                let d = c.on_feedback(&fb(pk(got).max(1), pk(lost), got * 10.0, qd as u32), sent, t0 + Duration::from_millis(100 * i));
+                out.push((d, qd));
+            } else {
+                out.push((c.decision(), qd));
+            }
+        }
+        out
+    }
+
+    /// Partida del 27-12: una Wi-Fi que va a 13 Mbps y se corta 3 s cada 100. Antes, ~25 s de imagen
+    /// borrosa tras cada corte.
+    #[test]
+    fn tras_un_corte_corto_vuelve_pronto() {
+        let r = simulate(420, 15, |i| match i % 1000 {
+            600..=604 | 610..=615 | 622..=629 => 300.0,
+            600..=629 => 2_000.0,
+            _ => 25_000.0,
+        });
+        for start in [630, 1630, 2630, 3630] {
+            let back = (start..r.len()).find(|&i| r[i].0.level == 0 && r[i].0.kbps >= 9_000).unwrap() - start;
+            assert!(back <= 60, "corte en {start}: {back} informes en volver a 1080p");
+        }
+        let low = r.iter().skip(100).filter(|(d, _)| d.level >= 2).count();
+        assert!(low < 4 * 70, "{low} informes por debajo de 900p");
+    }
+
+    /// Si lo que ha pasado es que la red da menos, no se insiste: como mucho un intento cada 90 s.
+    #[test]
+    fn si_la_red_da_menos_no_insiste() {
+        let r = simulate(240, 15, |i| if i < 600 { 25_000.0 } else { 4_000.0 });
+        let bad = r.iter().skip(700).filter(|(_, q)| *q > 100.0).count();
+        assert!(bad < 60, "{bad} informes con más de 100 ms de cola de {}", r.len() - 700);
     }
 }

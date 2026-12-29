@@ -11,7 +11,7 @@ static-auth-secret=CAMBIAR_POR_TURN_SECRET_DEL_.env
 fingerprint
 stale-nonce=600
 no-tls
-no-dtls
+# (DTLS ya viene apagado de serie desde la 4.17; la opcion no-dtls ya no existe)
 no-tcp-relay
 no-cli
 no-multicast-peers
@@ -28,5 +28,8 @@ denied-peer-ip=169.254.0.0-169.254.255.255
 denied-peer-ip=172.16.0.0-172.31.255.255
 denied-peer-ip=192.168.0.0-192.168.255.255
 denied-peer-ip=195.201.27.175
+# Todo IPv6 fuera (el relay es solo IPv4). Empieza en ::1 A PROPOSITO: con «::» coturn lo toma
+# como «sin limite» y deniega tambien todo IPv4. La direccion :: ya la rechaza coturn siempre.
+denied-peer-ip=::1-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 log-file=stdout
 simple-log
