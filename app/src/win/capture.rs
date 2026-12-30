@@ -107,6 +107,7 @@ pub struct Capture {
     pub cursor: CursorState,
     shape_buf: Vec<u8>,
     last_warn: Option<std::time::Instant>,
+    losses: crate::caidas::Losses,
 }
 
 impl Capture {
@@ -121,6 +122,7 @@ impl Capture {
             cursor: CursorState::default(),
             shape_buf: Vec::new(),
             last_warn: None,
+            losses: Default::default(),
         };
         c.reopen()?;
         Ok(c)
@@ -165,9 +167,16 @@ impl Capture {
             self.texture = tex;
             self.size = size;
         }
-        info!("captura {}x{}", size.0, size.1);
+        if !self.flapping() {
+            info!("captura {}x{}", size.0, size.1);
+        }
         self.dup = Some(dup);
         Ok(())
+    }
+
+    /// ¿Windows corta la captura una y otra vez? (algunos juegos en pantalla completa: ver caidas.rs)
+    pub fn flapping(&self) -> bool {
+        self.losses.often(std::time::Instant::now())
     }
 
     /// ¿Está capturando? (false mientras Windows no deja: monitor apagado, cambio de modo, UAC…)
@@ -197,7 +206,11 @@ impl Capture {
             Ok(()) => {}
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
-                warn!("acceso a la captura perdido ({e}); reabriendo");
+                match self.losses.lost(std::time::Instant::now()) {
+                    crate::caidas::Tell::One => warn!("acceso a la captura perdido ({e}); reabriendo"),
+                    crate::caidas::Tell::Many(n) => warn!("acceso a la captura perdido una y otra vez ({n} desde el último aviso)"),
+                    crate::caidas::Tell::Nothing => {}
+                }
                 self.dup = None;
                 return Ok(false);
             }

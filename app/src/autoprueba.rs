@@ -1049,6 +1049,7 @@ fn admin_j2_steps(c: &mut Client, out: &Path, s: &Session) {
     let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Invite { to: cname.clone(), spectator: false }));
     let joined = wait_for(Duration::from_secs(60), || room_of(s).filter(|r| r.members.iter().any(|m| m.user == cname)));
     c.check("invitados: el amigo invitado entra sin emparejar", joined.is_some(), "");
+    touch(out, "a-ve-a-c");
     wait_flag(out, "c-fuera-1", 40);
     wait_for(Duration::from_secs(20), || room_of(s).filter(|r| !r.members.iter().any(|m| m.user == cname)));
     let _ = s.cmds.send(Cmd::Room(crate::room::RoomCmd::Code { minutes: 10, uses: 2, password: "clave-123".into(), spectator: true }));
@@ -1220,6 +1221,8 @@ fn friend_inner(c: &mut Client, out: &Path) -> Result<()> {
             let shot = out.join("pc1c-invitado.png");
             let ratio = wait_for(Duration::from_secs(25), || crate::client::test_screenshot(&shot).filter(|&r| r > 0.25));
             c.check("invitados: el invitado ve el juego", ratio.is_some(), "");
+            // no salir antes de que el admin (que mira cada 200 ms) lo haya visto en la sala
+            wait_flag(out, "a-ve-a-c", 20);
             s.shared.lock().unwrap().quit = true;
             wait_for(Duration::from_secs(10), || (!s.shared.lock().unwrap().running).then_some(()));
         }

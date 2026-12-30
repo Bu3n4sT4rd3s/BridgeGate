@@ -17,6 +17,7 @@ mod recodifica;
 mod pads;
 mod atajos;
 mod auth;
+mod caidas;
 mod calidad;
 mod cc;
 mod esqueleto;

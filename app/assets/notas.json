@@ -1,5 +1,31 @@
 [
   {
+    "fecha": "29.12",
+    "build": 561,
+    "items": [
+      [
+        "arreglo",
+        "Tras un corte corto de la red, la imagen recupera antes su calidad, en vez de quedarse borrosa un buen rato"
+      ],
+      [
+        "arreglo",
+        "Con varios invitados, si uno pierde imagen, los demás ya no dan por buena una recuperación que no era la suya"
+      ],
+      [
+        "arreglo",
+        "La conexión de reserva por el servidor se mantiene viva en sesiones largas"
+      ],
+      [
+        "arreglo",
+        "Abrir Bridge;Gate dos veces ya no borra el registro de la sesión en curso"
+      ],
+      [
+        "rendimiento",
+        "Con mala red se mandan menos imágenes completas repetidas"
+      ]
+    ]
+  },
+  {
     "fecha": "26.12",
     "build": 558,
     "items": [
