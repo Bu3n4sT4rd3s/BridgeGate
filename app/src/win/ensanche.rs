@@ -3,101 +3,170 @@
 //! memoria que no suelta (10-20 MB cada vez; medido el 31-12, ver caidas.rs). Si su ventana no cubre
 //! justo el monitor, Windows siempre compone y no hay cortes: se agranda un píxel mientras se comparte.
 
+//! Hay juegos que deshacen el píxel al momento: entonces se prueban las otras formas de `Way`.
+
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use windows::Win32::{
     Foundation::{HWND, RECT},
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+        GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, WS_DLGFRAME,
     },
 };
 
-/// Tras agrandarla, los cortes aún tardan un poco en parar.
+/// Tras cambiarla, los cortes aún tardan un poco en parar.
 const SETTLE: Duration = Duration::from_secs(2);
 /// Si vuelven antes de esto, no ha servido.
 const SOON: Duration = Duration::from_secs(10);
-const TRIES: u32 = 3;
+
+/// Formas de que no cubra justo el monitor, en el orden en que se prueban.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Way {
+    /// Un píxel más alta, por abajo.
+    Taller,
+    /// Con borde fino, sin cambiar de tamaño.
+    Frame,
+    /// Un píxel más alta, por arriba.
+    Up,
+}
+const WAYS: [Way; 3] = [Way::Taller, Way::Frame, Way::Up];
+
+/// Cómo es una ventana.
+#[derive(Clone, Copy, PartialEq)]
+struct Shape {
+    r: RECT,
+    style: isize,
+}
+
+impl Shape {
+    fn of(h: HWND) -> Option<Self> {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(h, &mut r) }.ok()?;
+        Some(Self { r, style: unsafe { GetWindowLongPtrW(h, GWL_STYLE) } })
+    }
+
+    fn with(mut self, way: Way) -> Self {
+        match way {
+            Way::Taller => self.r.bottom += 1,
+            Way::Frame => self.style |= WS_DLGFRAME.0 as isize,
+            Way::Up => self.r.top -= 1,
+        }
+        self
+    }
+
+    fn set(&self, h: HWND) -> windows::core::Result<()> {
+        let r = self.r;
+        unsafe {
+            if GetWindowLongPtrW(h, GWL_STYLE) != self.style {
+                SetWindowLongPtrW(h, GWL_STYLE, self.style);
+            }
+            // (sin esperar al juego: si está ocupado, la captura no se para)
+            SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS)
+        }
+    }
+
+    fn text(&self) -> String {
+        let r = self.r;
+        format!("{}x{} en {},{} estilo {:#x}", r.right - r.left, r.bottom - r.top, r.left, r.top, self.style)
+    }
+}
+
+struct Change {
+    hwnd: isize,
+    was: Shape,
+    /// Cuál de `WAYS` toca (pasadas todas, se deja estar).
+    nth: usize,
+}
+
+impl Change {
+    fn wanted(&self) -> Option<Shape> {
+        WAYS.get(self.nth).map(|w| self.was.with(*w))
+    }
+}
 
 #[derive(Default)]
 pub struct Taller {
-    /// La ventana y cómo estaba.
-    changed: Option<(isize, RECT)>,
+    changed: Option<Change>,
     last: Option<Instant>,
-    /// Veces seguidas que no ha servido con esta ventana.
-    fails: u32,
     /// Esta no se toca (antitrampas).
     skip: Option<isize>,
 }
 
-fn rect(h: HWND) -> Option<RECT> {
-    let mut r = RECT::default();
-    unsafe { GetWindowRect(h, &mut r) }.ok()?;
-    Some(r)
-}
-
-fn resize(h: HWND, r: &RECT, more: i32) -> windows::core::Result<()> {
-    // (sin esperar al juego: si está ocupado, la captura no se para)
-    unsafe { SetWindowPos(h, None, 0, 0, r.right - r.left, r.bottom - r.top + more, SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS) }
-}
-
 impl Taller {
-    /// Hay cortes seguidos en el monitor `screen`: agranda la ventana que lo cubre.
+    /// Hay cortes seguidos en el monitor `screen`: cambia la ventana que lo cubre.
     pub fn apply(&mut self, screen: RECT, now: Instant) {
         if self.last.is_some_and(|t| now.saturating_duration_since(t) < SETTLE) {
             return;
         }
         let h = unsafe { GetForegroundWindow() };
-        let (false, Some(r)) = (h.is_invalid(), rect(h)) else { return };
-        if r != screen {
-            return;
-        }
+        let (false, Some(is)) = (h.is_invalid(), Shape::of(h)) else { return };
         let id = h.0 as isize;
         if self.skip == Some(id) {
             return;
         }
-        if self.changed.is_none_or(|(o, _)| o != id) {
-            self.restore();
-            self.fails = 0;
-        } else if self.last.is_some_and(|t| now.saturating_duration_since(t) < SOON) {
-            self.fails += 1;
-            info!("cortes de captura: el juego ha vuelto a cubrir justo el monitor ({} seguidas{})", self.fails, if self.fails >= TRIES { ": se deja así" } else { "" });
-        } else {
-            self.fails = 0;
+        let soon = self.last.is_some_and(|t| now.saturating_duration_since(t) < SOON);
+        match &mut self.changed {
+            Some(c) if c.hwnd == id => {
+                self.last = Some(now);
+                if c.nth >= WAYS.len() {
+                    if soon {
+                        return;
+                    }
+                    c.nth = 0;
+                } else if soon {
+                    info!("cortes de captura: siguen con la ventana del juego en la forma {:?} (ahora, {})", WAYS[c.nth], is.text());
+                    c.nth += 1;
+                }
+            }
+            _ => {
+                if is.r != screen {
+                    return;
+                }
+                self.restore();
+                self.last = Some(now);
+                if protected(h) {
+                    info!("cortes de captura: la ventana del juego no se toca (antitrampas o sin permiso para mirarla)");
+                    self.skip = Some(id);
+                    return;
+                }
+                self.changed = Some(Change { hwnd: id, was: is, nth: 0 });
+            }
         }
-        self.last = Some(now);
-        if self.fails >= TRIES {
-            return;
-        }
-        if protected(h) {
-            info!("cortes de captura: la ventana del juego no se toca (antitrampas o sin permiso para mirarla)");
-            self.skip = Some(id);
-            return;
-        }
-        self.changed = Some((id, r));
-        match resize(h, &r, 1) {
-            Ok(()) => info!("cortes de captura: ventana del juego un píxel más alta mientras se comparte ({}x{}, estilo ext. {:#x}, intento {})", r.right - r.left, r.bottom - r.top, unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) }, self.fails + 1),
+        let Some(c) = &self.changed else { return };
+        let (to, name) = match c.wanted() {
+            Some(s) => (s, format!("forma {:?}", WAYS[c.nth])),
+            None => (c.was, "ninguna forma sirve, se deja como estaba".into()),
+        };
+        match to.set(h) {
+            Ok(()) => info!("cortes de captura: ventana del juego, {name} (era {})", c.was.text()),
             Err(e) => warn!("cortes de captura: no se puede cambiar la ventana del juego: {e}"),
         }
     }
 
     /// La deja como estaba, si sigue como se dejó.
     pub fn restore(&mut self) {
-        let Some((id, r)) = self.changed.take() else { return };
-        let h = HWND(id as *mut _);
-        let size = |h| rect(h).map_or("?".to_string(), |r| format!("{}x{}", r.right - r.left, r.bottom - r.top));
+        let Some(c) = self.changed.take() else { return };
+        let h = HWND(c.hwnd as *mut _);
+        let Some(wanted) = c.wanted() else { return };
         if !unsafe { IsWindow(Some(h)) }.as_bool() {
             info!("cortes de captura: el juego ya no estaba: nada que devolver");
-        } else if rect(h) != Some(RECT { bottom: r.bottom + 1, ..r }) {
-            info!("cortes de captura: el juego ha cambiado su ventana ({}): se deja", size(h));
-        } else {
-            let before = size(h);
-            match resize(h, &r, 0) {
-                Ok(()) => {
-                    std::thread::sleep(Duration::from_millis(150));
-                    info!("cortes de captura: ventana del juego devuelta ({before} → {})", size(h));
-                }
-                Err(e) => warn!("cortes de captura: la ventana del juego se queda un píxel más alta: {e}"),
+            return;
+        }
+        let text = || Shape::of(h).map_or("?".to_string(), |s| s.text());
+        // (el juego puede cambiar otras cosas del estilo por su cuenta: solo cuenta el borde)
+        let edge = WS_DLGFRAME.0 as isize;
+        let Some(is) = Shape::of(h).filter(|s| s.r == wanted.r && s.style & edge == wanted.style & edge) else {
+            info!("cortes de captura: el juego ha cambiado su ventana ({}): se deja", text());
+            return;
+        };
+        let before = text();
+        match (Shape { r: c.was.r, style: is.style & !edge | c.was.style & edge }).set(h) {
+            Ok(()) => {
+                std::thread::sleep(Duration::from_millis(150));
+                info!("cortes de captura: ventana del juego devuelta ({before} → {})", text());
             }
+            Err(e) => warn!("cortes de captura: la ventana del juego se queda cambiada: {e}"),
         }
     }
 }
