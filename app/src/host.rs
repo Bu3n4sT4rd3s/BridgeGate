@@ -3269,10 +3269,6 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     let mut last_game_check = Instant::now();
     // (recorte del monitor porque la ventana del juego no daba imagen, y último intento)
     let (mut crop_forced, mut plan_b_at) = (false, None);
-    // Viendo el escritorio, un juego en pantalla completa con el que Windows corta la captura del
-    // monitor sin parar: mientras está delante se captura su ventana (monitor al que volver).
-    let mut full_game: Option<usize> = None;
-    let mut full_game_failed: Option<Instant> = None;
     let mut last_follow = Instant::now();
     // Seguimiento con calma: el otro monitor debe tener la ventana activa 1,5 s seguidos y no se
     // cambia más de una vez cada 5 s (si no, con ventanas en los dos monitores salta sin parar).
@@ -3670,65 +3666,12 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
                 }
             }
         } else {
+        // ---- ¿El cliente pide otro monitor / otro modo de estirado?
         let want = (
             shared.view_monitor.load(Ordering::Relaxed),
             shared.view_stretch.load(Ordering::Relaxed),
             shared.view_virtual.load(Ordering::Relaxed),
         );
-        // ---- Juego en pantalla completa con el que Windows corta la captura del monitor sin parar.
-        if cap.is_window().is_none() {
-            full_game = None; // (otra parte ha vuelto a abrir la pantalla)
-        }
-        if let (Some(m), Some(h)) = (full_game, cap.is_window()) {
-            // (delante hay otra cosa, o ha pedido ver otra pantalla: se vuelve enseguida al monitor)
-            let stalled = cap.window_stalled();
-            if want != view || !cap.available() || !crop_safe(h) || stalled {
-                if stalled {
-                    warn!("la ventana del juego no da imagen: se vuelve a capturar el monitor");
-                    full_game_failed = Some(Instant::now());
-                } else {
-                    info!("el juego ya no está delante: se vuelve a capturar el monitor");
-                }
-                match open_view(&device, &ctx, &mons, Some(m), dev_luid) {
-                    Ok(s) => {
-                        cap = s;
-                        full_game = None;
-                        (vp, first, dirty) = (None, true, true);
-                    }
-                    Err(e) => {
-                        warn!("no se pudo volver al monitor: {e:#}");
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
-            }
-        } else if !cap.is_multi() && vdisp.is_none() && cap.flapping() && full_game_failed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
-            if let (Some(h), Some(m)) = (win::library::game_window_cached().0.filter(|&h| crop_safe(h)), cap_index(&cap, &mons))
-                // (solo si es el monitor que se está viendo)
-                && screens::monitor_of(h).is_some_and(|n| n.eq_ignore_ascii_case(&mons[m].name))
-            {
-                cursor_on = sinks.iter().any(|s| s.shared.draw_cursor.load(Ordering::Relaxed));
-                match Screens::window(&device, &ctx, h, cursor_on) {
-                    Ok(s) => {
-                        info!("Windows corta la captura del monitor con este juego: se captura su ventana mientras esté delante");
-                        cap = s;
-                        full_game = Some(m);
-                        (vp, first, dirty) = (None, true, true);
-                    }
-                    Err(e) => {
-                        warn!("no se pudo capturar la ventana del juego (se reintenta en 1 min): {e:#}");
-                        full_game_failed = Some(Instant::now());
-                    }
-                }
-            }
-        }
-        if full_game.is_some() {
-            let want_cursor = sinks.iter().any(|s| s.shared.draw_cursor.load(Ordering::Relaxed));
-            if want_cursor != cursor_on {
-                cursor_on = want_cursor;
-                cap.set_window_cursor(cursor_on);
-            }
-        }
-        // ---- ¿El cliente pide otro monitor / otro modo de estirado?
         if want != view {
             if want.2 != view.2 {
                 if want.2 == 1 {
@@ -3927,7 +3870,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             if picture.right == 0 {
                 picture = RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 };
                 *inject::ABS_MAP.lock().unwrap() = Some(inject::AbsMap { desktop: cap.desktop, out, picture });
-                inject::set_move_scale(if cap.is_window().is_some() && full_game.is_none() { cap_size.0 as f32 / out.0.max(1) as f32 } else { 1.0 });
+                inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / out.0.max(1) as f32 } else { 1.0 });
             }
             let t0 = win::now_us();
             last_encode = t0;
@@ -3952,8 +3895,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             }
             // ventana pequeña ampliada (solo el juego): el ratón, en la misma proporción
             let pw = (picture.right - picture.left).max(1) as f32;
-            // (viendo el escritorio, como con el monitor)
-            inject::set_move_scale(if cap.is_window().is_some() && full_game.is_none() { cap_size.0 as f32 / pw } else { 1.0 });
+            inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / pw } else { 1.0 });
             if cap_size.0 * out.1 != cap_size.1 * out.0 {
                 info!("imagen {}x{} en vídeo {}x{}: {}", cap_size.0, cap_size.1, out.0, out.1, if stretch { "estirada" } else { "con bandas" });
             }

@@ -108,6 +108,107 @@ pub struct Capture {
     shape_buf: Vec<u8>,
     last_warn: Option<std::time::Instant>,
     losses: crate::caidas::Losses,
+    /// Solo mientras Windows corta la captura una y otra vez (`flapping`).
+    old: Option<Old>,
+    /// Cuándo se abrió la captura actual, y si aún no ha dado ninguna imagen.
+    opened: std::time::Instant,
+    fresh: bool,
+}
+
+/// Descarte de las imágenes viejas que llegan al reabrir, y lo que se cuenta en el registro.
+#[derive(Default)]
+struct Old {
+    stale: crate::caidas::Stale,
+    /// Trocitos de la imagen, legibles por la CPU.
+    patches: Option<ID3D11Texture2D>,
+    good: u32,
+    older: u32,
+    returning: u32,
+    told: Option<std::time::Instant>,
+    sample: Vec<String>,
+}
+
+/// La huella se saca de GRID x GRID cuadraditos de PATCH píxeles repartidos por la imagen.
+const GRID: u32 = 12;
+const PATCH: u32 = 16;
+
+impl Old {
+    fn print(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext, src: &ID3D11Texture2D) -> Result<u64> {
+        use std::hash::Hasher;
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { src.GetDesc(&mut d) };
+        if d.Width < GRID * PATCH || d.Height < GRID * PATCH {
+            bail!("imagen demasiado pequeña");
+        }
+        let side = GRID * PATCH;
+        if self.patches.is_none() {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: side,
+                Height: side,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: d.Format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut self.patches)) }.context("CreateTexture2D (huella)")?;
+        }
+        let dst = self.patches.as_ref().context("huella")?;
+        for gy in 0..GRID {
+            for gx in 0..GRID {
+                let x = (d.Width - PATCH) * gx / (GRID - 1);
+                let y = (d.Height - PATCH) * gy / (GRID - 1);
+                let b = D3D11_BOX { left: x, top: y, front: 0, right: x + PATCH, bottom: y + PATCH, back: 1 };
+                unsafe { ctx.CopySubresourceRegion(dst, 0, gx * PATCH, gy * PATCH, 0, src, 0, Some(&b)) };
+            }
+        }
+        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { ctx.Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.context("leer la huella")?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for y in 0..side as usize {
+            h.write(unsafe { std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), side as usize * 4) });
+        }
+        unsafe { ctx.Unmap(dst, 0) };
+        Ok(h.finish())
+    }
+
+    /// ¿Se usa esta imagen?
+    fn keep(&mut self, print: u64, info: &DXGI_OUTDUPL_FRAME_INFO, opened: std::time::Instant, first: bool) -> bool {
+        use crate::caidas::Verdict;
+        let now = std::time::Instant::now();
+        let v = self.stale.check(print, info.LastPresentTime, now);
+        match v {
+            Verdict::Good => self.good += 1,
+            Verdict::Older => self.older += 1,
+            Verdict::Returning => self.returning += 1,
+        }
+        if self.sample.len() < 40 {
+            let (mut q, mut f) = (0i64, 1i64);
+            unsafe {
+                let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut q);
+                let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut f);
+            }
+            let age = (q - info.LastPresentTime) as f64 * 1000.0 / f.max(1) as f64;
+            let what = match v {
+                Verdict::Good => "",
+                Verdict::Older => " vieja",
+                Verdict::Returning => " vuelve",
+            };
+            self.sample.push(format!("{:04x}{} hace {age:.0} ms, a {} ms de abrir, {} acum{what}", print & 0xffff, if first { " 1ª" } else { "" }, opened.elapsed().as_millis(), info.AccumulatedFrames));
+            if self.sample.len() == 40 {
+                info!("captura cortada, muestra de imágenes: {}", self.sample.join(" · "));
+            }
+        }
+        let told = *self.told.get_or_insert(now);
+        if now.saturating_duration_since(told) >= std::time::Duration::from_secs(10) {
+            info!("captura cortada una y otra vez: {} imágenes buenas · descartadas {} por hora vieja y {} por repetirse", self.good, self.older, self.returning);
+            (self.good, self.older, self.returning, self.told) = (0, 0, 0, Some(now));
+        }
+        v == Verdict::Good
+    }
 }
 
 impl Capture {
@@ -123,6 +224,9 @@ impl Capture {
             shape_buf: Vec::new(),
             last_warn: None,
             losses: Default::default(),
+            old: None,
+            opened: std::time::Instant::now(),
+            fresh: true,
         };
         c.reopen()?;
         Ok(c)
@@ -166,16 +270,18 @@ impl Capture {
             unsafe { self.device.CreateTexture2D(&tdesc, None, Some(&mut tex)) }.context("CreateTexture2D")?;
             self.texture = tex;
             self.size = size;
+            self.old = None; // (textura vacía: la próxima imagen vale siempre)
         }
         if !self.flapping() {
             info!("captura {}x{}", size.0, size.1);
         }
         self.dup = Some(dup);
+        (self.opened, self.fresh) = (std::time::Instant::now(), true);
         Ok(())
     }
 
     /// ¿Windows corta la captura una y otra vez? (algunos juegos en pantalla completa: ver caidas.rs)
-    pub fn flapping(&self) -> bool {
+    fn flapping(&self) -> bool {
         self.losses.often(std::time::Instant::now())
     }
 
@@ -249,8 +355,21 @@ impl Capture {
         if info.LastPresentTime != 0 {
             if let Some(res) = res {
                 let src: ID3D11Texture2D = res.cast()?;
-                unsafe { self.ctx.CopyResource(self.texture.as_ref().unwrap(), &src) };
-                new = true;
+                let first = std::mem::replace(&mut self.fresh, false);
+                let keep = if self.losses.often(std::time::Instant::now()) {
+                    let old = self.old.get_or_insert_with(Default::default);
+                    // (si no se puede leer, se usa como siempre)
+                    match old.print(&self.device, &self.ctx, &src) {
+                        Ok(p) => old.keep(p, &info, self.opened, first),
+                        Err(_) => true,
+                    }
+                } else {
+                    true
+                };
+                if keep {
+                    unsafe { self.ctx.CopyResource(self.texture.as_ref().unwrap(), &src) };
+                    new = true;
+                }
             }
         }
         unsafe {

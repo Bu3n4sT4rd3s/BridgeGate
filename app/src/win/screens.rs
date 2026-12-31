@@ -167,11 +167,6 @@ impl Screens {
         (self.window.is_some() || self.crop.is_some()) && self.opened.elapsed() > long && (self.last_frame.elapsed() > long || self.window.as_ref().is_some_and(|w| w.black_for() > std::time::Duration::from_secs(4)))
     }
 
-    /// ¿Windows corta la captura del monitor una y otra vez? (la imagen puede venir vieja)
-    pub fn flapping(&self) -> bool {
-        self.caps.iter().any(|(c, _, _)| c.flapping())
-    }
-
     pub fn is_crop(&self) -> bool {
         self.crop.is_some()
     }
