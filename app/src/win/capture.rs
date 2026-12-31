@@ -108,28 +108,10 @@ pub struct Capture {
     shape_buf: Vec<u8>,
     last_warn: Option<std::time::Instant>,
     losses: crate::caidas::Losses,
-    under: crate::caidas::Under,
-    /// La próxima imagen es la primera tras reabrir.
-    fresh: bool,
-    /// La última del escritorio de debajo, apartada (ver caidas.rs).
-    held: Option<ID3D11Texture2D>,
-    /// Imagen recién llegada, sin decidir, y sus trocitos (para leerlos con la CPU).
-    cand: Option<(ID3D11Texture2D, ID3D11Texture2D)>,
-    count: Count,
+    /// Desde cuándo se corta sin parar, y la medición en marcha.
+    since: Option<std::time::Instant>,
+    exper: Option<super::exper::Run>,
 }
-
-/// Para el registro: del juego, primeras apartadas, otras apartadas y apartadas que se han enseñado.
-#[derive(Default)]
-struct Count {
-    good: u32,
-    first: u32,
-    later: u32,
-    shown: u32,
-}
-
-/// La huella se saca de GRID x GRID cuadraditos de PATCH píxeles repartidos por la imagen.
-const GRID: u32 = 12;
-const PATCH: u32 = 16;
 
 impl Capture {
     pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext, output: &IDXGIOutput1) -> Result<Self> {
@@ -144,11 +126,8 @@ impl Capture {
             shape_buf: Vec::new(),
             last_warn: None,
             losses: Default::default(),
-            under: Default::default(),
-            fresh: true,
-            held: None,
-            cand: None,
-            count: Default::default(),
+            since: None,
+            exper: None,
         };
         c.reopen()?;
         Ok(c)
@@ -156,8 +135,6 @@ impl Capture {
 
     fn reopen(&mut self) -> Result<()> {
         self.dup = None;
-        // (sin esto D3D11 deja para más tarde soltar la captura anterior, y con cortes seguidos se acumulan)
-        unsafe { self.ctx.Flush() };
         // DuplicateOutput1 pide BGRA explícitamente (evita sorpresas con HDR / 10 bits), pero exige
         // que el proceso sea "per-monitor DPI aware v2" y no existe en todos los sistemas: si falla,
         // se usa el DuplicateOutput clásico.
@@ -177,8 +154,7 @@ impl Capture {
         };
         let desc = unsafe { dup.GetDesc() };
         let size = (desc.ModeDesc.Width, desc.ModeDesc.Height);
-        let blank = size != self.size || self.texture.is_none();
-        if blank {
+        if size != self.size || self.texture.is_none() {
             let tdesc = D3D11_TEXTURE2D_DESC {
                 Width: size.0,
                 Height: size.1,
@@ -195,123 +171,30 @@ impl Capture {
             unsafe { self.device.CreateTexture2D(&tdesc, None, Some(&mut tex)) }.context("CreateTexture2D")?;
             self.texture = tex;
             self.size = size;
-            self.held = None;
-            self.cand = None;
-            self.under = Default::default();
         }
-        let now = std::time::Instant::now();
-        if !self.losses.often(now) {
+        if !self.losses.often(std::time::Instant::now()) {
             info!("captura {}x{}", size.0, size.1);
         }
-        // (con la textura vacía vale cualquier imagen)
-        self.fresh = !blank;
         self.dup = Some(dup);
         Ok(())
     }
 
     /// ¿Está capturando? (false mientras Windows no deja: monitor apagado, cambio de modo, UAC…)
     pub fn available(&self) -> bool {
-        self.dup.is_some()
+        // (mientras se mide no captura, pero no es que se haya perdido)
+        self.dup.is_some() || self.exper.is_some()
     }
 
     /// Espera hasta `timeout_ms` un frame nuevo y lo copia a `self.texture`.
     /// Devuelve `true` si hay imagen nueva o si el cursor se ha movido o cambiado.
     pub fn acquire(&mut self, timeout_ms: u32) -> Result<bool> {
-        let t0 = std::time::Instant::now();
-        let (mut new, mut held) = self.acquire_one(timeout_ms)?;
-        // (la del juego llega 2-5 ms después: se espera ya, antes del siguiente corte)
-        while held && t0.elapsed().as_millis() < timeout_ms.min(12) as u128 {
-            let (n, h) = self.acquire_one(4)?;
-            (new, held) = (new | n, h);
-        }
-        if self.under.release(self.losses.last(), std::time::Instant::now())
-            && let (Some(dst), Some(src)) = (&self.texture, &self.held)
-        {
-            unsafe { self.ctx.CopyResource(dst, src) };
-            self.count.shown += 1;
-            new = true;
-        }
-        Ok(new)
-    }
-
-    /// Copia la imagen a `cand` con sus trocitos: así se devuelve enseguida a Windows (retenerla
-    /// mientras se mira empeora la mezcla). `false` si no se puede.
-    fn copy_candidate(&mut self, src: &ID3D11Texture2D) -> bool {
-        if self.size.0 < GRID * PATCH || self.size.1 < GRID * PATCH {
-            return false;
-        }
-        if self.cand.is_none()
-            && let Some(t) = &self.texture
-        {
-            let mut d = D3D11_TEXTURE2D_DESC::default();
-            let (mut a, mut b, mut c) = (None, None, None);
-            unsafe {
-                t.GetDesc(&mut d);
-                let small = D3D11_TEXTURE2D_DESC {
-                    Width: GRID * PATCH,
-                    Height: GRID * PATCH,
-                    Usage: D3D11_USAGE_STAGING,
-                    BindFlags: 0,
-                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                    ..d
-                };
-                let _ = self.device.CreateTexture2D(&d, None, Some(&mut a));
-                let _ = self.device.CreateTexture2D(&d, None, Some(&mut b));
-                let _ = self.device.CreateTexture2D(&small, None, Some(&mut c));
+        if let Some(e) = self.exper.as_mut() {
+            if !e.done() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                return Ok(false);
             }
-            if let (Some(a), Some(b), Some(c)) = (a, b, c) {
-                self.cand = Some((a, c));
-                self.held = Some(b);
-            }
+            self.exper = None;
         }
-        let Some((full, small)) = &self.cand else { return false };
-        unsafe {
-            self.ctx.CopyResource(full, src);
-            for gy in 0..GRID {
-                for gx in 0..GRID {
-                    let (x, y) = ((self.size.0 - PATCH) * gx / (GRID - 1), (self.size.1 - PATCH) * gy / (GRID - 1));
-                    let b = D3D11_BOX { left: x, top: y, front: 0, right: x + PATCH, bottom: y + PATCH, back: 1 };
-                    self.ctx.CopySubresourceRegion(small, 0, gx * PATCH, gy * PATCH, 0, src, 0, Some(&b));
-                }
-            }
-        }
-        true
-    }
-
-    /// Decide qué se hace con `cand`. Devuelve si se ha apartado.
-    fn judge(&mut self, first: bool) -> bool {
-        let now = std::time::Instant::now();
-        let Some((full, small)) = &self.cand else { return false };
-        let mut prints = Vec::with_capacity((GRID * GRID) as usize);
-        let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        let p = PATCH as usize;
-        if unsafe { self.ctx.Map(small, 0, D3D11_MAP_READ, 0, Some(&mut m)) }.is_ok() {
-            for i in 0..(GRID * GRID) as usize {
-                let (gx, gy) = (i % GRID as usize, i / GRID as usize);
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                for y in 0..p {
-                    let row = unsafe { std::slice::from_raw_parts((m.pData as *const u8).add((gy * p + y) * m.RowPitch as usize + gx * p * 4), p * 4) };
-                    std::hash::Hasher::write(&mut h, row);
-                }
-                prints.push(std::hash::Hasher::finish(&h));
-            }
-            unsafe { self.ctx.Unmap(small, 0) };
-        }
-        // (sin poder leerla, solo cuenta si es la primera)
-        let hold = if prints.is_empty() { first } else { self.under.hold(prints, first, now) };
-        match (hold, first) {
-            (false, _) => self.count.good += 1,
-            (true, true) => self.count.first += 1,
-            (true, false) => self.count.later += 1,
-        }
-        if let Some(dst) = if hold { &self.held } else { &self.texture } {
-            unsafe { self.ctx.CopyResource(dst, full) };
-        }
-        hold
-    }
-
-    /// (hay algo nuevo, la imagen se ha apartado)
-    fn acquire_one(&mut self, timeout_ms: u32) -> Result<(bool, bool)> {
         if self.dup.is_none() {
             // Tras perder el acceso (cambio de modo, UAC, bloqueo…) se reintenta sin tumbar la sesión.
             if let Err(e) = self.reopen() {
@@ -320,32 +203,34 @@ impl Capture {
                     warn!("captura no disponible: {e:#}");
                     self.last_warn = Some(std::time::Instant::now());
                 }
-                return Ok((false, false));
+                return Ok(false);
             }
             self.last_warn = None;
         }
-        let dup = self.dup.clone().unwrap();
+        let dup = self.dup.as_ref().unwrap();
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
         match unsafe { dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) } {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok((false, false)),
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
-                match self.losses.lost(std::time::Instant::now()) {
+                let now = std::time::Instant::now();
+                match self.losses.lost(now) {
                     crate::caidas::Tell::One => warn!("acceso a la captura perdido ({e}); reabriendo"),
-                    crate::caidas::Tell::Many(n) => {
-                        let c = std::mem::take(&mut self.count);
-                        warn!("acceso a la captura perdido una y otra vez ({n} desde el último aviso) · imágenes: {} del juego · apartadas {} primeras y {} más · enseñadas de las apartadas {}", c.good, c.first, c.later, c.shown);
-                        info!("memoria: {}", super::memoria::text(&self.device));
-                    }
+                    crate::caidas::Tell::Many(n) => warn!("acceso a la captura perdido una y otra vez ({n} desde el último aviso)"),
                     crate::caidas::Tell::Nothing => {}
                 }
                 self.dup = None;
-                return Ok((false, false));
+                if self.losses.often(now) {
+                    if now.duration_since(*self.since.get_or_insert(now)).as_secs() >= 25 {
+                        self.exper = super::exper::Run::start(&self.output);
+                    }
+                }
+                return Ok(false);
             }
             Err(e) => bail!("AcquireNextFrame: {e}"),
         }
-        let (mut new, mut held, mut judge) = (false, false, None);
+        let mut new = false;
         if info.LastMouseUpdateTime != 0 {
             let p = info.PointerPosition;
             let (vis, x, y) = (p.Visible.as_bool(), p.Position.x, p.Position.y);
@@ -378,25 +263,14 @@ impl Capture {
         if info.LastPresentTime != 0 {
             if let Some(res) = res {
                 let src: ID3D11Texture2D = res.cast()?;
-                let first = std::mem::replace(&mut self.fresh, false);
-                let now = std::time::Instant::now();
-                if self.losses.again(now) && self.copy_candidate(&src) {
-                    judge = Some(first);
-                } else {
-                    self.under.good(now);
-                    unsafe { self.ctx.CopyResource(self.texture.as_ref().unwrap(), &src) };
-                    new = true;
-                }
+                unsafe { self.ctx.CopyResource(self.texture.as_ref().unwrap(), &src) };
+                new = true;
             }
         }
         unsafe {
             let _ = dup.ReleaseFrame();
         }
-        if let Some(first) = judge {
-            held = self.judge(first);
-            new |= !held;
-        }
-        Ok((new, held))
+        Ok(new)
     }
 }
 
