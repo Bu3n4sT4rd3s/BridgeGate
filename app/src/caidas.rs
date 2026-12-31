@@ -1,6 +1,7 @@
 //! Pérdidas seguidas del acceso a la captura del monitor. Con algunos juegos en pantalla completa
-//! Windows lo corta con cada imagen (decenas de veces por segundo) y, al reabrir, puede entregar una
-//! imagen vieja del escritorio: el juego parpadea con lo que había hace un rato.
+//! Windows lo corta decenas de veces por segundo y, cada vez que se reabre, la primera imagen no es la
+//! del juego sino la del escritorio de debajo (parada en lo primero que pintó el juego): parpadea.
+//! Medido el 31-12: la primera, 443 de 443 veces; las siguientes, nunca.
 
 use std::{
     collections::VecDeque,
@@ -48,15 +49,106 @@ impl Losses {
         Tell::Nothing
     }
 
+    /// ¿Varias en el último segundo? (empieza una racha)
+    pub fn again(&self, now: Instant) -> bool {
+        self.recent.iter().filter(|&&t| now.saturating_duration_since(t) <= WINDOW).count() >= 3
+    }
+
     /// ¿Se está perdiendo el acceso una y otra vez?
     pub fn often(&self, now: Instant) -> bool {
         self.recent.len() >= MANY && now.saturating_duration_since(self.recent[0]) <= WINDOW
     }
 }
 
+/// Qué hacer con la primera imagen tras reabrir: se aparta, y solo se usa si no llega ninguna más
+/// (pantalla quieta: esa es la buena y no habrá otra).
+#[derive(Default)]
+pub struct First {
+    /// La próxima imagen es la primera tras un corte de una racha.
+    next: bool,
+    held: bool,
+    shown: Option<Instant>,
+}
+
+/// Sin otra imagen en este rato, vale la apartada (con el juego en marcha, el hueco mayor fue de 32 ms).
+const HOLD: Duration = Duration::from_millis(150);
+
+impl First {
+    /// Captura reabierta; `again`: tras uno de varios cortes seguidos.
+    pub fn opened(&mut self, again: bool) {
+        self.next = again;
+    }
+
+    /// Imagen nueva: ¿se aparta en vez de enseñarla?
+    pub fn hold(&mut self, now: Instant) -> bool {
+        if std::mem::take(&mut self.next) {
+            self.held = true;
+            self.shown.get_or_insert(now);
+            return true;
+        }
+        self.held = false;
+        self.shown = Some(now);
+        false
+    }
+
+    /// ¿Hay que enseñar ya la apartada?
+    pub fn release(&mut self, now: Instant) -> bool {
+        let yes = self.held && self.shown.is_none_or(|t| now.saturating_duration_since(t) >= HOLD);
+        if yes {
+            self.held = false;
+            self.shown = Some(now);
+        }
+        yes
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aparta_la_primera_tras_cada_corte() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut f = First::default();
+        // abierta con normalidad: la primera se enseña
+        f.opened(false);
+        assert!(!f.hold(at(0)));
+        // racha: 76 cortes por segundo, tres imágenes cada vez
+        for i in 0..500u64 {
+            f.opened(true);
+            assert!(f.hold(at(13 * i + 1)));
+            assert!(!f.release(at(13 * i + 2)));
+            assert!(!f.hold(at(13 * i + 4)));
+            assert!(!f.hold(at(13 * i + 8)));
+            assert!(!f.release(at(13 * i + 9)));
+        }
+    }
+
+    #[test]
+    fn si_no_llega_otra_se_ve_la_apartada() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut f = First::default();
+        f.hold(at(0));
+        f.opened(true);
+        assert!(f.hold(at(10)));
+        assert!(!f.release(at(100)));
+        assert!(f.release(at(160)));
+        assert!(!f.release(at(400))); // una sola vez
+        // solo llegan primeras: nunca se queda parada mucho más de HOLD
+        let mut last = 160;
+        for i in 0..200u64 {
+            let t = 200 + i * 13;
+            f.opened(true);
+            f.hold(at(t));
+            if f.release(at(t)) {
+                assert!(t - last <= 200, "{}", t - last);
+                last = t;
+            }
+        }
+        assert!(last > 2500);
+    }
 
     #[test]
     fn solo_muchas_seguidas() {

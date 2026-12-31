@@ -11,7 +11,6 @@ pub mod decode;
 pub mod crash;
 pub mod desktop;
 pub mod diag;
-pub mod exper;
 pub mod encode;
 pub mod esqueleto;
 pub mod zonas;
