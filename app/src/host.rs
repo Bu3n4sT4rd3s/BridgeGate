@@ -2483,7 +2483,11 @@ fn luid(a: &windows::Win32::Graphics::Dxgi::IDXGIAdapter1) -> (u32, i32) {
 /// Monitor a seguir en modo automático: el del juego abierto desde Puente o, si no hay, el de la
 /// ventana activa.
 fn follow_target(mons: &[capture::Monitor]) -> Option<usize> {
-    let fg = win::library::game_window().and_then(screens::monitor_of).or_else(screens::foreground_monitor)?;
+    follow_window(mons, win::library::game_window())
+}
+
+fn follow_window(mons: &[capture::Monitor], game: Option<windows::Win32::Foundation::HWND>) -> Option<usize> {
+    let fg = game.and_then(screens::monitor_of).or_else(screens::foreground_monitor)?;
     mons.iter().position(|m| m.name.eq_ignore_ascii_case(&fg))
 }
 
@@ -3714,7 +3718,9 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
         // ---- Modo automático: si el juego (ventana activa) pasa a otro monitor, se le sigue.
         if view.0 == net::VIEW_DEFAULT && vdisp.is_none() && last_follow.elapsed() > Duration::from_millis(500) {
             last_follow = Instant::now();
-            let want = match (follow_target(&mons), cap.name()) {
+            // (la ventana, buscada en otro hilo: hacerlo aquí paraba el vídeo 50-150 ms cada medio segundo)
+            let game = win::library::game_window_cached().0;
+            let want = match (follow_window(&mons, game), cap.name()) {
                 (Some(i), Some(cur)) if !mons[i].name.eq_ignore_ascii_case(cur) && luid(&mons[i].adapter) == dev_luid => Some(i),
                 _ => None,
             };
