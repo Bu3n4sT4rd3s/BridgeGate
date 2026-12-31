@@ -207,6 +207,15 @@ fn usage() -> Option<Usage> {
     None
 }
 
+/// Memoria libre del PC (bytes).
+#[cfg(windows)]
+pub fn free_memory() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.ullAvailPhys)
+}
+
 /// Junto a puente.log: cuántos bytes suyos se han subido ya (solo en los PCs autorizados).
 pub const UPLOADED: &str = "puente-subido.txt";
 

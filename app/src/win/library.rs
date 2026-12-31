@@ -2101,6 +2101,20 @@ pub fn launcher_window() -> Option<HWND> {
     crate::library::shareable_launcher(&exe_file(&exe), visible_before).then_some(h)
 }
 
+/// El programa dueño de una ventana.
+pub fn window_exe(h: HWND) -> Option<PathBuf> {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = CloseHandle(p);
+        ok.then(|| String::from_utf16_lossy(&buf[..n as usize]).into())
+    }
+}
+
 /// Ventana principal del juego en marcha (para capturar su monitor).
 pub fn game_window() -> Option<HWND> {
     windows_of(&running_pids()).first().copied()

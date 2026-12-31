@@ -12,6 +12,7 @@ pub mod crash;
 pub mod desktop;
 pub mod diag;
 pub mod encode;
+pub mod ensanche;
 pub mod esqueleto;
 pub mod zonas;
 pub mod nitidez;

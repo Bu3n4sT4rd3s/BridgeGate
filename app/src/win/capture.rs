@@ -116,6 +116,12 @@ pub struct Capture {
     /// Imagen recién llegada, sin decidir, y sus trocitos (para leerlos con la CPU).
     cand: Option<(ID3D11Texture2D, ID3D11Texture2D)>,
     count: Count,
+    /// Agranda la ventana del juego para que dejen de cortar (ver ensanche.rs).
+    taller: super::ensanche::Taller,
+    /// Con poca memoria libre no se reabre hasta aquí (cada reapertura gasta más).
+    wait: Option<std::time::Instant>,
+    slow: bool,
+    low: Option<std::time::Instant>,
 }
 
 /// Para el registro: del juego, primeras apartadas, otras apartadas y apartadas que se han enseñado.
@@ -130,6 +136,8 @@ struct Count {
 /// La huella se saca de GRID x GRID cuadraditos de PATCH píxeles repartidos por la imagen.
 const GRID: u32 = 12;
 const PATCH: u32 = 16;
+/// Menos de esto libre (bytes): los cortes seguidos ya no se pagan.
+const LOW_MEMORY: u64 = 2_000_000_000;
 
 impl Capture {
     pub fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext, output: &IDXGIOutput1) -> Result<Self> {
@@ -149,6 +157,10 @@ impl Capture {
             held: None,
             cand: None,
             count: Default::default(),
+            taller: Default::default(),
+            wait: None,
+            slow: false,
+            low: None,
         };
         c.reopen()?;
         Ok(c)
@@ -311,6 +323,14 @@ impl Capture {
     /// (hay algo nuevo, la imagen se ha apartado)
     fn acquire_one(&mut self, timeout_ms: u32) -> Result<(bool, bool)> {
         if self.dup.is_none() {
+            if let Some(t) = self.wait {
+                let left = t.saturating_duration_since(std::time::Instant::now());
+                if !left.is_zero() {
+                    std::thread::sleep(left.min(std::time::Duration::from_millis(timeout_ms as u64)));
+                    return Ok((false, false));
+                }
+                self.wait = None;
+            }
             // Tras perder el acceso (cambio de modo, UAC, bloqueo…) se reintenta sin tumbar la sesión.
             if let Err(e) = self.reopen() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -329,7 +349,8 @@ impl Capture {
             Ok(()) => {}
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok((false, false)),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
-                match self.losses.lost(std::time::Instant::now()) {
+                let now = std::time::Instant::now();
+                match self.losses.lost(now) {
                     crate::caidas::Tell::One => warn!("acceso a la captura perdido ({e}); reabriendo"),
                     crate::caidas::Tell::Many(n) => {
                         let c = std::mem::take(&mut self.count);
@@ -338,6 +359,20 @@ impl Capture {
                     crate::caidas::Tell::Nothing => {}
                 }
                 self.dup = None;
+                if self.losses.often(now)
+                    && let Ok(d) = unsafe { self.output.GetDesc() }
+                {
+                    self.taller.apply(d.DesktopCoordinates, now);
+                }
+                // (una vez frenada ya no llega a ser «seguidas»: se sigue así hasta que haya memoria)
+                self.slow = (self.slow || self.losses.again(now)) && crate::registro::free_memory().is_some_and(|m| m < LOW_MEMORY);
+                if self.slow {
+                    if self.low.is_none_or(|t| now.duration_since(t).as_secs() >= 10) {
+                        self.low = Some(now);
+                        warn!("queda poca memoria en el PC: la captura se reabre como mucho 2 veces por segundo");
+                    }
+                    self.wait = Some(now + std::time::Duration::from_millis(500));
+                }
                 return Ok((false, false));
             }
             Err(e) => bail!("AcquireNextFrame: {e}"),
