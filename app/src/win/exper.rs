@@ -21,7 +21,7 @@ use windows::{
         Graphics::{
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint},
+            Gdi::{CombineRgn, CreateRectRgn, DeleteObject, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, RGN_DIFF, SetWindowRgn},
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -432,6 +432,43 @@ pub fn child(args: &[String]) -> bool {
     std::fs::write(out, lines.join("\n")).is_ok() && r.is_ok()
 }
 
+/// Cómo es la ventana del juego, para dejarla igual después.
+struct Shape {
+    hwnd: HWND,
+    r: windows::Win32::Foundation::RECT,
+    style: isize,
+    ex: isize,
+}
+
+impl Shape {
+    fn of(hwnd: HWND) -> Self {
+        let mut r = Default::default();
+        unsafe {
+            let _ = GetWindowRect(hwnd, &mut r);
+            Self { hwnd, r, style: GetWindowLongPtrW(hwnd, GWL_STYLE), ex: GetWindowLongPtrW(hwnd, GWL_EXSTYLE) }
+        }
+    }
+
+    fn size(&self, w: i32, h: i32) {
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, None, self.r.left, self.r.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+        }
+    }
+
+    fn back(&self) {
+        unsafe {
+            let _ = SetWindowRgn(self.hwnd, None, true);
+            SetWindowLongPtrW(self.hwnd, GWL_STYLE, self.style);
+        }
+        self.size(self.r.right - self.r.left, self.r.bottom - self.r.top);
+    }
+
+    fn text(&self) -> String {
+        let r = self.r;
+        format!("{},{} {}x{} estilo {:#x}/{:#x}", r.left, r.top, r.right - r.left, r.bottom - r.top, self.style, self.ex)
+    }
+}
+
 /// Lo que gasta el juego: sus asas y la memoria reservada en todo el PC (MB).
 struct Cost(Option<windows::Win32::Foundation::HANDLE>);
 
@@ -441,6 +478,14 @@ impl Cost {
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         Self(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok())
+    }
+
+    /// Memoria libre del PC (MB).
+    fn free(&self) -> usize {
+        use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+        let mut p = PERFORMANCE_INFORMATION { cb: size_of::<PERFORMANCE_INFORMATION>() as u32, ..Default::default() };
+        let _ = unsafe { K32GetPerformanceInfo(&mut p, p.cb) };
+        p.PhysicalAvailable * p.PageSize / (1 << 20)
     }
 
     fn now(&self) -> (i64, i64) {
@@ -483,6 +528,11 @@ fn measure(name: &str, hwnd: &str, lines: &mut Vec<String>, out: &str) -> Result
     let rf = reference.as_ref();
     let cost = Cost::new(hwnd);
     let mut each = |name: &str, f: &mut dyn FnMut() -> Option<Stats>| {
+        let free = cost.free();
+        if free < 3000 {
+            say(format!("{name}: no se mide, quedan {free} MB libres"));
+            return;
+        }
         let a = cost.now();
         let st = f();
         // (lo que tarda Windows en soltar)
@@ -490,7 +540,7 @@ fn measure(name: &str, hwnd: &str, lines: &mut Vec<String>, out: &str) -> Result
         let b = cost.now();
         let n = st.as_ref().map_or(0, |s| s.losses).max(1) as i64;
         say(format!(
-            "{} · el juego: {:+} asas · el PC: {:+} MB reservados ({:+.1} por corte)",
+            "{} · libre {free} MB · el juego: {:+} asas · el PC: {:+} MB reservados ({:+.1} por corte)",
             st.map_or(name.to_string(), |s| s.line(name)),
             b.0 - a.0,
             b.1 - a.1,
@@ -504,18 +554,40 @@ fn measure(name: &str, hwnd: &str, lines: &mut Vec<String>, out: &str) -> Result
         None
     };
     each("2 sin capturar", &mut idle);
-    each("3 duplicación BGRA (la de ahora)", &mut || Some(duplicate(o, &pr, rf, z, BGRA, How::Plain)));
-    each("4 duplicación, todos los formatos", &mut || Some(duplicate(o, &pr, rf, z, ALL, How::Plain)));
-    each("5 duplicación RGBA", &mut || Some(duplicate(o, &pr, rf, z, RGBA, How::Plain)));
-    each("6 duplicación antigua", &mut || Some(duplicate(o, &pr, rf, z, &[], How::Plain)));
-    each("7 todos, devolviendo tarde", &mut || Some(duplicate(o, &pr, rf, z, ALL, How::Late)));
-    each("8 todos, sin soltar la vieja hasta tener la nueva", &mut || Some(duplicate(o, &pr, rf, z, ALL, How::Overlap)));
-    each("9 BGRA, reabrir a 1 s", &mut || Some(duplicate(o, &pr, rf, Duration::from_secs(1), BGRA, How::Plain)));
-    let v = veil(mon.desktop)?;
-    each("10 todos, con velo", &mut || Some(duplicate(o, &pr, rf, z, ALL, How::Plain)));
-    unsafe {
-        let _ = DestroyWindow(v);
+    let mut dupl = || Some(duplicate(o, &pr, rf, z, BGRA, How::Plain));
+    each("3 como está", &mut dupl);
+    let win = Shape::of(hwnd);
+    let (w, h) = (win.r.right - win.r.left, win.r.bottom - win.r.top);
+    for (name, change) in [
+        ("4 un píxel más alta", 0),
+        ("5 un píxel más baja", 1),
+        ("6 con recorte de una esquina", 2),
+        ("7 con borde", 3),
+    ] {
+        unsafe {
+            match change {
+                0 => win.size(w, h + 1),
+                1 => win.size(w, h - 1),
+                2 => {
+                    // (toda la ventana menos un píxel: el juego no se entera)
+                    let (all, dot) = (CreateRectRgn(0, 0, w, h), CreateRectRgn(w - 1, h - 1, w, h));
+                    let _ = CombineRgn(Some(all), Some(all), Some(dot), RGN_DIFF);
+                    let _ = SetWindowRgn(hwnd, Some(all), true);
+                    let _ = DeleteObject(dot.into());
+                }
+                _ => {
+                    SetWindowLongPtrW(hwnd, GWL_STYLE, win.style | WS_DLGFRAME.0 as isize);
+                    win.size(w, h);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        let is = Shape::of(hwnd).text();
+        each(&format!("{name} [{is}]"), &mut dupl);
+        win.back();
+        std::thread::sleep(Duration::from_millis(700));
     }
-    each("11 sin capturar", &mut idle);
+    each(&format!("8 como estaba [{}]", Shape::of(hwnd).text()), &mut dupl);
+    each("9 sin capturar", &mut idle);
     Ok(())
 }

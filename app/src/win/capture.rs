@@ -222,7 +222,7 @@ impl Capture {
                 }
                 self.dup = None;
                 if self.losses.often(now) {
-                    if now.duration_since(*self.since.get_or_insert(now)).as_secs() >= 25 {
+                    if now.duration_since(*self.since.get_or_insert(now)).as_secs() >= 12 {
                         self.exper = super::exper::Run::start(&self.output);
                     }
                 }
