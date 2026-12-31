@@ -156,6 +156,8 @@ impl Capture {
 
     fn reopen(&mut self) -> Result<()> {
         self.dup = None;
+        // (sin esto D3D11 deja para más tarde soltar la captura anterior, y con cortes seguidos se acumulan)
+        unsafe { self.ctx.Flush() };
         // DuplicateOutput1 pide BGRA explícitamente (evita sorpresas con HDR / 10 bits), pero exige
         // que el proceso sea "per-monitor DPI aware v2" y no existe en todos los sistemas: si falla,
         // se usa el DuplicateOutput clásico.
@@ -334,6 +336,7 @@ impl Capture {
                     crate::caidas::Tell::Many(n) => {
                         let c = std::mem::take(&mut self.count);
                         warn!("acceso a la captura perdido una y otra vez ({n} desde el último aviso) · imágenes: {} del juego · apartadas {} primeras y {} más · enseñadas de las apartadas {}", c.good, c.first, c.later, c.shown);
+                        info!("memoria: {}", super::memoria::text(&self.device));
                     }
                     crate::caidas::Tell::Nothing => {}
                 }

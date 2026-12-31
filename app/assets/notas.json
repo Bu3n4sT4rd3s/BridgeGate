@@ -1,5 +1,19 @@
 [
   {
+    "fecha": "31.12",
+    "build": 569,
+    "items": [
+      [
+        "arreglo",
+        "Al compartir el escritorio completo, algunos juegos a pantalla completa ya no parpadean con una imagen vieja"
+      ],
+      [
+        "rendimiento",
+        "Al compartir el escritorio completo, ya no hay un pequeño tirón cada medio segundo"
+      ]
+    ]
+  },
+  {
     "fecha": "29.12",
     "build": 561,
     "items": [

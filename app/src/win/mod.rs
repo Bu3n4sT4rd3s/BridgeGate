@@ -31,6 +31,7 @@ pub mod install;
 pub mod discord;
 pub mod library;
 pub mod losetas;
+pub mod memoria;
 pub mod mouse;
 pub mod overlay_fx;
 pub(crate) use crate::pads as pads_client;
