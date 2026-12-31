@@ -321,6 +321,10 @@ fn main() {
             }
         }
         // Prueba automática del overlay: ver prueba_overlay.rs.
+        Some("--medir-captura") => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            std::process::exit(if win::exper::child(&a) { 0 } else { 1 });
+        }
         Some("--prueba-overlay") => {
             let a: Vec<String> = std::env::args().skip(2).collect();
             unsafe { std::env::set_var("PUENTE_LOG_NAME", "prueba-overlay.log") };
