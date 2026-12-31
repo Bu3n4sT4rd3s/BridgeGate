@@ -81,6 +81,16 @@ impl Run {
     }
 }
 
+impl Drop for Run {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            warn!("medición de captura: se corta antes de acabar ({} s)", self.t0.elapsed().as_secs());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 const GRID: u32 = 12;
 const PATCH: u32 = 16;
 
@@ -88,8 +98,14 @@ const PATCH: u32 = 16;
 struct Prints {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
-    tex: ID3D11Texture2D,
+    /// Varias, para leerlas unas imágenes después: leer al momento retiene la imagen de Windows y
+    /// cambia lo que se mide.
+    ring: [ID3D11Texture2D; RING],
+    queue: std::cell::RefCell<std::collections::VecDeque<(usize, usize, Instant)>>,
+    next: std::cell::Cell<usize>,
 }
+
+const RING: usize = 6;
 
 impl Prints {
     fn new(device: &ID3D11Device, ctx: &ID3D11DeviceContext) -> Result<Self> {
@@ -105,12 +121,18 @@ impl Prints {
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
-        let mut t = None;
-        unsafe { device.CreateTexture2D(&desc, None, Some(&mut t))? };
-        Ok(Self { device: device.clone(), ctx: ctx.clone(), tex: t.context("textura")? })
+        let mut ring = Vec::new();
+        for _ in 0..RING {
+            let mut t = None;
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut t))? };
+            ring.push(t.context("textura")?);
+        }
+        let ring = ring.try_into().map_err(|_| anyhow::anyhow!("texturas"))?;
+        Ok(Self { device: device.clone(), ctx: ctx.clone(), ring, queue: Default::default(), next: Default::default() })
     }
 
-    fn of(&self, src: &ID3D11Texture2D) -> Result<Vec<u64>> {
+    /// Apunta los trocitos de esta imagen (hay que sacar con `pop` si están todas ocupadas).
+    fn push(&self, src: &ID3D11Texture2D, nth: usize) -> Result<()> {
         let mut d = D3D11_TEXTURE2D_DESC::default();
         unsafe { src.GetDesc(&mut d) };
         if d.Width < GRID * PATCH || d.Height < GRID * PATCH || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
@@ -120,11 +142,24 @@ impl Prints {
             for gx in 0..GRID {
                 let (x, y) = ((d.Width - PATCH) * gx / (GRID - 1), (d.Height - PATCH) * gy / (GRID - 1));
                 let b = D3D11_BOX { left: x, top: y, front: 0, right: x + PATCH, bottom: y + PATCH, back: 1 };
-                unsafe { self.ctx.CopySubresourceRegion(&self.tex, 0, gx * PATCH, gy * PATCH, 0, src, 0, Some(&b)) };
+                unsafe { self.ctx.CopySubresourceRegion(&self.ring[self.next.get()], 0, gx * PATCH, gy * PATCH, 0, src, 0, Some(&b)) };
             }
         }
+        self.queue.borrow_mut().push_back((self.next.get(), nth, Instant::now()));
+        self.next.set((self.next.get() + 1) % RING);
+        Ok(())
+    }
+
+    /// La más antigua apuntada, si ya hay bastantes por detrás (o `all`).
+    fn pop(&self, all: bool) -> Result<Option<(Vec<u64>, usize, Instant)>> {
+        let mut q = self.queue.borrow_mut();
+        if q.is_empty() || (!all && q.len() < RING - 1) {
+            return Ok(None);
+        }
+        let Some((i, nth, at)) = q.pop_front() else { return Ok(None) };
+        let tex = &self.ring[i];
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe { self.ctx.Map(&self.tex, 0, D3D11_MAP_READ, 0, Some(&mut m))? };
+        unsafe { self.ctx.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut m))? };
         let p = PATCH as usize;
         let mut out = Vec::with_capacity((GRID * GRID) as usize);
         for gy in 0..GRID as usize {
@@ -140,8 +175,8 @@ impl Prints {
                 out.push(h.finish());
             }
         }
-        unsafe { self.ctx.Unmap(&self.tex, 0) };
-        Ok(out)
+        unsafe { self.ctx.Unmap(tex, 0) };
+        Ok(Some((out, nth, at)))
     }
 }
 
@@ -164,7 +199,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn add(&mut self, p: &[u64], reference: Option<&Vec<u64>>, nth: usize) {
+    fn add(&mut self, p: &[u64], reference: Option<&Vec<u64>>, nth: usize, now: Instant) {
         self.frames += 1;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         p.iter().for_each(|v| h.write_u64(*v));
@@ -178,11 +213,27 @@ impl Stats {
             o.1 += 1;
         } else {
             *self.game.entry(w).or_default() += 1;
-            let now = Instant::now();
             if let Some(t) = self.last_game {
                 self.gap = self.gap.max(now - t);
             }
             self.last_game = Some(now);
+        }
+    }
+
+    fn drain(&mut self, pr: &Prints, reference: Option<&Vec<u64>>, all: bool) -> Option<Vec<u64>> {
+        let mut last = None;
+        loop {
+            match pr.pop(all) {
+                Ok(Some((p, nth, at))) => {
+                    self.add(&p, reference, nth, at);
+                    last = Some(p);
+                }
+                Ok(None) => return last,
+                Err(e) => {
+                    self.errors += 1;
+                    self.note = format!("{e:#}");
+                }
+            }
         }
     }
 
@@ -241,11 +292,8 @@ fn duplicate(output: &IDXGIOutput1, pr: &Prints, reference: Option<&Vec<u64>>, w
                 if i.LastPresentTime != 0
                     && let Some(t) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok())
                 {
-                    match pr.of(&t) {
-                        Ok(p) => {
-                            st.add(&p, reference, nth);
-                            nth += 1;
-                        }
+                    match pr.push(&t, nth) {
+                        Ok(()) => nth += 1,
                         Err(e) => {
                             st.errors += 1;
                             st.note = format!("{e:#}");
@@ -255,6 +303,7 @@ fn duplicate(output: &IDXGIOutput1, pr: &Prints, reference: Option<&Vec<u64>>, w
                 unsafe {
                     let _ = d.ReleaseFrame();
                 }
+                st.drain(pr, reference, false);
             }
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
             Err(_) => {
@@ -264,6 +313,8 @@ fn duplicate(output: &IDXGIOutput1, pr: &Prints, reference: Option<&Vec<u64>>, w
             }
         }
     }
+    drop(dup);
+    st.drain(pr, reference, true);
     st
 }
 
@@ -291,18 +342,14 @@ fn wgc(what: Result<HWND, HMONITOR>, pr: &Prints, reference: Option<&Vec<u64>>) 
         };
         let a: IDirect3DDxgiInterfaceAccess = f.Surface()?.cast()?;
         let t: ID3D11Texture2D = unsafe { a.GetInterface()? };
-        match pr.of(&t) {
-            Ok(p) => {
-                st.add(&p, reference, 0);
-                last = Some(p);
-            }
-            Err(e) => {
-                st.errors += 1;
-                st.note = format!("{e:#}");
-            }
+        if let Err(e) = pr.push(&t, 0) {
+            st.errors += 1;
+            st.note = format!("{e:#}");
         }
         let _ = f.Close();
+        last = st.drain(pr, reference, false).or(last);
     }
+    last = st.drain(pr, reference, true).or(last);
     let _ = session.Close();
     let _ = pool.Close();
     Ok((st, last))

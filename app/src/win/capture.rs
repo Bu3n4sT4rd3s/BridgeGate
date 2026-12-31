@@ -181,7 +181,8 @@ impl Capture {
 
     /// ¿Está capturando? (false mientras Windows no deja: monitor apagado, cambio de modo, UAC…)
     pub fn available(&self) -> bool {
-        self.dup.is_some()
+        // (mientras se mide no captura, pero no es que se haya perdido)
+        self.dup.is_some() || self.exper.is_some()
     }
 
     /// Espera hasta `timeout_ms` un frame nuevo y lo copia a `self.texture`.
