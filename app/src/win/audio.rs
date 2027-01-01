@@ -273,6 +273,11 @@ pub enum Share {
 /// Como `capture_loop`, pero `game()` dice qué se comparte: con un juego no se cuela la música ni
 /// los avisos del resto del PC.
 pub fn capture_loop_game(source: Source, stop: impl Fn() -> bool, game: impl Fn() -> Share, mut send: impl FnMut(&[u8])) {
+    // (lo primero: preguntar por el juego puede leer la biblioteca, que pone este hilo en el otro modo de
+    // COM, y entonces Windows no deja apartar el sonido del juego y se mandaba el de todo el PC)
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
     let mut warned = false;
     while !stop() {
         match capture_session(source, &stop, &game, &mut send) {

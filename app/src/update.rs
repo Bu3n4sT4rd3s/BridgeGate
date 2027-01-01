@@ -262,14 +262,7 @@ fn install_windows(m: &Manifest, ready: &dyn Fn() -> bool) -> Result<()> {
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let r = swap_files(&dir, &staging, &files, &mut moved);
     if let Err(e) = r {
-        for (dst, old) in moved.iter().rev() {
-            let _ = std::fs::remove_file(dst);
-            if let Some(old) = old
-                && let Err(e) = rename_retry(old, dst)
-            {
-                warn!("actualización: no se pudo devolver {} a su sitio: {e}", dst.display());
-            }
-        }
+        undo_swap(&moved);
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
@@ -293,6 +286,19 @@ fn rename_retry(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()>
         r = std::fs::rename(a, b);
     }
     r
+}
+
+/// Deja cada archivo como estaba antes de [`swap_files`].
+#[cfg(not(target_os = "macos"))]
+fn undo_swap(moved: &[(PathBuf, Option<PathBuf>)]) {
+    for (dst, old) in moved.iter().rev() {
+        let _ = std::fs::remove_file(dst);
+        if let Some(old) = old
+            && let Err(e) = rename_retry(old, dst)
+        {
+            warn!("actualización: no se pudo devolver {} a su sitio: {e}", dst.display());
+        }
+    }
 }
 
 /// Pone cada archivo nuevo en su sitio; en `moved`, lo ya hecho: (sitio, adónde fue el anterior).
@@ -837,4 +843,40 @@ pub static BUSY_CLIENT: AtomicBool = AtomicBool::new(false);
 
 pub fn idle() -> bool {
     !BUSY_HOST.load(Ordering::SeqCst) && !BUSY_CLIENT.load(Ordering::SeqCst)
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests_sustituir {
+    use super::*;
+
+    #[test]
+    fn se_pone_entera_o_se_deja_como_estaba() {
+        let d = std::env::temp_dir().join(format!("puente-act-{}", std::process::id()));
+        let st = d.join(".actualizacion");
+        std::fs::create_dir_all(&st).unwrap();
+        let names: Vec<std::ffi::OsString> = ["puente.exe", "a.dll", "nueva.dll"].iter().map(|n| n.into()).collect();
+        let w = |p: PathBuf, t: &str| std::fs::write(p, t).unwrap();
+        let r = |n: &str| std::fs::read_to_string(d.join(n)).ok();
+        w(d.join("puente.exe"), "viejo");
+        w(d.join("a.dll"), "vieja");
+        // falta el último archivo nuevo: falla a mitad y vuelve todo a su sitio
+        w(st.join("puente.exe"), "nuevo");
+        w(st.join("a.dll"), "nueva");
+        let mut moved = Vec::new();
+        assert!(swap_files(&d, &st, &names, &mut moved).is_err());
+        assert_eq!(r("puente.exe").as_deref(), Some("nuevo"));
+        undo_swap(&moved);
+        assert_eq!((r("puente.exe").as_deref(), r("a.dll").as_deref(), r("nueva.dll")), (Some("viejo"), Some("vieja"), None));
+        // completa
+        for n in &names {
+            w(st.join(n), "2");
+        }
+        let mut moved = Vec::new();
+        swap_files(&d, &st, &names, &mut moved).unwrap();
+        for n in ["puente.exe", "a.dll", "nueva.dll"] {
+            assert_eq!(r(n).as_deref(), Some("2"));
+        }
+        assert_eq!(r("puente.exe.old").as_deref(), Some("viejo"));
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
