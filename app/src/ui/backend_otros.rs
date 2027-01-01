@@ -162,9 +162,11 @@ pub fn focus_video() {
 pub fn focus_video_now() {
     crate::portatil::back_to_game();
 }
-pub fn set_pc_quality_own(_on: bool) {}
+pub fn set_pc_quality_own(on: bool) {
+    crate::net_cliente::PC_QUALITY_OWN.store(on, std::sync::atomic::Ordering::SeqCst);
+}
 pub fn pc_quality_own() -> bool {
-    false
+    crate::net_cliente::PC_QUALITY_OWN.load(std::sync::atomic::Ordering::SeqCst)
 }
 pub fn overlay_test_state() -> String {
     String::new()
@@ -275,7 +277,9 @@ pub fn local_status() -> crate::library::GameStatus {
     Default::default()
 }
 pub fn close_local_game() {}
-pub fn controls_changed() {}
+pub fn controls_changed() {
+    crate::net_cliente::controls_changed()
+}
 pub fn stats_overlay() -> bool {
     false
 }

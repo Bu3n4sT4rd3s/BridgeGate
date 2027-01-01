@@ -1294,7 +1294,7 @@ fn local_session_steps(c: &mut Client, out: &Path, st: &Store, skip: &str) {
     let mut ch = crate::controls::Choice { custom: true, layout: Default::default() };
     ch.layout.assign(0x21, crate::controls::Out::Button(crate::controls::A));
     let _ = crate::profile::set_controls_choice(GAME_NAME, &ch);
-    crate::client::controls_changed();
+    crate::net_cliente::controls_changed();
     std::thread::sleep(Duration::from_secs(2));
     crate::client::test_input(InputEvent::Key { scancode: 0x21, down: true });
     touch(out, "c-j2-a");
