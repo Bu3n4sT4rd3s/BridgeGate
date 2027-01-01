@@ -324,6 +324,7 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
     // cierra esta ventana, también.
     vdisplay::restore_pending();
+    vdisplay::watch();
     win::library::warm_up();
     if !win::desktop::is_agent() {
         crate::xp::start_tracker();
