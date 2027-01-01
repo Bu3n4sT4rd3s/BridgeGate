@@ -4636,7 +4636,7 @@ mod backend {
         };
         use windows::core::w;
         // tras una actualización, la anterior puede tardar un poco en cerrarse
-        let tries = if std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() || std::env::var_os("PUENTE_REABIERTA").is_some() { 30 } else { 1 };
+        let tries = if crate::update::JUST_UPDATED.load(Ordering::SeqCst) || std::env::var_os("PUENTE_REABIERTA").is_some() { 30 } else { 1 };
         for i in 0..tries {
             unsafe {
                 let Ok(m) = CreateMutexW(None, true, w!("Local\\PuenteVentana")) else { return true };
