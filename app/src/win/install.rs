@@ -57,7 +57,8 @@ pub fn migrate_links() {
 }
 
 pub fn running_installed() -> bool {
-    std::env::current_exe()
+    // (o la copia que arranca con Windows)
+    super::service::in_secure_dir() || std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case(&install_dir().to_string_lossy()))

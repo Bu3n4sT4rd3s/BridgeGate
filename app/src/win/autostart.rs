@@ -35,13 +35,25 @@ pub fn lift_limits() {
     }
 }
 
+/// ¿Abre la tarea la copia de Archivos de programa?
+fn opens_secure() -> bool {
+    let want = super::service::secure_dir().join("puente.exe").display().to_string().to_lowercase();
+    let out = Command::new("schtasks").args(["/Query", "/TN", TASK, "/XML"]).creation_flags(CREATE_NO_WINDOW).output();
+    out.is_ok_and(|o| {
+        let text: String = o.stdout.iter().filter(|b| **b != 0).map(|b| *b as char).collect();
+        text.to_lowercase().contains(&want)
+    })
+}
+
 /// Las tareas creadas por versiones anteriores, también (sin administrador no se puede, y no se pide).
 pub fn check_in_background() {
     if unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool() {
         std::thread::spawn(|| {
-            if enabled() {
-                lift_limits();
+            if !enabled() {
+                return;
             }
+            // (las de antes abrían, con administrador, un programa que cualquiera del PC podía cambiar)
+            if opens_secure() { lift_limits() } else { set(true); }
         });
     }
 }
@@ -51,8 +63,19 @@ pub fn set(on: bool) -> bool {
     // (la tarea con el nombre viejo, fuera siempre)
     let _ = Command::new("schtasks").args(["/Delete", "/TN", OLD_TASK, "/F"]).creation_flags(CREATE_NO_WINDOW).output();
     let ok = if on {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        let tr = format!("\"{}\" --segundo-plano", exe.display());
+        // Con privilegios altos solo se abre la copia de Archivos de programa, que únicamente puede cambiar
+        // un administrador: la instalada está en una carpeta del usuario, y cualquier programa suyo
+        // podía cambiarla y conseguir administrador al iniciar sesión.
+        let dir = super::service::secure_dir();
+        super::service::defender_exclude(&dir);
+        if !super::service::in_secure_dir()
+            && let Err(e) = super::service::copy_program(&dir)
+        {
+            tracing::warn!("arranque con Windows: no se pudo copiar el programa a {}: {e}", dir.display());
+            return false;
+        }
+        super::firewall::fix_secure();
+        let tr = format!("\"{}\" --segundo-plano", dir.join("puente.exe").display());
         Command::new("schtasks")
             .args(["/Create", "/TN", TASK, "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -63,6 +86,16 @@ pub fn set(on: bool) -> bool {
     };
     if on && ok {
         lift_limits();
+        // (y el programa, del paquete firmado: la copia de arriba sale de la carpeta del usuario)
+        if !super::service::in_secure_dir() {
+            match crate::update::install_latest_in(&super::service::secure_dir()) {
+                Ok(b) => tracing::info!("arranque con Windows: copia firmada de la compilación {b}"),
+                Err(e) => tracing::warn!("arranque con Windows: se queda la copia de este programa ({e:#})"),
+            }
+        }
+    }
+    if !on && ok && !crate::store::service_enabled() && !super::service::in_secure_dir() {
+        let _ = std::fs::remove_dir_all(super::service::secure_dir());
     }
     tracing::info!("arranque con Windows {}: {}", if on { "activado" } else { "desactivado" }, if ok { "ok" } else { "falló" });
     ok

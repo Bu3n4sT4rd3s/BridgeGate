@@ -101,7 +101,105 @@ pub fn version_text() -> String {
 }
 
 fn disabled() -> bool {
-    BUILD == 0 || std::env::args().any(|a| a == "--sin-actualizar") || exe_dir().is_some_and(|d| d.join("no-actualizar.txt").exists())
+    BUILD == 0 || std::env::args().any(|a| a == "--sin-actualizar") || exe_dir().is_some_and(|d| d.join("no-actualizar.txt").exists()) || cannot_write()
+}
+
+/// La copia de Archivos de programa abierta sin administrador: no puede cambiarse a sí misma.
+fn cannot_write() -> bool {
+    #[cfg(windows)]
+    return crate::win::service::in_secure_dir() && !unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool();
+    #[cfg(not(windows))]
+    false
+}
+
+/// Número de la compilación que hay en una carpeta (se escribe al acabar de ponerla).
+#[cfg(windows)]
+const BUILD_FILE: &str = "compilacion.txt";
+
+#[cfg(windows)]
+pub fn build_in(dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(dir.join(BUILD_FILE)).ok()?.trim().parse().ok()
+}
+
+/// Solo un proceso de este PC cambia los archivos a la vez: la copia de Archivos de programa la usan
+/// el servicio y el arranque con Windows, y los dos se actualizan solos.
+#[cfg(windows)]
+struct InstallLock(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl InstallLock {
+    const NAME: windows::core::PCWSTR = windows::core::w!("Global\\PuenteActualizando");
+
+    fn take() -> Option<Self> {
+        use windows::Win32::{Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError}, System::Threading::CreateMutexW};
+        unsafe {
+            let h = CreateMutexW(None, false, Self::NAME).ok()?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(h);
+                return None;
+            }
+            Some(Self(h))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// ¿Está algún proceso poniendo los archivos de una versión nueva?
+#[cfg(windows)]
+pub fn installing() -> bool {
+    use windows::Win32::{Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND}, System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE}};
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, InstallLock::NAME) } {
+        Ok(h) => {
+            let _ = unsafe { CloseHandle(h) };
+            true
+        }
+        // (existe, pero es de otro usuario: también cuenta)
+        Err(e) => e.code() != ERROR_FILE_NOT_FOUND.to_hresult(),
+    }
+}
+
+/// Pone en `dir` la última versión publicada, con su firma comprobada.
+#[cfg(windows)]
+pub fn install_latest_in(dir: &Path) -> Result<u32> {
+    let m = fetch_manifest()?;
+    install_into(dir, &m, &|| true)?;
+    Ok(m.build)
+}
+
+/// Esta copia es más vieja que la de Archivos de programa (la que arranca con Windows, que se
+/// actualiza por su cuenta): se pone igual que ella, sin bajar nada ni preguntar.
+#[cfg(windows)]
+fn catch_up() -> Result<bool> {
+    let from = crate::win::service::secure_dir();
+    if BUILD == 0 || disabled() || crate::win::service::in_secure_dir() || build_in(&from).is_none_or(|b| b <= BUILD) || installing() {
+        return Ok(false);
+    }
+    let dir = exe_dir().context("carpeta del programa")?;
+    let staging = dir.join(".actualizacion");
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging)?;
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(&from)?.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if e.path().is_file() && (n.ends_with(".exe") || n.ends_with(".dll")) {
+            std::fs::copy(e.path(), staging.join(e.file_name()))?;
+            files.push(e.file_name());
+        }
+    }
+    anyhow::ensure!(files.iter().any(|n| n.eq_ignore_ascii_case("puente.exe")), "sin puente.exe");
+    let mut moved = Vec::new();
+    let r = swap_files(&dir, &staging, &files, &mut moved);
+    if r.is_err() {
+        undo_swap(&moved);
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    r.map(|_| true)
 }
 
 pub fn exe_dir() -> Option<PathBuf> {
@@ -239,6 +337,17 @@ pub fn install(m: &Manifest) -> Result<()> {
 #[cfg(not(target_os = "macos"))]
 fn install_windows(m: &Manifest, ready: &dyn Fn() -> bool) -> Result<()> {
     let dir = exe_dir().context("carpeta del programa")?;
+    // (ya la ha puesto el servicio, que usa esta misma carpeta: solo falta volver a abrir)
+    #[cfg(windows)]
+    if build_in(&dir) == Some(m.build) && !installing() {
+        anyhow::ensure!(ready(), "{BUSY_NOW}");
+        return Ok(());
+    }
+    install_into(&dir, m, ready)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn install_into(dir: &Path, m: &Manifest, ready: &dyn Fn() -> bool) -> Result<()> {
     let zip_bytes = download(m, &format!("puente-{}.zip", m.build))?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).context("paquete dañado")?;
     // Primero se extrae todo a una carpeta temporal (si algo falla, no se toca nada).
@@ -261,16 +370,20 @@ fn install_windows(m: &Manifest, ready: &dyn Fn() -> bool) -> Result<()> {
     anyhow::ensure!(files.iter().any(|n| n.eq_ignore_ascii_case("puente.exe")), "el paquete no trae puente.exe");
     // (bajar tarda: si mientras tanto ha empezado una partida, para otra vez)
     anyhow::ensure!(ready(), "{BUSY_NOW}");
+    #[cfg(windows)]
+    let _lock = InstallLock::take().context("otro proceso ya está poniendo una versión")?;
     // Sustituir: lo que está en uso (el exe, las DLL) se puede renombrar aunque no borrar. Si algo
     // falla a mitad, se deja todo como estaba (si no, podía quedarse sin puente.exe).
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let r = swap_files(&dir, &staging, &files, &mut moved);
+    let r = swap_files(dir, &staging, &files, &mut moved);
     if let Err(e) = r {
         undo_swap(&moved);
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
     let _ = std::fs::remove_dir_all(&staging);
+    #[cfg(windows)]
+    let _ = std::fs::write(dir.join(BUILD_FILE), m.build.to_string());
     info!("actualizado a la compilación {}", m.build);
     Ok(())
 }
@@ -457,6 +570,17 @@ pub fn at_startup() {
         unsafe { std::env::remove_var(ENV_UPDATED) };
         JUST_UPDATED.store(true, Ordering::SeqCst);
         return;
+    }
+    #[cfg(windows)]
+    match catch_up() {
+        Ok(true) => {
+            info!("esta copia era más vieja que la que arranca con Windows: puesta al día");
+            if relaunch().is_ok() {
+                std::process::exit(0);
+            }
+        }
+        Ok(false) => {}
+        Err(e) => warn!("no se pudo poner al día esta copia: {e:#}"),
     }
     let Some(m) = available() else { return };
     // Abierto a mano (doble clic, sin opciones): primero se avisa y se pregunta. En segundo plano
