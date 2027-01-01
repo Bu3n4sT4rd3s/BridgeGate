@@ -32,6 +32,7 @@ mod latencia;
 mod library;
 mod losetas;
 mod net;
+mod net_cliente;
 mod ordenes;
 mod pacer;
 mod registro;

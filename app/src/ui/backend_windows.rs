@@ -223,10 +223,10 @@ pub fn focus_video_now() {
     crate::client::focus_video_now()
 }
 pub fn set_pc_quality_own(on: bool) {
-    crate::client::PC_QUALITY_OWN.store(on, std::sync::atomic::Ordering::SeqCst);
+    crate::net_cliente::PC_QUALITY_OWN.store(on, std::sync::atomic::Ordering::SeqCst);
 }
 pub fn pc_quality_own() -> bool {
-    crate::client::PC_QUALITY_OWN.load(std::sync::atomic::Ordering::SeqCst)
+    crate::net_cliente::PC_QUALITY_OWN.load(std::sync::atomic::Ordering::SeqCst)
 }
 pub fn overlay_test_state() -> String {
     crate::prueba_overlay::local_state()
@@ -535,7 +535,7 @@ pub fn close_local_game() {
     crate::win::library::close()
 }
 pub fn controls_changed() {
-    crate::client::controls_changed()
+    crate::net_cliente::controls_changed()
 }
 pub fn stats_overlay() -> bool {
     crate::client::stats_overlay()

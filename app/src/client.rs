@@ -12,11 +12,12 @@
 
 use crate::connect::Connected;
 use crate::ice::Transport;
+use crate::net_cliente::{Cuenta, Local, Salida, Sesion, Voz};
 use crate::net::{self, Config, Crypto, Dir, Frame, Hello, InputEvent, InputSender, Reassembled, Reassembler, kind};
 use crate::win::{self, HwDevice, decode::Decoder, render::Renderer};
 use anyhow::Result;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering},
@@ -129,14 +130,7 @@ pub static VOICE_ON: AtomicBool = AtomicBool::new(false);
 static CLOSE_GAME: AtomicBool = AtomicBool::new(false);
 /// Ctrl+Mayús+B (admin): bloquear o desbloquear los mandos de los demás.
 static LOCK_PADS_REQ: AtomicBool = AtomicBool::new(false);
-/// El jugador ha cambiado sus controles: reenviarlos al PC2.
-static CONTROLS_DIRTY: AtomicBool = AtomicBool::new(false);
-/// Vibración elegida en los controles del juego (0 = no … 3 = alta, la de siempre).
-static VIBRA: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3);
 
-pub fn controls_changed() {
-    CONTROLS_DIRTY.store(true, Ordering::SeqCst);
-}
 
 /// ¿Están bloqueados los mandos de los demás? (lo dice el último estado de la partida)
 static PADS_LOCKED: AtomicBool = AtomicBool::new(false);
@@ -879,34 +873,13 @@ fn net_loop(
     shared: Option<crate::library::Shared>,
     peer_key: String,
 ) -> Result<()> {
-    let mut lib = crate::library::LibClient::default();
-    let mut orders = crate::ordenes::Sender::default();
-    // voz de los demás jugadores: un reproductor por cada uno (Windows los mezcla)
-    let mut voices: HashMap<u32, crate::win::audio::Player> = HashMap::new();
-    // Perfil (nombre + foto): se envía al empezar y otra vez a los 3 s por si se pierde algo.
-    let mut profile_sent: (u8, Instant) = (0, Instant::now());
-    let mut controls_sent: (String, Instant) = (String::new(), Instant::now());
-    // Calidad automática (juego y batería): última pedida al PC2 y cuándo.
-    let mut quality_sent: (crate::calidad::Want, Instant) = (crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 }, Instant::now());
-    let mut quality_check = Instant::now();
-    let screen_hz = screen_refresh_hz();
-    let mut profile_asm = crate::library::BlobAssembler::default();
-    // (estado de la sala troceado cuando no cabe en un paquete: 4+ jugadores)
-    let mut room_asm = crate::library::BlobAssembler::default();
-    // Portapapeles compartido (si se activa en la ventana de Puente) y envío de archivos.
-    let mut clip = crate::library::ClipSync::default();
-    let mut clip_state = crate::library::ClipState::new(win::clipboard::seq());
-    let mut files = crate::archivos::Envios::default();
-    let mut covers = CoverFetcher::default();
-    let mut video_shown = shared.is_none();
+    let covers = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Puente"));
+    let mut session = Sesion::new(&hello, peer_key, shared, Some(cmd_rx), covers);
+    let mut me = Windows::new(stats.clone(), rumble_tx, session.shared.is_none());
     // (si el otro PC no llega a mandar nada, también es una conexión perdida: 20 s para lo primero)
     stats.last_rx_us.store(win::now_us() + 10_000_000, Ordering::Relaxed);
-    // A quién he pedido invitar hace poco: solo esas invitaciones se mandan en mi nombre.
-    let mut inviting: Vec<(String, Instant)> = Vec::new();
-    let mut chores_at = Instant::now();
-    let mut error_lines = 0u32;
     let hello_json = serde_json::to_vec(&hello)?;
-    let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
+    let mut out = Salida::new(sock.clone(), tx.clone());
     let mut buf = vec![0u8; 2048];
     let mut configured: Option<Config> = None;
     let mut reasm = Reassembler::default();
@@ -924,11 +897,6 @@ fn net_loop(
     if skel_loss.is_some() {
         warn!("prueba: se tiran a propósito paquetes del esqueleto (PUENTE_PERDIDA_ESQUELETO)");
     }
-    // (y de las órdenes de la partida y el chat: `PUENTE_PERDIDA_ORDENES`)
-    let mut order_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ORDENES", 0x1234_5678_9ABC_DEF1);
-    if order_loss.is_some() {
-        warn!("prueba: se tiran a propósito órdenes de la partida (PUENTE_PERDIDA_ORDENES)");
-    }
     let fake_pauses = std::env::var("PUENTE_PRUEBA_PAUSAS").is_ok_and(|v| v == "1");
     if fake_pauses {
         warn!("prueba: pausas de la radio provocadas (PUENTE_PRUEBA_PAUSAS)");
@@ -943,55 +911,35 @@ fn net_loop(
     let mut sent_view = (net::VIEW_DEFAULT, 0u8, 1u8);
     let mut last_mode = Instant::now();
     // Informe de red para el control de congestión del host.
-    let mut fb_t = Instant::now();
-    let (mut fb_recv, mut fb_lost, mut fb_bytes) = (0u32, 0u32, 0u32);
+    let mut count = Cuenta::default();
     let mut max_seq = 0u64;
     // Reenvío entre invitados (el vídeo puede llegar a través de otro invitado).
     let mut relay = crate::relevo::Relay::default();
-    let mut fb_burst = 0u16;
-    let mut frames_lost_sent = 0u64;
-    let mut delay = net::QueueDelay::default();
-    let (mut sec_recv, mut sec_lost, mut sec_t) = (0u64, 0u64, Instant::now());
 
     while running.load(Ordering::Relaxed) {
         if configured.is_none() && last_hello.elapsed() > Duration::from_millis(300) {
-            tx.lock().unwrap().seal_prefixed(kind::HELLO, &random, &hello_json, &mut out);
-            let _ = sock.send(&out);
+            out.hello(&random, &hello_json);
             last_hello = Instant::now();
         }
         let beat = LATIDO_MS.load(Ordering::Relaxed);
         if last_ping.elapsed() >= Duration::from_millis(if beat > 0 { beat } else { 500 }) {
-            tx.lock().unwrap().seal(kind::PING, &win::now_us().to_le_bytes(), &mut out);
-            let _ = sock.send(&out);
+            out.send(kind::PING, &win::now_us().to_le_bytes());
             last_ping = Instant::now();
         }
         // Sin keyframe todavía (o perdido): insistir, sin saturar.
         if configured.is_some() {
-            ask_recovery(&mut recovery, &mut reasm, &tx, &sock, &mut out);
+            ask_recovery(&mut recovery, &mut reasm, &mut out);
         }
         if let Some(inp) = INPUT.get() {
             inp.lock().unwrap().flush_if_due();
         }
-        if configured.is_some() && fb_t.elapsed() >= Duration::from_millis(100) {
-            let fb = net::Feedback {
-                interval_ms: fb_t.elapsed().as_millis().min(u16::MAX as u128) as u16,
-                received: fb_recv,
-                lost: fb_lost,
-                bytes: fb_bytes,
-                queue_delay_us: delay.take_queue_delay_us(),
-                frames_lost: (reasm.frames_lost - frames_lost_sent).min(u16::MAX as u64) as u16,
-                burst: std::mem::take(&mut fb_burst),
-            };
-            frames_lost_sent = reasm.frames_lost;
-            tx.lock().unwrap().seal(kind::FEEDBACK, &fb.encode(), &mut out);
-            let _ = sock.send(&out);
-            (fb_recv, fb_lost, fb_bytes) = (0, 0, 0);
-            fb_t = Instant::now();
+        if configured.is_some()
+            && let Some(fb) = count.report(reasm.frames_lost)
+        {
+            out.send(kind::FEEDBACK, &fb.encode());
         }
-        if sec_t.elapsed() >= Duration::from_secs(1) {
-            let total = sec_recv + sec_lost;
-            stats.loss_permille.store(if total > 0 { sec_lost * 1000 / total } else { 0 }, Ordering::Relaxed);
-            (sec_recv, sec_lost, sec_t) = (0, 0, Instant::now());
+        if let Some(loss) = count.second() {
+            stats.loss_permille.store(loss, Ordering::Relaxed);
         }
         let desktop = DESKTOP_MODE.load(Ordering::Relaxed);
         let view_now = (VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed), VIEW_VIRTUAL.load(Ordering::Relaxed));
@@ -1000,230 +948,16 @@ fn net_loop(
             sent_view = view_now;
         }
         if configured.is_some() && (sent_mode != Some(desktop) || last_mode.elapsed() > Duration::from_secs(1)) {
-            tx.lock().unwrap().seal(kind::CURSOR, &[!desktop as u8], &mut out);
-            let _ = sock.send(&out);
+            out.send(kind::CURSOR, &[!desktop as u8]);
             // 4.º: ¿quiero ver el escritorio? (si no, el PC2 enseña solo el juego)
-            let want_desktop = shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video) as u8;
+            let want_desktop = session.shared.as_ref().is_some_and(|s| s.lock().unwrap().show_video) as u8;
             let v = [VIEW_MONITOR.load(Ordering::Relaxed), VIEW_STRETCH.load(Ordering::Relaxed), VIEW_VIRTUAL.load(Ordering::Relaxed), want_desktop];
-            tx.lock().unwrap().seal(kind::VIEW, &v, &mut out);
-            let _ = sock.send(&out);
+            out.send(kind::VIEW, &v);
             sent_mode = Some(desktop);
             last_mode = Instant::now();
         }
 
-        // Biblioteca, órdenes de juego, perfil y «desconectar»: aunque el vídeo no haya arrancado
-        // (p. ej. si el PC2 no puede capturar), para poder elegir juego o salir.
-        // (cada 2 ms, como cuando no llega nada: no con cada paquete)
-        if chores_at.elapsed() >= Duration::from_millis(2) {
-            let now = Instant::now();
-            chores_at = now;
-            if profile_sent.0 < 2 && now - profile_sent.1 > Duration::from_secs(if profile_sent.0 == 0 { 1 } else { 3 }) {
-                for p in crate::profile::my_profile_packets() {
-                    tx.lock().unwrap().seal(kind::PROFILE, &p, &mut out);
-                    let _ = sock.send(&out);
-                }
-                profile_sent = (profile_sent.0 + 1, now);
-            }
-            if lib.wants_library(now) {
-                tx.lock().unwrap().seal(kind::LIBRARY_REQ, &[], &mut out);
-                let _ = sock.send(&out);
-            }
-            for rc in std::mem::take(&mut *ROOM_OUT.lock().unwrap()) {
-                note_invite(&rc, &mut inviting);
-                let p = serde_json::to_vec(&rc).unwrap_or_default();
-                if !orders.push(kind::ROOM_CMD, &p) {
-                    tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
-                    let _ = sock.send(&out);
-                }
-            }
-            if FIX_IMAGE.swap(false, Ordering::SeqCst) {
-                tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
-                let _ = sock.send(&out);
-            }
-            if DESKTOP_TOGGLE.swap(false, Ordering::SeqCst) {
-                if let Some(sh) = &shared {
-                    let mut g = sh.lock().unwrap();
-                    g.show_video = !g.show_video;
-                }
-            }
-            for t in std::mem::take(&mut *CHAT_OUT.lock().unwrap()) {
-                if !orders.push(kind::CHAT, t.as_bytes()) {
-                    tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
-                    let _ = sock.send(&out);
-                }
-            }
-            while let Ok(c) = cmd_rx.try_recv() {
-                if let crate::library::Cmd::Chat(t) = &c {
-                    if !orders.push(kind::CHAT, t.as_bytes()) {
-                        tx.lock().unwrap().seal(kind::CHAT, t.as_bytes(), &mut out);
-                        let _ = sock.send(&out);
-                    }
-                    continue;
-                }
-                if let crate::library::Cmd::Room(rc) = &c {
-                    note_invite(rc, &mut inviting);
-                    let p = serde_json::to_vec(rc).unwrap_or_default();
-                    if !orders.push(kind::ROOM_CMD, &p) {
-                        tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
-                        let _ = sock.send(&out);
-                    }
-                    continue;
-                }
-                if let crate::library::Cmd::SendFile(path) = &c {
-                    files.add(path.clone());
-                    continue;
-                }
-                lib.command(c, now);
-            }
-            if let Some(sh) = &shared {
-                files.tick(&sock, &tx, sh);
-            }
-            // Portapapeles: lo copiado aquí va al PC2.
-            if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) {
-                if let Some(t) = clip_state.poll(now, win::clipboard::seq, win::clipboard::read, win::clipboard::set_text) {
-                    crate::xp::funcion("portapapeles");
-                    clip.send(&t, now);
-                }
-            }
-            for p in clip.due(now) {
-                tx.lock().unwrap().seal(kind::CLIPBOARD, p, &mut out);
-                let _ = sock.send(&out);
-            }
-            if CLOSE_GAME.swap(false, Ordering::SeqCst) {
-                lib.command(crate::library::Cmd::Close, now);
-            }
-            // Controles del jugador para el juego del PC2 (al cambiar de juego, al editarlos y,
-            // por si se pierde el paquete, cada 4 s).
-            {
-                let game = if matches!(lib.status.state.as_str(), "abriendo" | "jugando") { lib.status.name.clone() } else { String::new() };
-                let dirty = CONTROLS_DIRTY.swap(false, Ordering::SeqCst);
-                if !game.is_empty() && (dirty || game != controls_sent.0 || now - controls_sent.1 > Duration::from_secs(4)) {
-                    let m = crate::profile::controls_msg(&game);
-                    VIBRA.store(m.layout.as_ref().map_or(3, |l| l.vibra.min(3)), Ordering::Relaxed);
-                    if game != controls_sent.0 || dirty {
-                        info!("controles para «{game}»: {}", if m.layout.is_some() { "personalizados" } else { "por defecto" });
-                    }
-                    tx.lock().unwrap().seal(kind::CONTROLS, &m.encode(), &mut out);
-                    let _ = sock.send(&out);
-                    controls_sent = (game, now);
-                }
-            }
-            // Calidad automática: según el juego (competitivo / tranquilo) y la batería del portátil.
-            // Se pide al cambiar y, por si se pierde el paquete, cada 5 s mientras no sea la de inicio.
-            if now - quality_check > Duration::from_secs(2) {
-                quality_check = now;
-                let prof = crate::profile::profile_cached();
-                let game = if matches!(lib.status.state.as_str(), "abriendo" | "jugando") { lib.status.name.clone() } else { String::new() };
-                let qkind = if prof.auto_quality && !game.is_empty() { crate::profile::quality_kind(&prof, &game) } else { crate::calidad::Kind::Normal };
-                let battery = on_battery();
-                let saver = prof.battery_saver && battery;
-                let mut want = crate::calidad::decide((hello.fps, hello.bitrate_kbps), screen_hz, qkind, saver.then_some(prof.saver));
-                if LOW_QUALITY.load(Ordering::SeqCst) {
-                    want.kbps = (want.kbps / 2).max(1500);
-                    want.height = if want.height == 0 { 720 } else { want.height.min(720) };
-                }
-                // (si el PC tiene su propia calidad, la general «a mano» no la pisa)
-                let manual = prof.manual_quality.filter(|_| !PC_QUALITY_OWN.load(Ordering::SeqCst));
-                if let Some(m) = manual {
-                    want = crate::calidad::Want { fps: m.fps.clamp(10, 240), kbps: m.mbps.clamp(1, 150) * 1000, height: m.height };
-                }
-                // (más fps que los Hz de la pantalla no se ven y dan tirones: 90 fps en una de 60 Hz)
-                want.fps = want.fps.min(screen_hz.max(30));
-                *QUALITY_LINE.lock().unwrap() = match (saver, qkind) {
-                    _ if manual.is_some() => "a mano".into(),
-                    (true, _) => "ahorro de batería".into(),
-                    (_, crate::calidad::Kind::Competitive) => "competitivo".into(),
-                    (_, crate::calidad::Kind::Calm) => "tranquilo".into(),
-                    _ => String::new(),
-                };
-                let base = crate::calidad::Want { fps: hello.fps, kbps: hello.bitrate_kbps, height: 0 };
-                if want != quality_sent.0 || (want != base && now - quality_sent.1 > Duration::from_secs(5)) {
-                    if want != quality_sent.0 {
-                        info!("calidad automática: {} fps · {} kbps · {} ({}{})", want.fps, want.kbps, if want.height > 0 { format!("{}p", want.height) } else { "resolución normal".into() }, if game.is_empty() { "sin juego".into() } else { format!("«{game}» {qkind:?}") }, if saver { ", con batería" } else { "" });
-                    }
-                    tx.lock().unwrap().seal(kind::QUALITY, &want.encode(), &mut out);
-                    let _ = sock.send(&out);
-                    quality_sent = (want, now);
-                }
-            }
-            if LOCK_PADS_REQ.swap(false, Ordering::SeqCst) {
-                let rc = crate::room::RoomCmd::LockPads { on: !PADS_LOCKED.load(Ordering::SeqCst) };
-                let p = serde_json::to_vec(&rc).unwrap_or_default();
-                if !orders.push(kind::ROOM_CMD, &p) {
-                    tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
-                    let _ = sock.send(&out);
-                }
-            }
-            if let Some(p) = orders.poll(now) {
-                if order_loss.as_mut().is_some_and(|l| l.drop_packet()) {
-                    warn!("prueba: orden de la partida tirada a propósito");
-                } else {
-                    tx.lock().unwrap().seal(kind::ORDER, &p, &mut out);
-                    let _ = sock.send(&out);
-                }
-            }
-            if let Some(p) = lib.pending_packet(now) {
-                tx.lock().unwrap().seal(kind::GAME, &p, &mut out);
-                let _ = sock.send(&out);
-            }
-            if let Some((a, n)) = lib.power {
-                // (3 veces por si se pierde alguna; el PC2 solo hace caso a la primera)
-                tx.lock().unwrap().seal(kind::POWER, &[a], &mut out);
-                let _ = sock.send(&out);
-                lib.power = if n >= 2 { None } else { Some((a, n + 1)) };
-            }
-            if let Some(sh) = &shared {
-                // Atajo «Reconectar»: como si se hubiera perdido (la ventana de Puente reconecta).
-                if RECONNECT_REQ.swap(false, Ordering::SeqCst) {
-                    let mut g = sh.lock().unwrap();
-                    info!("reconexión pedida con el atajo");
-                    g.lost = true;
-                    g.error = Some("reconectando".into());
-                    g.quit = true;
-                }
-                // Sin noticias del otro PC en 10 s: conexión perdida (la ventana de Puente reconecta).
-                if win::now_us().saturating_sub(stats.last_rx_us.load(Ordering::Relaxed)) > 10_000_000 {
-                    let mut g = sh.lock().unwrap();
-                    if !g.quit {
-                        warn!("sin noticias del otro PC en 10 s: conexión perdida");
-                        g.lost = true;
-                        g.error = Some("se perdió la conexión".into());
-                        g.quit = true;
-                    }
-                }
-                if sh.lock().unwrap().quit {
-                    let h = STREAM_HWND.load(Ordering::SeqCst);
-                    if h != 0 {
-                        unsafe {
-                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
-                        }
-                    }
-                }
-                // Ventana de vídeo visible solo con un juego abierto (o si la UI lo pide).
-                let want = {
-                    let g = sh.lock().unwrap();
-                    g.show_video || matches!(lib.status.state.as_str(), "abriendo" | "jugando")
-                };
-                if want != video_shown {
-                    video_shown = want;
-                    let h = STREAM_HWND.load(Ordering::SeqCst);
-                    if h != 0 {
-                        unsafe {
-                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_VIDEO, WPARAM(want as usize), LPARAM(0));
-                        }
-                    }
-                    // Sin juego: la ventana de Puente vuelve a verse (aunque estuviera oculta).
-                    if !want {
-                        signal_event(w!("Local\\PuenteMostrar"));
-                    }
-                }
-                // Carátulas: de una en una (cada una son ~100 paquetes).
-                if let Some(id) = covers.next_request(&lib.games, sh, now) {
-                    tx.lock().unwrap().seal(kind::COVER_REQ, id.as_bytes(), &mut out);
-                    let _ = sock.send(&out);
-                }
-            }
-        }
+        session.chores(&mut out, &mut me);
 
         // (prueba, `PUENTE_PRUEBA_PAUSAS=1`: como el punto de acceso de un móvil en una mala racha, 3 s de
         // cada 10 con 150 ms de cada 180 sin recibir nada; lo retenido espera en Windows y sale de golpe)
@@ -1256,7 +990,6 @@ fn net_loop(
         let (k, payload) = if group_pkt {
             // (se reenvía tal cual llegó, pero solo si es auténtico; descifrarlo lo cambia en el sitio)
             let copy = (!from_link && relay.serving()).then(|| buf[..n].to_vec());
-            let max = relay.g_max_seq;
             let Some((seq, p)) = relay.open(&mut buf[..n]) else { continue };
             if let Some(c) = copy {
                 relay.forward(&c);
@@ -1266,19 +999,7 @@ fn net_loop(
                 info!("reenvío: el vídeo llega ahora por el otro invitado");
                 reasm.restart();
             }
-            if seq > max {
-                if max > 0 {
-                    let gap = (seq - max - 1).min(10_000) as u32;
-                    fb_lost += gap;
-                    fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
-                    sec_lost += gap as u64;
-                }
-                relay.g_max_seq = seq;
-            } else {
-                // (llega tarde, no se había perdido)
-                fb_lost = fb_lost.saturating_sub(1);
-                sec_lost = sec_lost.saturating_sub(1);
-            }
+            count.seq(&mut relay.g_max_seq, seq);
             (kind::VIDEO, p)
         } else {
             let Some((k, payload)) = rx.open(&mut buf[..n]) else { continue };
@@ -1291,29 +1012,14 @@ fn net_loop(
                 continue;
             }
             // Pérdidas: huecos en la secuencia del host (cada paquete lleva la suya).
-            let seq = rx.last_seq;
-            if seq > max_seq {
-                if max_seq > 0 {
-                    let gap = (seq - max_seq - 1).min(10_000) as u32;
-                    fb_lost += gap;
-                    fb_burst = fb_burst.max(gap.min(u16::MAX as u32) as u16);
-                    sec_lost += gap as u64;
-                }
-                max_seq = seq;
-            } else {
-                // (llega tarde, no se había perdido)
-                fb_lost = fb_lost.saturating_sub(1);
-                sec_lost = sec_lost.saturating_sub(1);
-            }
+            count.seq(&mut max_seq, rx.last_seq);
             // (con el vídeo llegando por otro invitado, el directo que aún quede se ignora)
             if k == kind::VIDEO && relay.via_link() {
                 continue;
             }
             (k, payload)
         };
-        fb_recv += 1;
-        sec_recv += 1;
-        fb_bytes = fb_bytes.saturating_add(n as u32);
+        count.got(n);
         stats.bytes.fetch_add(n as u64, Ordering::Relaxed);
         stats.last_rx_us.store(win::now_us(), Ordering::Relaxed);
         match k {
@@ -1333,9 +1039,7 @@ fn net_loop(
                 if configured.is_none() {
                     // el ratón del PC2 se ajusta como el de este PC (velocidad y aceleración)
                     if let Some(m) = crate::win::mouse::get() {
-                        let mut o = Vec::new();
-                        tx.lock().unwrap().seal(kind::MOUSECFG, &m, &mut o);
-                        let _ = sock.send(&o);
+                        out.send(kind::MOUSECFG, &m);
                     }
                 }
                 if configured.as_ref() != Some(&cfg) {
@@ -1351,7 +1055,7 @@ fn net_loop(
                 }
             }
             kind::VIDEO if configured.is_some() => match {
-                delay.on_video(net::mono_us(), payload);
+                count.delay.on_video(net::mono_us(), payload);
                 let r = reasm.push(payload);
                 // (diagnóstico: cuánto dura cada espera tras una pérdida)
                 match (reasm.waiting_key(), recov_since) {
@@ -1370,15 +1074,14 @@ fn net_loop(
                     while let Some(f) = reasm.ready.pop_front() {
                         stats.enc_sum.fetch_add(f.encode_us as u64, Ordering::Relaxed);
                         if crate::win::clip::push_video(f.key, &f.data) {
-                            tx.lock().unwrap().seal(kind::IDR_REQ, &[], &mut out);
-                            let _ = sock.send(&out);
+                            out.send(kind::IDR_REQ, &[]);
                         }
                         let _ = render.send(RenderMsg::Frame(f));
                     }
                 }
                 Reassembled::Loss => {
                     stats.lost.store(reasm.frames_lost, Ordering::Relaxed);
-                    ask_recovery(&mut recovery, &mut reasm, &tx, &sock, &mut out);
+                    ask_recovery(&mut recovery, &mut reasm, &mut out);
                 }
                 Reassembled::Nothing => {}
             },
@@ -1392,8 +1095,7 @@ fn net_loop(
                         crate::esqueleto::Step::Skip { ask } => {
                             diag(&SKEL_DIAG[1]);
                             if ask {
-                                tx.lock().unwrap().seal(kind::SKEL_KEY, &[], &mut out);
-                                let _ = sock.send(&out);
+                                out.send(kind::SKEL_KEY, &[]);
                             }
                         }
                     }
@@ -1402,8 +1104,7 @@ fn net_loop(
             kind::TILE | kind::TILE_STATE if ASKED_TILES.load(Ordering::Relaxed) => {
                 if let Some((u, ack)) = tiles.push(k, payload, net::mono_us()) {
                     let _ = render.send(RenderMsg::Tiles(u));
-                    tx.lock().unwrap().seal(kind::TILE_ACK, &ack, &mut out);
-                    let _ = sock.send(&out);
+                    out.send(kind::TILE_ACK, &ack);
                 }
             }
             kind::RELAY => {
@@ -1429,290 +1130,15 @@ fn net_loop(
                 crate::win::clip::push_audio(payload);
                 player.push(payload)
             }
-            kind::LIBRARY => {
-                lib.on_library(payload);
-                if let Some(sh) = &shared {
-                    sh.lock().unwrap().games = lib.games.clone();
+            _ => {
+                session.on_packet(k, payload, &mut me);
+                if k == kind::BYE {
+                    configured = None;
                 }
             }
-            kind::ROOM | kind::ROOM_PART => {
-                let whole = if k == kind::ROOM_PART {
-                    match room_asm.push(payload) {
-                        Some(crate::library::Blob::Done(_, d)) => Some(d),
-                        _ => None,
-                    }
-                } else {
-                    Some(payload.to_vec())
-                };
-                if let Some(v) = whole.and_then(|d| serde_json::from_slice::<crate::room::RoomView>(&d).ok()) {
-                    orders.acks = v.orders;
-                    PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
-                    *ROOM_LAST.lock().unwrap() = Some(v.clone());
-                    let (full, short) = badge_for(&v);
-                    {
-                        let mut b = BADGE.lock().unwrap();
-                        if b.0 != full {
-                            *b = (full, short, Some(Instant::now()));
-                        }
-                    }
-                    if let Some(sh) = &shared {
-                        sh.lock().unwrap().room = Some(v);
-                    }
-                }
-            }
-            kind::ROOM_ASK => {
-                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<serde_json::Value>(payload)) {
-                    let id = v["id"].as_u64().unwrap_or(0) as u32;
-                    let (user, device) = (v["user"].as_str().unwrap_or(""), v["device"].as_str().unwrap_or(""));
-                    let label = if user.is_empty() || user == device { device.to_string() } else { format!("{user} · {device}") };
-                    let mut g = sh.lock().unwrap();
-                    if !g.join_asks.iter().any(|(i, _, _)| *i == id) {
-                        info!("«{label}» pide unirse a la partida");
-                        // (el aviso de Windows con botones lo pone la ventana de Puente)
-                        g.join_asks.push((id, label, Instant::now()));
-                    }
-                }
-            }
-            kind::CHAT => {
-                if let (Some(sh), Ok(v)) = (&shared, serde_json::from_slice::<serde_json::Value>(payload)) {
-                    let seq = v["seq"].as_u64().unwrap_or(0);
-                    let mut g = sh.lock().unwrap();
-                    if !g.chat.iter().any(|(n, _, _)| *n == seq) {
-                        g.chat.push((seq, v["from"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()));
-                        let mut hc = HUD_CHAT.lock().unwrap();
-                        hc.push_back((format!("{}: {}", v["from"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or("")), Instant::now()));
-                        while hc.len() > 6 {
-                            hc.pop_front();
-                        }
-                        g.chat.sort_by_key(|c| c.0);
-                        if g.chat.len() > 100 {
-                            g.chat.remove(0);
-                        }
-                        g.chat_unread += 1;
-                    }
-                }
-            }
-            kind::VOICE if payload.len() > 4 => {
-                let from = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                let muted = shared.as_ref().is_some_and(|sh| {
-                    let mut g = sh.lock().unwrap();
-                    g.speaking.insert(from, Instant::now());
-                    *g.voice_rx.entry(from).or_default() += 1;
-                    g.muted_local.contains(&from)
-                });
-                if !muted && (voices.len() < 16 || voices.contains_key(&from)) {
-                    voices.entry(from).or_insert_with(|| crate::win::audio::Player::spawn(crate::win::audio::Target::Speakers)).push(&payload[4..]);
-                }
-            }
-            kind::INVITE => {
-                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
-                    match v["kind"].as_str() {
-                        // el PC2 dio la invitación: se la mando a mi amigo por mi usuario
-                        Some("invite") => {
-                            let to = v["to"].as_str().unwrap_or("").to_string();
-                            let join = v["join"].as_str().unwrap_or("");
-                            if !invite_ok(&inviting, &to, join, &peer_key) {
-                                warn!("el otro PC manda una invitación que no he pedido: no se envía");
-                                continue;
-                            }
-                            crate::account::send(puente_proto::AccReq::Invite { to, token: v["token"].as_str().unwrap_or("").into(), json: v["join"].as_str().unwrap_or("").into() });
-                        }
-                        Some("code") => {
-                            if let Some(sh) = &shared {
-                                let pw = if v["password"].as_bool() == Some(true) { " · con contraseña" } else { "" };
-                                sh.lock().unwrap().room_code = Some(format!("{} ({} min · {} personas{pw})", v["code"].as_str().unwrap_or(""), v["minutes"], v["uses"]));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            kind::NOTICE => {
-                if let Some(sh) = &shared {
-                    sh.lock().unwrap().notice = Some((String::from_utf8_lossy(payload).into_owned(), Instant::now()));
-                }
-            }
-            kind::HOSTINFO => {
-                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(payload) {
-                    // El otro PC está bloqueado / sin sesión: se ve la biblioteca (al abrir un juego se
-                    // desbloquea solo) y su pantalla de inicio con «Ver el escritorio».
-                    if let Some(sh) = &shared {
-                        let mut g = sh.lock().unwrap();
-                        g.locked = v["login"].as_bool() == Some(true);
-                        g.vigia = v["vigia"].as_bool() == Some(true);
-                        g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-                    }
-                }
-            }
-            kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
-                if let Some(t) = clip.recv(payload) {
-                    clip_state.receive(t, win::clipboard::seq, win::clipboard::set_text);
-                }
-            }
-            kind::ORDER_ACK => orders.ack(payload),
-            kind::FILE_ACK if payload.len() >= 8 => {
-                files.ack(payload);
-            }
-            kind::PROFILE => match profile_asm.push(payload) {
-                Some(crate::library::Blob::Done(_, png)) => crate::profile::store_peer_profile(&peer_key, Some(&png)),
-                Some(crate::library::Blob::Missing(_)) => crate::profile::store_peer_profile(&peer_key, None),
-                None => {}
-            },
-            kind::COVER => {
-                if let (Some(sh), Some(b)) = (&shared, covers.asm.push(payload)) {
-                    covers.done(b, sh);
-                }
-            }
-            kind::GAME_STATUS => {
-                lib.on_status(payload);
-                if let Some(sh) = &shared {
-                    sh.lock().unwrap().status = lib.status.clone();
-                }
-                let st = &lib.status;
-                if st.state == "jugando" {
-                    set_current_game(&st.name);
-                }
-                // (Discord: «jugando a …» mientras dure)
-                crate::win::discord::set_remote(if matches!(st.state.as_str(), "abriendo" | "jugando") { &st.name } else { "" });
-                // Abriéndose (lanzador, inicio de sesión…): pantalla «abriendo…» en vez de negro;
-                // quien tiene el teclado sí ve el lanzador (por si hay que iniciar sesión).
-                let keyboard = ROOM_LAST.lock().unwrap().as_ref().and_then(|r| r.me().map(|m| m.keyboard)).unwrap_or(true);
-                let opening = st.state == "abriendo" && !keyboard;
-                if opening != OPENING.swap(opening, Ordering::SeqCst) && opening {
-                    FIRST_SHOWN.store(false, Ordering::SeqCst);
-                    *LOAD_T0.lock().unwrap() = Some(Instant::now());
-                    let h = STREAM_HWND.load(Ordering::SeqCst);
-                    if h != 0 {
-                        unsafe {
-                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_LOADING, WPARAM(0), LPARAM(0));
-                        }
-                    }
-                }
-                *GAME_LINE.lock().unwrap() = match st.state.as_str() {
-                    "abriendo" | "jugando" | "cerrando" => format!("{}: {}", st.state, st.name),
-                    _ => String::new(),
-                };
-            }
-            kind::RUMBLE if payload.len() >= 3 => {
-                let k = VIBRA.load(Ordering::Relaxed) as u32;
-                let sc = |v: u8| (v as u32 * k / 3) as u8;
-                let _ = rumble_tx.send([payload[0], sc(payload[1]), sc(payload[2])]);
-            }
-            kind::ERROR => {
-                let msg: String = String::from_utf8_lossy(payload).chars().filter(|c| !c.is_control()).take(600).collect();
-                let mut cur = stats.host_error.lock().unwrap();
-                if cur.as_deref() != Some(msg.as_str()) && error_lines < 100 {
-                    error_lines += 1;
-                    error!("error en el host: {msg}");
-                    *cur = Some(msg);
-                }
-            }
-            kind::BYE => {
-                warn!("el host cerró la sesión");
-                configured = None;
-                // Con la ventana de Puente: terminar y contar por qué (horario, límite…).
-                if let Some(sh) = &shared {
-                    let mut g = sh.lock().unwrap();
-                    if matches!(payload.first(), Some(&1 | &2)) && !g.lost {
-                        info!("el otro PC pide volver a conectar (relevo)");
-                    }
-                    if payload.first() == Some(&2) {
-                        // su vigía da paso al Puente del usuario, que se está abriendo
-                        g.lost = true;
-                        g.handover = true;
-                        g.error = Some("abriendo Bridge;Gate en el otro PC".into());
-                    } else if payload.first() == Some(&1) {
-                        // el otro PC pide volver a conectar (p. ej. se ha bloqueado: atiende su servicio)
-                        g.lost = true;
-                        g.error = Some("el otro PC ha cambiado de pantalla; reconectando".into());
-                    } else {
-                        g.error = Some(stats.host_error.lock().unwrap().clone().unwrap_or_else(|| "el otro PC cerró la conexión".into()));
-                        g.host_ended = true;
-                    }
-                    g.quit = true;
-                }
-            }
-            _ => {}
         }
     }
     Ok(())
-}
-
-/// Envía un archivo al PC2 en su propio hilo (trozos con confirmación: no se pierde nada).
-
-/// Pide las carátulas que faltan (de una en una) y las guarda en caché en disco.
-#[derive(Default)]
-struct CoverFetcher {
-    asm: crate::library::BlobAssembler,
-    /// (id, desde cuándo, intentos)
-    current: Option<(String, Instant, u32)>,
-    failed: HashSet<String>,
-    /// Pedidas alguna vez: las demás no se guardan.
-    asked: HashSet<String>,
-}
-
-fn cover_cache(id: &str) -> Option<std::path::PathBuf> {
-    use sha2::{Digest, Sha256};
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)?;
-    let h = data_encoding::HEXLOWER.encode(&Sha256::digest(id.as_bytes())[..8]);
-    // (caratulas3: con el catálogo nuevo se vuelven a pedir)
-    Some(base.join("Puente").join("caratulas3").join(format!("{h}.img")))
-}
-
-impl CoverFetcher {
-    fn next_request(&mut self, games: &[crate::library::Game], sh: &crate::library::Shared, now: Instant) -> Option<String> {
-        if let Some((id, t, tries)) = &mut self.current {
-            if now - *t < Duration::from_secs(2) {
-                return None;
-            }
-            if *tries >= 3 {
-                self.failed.insert(id.clone());
-                sh.lock().unwrap().covers.insert(id.clone(), None);
-                self.current = None;
-            } else {
-                *t = now;
-                *tries += 1;
-                return Some(id.clone());
-            }
-        }
-        let mut g = sh.lock().unwrap();
-        for game in games {
-            if g.covers.contains_key(&game.id) || self.failed.contains(&game.id) {
-                continue;
-            }
-            // ¿En caché?
-            // (caché de un día: si en el PC2 cambian la carátula, se acaba viendo)
-            let fresh = |p: &std::path::PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(86_400));
-            if let Some(data) = cover_cache(&game.id).filter(fresh).and_then(|p| std::fs::read(p).ok()) {
-                g.covers.insert(game.id.clone(), Some(data));
-                continue;
-            }
-            self.current = Some((game.id.clone(), now, 1));
-            self.asked.insert(game.id.clone());
-            return Some(game.id.clone());
-        }
-        None
-    }
-
-    fn done(&mut self, b: crate::library::Blob, sh: &crate::library::Shared) {
-        let (id, data) = match b {
-            crate::library::Blob::Done(id, d) => (id, Some(d)),
-            crate::library::Blob::Missing(id) => (id, None),
-        };
-        if !self.asked.contains(&id) {
-            return;
-        }
-        if let (Some(d), Some(p)) = (&data, cover_cache(&id)) {
-            if let Some(dir) = p.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(p, d);
-        }
-        if self.current.as_ref().is_some_and(|c| c.0 == id) {
-            self.current = None;
-        }
-        sh.lock().unwrap().covers.insert(id, data);
-    }
 }
 
 /// No se puede enseñar la imagen (sin decodificador, o la gráfica se ha reiniciado): volver a
@@ -1727,39 +1153,161 @@ fn picture_lost() {
     }
 }
 
-fn note_invite(rc: &crate::room::RoomCmd, inviting: &mut Vec<(String, Instant)>) {
-    if let crate::room::RoomCmd::Invite { to, .. } = rc {
-        inviting.retain(|(_, t)| t.elapsed() < INVITE_WAIT);
-        inviting.push((to.to_lowercase(), Instant::now()));
+/// Tras perder vídeo: pide al host recuperar sin keyframe (RFI) o un keyframe, sin saturar.
+fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, out: &mut Salida) {
+    match out.ask_recovery(rec, reasm) {
+        net::Ask::Rfi(..) => diag(&RECOV[2]),
+        net::Ask::Idr => diag(&RECOV[3]),
+        net::Ask::Nothing => {}
     }
 }
 
-/// Lo que tarda como mucho el PC2 en contestar con la invitación pedida.
-const INVITE_WAIT: Duration = Duration::from_secs(30);
-
-/// ¿Se manda esta invitación a mi amigo? Solo si la acabo de pedir y es para entrar en el PC al que
-/// estoy conectado.
-fn invite_ok(inviting: &[(String, Instant)], to: &str, join: &str, peer_key: &str) -> bool {
-    let asked = inviting.iter().any(|(n, t)| *n == to.to_lowercase() && t.elapsed() < INVITE_WAIT);
-    asked && serde_json::from_str::<crate::account::JoinInfo>(join).is_ok_and(|j| j.noise == peer_key)
+/// Lo que Windows pone en la sesión común (net_cliente.rs): su ventana de vídeo, las capas de encima,
+/// los atajos y su portapapeles.
+struct Windows {
+    stats: Arc<Stats>,
+    rumble_tx: mpsc::Sender<[u8; 3]>,
+    clip: crate::library::ClipState,
+    video_shown: bool,
+    screen_hz: u32,
+    /// (prueba) órdenes de la partida y chat que se tiran a propósito: `PUENTE_PERDIDA_ORDENES`.
+    order_loss: Option<crate::esqueleto::LossSim>,
 }
 
-/// Tras perder vídeo: pide al host recuperar sin keyframe (RFI) o un keyframe, sin saturar.
-fn ask_recovery(rec: &mut net::Recovery, reasm: &mut Reassembler, tx: &Mutex<Crypto>, sock: &Transport, out: &mut Vec<u8>) {
-    match rec.poll(reasm, net::mono_us() / 1000) {
-        net::Ask::Rfi(first, attempt) => {
-            diag(&RECOV[2]);
-            let mut p = first.to_le_bytes().to_vec();
-            p.push(attempt);
-            tx.lock().unwrap().seal(kind::RFI_REQ, &p, out);
-            let _ = sock.send(out);
+impl Windows {
+    fn new(stats: Arc<Stats>, rumble_tx: mpsc::Sender<[u8; 3]>, video_shown: bool) -> Self {
+        let order_loss = crate::esqueleto::LossSim::from_var("PUENTE_PERDIDA_ORDENES", 0x1234_5678_9ABC_DEF1);
+        if order_loss.is_some() {
+            warn!("prueba: se tiran a propósito órdenes de la partida (PUENTE_PERDIDA_ORDENES)");
         }
-        net::Ask::Idr => {
-            diag(&RECOV[3]);
-            tx.lock().unwrap().seal(kind::IDR_REQ, &[], out);
-            let _ = sock.send(out);
+        Self { stats, rumble_tx, clip: crate::library::ClipState::new(win::clipboard::seq()), video_shown, screen_hz: screen_refresh_hz(), order_loss }
+    }
+}
+
+/// Mensaje a la ventana de vídeo, si está abierta.
+fn post_video(msg: u32, wp: usize) {
+    let h = STREAM_HWND.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(wp), LPARAM(0));
         }
-        net::Ask::Nothing => {}
+    }
+}
+
+impl Local for Windows {
+    fn voice_player(&mut self) -> Voz {
+        // (un reproductor por jugador: Windows los mezcla)
+        let p = crate::win::audio::Player::spawn(crate::win::audio::Target::Speakers);
+        Box::new(move |v| p.push(v))
+    }
+    fn rumble(&mut self, r: [u8; 3]) {
+        let _ = self.rumble_tx.send(r);
+    }
+    fn clip_poll(&mut self, now: Instant) -> Option<String> {
+        self.clip.poll(now, win::clipboard::seq, win::clipboard::read, win::clipboard::set_text)
+    }
+    fn clip_set(&mut self, text: String) {
+        self.clip.receive(text, win::clipboard::seq, win::clipboard::set_text);
+    }
+    fn host_error(&self) -> Option<String> {
+        self.stats.host_error.lock().unwrap().clone()
+    }
+    fn set_host_error(&mut self, msg: String) {
+        *self.stats.host_error.lock().unwrap() = Some(msg);
+    }
+    fn silence(&self) -> Duration {
+        Duration::from_micros(win::now_us().saturating_sub(self.stats.last_rx_us.load(Ordering::Relaxed)))
+    }
+    fn quit(&mut self) {
+        post_video(WM_CLOSE, 0);
+    }
+    /// Ventana de vídeo visible solo con un juego abierto (o si la UI lo pide).
+    fn show_video(&mut self, want: bool) {
+        if want == self.video_shown {
+            return;
+        }
+        self.video_shown = want;
+        post_video(WM_APP_VIDEO, want as usize);
+        // Sin juego: la ventana de Puente vuelve a verse (aunque estuviera oculta).
+        if !want {
+            signal_event(w!("Local\\PuenteMostrar"));
+        }
+    }
+    fn take_fix_image(&mut self) -> bool {
+        FIX_IMAGE.swap(false, Ordering::SeqCst)
+    }
+    fn on_battery(&self) -> bool {
+        on_battery()
+    }
+    fn on_room(&mut self, v: &crate::room::RoomView) {
+        PADS_LOCKED.store(v.pads_locked, Ordering::SeqCst);
+        *ROOM_LAST.lock().unwrap() = Some(v.clone());
+        let (full, short) = badge_for(v);
+        let mut b = BADGE.lock().unwrap();
+        if b.0 != full {
+            *b = (full, short, Some(Instant::now()));
+        }
+    }
+    fn on_chat(&mut self, from: &str, text: &str) {
+        let mut hc = HUD_CHAT.lock().unwrap();
+        hc.push_back((format!("{from}: {text}"), Instant::now()));
+        while hc.len() > 6 {
+            hc.pop_front();
+        }
+    }
+    fn on_status(&mut self, st: &crate::library::GameStatus) {
+        if st.state == "jugando" {
+            set_current_game(&st.name);
+        }
+        // (Discord: «jugando a …» mientras dure)
+        crate::win::discord::set_remote(if matches!(st.state.as_str(), "abriendo" | "jugando") { &st.name } else { "" });
+        // Abriéndose (lanzador, inicio de sesión…): pantalla «abriendo…» en vez de negro;
+        // quien tiene el teclado sí ve el lanzador (por si hay que iniciar sesión).
+        let keyboard = ROOM_LAST.lock().unwrap().as_ref().and_then(|r| r.me().map(|m| m.keyboard)).unwrap_or(true);
+        let opening = st.state == "abriendo" && !keyboard;
+        if opening != OPENING.swap(opening, Ordering::SeqCst) && opening {
+            FIRST_SHOWN.store(false, Ordering::SeqCst);
+            *LOAD_T0.lock().unwrap() = Some(Instant::now());
+            post_video(WM_APP_LOADING, 0);
+        }
+        *GAME_LINE.lock().unwrap() = match st.state.as_str() {
+            "abriendo" | "jugando" | "cerrando" => format!("{}: {}", st.state, st.name),
+            _ => String::new(),
+        };
+    }
+    fn take_room_cmds(&mut self) -> Vec<crate::room::RoomCmd> {
+        std::mem::take(&mut *ROOM_OUT.lock().unwrap())
+    }
+    fn take_chat(&mut self) -> Vec<String> {
+        std::mem::take(&mut *CHAT_OUT.lock().unwrap())
+    }
+    fn take_desktop_toggle(&mut self) -> bool {
+        DESKTOP_TOGGLE.swap(false, Ordering::SeqCst)
+    }
+    fn take_close_game(&mut self) -> bool {
+        CLOSE_GAME.swap(false, Ordering::SeqCst)
+    }
+    fn take_reconnect(&mut self) -> bool {
+        RECONNECT_REQ.swap(false, Ordering::SeqCst)
+    }
+    fn take_lock_pads(&mut self) -> Option<bool> {
+        LOCK_PADS_REQ.swap(false, Ordering::SeqCst).then(|| !PADS_LOCKED.load(Ordering::SeqCst))
+    }
+    fn screen_hz(&self) -> Option<u32> {
+        Some(self.screen_hz)
+    }
+    fn low_quality(&self) -> bool {
+        LOW_QUALITY.load(Ordering::SeqCst)
+    }
+    fn quality_line(&mut self, line: &str) {
+        *QUALITY_LINE.lock().unwrap() = line.into();
+    }
+    fn lose_order(&mut self) -> bool {
+        let lost = self.order_loss.as_mut().is_some_and(|l| l.drop_packet());
+        if lost {
+            warn!("prueba: orden de la partida tirada a propósito");
+        }
+        lost
     }
 }
 
@@ -2361,8 +1909,6 @@ pub fn set_video_fullscreen(on: bool) {
     }
 }
 
-/// El PC al que se está conectado tiene su propia calidad (su ficha): manda sobre la general «a mano».
-pub static PC_QUALITY_OWN: AtomicBool = AtomicBool::new(false);
 
 /// Ctrl+Mayús+O: abrir/cerrar el menú de Puente (overlay) durante la partida.
 static OVERLAY_REQ: AtomicBool = AtomicBool::new(false);

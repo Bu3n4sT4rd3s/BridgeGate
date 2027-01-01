@@ -1,6 +1,16 @@
 [
   {
     "fecha": "01.01",
+    "build": 595,
+    "items": [
+      [
+        "rendimiento",
+        "Windows y Mac comparten ahora la misma parte de conexión: cada arreglo servirá para los dos"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
     "build": 594,
     "items": [
       [
