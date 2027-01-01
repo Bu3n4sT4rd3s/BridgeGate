@@ -125,3 +125,84 @@ pub fn roundtrip(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, c
         Ok((enc.name.clone(), basic, rfi))
     }
 }
+
+/// Dónde se queda atrás la imagen (`puente --prueba-video SALIDA.txt`): por cada imagen, el brillo
+/// que debería salir, el de la superficie que va al codificador, los paquetes y lo decodificado.
+pub fn trace(out: &str) {
+    let mut o = String::new();
+    for m in super::capture::monitors().unwrap_or_default().iter().take(1) {
+        let Ok((dev, ctx)) = super::create_device(Some(&m.adapter)) else { continue };
+        let Ok(hw) = HwDevice::new(&dev) else { continue };
+        o += &format!("{}\n", m.gpu);
+        for codec in ["hevc", "h264"] {
+            for upload in [false, true] {
+                for hw_dec in [true, false] {
+                    for pause in [0, 16] {
+                        o += &format!("== {codec} · {} · decodifica {} · cada {pause} ms\n", if upload { "imagen subida" } else { "imagen pintada (Clear)" }, if hw_dec { "GPU" } else { "CPU" });
+                        if let Err(e) = trace_one(&dev, &ctx, &hw, codec, upload, hw_dec, pause, &mut o) {
+                            o += &format!("  error: {e:#}\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::write(out, o);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec: &str, upload: bool, hw_dec: bool, pause: u64, o: &mut String) -> Result<()> {
+    unsafe {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: SIZE.0,
+            Height: SIZE.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut src = None;
+        dev.CreateTexture2D(&desc, None, Some(&mut src))?;
+        let src = src.context("textura")?;
+        let mut rtv = None;
+        dev.CreateRenderTargetView(&src, None, Some(&mut rtv))?;
+        let rtv = rtv.context("vista")?;
+        let mut enc = Encoder::open(hw, codec, SIZE, 60, 8000)?;
+        let vp = VideoProc::new(dev, ctx, SIZE, SIZE, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709)?;
+        let in_view = vp.input_view(&src, 0)?;
+        let full = RECT { left: 0, top: 0, right: SIZE.0 as i32, bottom: SIZE.1 as i32 };
+        let mut dec = Decoder::new(hw_dec.then_some(hw), codec)?;
+        *o += &format!("  {}\n", enc.name);
+        for i in 1..=12 {
+            let g = gray(i);
+            if upload {
+                let px = vec![0xFF00_0000u32 | g << 16 | g << 8 | g; (SIZE.0 * SIZE.1) as usize];
+                ctx.UpdateSubresource(&src, 0, None, px.as_ptr().cast(), SIZE.0 * 4, 0);
+            } else {
+                let f = g as f32 / 255.0;
+                ctx.ClearRenderTargetView(&rtv, &[f, f, f, 1.0]);
+            }
+            let s = enc.surface()?;
+            let ov = vp.output_view(&s.texture, s.slice)?;
+            vp.blt(&in_view, &ov, full, full)?;
+            let before = center_y(&*s.frame)?;
+            let p = enc.encode(s, i == 1)?;
+            let sizes: Vec<String> = p.iter().map(|p| format!("{}{}", p.data.len(), if p.key { "K" } else { "" })).collect();
+            let mut got = Vec::new();
+            for p in &p {
+                got.push(match dec.decode(&p.data) {
+                    Ok(Some(f)) => center_y(f)?.to_string(),
+                    Ok(None) => "nada".into(),
+                    Err(e) => format!("{e:#}"),
+                });
+            }
+            *o += &format!("  {i}: debería {} · al codificador {before} · paquetes [{}] · sale [{}]\n", expected_y(g), sizes.join(" "), got.join(" "));
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+        }
+        Ok(())
+    }
+}

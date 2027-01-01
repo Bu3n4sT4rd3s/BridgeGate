@@ -17,7 +17,7 @@ pub mod esqueleto;
 pub mod zonas;
 pub mod nitidez;
 pub mod nvenc;
-mod diag_video;
+pub mod diag_video;
 mod nvenc_sys;
 pub mod firewall;
 pub mod hw;

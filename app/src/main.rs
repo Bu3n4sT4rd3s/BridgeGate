@@ -421,6 +421,12 @@ fn main() {
         win::vdisplay::test(a.get(2).map_or("normal", |s| s), a.get(3).map_or("pantalla.txt", |s| s));
         return;
     }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--prueba-video") {
+        init_logging();
+        win::diag_video::trace(&std::env::args().nth(2).unwrap_or_else(|| "video.txt".into()));
+        return;
+    }
     // Herramientas de firma de actualizaciones (las usa GitHub al compilar).
     match std::env::args().nth(1).as_deref() {
         Some("--firmar-actualizacion") => {

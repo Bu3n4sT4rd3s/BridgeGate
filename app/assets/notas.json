@@ -1,5 +1,71 @@
 [
   {
+    "fecha": "02.01",
+    "build": 596,
+    "items": [
+      [
+        "nuevo",
+        "Un PC sin monitor, o con el monitor apagado, usa una pantalla virtual mientras alguien se conecta"
+      ],
+      [
+        "arreglo",
+        "Si Bridge;Gate se cierra de golpe con la pantalla virtual puesta, al volver a abrirse la quita y recupera tu monitor"
+      ],
+      [
+        "arreglo",
+        "Si dos usan la pantalla virtual a la vez, el primero que acaba ya no se la apaga al otro"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
+    "build": 595,
+    "items": [
+      [
+        "rendimiento",
+        "Windows y Mac comparten ahora la misma parte de conexión: cada arreglo servirá para los dos"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
+    "build": 594,
+    "items": [
+      [
+        "rendimiento",
+        "Orden por dentro en la parte que comparte la pantalla: nada cambia a la vista, pero los próximos arreglos serán más seguros"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
+    "build": 593,
+    "items": [
+      [
+        "seguridad",
+        "Fuera el emparejamiento antiguo con contraseña, que ya no se usaba: a tus PCs se entra solo con la cuenta o con una invitación"
+      ],
+      [
+        "arreglo",
+        "Si Bridge;Gate se abre con una opción que no conoce, sale la ventana normal"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
+    "build": 592,
+    "items": [
+      [
+        "rendimiento",
+        "El programa pesa algo menos: fuera los menús antiguos, que ya no se veían"
+      ],
+      [
+        "arreglo",
+        "Si otro de tus PCs quita este de la cuenta, sale la bienvenida en vez de una pantalla antigua"
+      ]
+    ]
+  },
+  {
     "fecha": "01.01",
     "build": 586,
     "items": [
