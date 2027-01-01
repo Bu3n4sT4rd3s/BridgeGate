@@ -1,6 +1,16 @@
 [
   {
     "fecha": "01.01",
+    "build": 594,
+    "items": [
+      [
+        "rendimiento",
+        "Orden por dentro en la parte que comparte la pantalla: nada cambia a la vista, pero los próximos arreglos serán más seguros"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
     "build": 593,
     "items": [
       [
