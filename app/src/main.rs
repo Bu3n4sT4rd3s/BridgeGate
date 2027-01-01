@@ -16,6 +16,7 @@ mod pads;
 mod atajos;
 mod auth;
 mod caidas;
+mod encuadre;
 mod calidad;
 mod cc;
 mod esqueleto;
