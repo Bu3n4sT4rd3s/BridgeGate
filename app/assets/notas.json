@@ -1,6 +1,20 @@
 [
   {
     "fecha": "01.01",
+    "build": 592,
+    "items": [
+      [
+        "rendimiento",
+        "El programa pesa algo menos: fuera los menús antiguos, que ya no se veían"
+      ],
+      [
+        "arreglo",
+        "Si otro de tus PCs quita este de la cuenta, sale la bienvenida en vez de una pantalla antigua"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
     "build": 586,
     "items": [
       [

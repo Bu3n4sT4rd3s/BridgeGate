@@ -471,10 +471,6 @@ pub fn peer_avatar_path(peer_key: &str) -> PathBuf {
     base().join("avatares").join(format!("{}.png", short_hash(peer_key)))
 }
 
-pub fn peer_avatar(peer_key: &str) -> Option<Vec<u8>> {
-    std::fs::read(peer_avatar_path(peer_key)).ok()
-}
-
 pub fn save_peer_avatar(peer_key: &str, png: &[u8]) {
     let p = peer_avatar_path(peer_key);
     if let Some(d) = p.parent() {

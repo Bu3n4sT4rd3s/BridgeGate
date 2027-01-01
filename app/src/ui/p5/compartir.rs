@@ -93,7 +93,6 @@ pub enum Action {
     /// han cerrado hacia dentro.
     CreateRoom,
     EndRoom,
-    OpenRoom,
     Library,
     Access,
     MoreSettings,

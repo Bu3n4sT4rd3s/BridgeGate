@@ -73,14 +73,6 @@ pub fn set_mic(on: bool) {
     MIC_ON.store(on, Ordering::Relaxed);
 }
 
-pub fn voice_on() -> bool {
-    VOICE_ON.load(Ordering::Relaxed)
-}
-
-pub fn set_voice(on: bool) {
-    VOICE_ON.store(on, Ordering::Relaxed);
-}
-
 /// Captura del fotograma que se ve (PNG, en Imágenes/Puente).
 pub fn take_screenshot() -> std::path::PathBuf {
     let path = crate::clip::folder(false).join(crate::clip::file_name(&CURRENT_GAME.lock().unwrap(), "png"));

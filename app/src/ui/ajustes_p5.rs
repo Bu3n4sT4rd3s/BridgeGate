@@ -579,7 +579,6 @@ impl App {
                     }
                 }
                 (_, "access") => self.screen = Screen::Access,
-                (_, "more") => self.p5_classic = true,
                 (_, "tickets") => self.p5_tickets_open = true,
                 (_, k) if k.starts_with("sc:") && e == Ev::Pressed => {
                     let a = &k[3..];
