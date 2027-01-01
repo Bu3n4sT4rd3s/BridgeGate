@@ -95,7 +95,10 @@ pub fn set(on: bool) -> bool {
         }
     }
     if !on && ok && !crate::store::service_enabled() && !super::service::in_secure_dir() {
-        let _ = std::fs::remove_dir_all(super::service::secure_dir());
+        let dir = super::service::secure_dir();
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            tracing::warn!("arranque con Windows: no se pudo borrar {}: {e}", dir.display());
+        }
     }
     tracing::info!("arranque con Windows {}: {}", if on { "activado" } else { "desactivado" }, if ok { "ok" } else { "falló" });
     ok

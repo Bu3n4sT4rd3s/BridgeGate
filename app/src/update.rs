@@ -168,6 +168,7 @@ pub fn installing() -> bool {
 #[cfg(windows)]
 pub fn install_latest_in(dir: &Path) -> Result<u32> {
     let m = fetch_manifest()?;
+    anyhow::ensure!(m.build >= BUILD, "la publicada ({}) es anterior a esta", m.build);
     install_into(dir, &m, &|| true)?;
     Ok(m.build)
 }
