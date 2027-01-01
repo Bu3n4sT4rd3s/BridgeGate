@@ -472,6 +472,10 @@ impl App {
                 s.lock().unwrap().quit = true;
             }
             self.user_quit = true;
+            // (la conexión ya se había perdido: nadie más iba a quitar esta pantalla)
+            if matches!(self.conn, Conn::Idle) && matches!(self.screen, Screen::Remote) {
+                self.screen = Screen::Hosts;
+            }
         }
     }
 }

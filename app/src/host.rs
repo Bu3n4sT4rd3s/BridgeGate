@@ -276,6 +276,7 @@ crate::registro::end(crate::registro::Side::Host);
             l.pending.push(a);
         }
         // (las que ya caducaron al otro lado no molestan: su respuesta no llega a nadie)
+        l.pending.retain(|a| a.at.elapsed() < Duration::from_secs(120));
         l.pending.iter().map(|a| (a.id, if a.user.is_empty() || a.user == a.device { a.device.clone() } else { format!("{} · {}", a.user, a.device) })).collect()
     }
 
@@ -622,7 +623,7 @@ crate::registro::end(crate::registro::Side::Host);
                         Some(tx) => {
                             let (rtx, rrx) = mpsc::channel();
                             let id = active.lock().unwrap().next_id();
-                            let ask = crate::room::JoinAsk { id, user: c.profile_name.clone().unwrap_or_default(), device: c.name.clone(), reply: rtx };
+                            let ask = crate::room::JoinAsk { id, user: c.profile_name.clone().unwrap_or_default(), device: c.name.clone(), reply: rtx, at: Instant::now() };
                             tx.send(ask).is_ok() && rrx.recv_timeout(Duration::from_secs(120)).unwrap_or(false)
                         }
                         None => false,
@@ -1195,15 +1196,13 @@ pub struct RoomLink {
 /// Efectos de una orden sobre la sala que van más allá de la sala (ajustes del PC2).
 fn apply_room_effect(a: crate::room::Applied) {
     use crate::room::Applied;
-    let mut p = crate::profile::profile();
     match a {
-        Applied::Max(m) => p.room_max = m,
-        Applied::GuestsLaunch(on) => p.room_guests_launch = on,
-        Applied::OthersInvite(on) => p.room_others_invite = on,
-        Applied::MaxSpectators(m) => p.room_spectators = m,
-        _ => return,
+        Applied::Max(m) => crate::profile::change(move |p| p.room_max = m),
+        Applied::GuestsLaunch(on) => crate::profile::change(move |p| p.room_guests_launch = on),
+        Applied::OthersInvite(on) => crate::profile::change(move |p| p.room_others_invite = on),
+        Applied::MaxSpectators(m) => crate::profile::change(move |p| p.room_spectators = m),
+        _ => {}
     }
-    let _ = crate::profile::save_profile(&p);
 }
 
 /// Datos para entrar a la partida de este PC (los ve el invitado).
@@ -1231,7 +1230,10 @@ pub fn make_code(minutes: u32, uses: u32, password: &str, spectator: bool) -> Re
 /// Ajustes enviados desde otro PC de mi usuario (solo los que vengan).
 fn apply_remote_config(json: &str) {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
-    let mut p = crate::profile::profile();
+    crate::profile::change(move |p| remote_config(p, &v));
+}
+
+fn remote_config(p: &mut crate::profile::Profile, v: &serde_json::Value) {
     if let Some(x) = v["room_max"].as_u64() {
         p.room_max = (x as u8).clamp(1, 8);
     }
@@ -1256,7 +1258,6 @@ fn apply_remote_config(json: &str) {
     if let Some(x) = v["own_pcs_direct"].as_bool() {
         p.own_pcs_direct = x;
     }
-    let _ = crate::profile::save_profile(&p);
 }
 
 /// Los emparejamientos del sistema antiguo (permisos por conexión) pasan a excepciones de esa

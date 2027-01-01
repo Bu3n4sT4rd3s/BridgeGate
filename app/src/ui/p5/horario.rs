@@ -208,6 +208,7 @@ impl Horario {
                 sfx::nav("mover");
             }
             if k(Key::Delete) {
+                self.drag = None; // (el tramo que se arrastraba ya no existe)
                 self.edit(self.sel, |d| d.slots.clear());
             }
             if k(Key::Enter) {

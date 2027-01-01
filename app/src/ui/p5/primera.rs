@@ -111,6 +111,8 @@ fn diamonds(p: &Painter, l: &Lienzo, x: f32, y: f32, n: usize, c: Color32) -> f3
 }
 
 pub struct Primera {
+    /// Cuenta cuya espera se ha dejado (Esc) para elegir otra cosa.
+    skip_wait: Option<String>,
     start: std::time::Instant,
     /// 0 elegir · 1 crear · 2 vincular
     step: u8,
@@ -147,7 +149,7 @@ fn eye(p: &Painter, l: &Lienzo, cx: f32, cy: f32, open: bool, c: Color32) {
 impl Primera {
     pub fn new(ctx: &egui::Context) -> Self {
         let now = std::time::Instant::now();
-        Self { start: now, step: 0, choice: 0, field: 0, mode: 0, err: String::new(), opened: now, done_at: None, logo: logo_color(ctx), shake_at: None, show_pw: false }
+        Self { start: now, step: 0, choice: 0, field: 0, mode: 0, err: String::new(), opened: now, done_at: None, logo: logo_color(ctx), shake_at: None, show_pw: false, skip_wait: None }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, d: Data) -> Option<Action> {
@@ -164,12 +166,17 @@ impl Primera {
         floor(&app, &l, if reduce_motion() { 0.0 } else { el });
         let mut act = None;
         // pantallas de espera / listo
-        if d.done.is_some() || d.pending.is_some() {
+        // (Esc en la espera: volver a elegir. Si te equivocaste de cuenta, no había salida; y si entre
+        // tanto la aceptan, entra igual)
+        if d.done.is_none() && d.pending.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.skip_wait = d.pending.clone();
+        }
+        if d.done.is_some() || (d.pending.is_some() && d.pending != self.skip_wait) {
             let (h, body, ok) = match &d.done {
                 Some(n) => (tx(&format!("CUENTA «{n}» CREADA"), &format!("ACCOUNT «{n}» CREATED")), tx("Este PC queda a su cargo. Ya puedes añadir tus otros PCs y a tus amigos.", "This PC now belongs to it. You can add your other PCs and your friends."), true),
                 None => {
                     let acc = d.pending.clone().unwrap_or_default();
-                    (tx("ESPERANDO A QUE LO ACEPTES", "WAITING FOR YOU TO ACCEPT IT"), tx(&format!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (Conectar › Añadir un PC)."), &format!("You asked for this PC to join the account «{acc}». Accept it from one of its PCs (Connect › Add a PC).")), false)
+                    (tx("ESPERANDO A QUE LO ACEPTES", "WAITING FOR YOU TO ACCEPT IT"), tx(&format!("Has pedido que este PC pase a la cuenta «{acc}». Acéptalo desde uno de sus PCs (Conectar › Añadir un PC). ESC: volver."), &format!("You asked for this PC to join the account «{acc}». Accept it from one of its PCs (Connect › Add a PC). ESC: back.")), false)
                 }
             };
             if let Some(lg) = &self.logo {
@@ -481,7 +488,8 @@ impl Primera {
         if !submit {
             return None;
         }
-        let vals: Vec<String> = vals.iter().map(|v| v.2.trim().to_string()).collect();
+        // (las contraseñas, tal como se van a guardar: con sus espacios)
+        let vals: Vec<String> = vals.iter().enumerate().map(|(i, v)| if create && i > 0 { v.2.to_string() } else { v.2.trim().to_string() }).collect();
         if create {
             if vals[0].is_empty() {
                 self.field = 0;

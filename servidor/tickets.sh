@@ -11,17 +11,20 @@ DIR="$(cd "$(dirname "$0")" && pwd)/datos/tickets"
 python3 - "$DIR" "$@" <<'PY'
 import sys, json, os, time, glob
 d = sys.argv[1]; args = sys.argv[2:]
+# (esa carpeta la escribe el contenedor y esto corre como root: sin seguir enlaces)
+def lee(p):
+    with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW)) as f: return json.load(f)
 def load(i):
-    with open(os.path.join(d, f"{i}.json")) as f: return json.load(f)
+    return lee(os.path.join(d, f"{i}.json"))
 def save(t):
-    p = os.path.join(d, f"{t['id']}.json"); tmp = p + ".tmp"
-    with open(tmp, "w") as f: json.dump(t, f, ensure_ascii=False, indent=2)
+    p = os.path.join(d, f"{t['id']}.json"); tmp = p + f".tmp{os.getpid()}"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f: json.dump(t, f, ensure_ascii=False, indent=2)
     os.replace(tmp, p)
 def ago(ts):
     s = int(time.time()) - ts
     return f"hace {s//86400} d" if s >= 86400 else f"hace {s//3600} h" if s >= 3600 else f"hace {s//60} min"
 if not args:
-    ts = [json.load(open(p)) for p in glob.glob(os.path.join(d, "T*.json"))]
+    ts = [lee(p) for p in glob.glob(os.path.join(d, "T*.json"))]
     order = {"abierto": 0, "respondido": 1, "cerrado": 2}
     ts.sort(key=lambda t: (order.get(t["status"], 3), -t["created"]))
     if not ts: print("No hay tickets.")
@@ -45,7 +48,7 @@ elif args[0] == "responder" and len(args) >= 3:
 elif args[0] == "cerrar":
     t = load(args[1]); t["status"] = "cerrado"; save(t); print(f"Cerrado {t['id']}.")
 elif args[0] == "claude":
-    ts = [json.load(open(p)) for p in glob.glob(os.path.join(d, "T*.json"))]
+    ts = [lee(p) for p in glob.glob(os.path.join(d, "T*.json"))]
     ts = [t for t in ts if t.get("claude")]
     if not ts: print("Nada enviado a Claude.")
     for t in sorted(ts, key=lambda t: t["created"]):

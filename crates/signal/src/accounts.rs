@@ -137,6 +137,15 @@ fn verify_password(pw: &str, hash: &str) -> bool {
     argon2::PasswordHash::new(hash).is_ok_and(|h| argon2::Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
 }
 
+/// Escribe en `tmp`, lo fuerza al disco y lo pone en su sitio: un corte de luz deja el de antes.
+pub fn write_sync(tmp: &std::path::Path, dst: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(tmp, dst)
+}
+
 fn clean_label(l: &str) -> String {
     l.chars().filter(|c| !c.is_control()).take(40).collect::<String>().trim().to_string()
 }
@@ -175,13 +184,7 @@ impl Accounts {
             let _ = std::fs::copy(p, &copy);
         }
         let tmp = p.with_extension("tmp");
-        let r = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(&serde_json::to_vec(&self.store)?)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, p)
-        })();
+        let r = serde_json::to_vec(&self.store).map_err(std::io::Error::other).and_then(|d| write_sync(&tmp, p, &d));
         match r {
             Ok(()) => self.dirty = false,
             // (se vuelve a intentar en la próxima vuelta)
@@ -433,6 +436,8 @@ impl Accounts {
         let a = self.store.accounts.get_mut(&acc).unwrap();
         a.devices.retain(|d| d.id != device);
         self.by_device.remove(device);
+        // (ni con un código de vinculación que pidió antes)
+        self.link_codes.retain(|_, (a, _)| *a != acc);
         self.store.configs.remove(device);
         self.store.wake.remove(device);
         if a.devices.is_empty() {
@@ -716,8 +721,10 @@ mod tests {
         assert!(a.set_profile_image("PZ", "avatar", &"A".repeat(PROFILE_TEST_MAX + 4)).is_err());
         a.set_profile_image("PC1", "avatar", "aGVsbG8=").unwrap();
         a.set_wake("PC1", "{}", "203.0.113.9").unwrap();
+        a.link_code("PC1").unwrap();
         a.unlink("PC1", "PC1").unwrap();
         assert!(a.profile("nova").is_none() && a.store.wake.is_empty());
+        assert!(a.link_codes.is_empty());
         // otra persona con el mismo nombre empieza de cero
         a.register("PC2", "Nova", "", "clave").unwrap();
         assert!(a.profile("nova").is_none());

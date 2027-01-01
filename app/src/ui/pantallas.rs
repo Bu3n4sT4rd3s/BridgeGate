@@ -401,6 +401,8 @@ impl App {
         let busy = self.host.as_ref().is_some_and(|h| h.playing().is_some() || h.local_id().is_some());
         let close = match self.share_mode {
             1 => {
+                // (compartir se puede volver a encender desde la bandeja: la hora cuenta igual)
+                self.share_until.get_or_insert_with(|| std::time::Instant::now() + std::time::Duration::from_secs(3600));
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
                 self.share_until.is_some_and(|t| std::time::Instant::now() >= t)
             }
@@ -463,6 +465,9 @@ impl App {
                 h.local_start();
             } else if muestra {
                 *MUESTRA_SALA.lock().unwrap() = Some(std::time::Instant::now());
+            } else {
+                // (este PC no está compartiendo: sin sala que encender, la pantalla se quedaba en negro)
+                *p5::compartir::CRT_AT.lock().unwrap() = None;
             }
         } else if OPEN_AT.lock().unwrap().is_some() {
             ctx.request_repaint();
@@ -1268,9 +1273,9 @@ impl App {
                 match pcs[sel].3.clone() {
                     Some(_) if pcs[sel].2 => self.msg = t("Ese PC está apagado", "That PC is off"),
                     Some(id) => {
-                        self.p5_launch_after = Some(g.name.clone());
                         self.p5_solo = None;
                         self.connect_own_click(id);
+                        self.p5_launch_after = Some(g.name.clone());
                     }
                     None => {}
                 }
@@ -1435,9 +1440,9 @@ impl App {
             Some(Action::Play(id)) => backend::launch_local(&id),
             Some(Action::PlayOn(pc, name)) => {
                 if crate::account::my_pcs().iter().any(|m| m.id == pc && m.join.is_some()) {
-                    self.p5_launch_after = Some(name);
                     self.p5_solo = None;
                     self.connect_own_click(pc);
+                    self.p5_launch_after = Some(name);
                 } else {
                     self.msg = if p5::en() { "That PC is off: turn it on from Connect".into() } else { "Ese PC está apagado: enciéndelo desde Conectar".into() };
                 }

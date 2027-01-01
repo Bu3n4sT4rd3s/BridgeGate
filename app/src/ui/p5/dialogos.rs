@@ -22,6 +22,9 @@ pub struct Spec<'a> {
 #[derive(Default)]
 pub struct State {
     id: String,
+    /// Último fotograma en que se pintó: con dos a la vez, el primero de cada fotograma (el otro sale
+    /// al cerrarse este; turnándose, ninguno respondía).
+    frame: u64,
     anim: Option<Anim>,
     sel: usize,
     /// Número grande anterior y cuándo cambió (aro: pop 500 ms).
@@ -30,6 +33,11 @@ pub struct State {
 
 /// Pinta el diálogo (encima de todo). Devuelve el botón pulsado.
 pub fn alert(ctx: &egui::Context, st: &mut State, s: &Spec) -> Option<usize> {
+    let now = ctx.cumulative_frame_nr();
+    if st.id != s.id && st.anim.is_some() && st.frame == now {
+        return None;
+    }
+    st.frame = now;
     if st.id != s.id || st.anim.is_none() {
         st.id = s.id.to_string();
         st.anim = Some(Anim::new(0.55));

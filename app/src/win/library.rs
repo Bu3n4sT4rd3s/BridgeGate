@@ -1818,6 +1818,11 @@ pub fn ensure_game_focus() {
         return;
     }
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // (lo normal: ya está delante. Buscarlo recorre todos los procesos, y esto corre en el hilo que
+    // atiende el teclado y los mandos)
+    if game_window_cached().0.is_some_and(|h| h == unsafe { GetForegroundWindow() }) {
+        return;
+    }
     let wins = {
         let st = STATE.lock().unwrap();
         let Some(r) = st.running.as_ref() else { return };
@@ -2204,7 +2209,8 @@ pub fn game_window_cached() -> (Option<HWND>, bool) {
 }
 
 pub fn game_minimized() -> bool {
-    game_window().is_none() && minimized_game_window().is_some()
+    let (h, min) = game_window_cached();
+    h.is_none() && min
 }
 
 /// ¿Está el juego en marcha en primer plano? (para remapear las teclas del dueño solo en el juego)
@@ -2223,7 +2229,8 @@ pub fn overlay_rect() -> Option<(i32, i32, i32, i32)> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe {
-        if let Some(h) = game_window() {
+        // (se pregunta en cada fotograma: buscarla recorre todos los procesos)
+        if let Some(h) = game_window_cached().0 {
             // (la zona de dentro del juego: con GetWindowRect entraban la barra de título y los bordes
             // invisibles de Windows, y el overlay y su foto quedaban desplazados)
             let mut r = RECT::default();

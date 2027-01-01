@@ -48,7 +48,7 @@ const MAX_PENDING_PER_HOST: usize = 4;
 /// (de una misma red, menos: si no, una sola persona podía tener un PC siempre «ocupado»)
 const MAX_PENDING_PER_IP: usize = 3;
 /// Negociación de la conexión entre dos PCs (claves y direcciones): de sobra.
-const MAX_SIGNAL_BYTES: usize = 256 * 1024;
+const MAX_SIGNAL_BYTES: usize = 64 * 1024;
 /// Lo que se espera a que un cliente lea lo que se le manda, o mande lo que dice que va a mandar.
 const SLOW_CLIENT: Duration = Duration::from_secs(45);
 const MAX_SIGNALS_PER_SESSION: u32 = 500;
@@ -640,6 +640,9 @@ fn hit(st: &Shared, key: &str) {
 /// El cuerpo de una petición, con tope de tamaño y de tiempo. Se lee después de saber quién
 /// pregunta: si no, cualquiera llenaba la memoria con peticiones a medias.
 async fn read_body(body: axum::body::Body, max: usize) -> Option<axum::body::Bytes> {
+    // (y pocos a la vez)
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _slot = tokio::time::timeout(Duration::from_secs(30), SLOTS.acquire()).await.ok()?.ok()?;
     tokio::time::timeout(Duration::from_secs(120), axum::body::to_bytes(body, max)).await.ok()?.ok()
 }
 
@@ -800,7 +803,11 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
         AccReq::CheckPassword { password } => {
             // (como mucho 5 fallos cada 10 min por PC)
             let fails = st.acc_rate.entry(format!("pw:{me}")).or_default().iter().filter(|t| t.elapsed() < Duration::from_secs(600)).count();
-            if fails >= 5 {
+            // (y 30 comprobaciones en total: cada una cuesta calcularla)
+            let key = format!("pwn:{me}");
+            let many = over(st, &key, Duration::from_secs(600), 30);
+            hit(st, &key);
+            if fails >= 5 || many {
                 return err("check_password", "demasiados intentos; espera unos minutos".into());
             }
             match a.check_password(me, &password) {

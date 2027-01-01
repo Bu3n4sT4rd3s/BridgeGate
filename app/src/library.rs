@@ -56,14 +56,12 @@ pub fn shareable_launcher(exe: &str, visible_before: bool) -> bool {
 
 /// Orden de la biblioteca: favoritos primero y luego por nombre, recientes o más jugados.
 pub fn sort_games(games: &mut [Game], by: u8) {
-    games.sort_by(|a, b| {
-        b.fav.cmp(&a.fav).then_with(|| match by {
-            1 => b.last.cmp(&a.last),
-            2 => b.played.cmp(&a.played),
-            _ => std::cmp::Ordering::Equal,
-        })
-        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    let n = |g: &Game| match by {
+        1 => g.last,
+        2 => g.played,
+        _ => 0,
+    };
+    games.sort_by_cached_key(|g| (std::cmp::Reverse((g.fav, n(g))), g.name.to_lowercase()));
 }
 
 /// Estado del juego en el PC2 (host → cliente).

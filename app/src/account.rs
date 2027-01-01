@@ -98,6 +98,7 @@ pub fn my_name() -> Option<String> {
 pub fn set_example(info: AccountInfo, invites: Vec<Invite>) {
     with(|s| {
         s.info = Some(info);
+        *MY_PCS.lock().unwrap() = None;
         s.invites = invites;
         s.online = true;
     });
@@ -184,7 +185,8 @@ pub fn on_resp(resp: AccResp) {
     match resp {
         AccResp::Info { info } => {
             save_my_devices(&info);
-            with(|s| s.info = Some(info))
+            with(|s| s.info = Some(info));
+            *MY_PCS.lock().unwrap() = None;
         }
         AccResp::Refresh => send(AccReq::Get),
         AccResp::LinkCode { code } => with(|s| s.link_code = Some((code, Instant::now()))),
@@ -755,8 +757,27 @@ pub struct MyPc {
     pub srv: Option<u32>,
 }
 
-/// Mis PCs (menos este).
+/// ¿Hay cuenta cargada, con su nombre? (se pregunta muchas veces por fotograma)
+pub fn has_name() -> bool {
+    with(|s| s.info.as_ref().is_some_and(|i| i.name.is_some()))
+}
+
+static MY_PCS: Mutex<Option<(Instant, Vec<MyPc>)>> = Mutex::new(None);
+
+/// Mis PCs (menos este). Las pantallas lo piden en cada fotograma, y calcularlo lee el disco y
+/// comprueba firmas: se guarda hasta que el servidor mande algo nuevo (1 s como mucho).
 pub fn my_pcs() -> Vec<MyPc> {
+    if let Some((t, v)) = MY_PCS.lock().unwrap().as_ref()
+        && t.elapsed() < Duration::from_secs(1)
+    {
+        return v.clone();
+    }
+    let v = my_pcs_now();
+    *MY_PCS.lock().unwrap() = Some((Instant::now(), v.clone()));
+    v
+}
+
+fn my_pcs_now() -> Vec<MyPc> {
     let me = my_device_id();
     let Some(info) = info() else { return Vec::new() };
     let macs = known_macs();

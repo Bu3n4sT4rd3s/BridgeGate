@@ -71,6 +71,8 @@ pub enum Relay {
 
 /// Alguien pide unirse: el admin decide (respuesta por `reply`).
 pub struct JoinAsk {
+    /// Cuándo lo pidió (a los 2 min deja de esperar).
+    pub at: std::time::Instant,
     pub id: u32,
     pub user: String,
     pub device: String,

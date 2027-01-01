@@ -81,8 +81,21 @@ struct Mixer {
 }
 
 fn mixer() -> Option<&'static Mixer> {
-    static M: OnceLock<Option<&'static Mixer>> = OnceLock::new();
-    *M.get_or_init(|| {
+    // (sin altavoz al primer sonido no se queda mudo para siempre: se vuelve a probar cada 20 s)
+    static M: OnceLock<&'static Mixer> = OnceLock::new();
+    static TRIED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if let Some(m) = M.get() {
+        return Some(*m);
+    }
+    let mut t = TRIED.lock().unwrap();
+    if let Some(m) = M.get() {
+        return Some(*m);
+    }
+    if t.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(20)) {
+        return None;
+    }
+    *t = Some(std::time::Instant::now());
+    let made = (|| {
         let m: &'static Mixer = Box::leak(Box::new(Mixer { voices: Mutex::new(Vec::new()), files: Mutex::new(HashMap::new()) }));
         // el stream de cpal vive en su propio hilo (en Windows no es Send)
         let (tx, rx) = std::sync::mpsc::channel();
@@ -103,7 +116,8 @@ fn mixer() -> Option<&'static Mixer> {
             })
             .ok()?;
         rx.recv().ok().filter(|ok| *ok).map(|_| m)
-    })
+    })();
+    made.map(|m| *M.get_or_init(|| m))
 }
 
 fn open(m: &'static Mixer) -> anyhow::Result<cpal::Stream> {

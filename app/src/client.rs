@@ -287,9 +287,7 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
         "chat_toggle" => {
             let on = !CHAT_LAYER.load(Ordering::SeqCst);
             CHAT_LAYER.store(on, Ordering::SeqCst);
-            let mut p = crate::profile::profile();
-            p.chat_overlay = on;
-            let _ = crate::profile::save_profile(&p);
+            crate::profile::change(move |p| p.chat_overlay = on);
             flash(if on { "💬 Chat sobre el vídeo: sí" } else { "💬 Chat sobre el vídeo: no" });
         }
         "players" => *PLAYERS_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_secs(5)),
@@ -367,19 +365,21 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
             if game.is_empty() {
                 flash("No hay ningún juego abierto");
             } else {
-                let mut p = crate::profile::profile();
+                let p = crate::profile::profile();
                 let next = match p.game_quality.get(&game).copied().unwrap_or_default() {
                     Kind::Auto => Kind::Competitive,
                     Kind::Competitive => Kind::Normal,
                     Kind::Normal => Kind::Calm,
                     Kind::Calm => Kind::Auto,
                 };
-                if next == Kind::Auto {
-                    p.game_quality.remove(&game);
-                } else {
-                    p.game_quality.insert(game.clone(), next);
-                }
-                let _ = crate::profile::save_profile(&p);
+                let name = game.clone();
+                crate::profile::change(move |p| {
+                    if next == Kind::Auto {
+                        p.game_quality.remove(&name);
+                    } else {
+                        p.game_quality.insert(name.clone(), next);
+                    }
+                });
                 flash(format!("Calidad de «{game}»: {}", match next {
                     Kind::Auto => "automática",
                     Kind::Competitive => "competitivo",
@@ -389,10 +389,9 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
             }
         }
         "battery" => {
-            let mut p = crate::profile::profile();
-            p.battery_saver = !p.battery_saver;
-            let _ = crate::profile::save_profile(&p);
-            flash(if p.battery_saver { "🔋 Ahorro con batería: sí" } else { "🔋 Ahorro con batería: no" });
+            let on = !crate::profile::profile().battery_saver;
+            crate::profile::change(move |p| p.battery_saver = on);
+            flash(if on { "🔋 Ahorro con batería: sí" } else { "🔋 Ahorro con batería: no" });
         }
         "mic" => {
             let on = !MIC_ON.load(Ordering::SeqCst);
@@ -519,10 +518,8 @@ pub fn stats_overlay() -> bool {
 
 pub fn set_stats_overlay(on: bool) {
     STATS_ON.store(on, Ordering::SeqCst);
-    let mut p = crate::profile::profile();
-    if p.stats_overlay != on {
-        p.stats_overlay = on;
-        let _ = crate::profile::save_profile(&p);
+    if crate::profile::profile().stats_overlay != on {
+        crate::profile::change(move |p| p.stats_overlay = on);
     }
 }
 
@@ -934,6 +931,7 @@ fn net_loop(
     stats.last_rx_us.store(win::now_us() + 10_000_000, Ordering::Relaxed);
     // A quién he pedido invitar hace poco: solo esas invitaciones se mandan en mi nombre.
     let mut inviting: Vec<(String, Instant)> = Vec::new();
+    let mut chores_at = Instant::now();
     let mut error_lines = 0u32;
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
@@ -1043,8 +1041,10 @@ fn net_loop(
 
         // Biblioteca, órdenes de juego, perfil y «desconectar»: aunque el vídeo no haya arrancado
         // (p. ej. si el PC2 no puede capturar), para poder elegir juego o salir.
-        {
+        // (cada 2 ms, como cuando no llega nada: no con cada paquete)
+        if chores_at.elapsed() >= Duration::from_millis(2) {
             let now = Instant::now();
+            chores_at = now;
             if profile_sent.0 < 2 && now - profile_sent.1 > Duration::from_secs(if profile_sent.0 == 0 { 1 } else { 3 }) {
                 for p in crate::profile::my_profile_packets() {
                     tx.lock().unwrap().seal(kind::PROFILE, &p, &mut out);
