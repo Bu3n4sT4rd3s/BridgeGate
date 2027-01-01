@@ -1,5 +1,4 @@
 //! Modo host (PC2): espera a un cliente, captura, codifica y envía; recibe e inyecta entradas.
-//! F1: solo red local, con código de sesión. En F2 llega la conexión por internet y el emparejamiento.
 
 use crate::auth::Guard;
 use crate::cc::{self, RateController};
@@ -36,12 +35,6 @@ use windows::Win32::{
     Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709},
     System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
 };
-
-pub struct HostArgs {
-    pub monitor: usize,
-    /// Sin consola: icono en la bandeja y avisos en ventanitas (arranque con Windows).
-    pub background: bool,
-}
 
 /// Solo un host a la vez en este PC (si no, los dos se pelearían por el mismo ID en el servidor).
 /// Espera un poco por si es el relevo de una actualización.
@@ -121,12 +114,8 @@ struct LocalSession {
 
 static LOCAL: Mutex<Option<LocalSession>> = Mutex::new(None);
 
-/// Petición de aprobación pendiente de respuesta en la consola.
-type Approval = (String, String, mpsc::Sender<bool>);
-
-/// Lo que necesita quien maneja el host (consola, bandeja o la ventana de Puente).
+/// Lo que necesita quien maneja el host (la ventana de Puente o el agente del servicio).
 pub struct HostHandle {
-    pub ctx: Arc<HostCtx>,
     pub active: Arc<Mutex<Room>>,
     pub name: String,
     pub host_id: String,
@@ -301,8 +290,8 @@ crate::registro::end(crate::registro::Side::Host);
     }
 }
 
-/// Arranca el host (compartir este PC): registro en el servidor, emparejamientos y sesiones.
-/// `approver(nombre, huella)` decide los emparejamientos.
+/// Arranca el host (compartir este PC): registro en el servidor y sesiones.
+/// `approver(nombre, qué)` pregunta al dueño: «#entrar» (jugar en este PC) o «#unirse» (a la sala).
 pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>) -> Result<HostHandle> {
     migrate_legacy_clients();
     let instance = single_instance()?;
@@ -362,15 +351,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     let active: Arc<Mutex<Room>> = Arc::new(Mutex::new(Room::default()));
 
     let ctx = Arc::new(HostCtx {
-        store: Store::open()?,
         identity: identity.clone(),
         server: ServerInfo::default(),
         guard: Mutex::new(Guard::default()),
-        pairing: Mutex::new(None),
-        approver: {
-            let a = approver.clone();
-            Box::new(move |n: &str, h: &str| a(n, h))
-        },
         on_connected: {
             let (active, monitor) = (active.clone(), monitor);
             Box::new(move |c: Connected| {
@@ -526,20 +509,15 @@ crate::registro::end(crate::registro::Side::Host);
             let active = active.clone();
             let approver = approver.clone();
             Box::new(move |key: &str| {
-                // sin permisos (bloqueado, nivel sin «entrar» o desconocido): fuera. Antes `?`
-                // devolvía None, que aquí significa «aceptar».
-                let legacy = || Store::open().ok()?.clients().ok()?.into_iter().find(|c| c.noise_public == key);
                 // Invitado de la partida con el PC bloqueado: el agente enseñaría la pantalla
                 // entera (bloqueo/escritorio), no un juego. No se admite; que lo desbloquee antes.
                 if win::desktop::is_agent() && crate::account::guest(key).is_some_and(|g| g.invited) {
                     info!("invitado rechazado: el PC está bloqueado (el servicio no admite invitados)");
                     return Some(agent_no_guests().into());
                 }
+                // sin permisos (bloqueado, nivel sin «entrar» o desconocido): fuera. (Ojo con `?`:
+                // None aquí significa «aceptar».)
                 let Some(c) = peer_cfg(key) else {
-                    if legacy().is_some() {
-                        info!("conexión rechazada: emparejamiento antiguo por contraseña");
-                        return Some("el emparejamiento con contraseña ya no se usa: entra con tu cuenta, con una invitación o con un código".into());
-                    }
                     info!("conexión rechazada: sin permiso para entrar");
                     return Some("no tienes permiso para entrar en este PC".into());
                 };
@@ -717,261 +695,10 @@ crate::registro::end(crate::registro::Side::Host);
         let active = active.clone();
         crate::update::host_background(move || active.lock().unwrap().is_empty() && crate::update::idle(), vdisplay::restore_pending);
     }
-    {
-        let ctx = ctx.clone();
-        std::thread::Builder::new().name("señalización".into()).spawn(move || connect::run_host(ctx))?;
-    }
+    std::thread::Builder::new().name("señalización".into()).spawn(move || connect::run_host(ctx))?;
 
     spawn_wake_thread(active.clone(), host_id.clone());
-    Ok(HostHandle { ctx, active, name: identity.name.clone(), host_id, _instance: instance })
-}
-
-pub fn run(args: HostArgs) -> Result<()> {
-    if args.background {
-        unsafe {
-            let _ = windows::Win32::System::Console::FreeConsole();
-        }
-    }
-    let approval: Arc<Mutex<Option<Approval>>> = Arc::new(Mutex::new(None));
-    let approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync> = {
-            let approval = approval.clone();
-            let background = args.background;
-            Box::new(move |name: &str, huella: &str| {
-                if background {
-                    let ok = if huella == "#entrar" {
-                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere jugar en este PC ahora.\n\n¿Dejarle entrar?"))
-                    } else if huella == "#unirse" {
-                        win::tray::ask("Bridge;Gate", &format!("«{name}» quiere unirse a la sala.\n\n¿Dejarle entrar?"))
-                    } else {
-                        win::tray::ask(
-                            "Bridge;Gate — emparejar",
-                            &format!("El PC «{name}» quiere emparejarse con este PC.\n\nHuella: {huella}\nComprueba que coincide con la que muestra ese PC.\n\n¿Aceptar?"),
-                        )
-                    };
-                    info!("emparejamiento con «{name}» {}", if ok { "aceptado" } else { "rechazado" });
-                    return ok;
-                }
-                let (tx, rx) = mpsc::channel();
-                *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
-                println!();
-                println!("  >>> El PC «{name}» quiere emparejarse (huella {huella}).");
-                println!("  >>> Comprueba que la huella coincide con la que muestra ese PC.");
-                println!("  >>> ¿Aceptar? escribe s (sí) o n (no) y pulsa Enter:");
-                let ok = rx.recv_timeout(Duration::from_secs(120)).unwrap_or(false);
-                *approval.lock().unwrap() = None;
-                println!("  {}", if ok { "Emparejamiento aceptado." } else { "Emparejamiento rechazado." });
-                ok
-            })
-        };
-    let h = start(args.monitor, approver)?;
-    let (ctx, active, store) = (h.ctx.clone(), h.active.clone(), Store::open()?);
-    let identity = store.identity()?;
-    let host_id = h.host_id.clone();
-    println!();
-    println!("  ┌──────────────────────────────────────────────────┐");
-    println!("  │  BRIDGE;GATE · modo host (PC2)                    │");
-    println!("  │  Nombre: {:<40}│", identity.name);
-    println!("  │  ID de este PC: {:<33}│", host_id);
-    println!("  └──────────────────────────────────────────────────┘");
-    if args.background {
-        return tray_loop(ctx, active, &identity.name, &host_id);
-    }
-    print_help();
-
-    // Consola de órdenes.
-    let stdin = std::io::stdin();
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if stdin.read_line(&mut line)? == 0 {
-            // Sin consola (p. ej. lanzado en segundo plano): seguir sirviendo.
-            loop {
-                std::thread::sleep(Duration::from_secs(3600));
-            }
-        }
-        let cmd = line.trim().to_lowercase();
-        if let Some((_, _, tx)) = &*approval.lock().unwrap() {
-            let _ = tx.send(matches!(cmd.as_str(), "s" | "si" | "sí" | "y"));
-            continue;
-        }
-        match cmd.as_str() {
-            "" => {}
-            "e" => {
-                let code = ctx.new_pairing_code();
-                println!("  Código de emparejamiento: {code}  (un solo uso, caduca en 5 minutos)");
-                println!("  En el otro PC: Bridge;Gate → 3) Emparejar, con el ID {host_id} y este código.");
-            }
-            "l" => {
-                let clients = ctx.store.clients()?;
-                if clients.is_empty() {
-                    println!("  No hay ningún PC emparejado.");
-                }
-                for (i, c) in clients.iter().enumerate() {
-                    println!("  {}) {}  (huella {})", i + 1, c.name, store::huella(&c.noise_public));
-                }
-            }
-            c if c.starts_with('r') => {
-                let n: usize = c[1..].trim().parse().unwrap_or(0);
-                let mut clients = ctx.store.clients()?;
-                if n == 0 || n > clients.len() {
-                    println!("  Uso: r <número> (mira la lista con l)");
-                    continue;
-                }
-                let removed = clients.remove(n - 1);
-                ctx.store.save_clients(&clients)?;
-                active.lock().unwrap().stop_key(&removed.noise_public);
-                println!("  Permiso retirado a «{}». Tendrá que volver a emparejarse.", removed.name);
-            }
-            "j" => {
-                let (_, games) = win::library::list();
-                if games.is_empty() {
-                    println!("  No se ha encontrado ningún juego (Steam, Epic, GOG, Ubisoft). Añade uno con: a <ruta del .exe> [nombre]");
-                }
-                for (i, g) in games.iter().enumerate() {
-                    println!("  {:>3}) {}  ({})", i + 1, g.name, g.source);
-                }
-                let c = win::library::customs();
-                if !c.is_empty() {
-                    println!("  Personalizados (borrar con «b N»):");
-                    for (i, g) in c.iter().enumerate() {
-                        println!("    {}) {}  {}", i + 1, g.name, g.exe);
-                    }
-                }
-            }
-            c if c.starts_with("a ") => {
-                // a <ruta del exe> [nombre]   (la ruta puede ir entre comillas)
-                let rest = line.trim()[2..].trim();
-                let (exe, name) = if let Some(r) = rest.strip_prefix('"') {
-                    match r.split_once('"') {
-                        Some((e, n)) => (e.to_string(), n.trim().to_string()),
-                        None => (r.to_string(), String::new()),
-                    }
-                } else {
-                    match rest.to_lowercase().find(".exe") {
-                        Some(i) => (rest[..i + 4].to_string(), rest[i + 4..].trim().to_string()),
-                        None => (rest.to_string(), String::new()),
-                    }
-                };
-                let path = std::path::Path::new(&exe);
-                if !path.is_file() {
-                    println!("  No existe el archivo «{exe}».");
-                    continue;
-                }
-                let name = if name.is_empty() { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { name };
-                let mut list = win::library::customs();
-                list.push(win::library::Custom { name: name.clone(), exe, args: String::new() });
-                win::library::save_customs(&list)?;
-                println!("  Añadido «{name}» a la biblioteca.");
-            }
-            c if c.starts_with("o ") => {
-                let n: usize = c[2..].trim().parse().unwrap_or(0);
-                let (_, games) = win::library::list();
-                match games.get(n.wrapping_sub(1)) {
-                    Some(g) => {
-                        win::library::hide(&g.id);
-                        println!("  Ocultado «{}» (v = ver los ocultos).", g.name);
-                    }
-                    None => println!("  Uso: o <número> (mira la lista con j)"),
-                }
-            }
-            "v" => {
-                let h = win::library::hidden();
-                if h.is_empty() {
-                    println!("  No hay juegos ocultos.");
-                }
-                for (i, (_, n)) in h.iter().enumerate() {
-                    println!("  {}) {}", i + 1, n);
-                }
-                if !h.is_empty() {
-                    println!("  «v N» vuelve a mostrar el N.");
-                }
-            }
-            c if c.starts_with("v ") => match win::library::unhide(c[2..].trim().parse().unwrap_or(0)) {
-                Some(n) => println!("  «{n}» vuelve a la biblioteca."),
-                None => println!("  Uso: v <número> (mira los ocultos con v)"),
-            },
-            c if c.starts_with("b ") => {
-                let n: usize = c[2..].trim().parse().unwrap_or(0);
-                let mut list = win::library::customs();
-                if n == 0 || n > list.len() {
-                    println!("  Uso: b <número> (mira la lista con j)");
-                    continue;
-                }
-                let g = list.remove(n - 1);
-                win::library::save_customs(&list)?;
-                println!("  Quitado «{}».", g.name);
-            }
-            "x" => {
-                let room = active.lock().unwrap();
-                if !room.is_empty() {
-                    println!("  Desconectando a «{}»…", room.labels());
-                    room.stop_all();
-                }
-            }
-            _ => print_help(),
-        }
-    }
-}
-
-/// Modo segundo plano: icono en la bandeja con lo esencial.
-fn tray_loop(ctx: Arc<HostCtx>, active: Arc<Mutex<Room>>, name: &str, host_id: &str) -> Result<()> {
-    const PAIR: u32 = 1;
-    const DISCONNECT: u32 = 2;
-    const OPEN: u32 = 3;
-    const EXIT: u32 = 4;
-    let (name, host_id) = (name.to_string(), host_id.to_string());
-    let tip = format!("Bridge;Gate · PC2 «{name}»");
-    let menu = {
-        let active = active.clone();
-        let (name, host_id) = (name.clone(), host_id.clone());
-        move || {
-            let playing = Some(active.lock().unwrap().labels()).filter(|l| !l.is_empty());
-            vec![
-                (100, format!("Bridge;Gate · «{name}» · {host_id}"), false),
-                (101, match &playing { Some(p) => format!("Jugando: «{p}»"), None => "Esperando conexiones".into() }, false),
-                (0, String::new(), false),
-                (PAIR, "Emparejar un PC nuevo…".into(), true),
-                (DISCONNECT, "Desconectar la sesión".into(), playing.is_some()),
-                (OPEN, "Abrir Bridge;Gate".into(), true),
-                (0, String::new(), false),
-                (EXIT, "Salir (dejar de compartir)".into(), true),
-            ]
-        }
-    };
-    let click = move |id: u32| -> bool {
-        match id {
-            PAIR => {
-                let code = ctx.new_pairing_code();
-                win::tray::notify(
-                    "Bridge;Gate — emparejar",
-                    &format!("En el otro PC: Bridge;Gate → Emparejar.\n\nID de este PC:  {host_id}\nCódigo:  {code}\n\n(un solo uso, caduca en 5 minutos)"),
-                );
-            }
-            DISCONNECT => active.lock().unwrap().stop_all(),
-            OPEN => {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
-                }
-            }
-            EXIT => {
-                active.lock().unwrap().stop_all();
-                std::thread::sleep(Duration::from_millis(500));
-                vdisplay::restore_pending();
-                return false;
-            }
-            _ => {}
-        }
-        true
-    };
-    win::tray::run(&tip, menu, click)?;
-    std::process::exit(0);
-}
-
-fn print_help() {
-    println!("  Órdenes: e = emparejar un PC nuevo · l = PCs emparejados · r N = retirar permiso al N");
-    println!("           j = biblioteca de juegos · a <ruta .exe> [nombre] = añadir juego · b N = quitar el añadido N");
-    println!("           o N = ocultar el juego N (no es un juego) · v = ver ocultos · v N = volver a mostrarlo");
-    println!("           x = desconectar la sesión actual · cualquier otra cosa = esta ayuda");
+    Ok(HostHandle { active, name: identity.name.clone(), host_id, _instance: instance })
 }
 
 /// Sirve el streaming a un PC1 ya autenticado, por la ruta encontrada.
@@ -995,9 +722,6 @@ fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
         return Some("el dueño ha dejado de compartir este PC".into());
     }
     let now = store::now_secs();
-    if c.expires_at.is_some_and(|t| now >= t) {
-        return Some("tu acceso de invitado ha caducado".into());
-    }
     let off = local_offset_secs();
     let local = now as i64 + off;
     if let Some(w) = c.week.as_ref().filter(|w| w.len() == 7) {
@@ -2193,11 +1917,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             }
             kind::PROFILE => match s.profile_asm.push(payload) {
                 Some(crate::library::Blob::Done(name, png)) => {
-                    crate::profile::store_peer_profile(&c_key, &name, Some(&png), false);
+                    crate::profile::store_peer_profile(&c_key, Some(&png));
                     link.room.lock().unwrap().set_user(link.id, &name);
                 }
                 Some(crate::library::Blob::Missing(name)) => {
-                    crate::profile::store_peer_profile(&c_key, &name, None, false);
+                    crate::profile::store_peer_profile(&c_key, None);
                     link.room.lock().unwrap().set_user(link.id, &name);
                 }
                 None => {}

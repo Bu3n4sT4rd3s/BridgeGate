@@ -11,7 +11,7 @@
 use crate::{
     library::{Cmd, Game, LibShared, Shared, UiLink},
     profile::{self, GameCfg},
-    store::{PairedClient, PairedHost, Store},
+    store::Store,
 };
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Vec2};
 use std::{
@@ -94,7 +94,7 @@ enum Conn {
     Playing,
 }
 
-/// Petición de emparejamiento pendiente de aceptar en la ventana.
+/// Petición de entrar en este PC, pendiente de aceptar en la ventana.
 type Approval = Arc<Mutex<Option<(String, String, mpsc::Sender<bool>)>>>;
 
 /// Lo que pide el icono de la bandeja.
@@ -216,9 +216,6 @@ struct App {
     p5_sweep: Option<(p5::Anim, bool)>,
     p5_pending: Option<Screen>,
     p5_prev: Screen,
-    store: Option<Store>,
-    hosts: Vec<PairedHost>,
-    clients: Vec<PairedClient>,
     prof: profile::Profile,
     avatar: Option<Option<egui::TextureHandle>>,
     local: Vec<Game>,
@@ -314,11 +311,8 @@ struct App {
     overlay_local: bool,
     /// Editor de controles abierto.
     ctl: Option<CtlEdit>,
-    /// Para reconectar sola si se pierde la conexión: PC2 y reintentos.
-    last_host: Option<usize>,
+    /// Desconectada a mano: no se reconecta sola.
     user_quit: bool,
-    /// Contraseña de la conexión en curso (solo en memoria: para reconectar sola).
-    session_pw: String,
     /// Reconexión programada (el otro PC pidió relevo o se perdió la conexión).
     reconnect_at: Option<std::time::Instant>,
     /// Reconectando sin salir de la pantalla de juegos (relevo al bloquear/desbloquear).
@@ -519,7 +513,7 @@ fn pick_image() -> Option<Vec<u8>> {
 impl App {
     fn new(ctx: &egui::Context, tray: Arc<TrayFlags>) -> Self {
         let _ = UI_CTX.set(ctx.clone());
-        let store = Store::open().ok();
+        let _ = Store::open(); // (crea la carpeta de datos si falta)
         let mut a = Self {
             screen: Screen::Menu,
             p5_inicio: None,
@@ -599,9 +593,6 @@ impl App {
             p5_pending: None,
             p5_prev: Screen::Menu,
             p5demo: std::env::var_os("PUENTE_P5_DEMO").map(|_| Box::new(p5::demo::Demo::new(ctx))),
-            hosts: store.as_ref().and_then(|s| s.hosts().ok()).unwrap_or_default(),
-            clients: store.as_ref().and_then(|s| s.clients().ok()).unwrap_or_default(),
-            store,
             prof: profile::profile(),
             avatar: None,
             local: Vec::new(),
@@ -664,9 +655,7 @@ impl App {
             backdrop_at: None,
             overlay_local: false,
             ctl: None,
-            last_host: None,
             user_quit: false,
-            session_pw: String::new(),
             reconnect_at: None,
             reconnecting: false,
             play_started: None,
@@ -751,9 +740,9 @@ impl App {
         // (se puede necesitar dos veces si hay que cerrar antes otro Puente)
         let make_approver = move || -> Box<dyn Fn(&str, &str) -> bool + Send + Sync> {
             let (approval, tray, ctx) = (approval.clone(), tray.clone(), ctx.clone());
-            Box::new(move |name: &str, huella: &str| {
+            Box::new(move |name: &str, what: &str| {
                 let (tx, rx) = mpsc::channel();
-                *approval.lock().unwrap() = Some((name.to_string(), huella.to_string(), tx));
+                *approval.lock().unwrap() = Some((name.to_string(), what.to_string(), tx));
                 tray.show.store(true, Ordering::SeqCst);
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                 ctx.request_repaint();
@@ -1538,16 +1527,6 @@ impl App {
             set_pc_sensitivity(id, k);
             return;
         }
-        let (Some(st), Some(i)) = (&self.store, self.last_host) else { return };
-        let Some(id) = self.hosts.get(i).map(|h| h.host_id.clone()) else { return };
-        let mut hs = st.hosts().unwrap_or_default();
-        if let Some(h) = hs.iter_mut().find(|h| h.host_id == id) {
-            h.sens = Some(k);
-            let _ = st.save_hosts(&hs);
-        }
-        if let Some(h) = self.hosts.get_mut(i) {
-            h.sens = Some(k);
-        }
     }
 
     /// «12 min en esta partida · 34 h 10 min en total» del juego en curso.
@@ -1583,10 +1562,6 @@ impl App {
     fn reload_peers(&mut self) {
         // (las fotos de los otros PCs pueden haber llegado con su perfil)
         self.textures.retain(|k, _| !k.starts_with("p:"));
-        if let Some(st) = &self.store {
-            self.hosts = st.hosts().unwrap_or_default();
-            self.clients = st.clients().unwrap_or_default();
-        }
     }
 
     fn local_tex(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
@@ -1977,7 +1952,7 @@ impl App {
             }
             if let Some(v) = sample.as_deref().filter(|v| *v == "huella") {
                 let b = [tx!("ACEPTAR", "ACCEPT"), tx!("RECHAZAR", "REJECT")];
-                let _ = (v, p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: "«PC-ESTUDIO» quiere conectarse a este PC.", code: Some("7C2E-9A41"), big: None, bar: None, body: &tx!("Comprueba que coincide con la que muestra ese PC.", "Check that it matches the one shown on that PC."), buttons: &b }));
+                let _ = (v, p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: "«PC-ESTUDIO» quiere conectarse a este PC.", code: None, big: None, bar: None, body: "", buttons: &b }));
             }
             return;
         }
@@ -2003,21 +1978,18 @@ impl App {
 
     fn approval_dialog(&mut self, ctx: &egui::Context) {
         let pending = self.approval.lock().unwrap().as_ref().map(|(n, h, _)| (n.clone(), h.clone()));
-        let Some((name, huella)) = pending else { return };
+        let Some((name, what)) = pending else { return };
         let mut answer: Option<bool> = None;
         if p5_style() {
-            let (title, code) = if huella == "#entrar" { (tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now."), None) } else { (tx!("«{name}» quiere conectarse a este PC.", "«{name}» wants to connect to this PC."), Some(huella.as_str())) };
-            let body = if code.is_some() { tx!("Comprueba que coincide con la que muestra ese PC.", "Check that it matches the one shown on that PC.") } else { String::new() };
+            let title = if what == "#entrar" { tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now.") } else { tx!("«{name}» quiere conectarse a este PC.", "«{name}» wants to connect to this PC.") };
             let buttons = [tx!("ACEPTAR", "ACCEPT"), tx!("RECHAZAR", "REJECT")];
-            answer = p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: &title, code, big: None, bar: None, body: &body, buttons: &buttons }).map(|i| i == 0);
+            answer = p5::dialogos::alert(ctx, &mut self.p5_dlg, &p5::dialogos::Spec { id: "huella", tag: &tx!("NUEVA CONEXIÓN", "NEW CONNECTION"), title: &title, code: None, big: None, bar: None, body: "", buttons: &buttons }).map(|i| i == 0);
         } else {
         egui::Window::new(tx!("Nueva conexión", "New connection")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            if huella == "#entrar" {
+            if what == "#entrar" {
                 ui.label(tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now."));
             } else {
                 ui.label(tx!("«{name}» quiere conectarse a este PC.", "«{name}» wants to connect to this PC."));
-                ui.label(tx!("Huella: {huella}", "Fingerprint: {huella}"));
-                ui.label(RichText::new(tx!("Comprueba que coincide con la que muestra ese PC.", "Check that it matches the one shown on that PC.")).weak());
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -2523,22 +2495,12 @@ impl App {
                 self.handover_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
                 self.reconnects = 0;
             }
-            // Conexión perdida (no desconectada a mano) y contraseña recordada: reconectar sola.
-            // (con la contraseña de esta conexión, aunque no esté recordada)
+            // Conexión perdida con otro PC de mi cuenta (no desconectada a mano): reconectar sola.
             if lost && !self.user_quit && self.reconnects < 5 && self.own_target.is_some() {
                 tracing::info!("conexión perdida o relevo del otro PC: reconecto");
                 self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1000));
                 self.reconnecting = true;
                 return;
-            }
-            if lost && !self.user_quit && self.reconnects < 5 && !self.session_pw.is_empty() {
-                if let Some(i) = self.last_host {
-                    tracing::info!("conexión perdida o relevo del otro PC: reconecto");
-                    let _ = i;
-                    self.reconnect_at = Some(std::time::Instant::now() + std::time::Duration::from_millis(1000));
-                    self.reconnecting = true;
-                    return;
-                }
             }
             let err = self.shared.as_ref().and_then(|s| s.lock().unwrap().error.clone());
             self.msg = match err {
@@ -3586,7 +3548,7 @@ mod backend {
         let r = if crate::portatil::enabled() {
             crate::portatil::run(q.0, q.1, q.2, &q.3, conn, Some(link))
         } else {
-            crate::client::run(crate::client::ClientArgs { res: q.0, fps: q.1, mbps: q.2, codec: q.3 }, conn, Some(link))
+            crate::client::run(crate::client::ClientArgs { res: q.0, fps: q.1, mbps: q.2, codec: q.3 }, conn, link)
         };
         if let Err(e) = r {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
@@ -3620,7 +3582,7 @@ mod backend {
         let r = if crate::portatil::enabled() {
             crate::portatil::run(None, 60, 15, "auto", conn, Some(link))
         } else {
-            crate::client::run(crate::client::ClientArgs { res: None, fps: 60, mbps: 15, codec: "auto".into() }, conn, Some(link))
+            crate::client::run(crate::client::ClientArgs { res: None, fps: 60, mbps: 15, codec: "auto".into() }, conn, link)
         };
         if let Err(e) = r {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
@@ -3731,12 +3693,9 @@ mod backend {
         let identity = store.identity()?;
         let host_id = identity.host_id()?;
         let ctx = std::sync::Arc::new(HostCtx {
-            store,
             identity,
             server: ServerInfo::default(),
             guard: Mutex::new(crate::auth::Guard::default()),
-            pairing: Mutex::new(None),
-            approver: Box::new(|_: &str, _: &str| false),
             on_connected: Box::new(|_| {}),
             can_connect: Box::new(|_: &str| Some(tx!("este equipo no comparte su pantalla", "this computer doesn't share its screen").to_string())),
             should_serve: Box::new(|| true),
@@ -4100,29 +4059,6 @@ impl App {
         let games = vec![g("custom:10", "Neon Drift", 123 * 3600), g("custom:11", "Hollow Peaks", 40 * 3600), g("custom:12", "Grid Zero", 300 * 3600), g("custom:13", "Star Courier", 0), g("custom:14", "Paper Moon", 15 * 3600)];
         self.local = games.clone();
         self.prof.name = "Nova".into();
-        self.hosts = vec![PairedHost { name: "PC-SALON".into(), host_id: "AB12-CD34-EF56-GH78".into(), noise_public: "clave-host".into(), paired_at: 0, alias: Some("PC del salón".into()), profile_name: Some("Nova".into()), fps: None, mbps: None, codec: None, res: None, macs: vec!["00:11:22:33:44:55".into()], sens: None }];
-        self.clients = vec![PairedClient {
-            name: "PORTATIL".into(),
-            noise_public: "clave-cliente".into(),
-            password_hash: String::new(),
-            paired_at: 0,
-            alias: Some("Portátil".into()),
-            profile_name: Some("Nova".into()),
-            denied_games: vec!["steam:730".into()],
-            desktop: false,
-            locked: true,
-            multi: true,
-            multi_max: 8,
-            schedule: Some((17, 22)),
-            days: Vec::new(),
-            week: None,
-            daily_limit_min: Some(120),
-            expires_at: None,
-            ask_each_time: false,
-            power: true,
-            clipboard: true,
-            files: false,
-        }];
         let sh: Shared = Arc::new(Mutex::new(LibShared::default()));
         {
             let mut s = sh.lock().unwrap();
@@ -4155,7 +4091,6 @@ impl App {
         }
         self.shared = Some(sh);
         self.connected_to = Some("PC del salón".into());
-        self.last_host = Some(0);
         self.play_started = std::time::Instant::now().checked_sub(Duration::from_secs(21 * 60)).map(|t| ("Neon Drift".to_string(), t));
         // amigos de ejemplo
         use puente_proto::{AccountInfo, DeviceInfo, FriendInfo};
@@ -4303,9 +4238,7 @@ impl App {
         self.reconnecting = false;
         self.handover_until = None;
         self.reconnect_at = None;
-        self.last_host = None;
         self.own_target = None;
-        self.session_pw.clear(); // (sin reconexión automática como invitado)
         self.user_quit = false;
         let sh = shared.clone();
         let old = self.leaving.take();

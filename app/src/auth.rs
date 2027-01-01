@@ -1,14 +1,9 @@
 //! Seguridad de la conexión (todo viaja por la señalización como datos opacos):
 //!
-//! **Emparejamiento** (primera vez): PC2 genera un código de un solo uso (8 caracteres, 5 min).
-//! SPAKE2(código) da a ambos una clave fuerte sin revelar el código: ni el servidor ni nadie que
-//! escuche puede probar códigos sin conexión. Esa clave se usa como PSK de un handshake Noise XXpsk3
-//! que intercambia y autentica las claves estáticas de ambos PCs. PC2 pide aprobación manual y PC1
-//! elige su contraseña (PC2 guarda solo el hash Argon2id).
-//!
-//! **Conexión** (siguientes veces): Noise IK con la clave de PC2 fijada al emparejar (si el servidor
-//! intentara hacerse pasar por PC2, el handshake fallaría). PC2 comprueba que la clave de PC1 está
-//! autorizada y, ya dentro del canal cifrado, su contraseña (con bloqueo tras varios fallos).
+//! Noise IK con la clave del PC2 fijada de antemano (va firmada en lo que publica la cuenta, en la
+//! invitación o en el código): si el servidor intentara hacerse pasar por el PC2, el handshake
+//! fallaría. Ya dentro del canal cifrado, el PC1 prueba quién es: un PC de la misma cuenta o un
+//! invitado, con su invitación o su código (con bloqueo tras varios fallos).
 
 use anyhow::{Context, Result, bail};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
@@ -19,18 +14,11 @@ use std::{
 };
 
 pub const NOISE_IK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
-pub const NOISE_XXPSK3: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
-const SPAKE_ID: &[u8] = b"puente-emparejamiento-v1";
-
 /// Tipo de cada trama (primer byte) dentro de `Signal.data`.
 pub mod frame {
     pub const IK1: u8 = 0x01; // C→H: Noise IK mensaje 1
     pub const IK2: u8 = 0x81; // H→C: Noise IK mensaje 2
-    pub const SPAKE_C: u8 = 0x10; // C→H
-    pub const SPAKE_H: u8 = 0x90; // H→C
-    pub const XX1: u8 = 0x11;
-    pub const XX2: u8 = 0x91;
-    pub const XX3: u8 = 0x12;
+    pub const SPAKE_C: u8 = 0x10; // C→H: emparejamiento con contraseña (versiones muy antiguas): se rechaza
     pub const SECURE: u8 = 0x02; // cualquier sentido: mensaje de control cifrado con Noise
     pub const ERROR: u8 = 0xEE; // H→C: error en claro (antes de tener canal cifrado)
 }
@@ -39,20 +27,14 @@ pub mod frame {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Ctrl {
-    /// C→H (conexión): contraseña de este PC1.
+    /// C→H: contraseña del emparejamiento antiguo (ya no vale: solo para contestar con claridad).
     Password { password: String },
     /// H→C: autenticado; secreto para derivar las claves del streaming.
     AuthOk { host_name: String, stream_secret: String },
     AuthFail { reason: String },
-    /// H→C (emparejamiento): el usuario de PC2 aprobó.
-    Approved { host_name: String },
-    /// C→H (emparejamiento): contraseña elegida.
-    SetPassword { password: String },
-    Paired,
-    Rejected { reason: String },
     /// Ambos: candidatos de red para el NAT traversal.
     Candidates { list: Vec<String> },
-    /// C→H (invitado, sin emparejar): quién es (su clave Ed25519 firma su clave Noise) y con qué
+    /// C→H (invitado): quién es (su clave Ed25519 firma su clave Noise) y con qué
     /// entra (invitación o código + contraseña).
     Guest {
         ed: String,
@@ -69,7 +51,7 @@ pub enum Ctrl {
         #[serde(default)]
         pcs: usize,
     },
-    /// C→H: un PC de la misma cuenta (lo controla su dueño, sin emparejar ni contraseña).
+    /// C→H: un PC de la misma cuenta (lo controla su dueño: sin contraseña).
     Owner { ed: String, sig: String, device: String },
 }
 
@@ -105,10 +87,6 @@ impl Secure {
         let mut out = vec![0u8; data.len()];
         let n = self.t.read_message(&data[1..], &mut out).context("mensaje cifrado inválido")?;
         Ok(serde_json::from_slice(&out[..n])?)
-    }
-
-    pub fn remote_static(&self) -> Option<Vec<u8>> {
-        self.t.get_remote_static().map(|k| k.to_vec())
     }
 }
 
@@ -184,93 +162,6 @@ impl IkResponder {
     }
 }
 
-// ---------------------------------------------------------------- emparejamiento (SPAKE2 + XXpsk3)
-
-pub fn new_pairing_code() -> String {
-    let b: [u8; 5] = rand::random();
-    let s = data_encoding::BASE32_NOPAD.encode(&b);
-    format!("{}-{}", &s[..4], &s[4..8])
-}
-
-fn spake(code: &str) -> (spake2::Spake2<spake2::Ed25519Group>, Vec<u8>) {
-    let norm: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect();
-    spake2::Spake2::<spake2::Ed25519Group>::start_symmetric(&spake2::Password::new(norm.as_bytes()), &spake2::Identity::new(SPAKE_ID))
-}
-
-fn psk(key: &[u8]) -> Result<[u8; 32]> {
-    key.get(..32).context("clave SPAKE2 corta")?.try_into().map_err(|_| anyhow::anyhow!("clave SPAKE2"))
-}
-
-/// PC1: estados del emparejamiento.
-pub struct PairInitiator {
-    spake: Option<spake2::Spake2<spake2::Ed25519Group>>,
-    local_private: Vec<u8>,
-    hs: Option<snow::HandshakeState>,
-}
-
-impl PairInitiator {
-    pub fn start(code: &str, local_private: &[u8]) -> (Self, Vec<u8>) {
-        let (s, msg) = spake(code);
-        (Self { spake: Some(s), local_private: local_private.to_vec(), hs: None }, with_type(frame::SPAKE_C, &msg))
-    }
-
-    /// Recibe el SPAKE2 de PC2 y devuelve el XX1.
-    pub fn on_spake(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        let body = expect(data, frame::SPAKE_H)?;
-        let key = self.spake.take().context("estado")?.finish(body).map_err(|_| anyhow::anyhow!("SPAKE2 inválido"))?;
-        let mut hs = snow::Builder::new(NOISE_XXPSK3.parse()?)
-            .local_private_key(&self.local_private)?
-            .psk(3, &psk(&key)?)?
-            .build_initiator()?;
-        let mut buf = vec![0u8; 1024];
-        let n = hs.write_message(&[], &mut buf)?;
-        self.hs = Some(hs);
-        Ok(with_type(frame::XX1, &buf[..n]))
-    }
-
-    /// Recibe XX2, devuelve XX3 (con nuestro saludo) y el canal cifrado.
-    pub fn on_xx2(&mut self, data: &[u8], hello: &Hello) -> Result<(Vec<u8>, Secure)> {
-        let body = expect(data, frame::XX2)?;
-        let mut hs = self.hs.take().context("estado")?;
-        let mut buf = vec![0u8; 1024];
-        hs.read_message(body, &mut buf).context("código incorrecto")?;
-        let n = hs.write_message(&serde_json::to_vec(hello)?, &mut buf)?;
-        Ok((with_type(frame::XX3, &buf[..n]), Secure { t: hs.into_transport_mode()? }))
-    }
-}
-
-pub struct PairResponder {
-    hs: snow::HandshakeState,
-}
-
-impl PairResponder {
-    /// PC2: recibe SPAKE_C + prepara el responder. Devuelve el SPAKE_H.
-    pub fn start(code: &str, local_private: &[u8], data: &[u8]) -> Result<(Self, Vec<u8>)> {
-        let body = expect(data, frame::SPAKE_C)?;
-        let (s, msg) = spake(code);
-        let key = s.finish(body).map_err(|_| anyhow::anyhow!("SPAKE2 inválido"))?;
-        let hs = snow::Builder::new(NOISE_XXPSK3.parse()?).local_private_key(local_private)?.psk(3, &psk(&key)?)?.build_responder()?;
-        Ok((Self { hs }, with_type(frame::SPAKE_H, &msg)))
-    }
-
-    pub fn on_xx1(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-        let body = expect(data, frame::XX1)?;
-        let mut buf = vec![0u8; 1024];
-        self.hs.read_message(body, &mut buf)?;
-        let n = self.hs.write_message(&[], &mut buf)?;
-        Ok(with_type(frame::XX2, &buf[..n]))
-    }
-
-    /// Si el código no coincidía, aquí falla (la PSK no cuadra).
-    pub fn on_xx3(mut self, data: &[u8]) -> Result<(Secure, Hello)> {
-        let body = expect(data, frame::XX3)?;
-        let mut buf = vec![0u8; 1024];
-        let n = self.hs.read_message(body, &mut buf).context("código de emparejamiento incorrecto")?;
-        let hello: Hello = serde_json::from_slice(&buf[..n])?;
-        Ok((Secure { t: self.hs.into_transport_mode()? }, hello))
-    }
-}
-
 // ---------------------------------------------------------------- contraseñas y fuerza bruta
 
 pub fn hash_password(pw: &str) -> Result<String> {
@@ -281,8 +172,6 @@ pub fn hash_password(pw: &str) -> Result<String> {
 pub fn verify_password(pw: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|h| Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
 }
-
-pub const MIN_PASSWORD: usize = 8;
 
 /// Límite de intentos: 5 fallos seguidos de un mismo PC1 → bloqueado 15 min; más de 20 códigos
 /// fallados en 10 min en total → espera 1 min quien entra con código (los demás no).
@@ -375,34 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn emparejamiento_codigo_bueno_y_malo() {
-        let (host, cli) = (keys(), keys());
-        let hello = Hello { name: "PC1".into(), version: 1 };
-        // bueno (con formato distinto al escribirlo)
-        let (mut ini, s1) = PairInitiator::start("abcd-efgh", &cli.private);
-        let (mut resp, s2) = PairResponder::start("ABCDEFGH", &host.private, &s1).unwrap();
-        let x1 = ini.on_spake(&s2).unwrap();
-        let x2 = resp.on_xx1(&x1).unwrap();
-        let (x3, mut cs) = ini.on_xx2(&x2, &hello).unwrap();
-        let (mut hs, h) = resp.on_xx3(&x3).unwrap();
-        assert_eq!(h.name, "PC1");
-        assert_eq!(hs.remote_static().unwrap(), cli.public);
-        assert_eq!(cs.remote_static().unwrap(), host.public);
-        let m = Ctrl::Paired;
-        assert_eq!(cs.open(&hs.seal(&m).unwrap()).unwrap(), m);
-        // malo
-        let (mut ini, s1) = PairInitiator::start("AAAA-AAAA", &cli.private);
-        let (mut resp, s2) = PairResponder::start("BBBB-BBBB", &host.private, &s1).unwrap();
-        let x1 = ini.on_spake(&s2).unwrap();
-        let x2 = resp.on_xx1(&x1).unwrap();
-        let r = ini.on_xx2(&x2, &hello);
-        // con código distinto falla en un lado u otro, nunca se completa
-        if let Ok((x3, _)) = r {
-            assert!(resp.on_xx3(&x3).is_err());
-        }
-    }
-
-    #[test]
     fn contrasenas_y_bloqueo() {
         let h = hash_password("contraseña-larga").unwrap();
         assert!(h.starts_with("$argon2id$"));
@@ -425,10 +286,16 @@ mod tests {
         assert!(g.check("otro").is_ok());
     }
 
+    /// Los mensajes que se cruzan con las versiones publicadas, letra a letra.
     #[test]
-    fn codigo_emparejamiento() {
-        let c = new_pairing_code();
-        assert_eq!(c.len(), 9);
-        assert_eq!(&c[4..5], "-");
+    fn mensajes_de_control_iguales() {
+        let j = |c: &Ctrl| serde_json::to_string(c).unwrap();
+        let guest = Ctrl::Guest { ed: "e".into(), sig: "s".into(), user: "u".into(), device: "d".into(), invite: Some("i".into()), code: None, password: None, pcs: 2 };
+        assert_eq!(j(&guest), r#"{"t":"guest","ed":"e","sig":"s","user":"u","device":"d","invite":"i","code":null,"password":null,"pcs":2}"#);
+        assert_eq!(j(&Ctrl::Owner { ed: "e".into(), sig: "s".into(), device: "d".into() }), r#"{"t":"owner","ed":"e","sig":"s","device":"d"}"#);
+        assert_eq!(j(&Ctrl::AuthOk { host_name: "h".into(), stream_secret: "x".into() }), r#"{"t":"auth_ok","host_name":"h","stream_secret":"x"}"#);
+        assert_eq!(j(&Ctrl::AuthFail { reason: "r".into() }), r#"{"t":"auth_fail","reason":"r"}"#);
+        assert_eq!(j(&Ctrl::Candidates { list: vec!["c".into()] }), r#"{"t":"candidates","list":["c"]}"#);
+        assert!(matches!(serde_json::from_str(r#"{"t":"password","password":"p"}"#), Ok(Ctrl::Password { .. })));
     }
 }

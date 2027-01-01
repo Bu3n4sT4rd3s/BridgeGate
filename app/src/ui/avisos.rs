@@ -67,9 +67,9 @@ impl App {
         }
         // ---- alguien quiere jugar en este PC (aprobación)
         let pending = self.approval.lock().unwrap().as_ref().map(|(n, h, _)| (n.clone(), h.clone()));
-        if let Some((name, huella)) = pending {
-            let body = if huella == "#entrar" { tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now.") } else { tx!("«{name}» quiere conectarse a este PC.", "«{name}» wants to connect to this PC.") };
-            self.toast_once("jugar", format!("aprobar:{name}:{huella}"), tx!("Nueva conexión", "New connection"), body, &[("approve|ok".to_string(), tx!("Aceptar", "Accept")), ("approve|no".to_string(), tx!("Rechazar", "Reject"))]);
+        if let Some((name, what)) = pending {
+            let body = if what == "#entrar" { tx!("«{name}» quiere jugar en este PC ahora.", "«{name}» wants to play on this PC now.") } else { tx!("«{name}» quiere conectarse a este PC.", "«{name}» wants to connect to this PC.") };
+            self.toast_once("jugar", format!("aprobar:{name}:{what}"), tx!("Nueva conexión", "New connection"), body, &[("approve|ok".to_string(), tx!("Aceptar", "Accept")), ("approve|no".to_string(), tx!("Rechazar", "Reject"))]);
         }
         // ---- quieren unirse a mi partida: en este PC (dueño) o en otro (soy admin)
         let local_asks = self.host.as_ref().map(|h| h.join_asks()).unwrap_or_default();
