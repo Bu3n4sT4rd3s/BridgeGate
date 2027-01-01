@@ -654,11 +654,13 @@ mod tests {
     }
 }
 
-/// Silencia los altavoces de este PC mientras exista (y los deja como estaban al soltarlo).
+/// Silencia los altavoces de este PC mientras exista (y los deja como estaban al soltar el último).
 pub struct MuteGuard {
     vol: windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume,
-    was_muted: bool,
 }
+
+/// Cómo estaban antes de la primera sesión, y cuántas hay: la segunda los encuentra ya silenciados.
+static MUTED: std::sync::Mutex<(bool, u32)> = std::sync::Mutex::new((false, 0));
 
 unsafe impl Send for MuteGuard {}
 
@@ -668,10 +670,15 @@ impl MuteGuard {
         unsafe {
             let dev = default_endpoint(eRender).ok()?;
             let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
+            let mut g = MUTED.lock().unwrap();
             let was_muted = vol.GetMute().ok()?.as_bool();
             vol.SetMute(true, std::ptr::null()).ok()?;
             tracing::info!("altavoces de este PC silenciados mientras juegan a distancia");
-            Some(Self { vol, was_muted })
+            if g.1 == 0 {
+                g.0 = was_muted;
+            }
+            g.1 += 1;
+            Some(Self { vol })
         }
     }
 }
@@ -679,7 +686,11 @@ impl MuteGuard {
 impl Drop for MuteGuard {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.vol.SetMute(self.was_muted, std::ptr::null());
+            let mut g = MUTED.lock().unwrap();
+            g.1 -= 1;
+            if g.1 == 0 {
+                let _ = self.vol.SetMute(g.0, std::ptr::null());
+            }
         }
     }
 }

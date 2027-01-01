@@ -127,6 +127,8 @@ pub struct Room {
     pub members: Vec<Member>,
     /// Bloqueados hasta que se vacíe la sala.
     pub banned: HashSet<String>,
+    /// Silenciados por el admin (aunque salgan y vuelvan a entrar).
+    muted_ids: HashSet<String>,
     /// Sala cerrada: no entra nadie más.
     pub closed: bool,
     /// Amigo que hace de admin porque el de verdad se fue (lo devuelve cuando vuelve un PC del dueño).
@@ -414,7 +416,8 @@ impl Room {
         if self.get(from).is_none_or(|m| m.muted) {
             return;
         }
-        for x in self.members.iter().filter(|x| x.id != from) {
+        // (al dueño en su propio PC no: nadie vacía ese canal y se quedaba todo en memoria)
+        for x in self.members.iter().filter(|x| x.id != from && x.peer_key != LOCAL_KEY) {
             let _ = x.relay.send(Relay::Voice(from, packet.to_vec()));
         }
     }
@@ -458,9 +461,11 @@ impl Room {
     }
 
     /// Caducar la votación si pasó su tiempo (llamar a menudo).
-    pub fn tick(&mut self) {
+    /// Si al acabarse el tiempo los síes ya bastaban (alguien ha salido), hay que aplicarla.
+    pub fn tick(&mut self) -> Applied {
+        let mut done = Applied::Nothing;
         if self.vote.as_ref().is_some_and(|v| std::time::Instant::now() > v.until) {
-            let _ = self.vote_outcome();
+            done = self.vote_outcome();
         }
         // huecos guardados que caducan: se liberan (y entra el de la cola)
         let before = self.reserved.len();
@@ -469,6 +474,7 @@ impl Room {
             self.promote_queue();
             self.version += 1;
         }
+        done
     }
 
     pub fn is_spectator(&self, id: u32) -> bool {
@@ -533,9 +539,13 @@ impl Room {
     /// se corta. El primero de la sala es admin y tiene el teclado (un invitado con código, nunca:
     /// solo si se lo dan).
     pub fn add(&mut self, mut m: Member) -> u32 {
+        m.muted |= self.muted_ids.contains(if m.ident.is_empty() { &m.peer_key } else { &m.ident });
         if let Some(old) = self.members.iter_mut().find(|o| o.peer_key == m.peer_key) {
             m.admin = old.admin;
             m.keyboard = old.keyboard;
+            // (salir y volver a entrar no quita el silencio ni el papel de espectador)
+            m.muted |= old.muted;
+            m.spectator |= old.spectator && !m.keyboard;
             old.admin = false;
             old.keyboard = false;
             old.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -570,7 +580,7 @@ impl Room {
             m.admin = true;
             m.keyboard = true;
         }
-        if !m.admin && self.admin().is_none() && (!m.guest || m.friend) {
+        if !m.admin && self.admin().is_none() && (!m.guest || (m.friend && !m.spectator)) {
             m.admin = true;
             self.stand_in = m.guest.then_some(m.id);
         }
@@ -725,7 +735,7 @@ impl Room {
             self.post_system(&format!("«{}» ha salido", m.label()));
         }
         if m.admin {
-            let i = self.members.iter().position(|x| !x.guest).or_else(|| self.members.iter().position(|x| x.friend));
+            let i = self.members.iter().position(|x| !x.guest).or_else(|| self.members.iter().position(|x| x.friend && !x.spectator));
             self.stand_in = i.map(|i| &self.members[i]).filter(|x| x.guest).map(|x| x.id);
             if let Some(i) = i {
                 self.members[i].admin = true;
@@ -741,6 +751,11 @@ impl Room {
             self.chat.clear();
             self.vote = None;
             self.last_vote = None;
+            self.last_vote_kind = None;
+            self.vote_cool = None;
+            self.picked.clear();
+            self.game.clear();
+            self.muted_ids.clear();
             self.reserved.clear();
             self.slots.clear();
         }
@@ -899,6 +914,9 @@ impl Room {
                 if target.admin && !owner && by != Some(id) {
                     return Err("al admin solo lo puede echar el dueño del PC".into());
                 }
+                if !target.guest && by.is_some_and(|b| self.get(b).is_some_and(|m| m.guest)) {
+                    return Err("a un PC del dueño no lo puede echar un invitado".into());
+                }
                 let ban = matches!(cmd, RoomCmd::Ban { .. });
                 let (key, ident, kick, stop) = (target.peer_key.clone(), target.ident.clone(), target.kick.clone(), target.stop.clone());
                 if ban {
@@ -935,11 +953,13 @@ impl Room {
             }
             RoomCmd::Admin { id } => {
                 need_admin()?;
-                self.get(id).ok_or("ya no está")?;
+                let guest = self.get(id).ok_or("ya no está")?.guest;
                 for m in &mut self.members {
                     m.admin = m.id == id;
                 }
-                self.stand_in = None;
+                // (quien hace de admin en ausencia del dueño no puede quitarse así sus límites: los hereda
+                // aquel a quien se lo pase, también él mismo)
+                self.stand_in = (stand_in && guest).then_some(id);
                 Applied::Nothing
             }
             RoomCmd::LockPads { on } => {
@@ -1010,7 +1030,14 @@ impl Room {
             }
             RoomCmd::Mute { id, on } => {
                 need_admin()?;
-                self.get_mut(id).ok_or("ya no está")?.muted = on;
+                let m = self.get_mut(id).ok_or("ya no está")?;
+                m.muted = on;
+                let ident = if m.ident.is_empty() { m.peer_key.clone() } else { m.ident.clone() };
+                if on {
+                    self.muted_ids.insert(ident);
+                } else {
+                    self.muted_ids.remove(&ident);
+                }
                 Applied::Nothing
             }
             RoomCmd::MaxSpectators { max } => {
@@ -1028,8 +1055,14 @@ impl Room {
                 if let Some(c) = self.vote_cool.filter(|c| *c > std::time::Instant::now()) {
                     return Err(format!("espera {} s para otra votación", (c - std::time::Instant::now()).as_secs() + 1).into());
                 }
-                if let VoteKind::Kick { id, .. } = vote {
+                // (una votación de uno solo no es una votación)
+                if self.voters(vote) < 2 {
+                    return Err("para votar hacen falta al menos dos jugadores".into());
+                }
+                let mut vote = vote.clone();
+                if let VoteKind::Kick { id, name } = &mut vote {
                     let t = self.get(*id).ok_or("ya no está")?;
+                    *name = t.label(); // (el de verdad, no el que diga quien la propone)
                     if t.peer_key == LOCAL_KEY {
                         return Err("al dueño del PC no se le puede echar de su propio PC".into());
                     }
@@ -1039,7 +1072,7 @@ impl Room {
                 }
                 let mut yes = HashSet::new();
                 yes.insert(b);
-                self.vote = Some(Vote { kind: vote.clone(), by: b, yes, no: HashSet::new(), until: std::time::Instant::now() + std::time::Duration::from_secs(30) });
+                self.vote = Some(Vote { kind: vote, by: b, yes, no: HashSet::new(), until: std::time::Instant::now() + std::time::Duration::from_secs(30) });
                 self.version += 1;
                 return Ok(self.vote_outcome());
             }
@@ -1249,6 +1282,41 @@ mod tests {
         // si el dueño se lo da a propósito, es admin del todo
         r.apply(Some(me), &RoomCmd::Admin { id: ana }).unwrap();
         assert!(r.apply(Some(ana), &RoomCmd::GuestsLaunch { on: true }).is_ok());
+    }
+
+    /// Quien hace de admin no se quita los límites nombrándose admin, ni echa a los PCs del dueño.
+    #[test]
+    fn el_suplente_no_gana_poder() {
+        let mut r = Room::default();
+        let me = member(&mut r, "mi-portatil");
+        let pc2 = member(&mut r, "mi-sobremesa");
+        let ana = member_as(&mut r, "ana", true, true);
+        let luis = member_as(&mut r, "luis", true, true);
+        r.remove(me);
+        r.remove(pc2);
+        assert!(r.is_admin(ana));
+        r.apply(Some(ana), &RoomCmd::Admin { id: ana }).unwrap();
+        assert!(r.apply(Some(ana), &RoomCmd::GuestsLaunch { on: true }).is_err());
+        r.apply(Some(ana), &RoomCmd::Admin { id: luis }).unwrap();
+        assert!(r.apply(Some(luis), &RoomCmd::Max { max: 8 }).is_err(), "los límites se pasan con el papel");
+        let me = member(&mut r, "mi-portatil");
+        assert!(r.is_admin(me) && !r.is_admin(luis), "el dueño lo recupera");
+        r.apply(Some(me), &RoomCmd::Admin { id: ana }).unwrap();
+        assert!(r.apply(Some(ana), &RoomCmd::Ban { id: me }).is_err());
+    }
+
+    #[test]
+    fn salir_y_entrar_no_quita_el_silencio_ni_vota_uno_solo() {
+        let mut r = Room::default();
+        let a = member(&mut r, "a");
+        let b = member_as(&mut r, "b", true, false);
+        r.apply(Some(a), &RoomCmd::Mute { id: b, on: true }).unwrap();
+        r.remove(b);
+        let b = member_as(&mut r, "b", true, false);
+        assert!(r.get(b).unwrap().muted);
+        r.remove(a);
+        let v = VoteKind::Game { id: "x".into(), name: "X".into() };
+        assert!(r.apply(Some(b), &RoomCmd::StartVote { vote: v }).is_err(), "uno solo no decide");
     }
 
     #[test]

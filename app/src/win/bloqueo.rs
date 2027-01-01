@@ -9,7 +9,7 @@ use windows::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::{
         Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_F4, VK_LWIN, VK_RWIN, VK_TAB},
-        WindowsAndMessaging::{CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_QUIT},
+        WindowsAndMessaging::{CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, PostThreadMessageW, SetTimer, SetWindowsHookExW, WM_TIMER, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_QUIT},
     },
 };
 
@@ -43,8 +43,14 @@ pub fn start() {
             return;
         };
         info!("intro: teclas del sistema bloqueadas");
+        // (la intro dura 14 s; si su ventana deja de pintarse, nadie lo quitaría)
+        SetTimer(None, 0, 20_000, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.message == WM_TIMER {
+                THREAD.store(0, Ordering::SeqCst);
+                break;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

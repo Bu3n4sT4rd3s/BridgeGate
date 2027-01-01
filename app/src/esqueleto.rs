@@ -23,8 +23,9 @@ pub struct Presenter {
     arrivals: VecDeque<(u64, u64)>,
     /// Captura de lo último pintado (detalle o esqueleto).
     last_shown: u64,
-    /// Esqueleto esperando: (captura, cuándo pintarlo).
-    pending: Option<(u64, u64)>,
+    /// Esqueletos esperando a su detalle: (captura, cuándo pintarlo). Cada uno con su plazo: si el
+    /// nuevo sustituyera al anterior, sin detalle no vencería nunca ninguno.
+    pending: VecDeque<(u64, u64)>,
     /// Pintados: detalle y esqueleto.
     pub shown_detail: u64,
     pub shown_skel: u64,
@@ -47,7 +48,10 @@ impl Presenter {
             self.arrivals.pop_front();
         }
         if cap > self.last_shown {
-            self.pending = Some((cap, now + self.wait_us()));
+            if self.pending.len() >= 30 {
+                self.pending.pop_front();
+            }
+            self.pending.push_back((cap, now + self.wait_us()));
         }
     }
 
@@ -70,25 +74,21 @@ impl Presenter {
             return false;
         }
         self.last_shown = cap;
-        if self.pending.is_some_and(|(c, _)| c <= cap) {
-            self.pending = None;
-        }
+        self.pending.retain(|(c, _)| *c > cap);
         self.shown_detail += 1;
         true
     }
 
     /// Cuándo vence el esqueleto pendiente (para no dormir más).
     pub fn deadline(&self) -> Option<u64> {
-        self.pending.map(|p| p.1)
+        self.pending.iter().map(|p| p.1).min()
     }
 
     /// ¿Toca pintar ya el esqueleto pendiente? Devuelve su captura.
     pub fn due(&mut self, now: u64) -> Option<u64> {
-        let (cap, at) = self.pending?;
-        if now < at {
-            return None;
-        }
-        self.pending = None;
+        // (de los que ya han vencido, el más nuevo)
+        let cap = self.pending.iter().filter(|(_, at)| *at <= now).map(|p| p.0).max()?;
+        self.pending.retain(|(c, _)| *c > cap);
         if cap <= self.last_shown {
             return None;
         }
@@ -212,6 +212,24 @@ mod tests {
         // el esqueleto de una captura ya pintada no queda pendiente
         p.on_skel(cap, t + 42_000);
         assert_eq!(p.deadline(), None);
+    }
+
+    /// El detalle se corta del todo: los esqueletos tienen que irse pintando aunque lleguen seguidos.
+    #[test]
+    fn presenter_sin_detalle_pinta_esqueletos() {
+        let mut p = Presenter::default();
+        for i in 0..20u64 {
+            let (cap, t) = (i * 16_667, 1_000_000 + i * 16_667);
+            p.on_skel(cap, t);
+            assert!(p.on_detail(cap, t + 25_000));
+        }
+        let mut painted = 0;
+        for i in 20..50u64 {
+            let (cap, t) = (i * 16_667, 1_000_000 + i * 16_667);
+            painted += p.due(t).is_some() as u32;
+            p.on_skel(cap, t);
+        }
+        assert!(painted >= 25, "pintados {painted} de 30");
     }
 
     #[test]

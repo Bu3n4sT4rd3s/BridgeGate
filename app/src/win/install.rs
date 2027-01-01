@@ -187,19 +187,20 @@ pub fn uninstall() -> Result<()> {
     }
     // Este exe está en uso: lo borra un cmd aparte cuando Puente se cierre.
     let cmd = format!("ping -n 6 127.0.0.1 > nul & rmdir /s /q \"{}\"", dir.display());
-    let _ = Command::new("cmd").args(["/c", &cmd]).creation_flags(CREATE_NO_WINDOW).spawn();
+    let _ = Command::new("cmd").raw_arg(format!("/c {cmd}")).creation_flags(CREATE_NO_WINDOW).spawn();
     super::tray::tell("Bridge;Gate", "Bridge;Gate se ha desinstalado.");
     Ok(())
 }
 
 pub fn uninstall_admin() {
     super::autostart::set(false);
+    super::firewall::remove();
     if crate::store::service_enabled() {
         super::service::set_installed(false, None);
     }
-    let dir = install_dir().display().to_string();
+    let dirs = [install_dir(), super::service::secure_dir()].map(|d| format!("'{}'", d.display().to_string().replace('\'', "''"))).join(",");
     let _ = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &format!("Remove-MpPreference -ExclusionPath '{}'", dir.replace('\'', "''"))])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &format!("Remove-MpPreference -ExclusionPath {dirs}")])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 }

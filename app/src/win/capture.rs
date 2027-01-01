@@ -166,6 +166,11 @@ impl Capture {
         Ok(c)
     }
 
+    /// Dónde está ahora este monitor en el escritorio (cambia con la resolución).
+    pub fn place(&self) -> Option<windows::Win32::Foundation::RECT> {
+        unsafe { self.output.GetDesc() }.ok().map(|d| d.DesktopCoordinates)
+    }
+
     fn reopen(&mut self) -> Result<()> {
         self.dup = None;
         // DuplicateOutput1 pide BGRA explícitamente (evita sorpresas con HDR / 10 bits), pero exige

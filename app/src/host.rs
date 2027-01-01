@@ -314,6 +314,9 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
     let approver: Arc<dyn Fn(&str, &str) -> bool + Send + Sync> = Arc::from(approver);
     win::high_res_timer();
     win::firewall::ensure_in_background();
+    if !win::desktop::is_agent() {
+        win::autostart::check_in_background();
+    }
     // Pantallas: si Puente se cerró de golpe con la pantalla virtual puesta, se restauran; y si se
     // cierra esta ventana, también.
     vdisplay::restore_pending();
@@ -386,8 +389,27 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                 if crate::account::owner(&c.peer_key).is_some() {
                     crate::account::forget_guest(&c.peer_key);
                 }
+                let guest = crate::account::guest(&c.peer_key);
+                let admission = guest.as_ref().map(|g| g.admission);
+                if cfg.is_none() {
+                    warn!("conexión descartada: mientras entraba se ha quedado sin permiso");
+                    return;
+                }
                 let (my_id, first_in_room) = {
                     let mut room = active.lock().unwrap();
+                    // (desde que se le aceptó han podido pasar dos minutos: se mira otra vez)
+                    let back = room.by_key(&c.peer_key).is_some();
+                    let why = match &guest {
+                        Some(_) if room.is_empty() => Some("la sala ya ha terminado"),
+                        Some(g) if room.banned.contains(&g.device_id) || room.banned.contains(&c.peer_key) => Some("está bloqueado en esta sala"),
+                        _ if room.closed && !back && !room.is_empty() => Some("la sala está cerrada"),
+                        _ => None,
+                    };
+                    if let Some(why) = why {
+                        info!("«{}» no llega a entrar: {why}", c.peer_name);
+                        return;
+                    }
+                    SALA_GEN.fetch_add(1, Ordering::SeqCst);
                     let first = room.members.iter().all(|m| m.peer_key == c.peer_key);
                     room.max = crate::profile::profile_cached().room_max;
                     let id = room.next_id();
@@ -400,11 +422,11 @@ pub fn start(monitor: usize, approver: Box<dyn Fn(&str, &str) -> bool + Send + S
                         keyboard: false,
                         wants_keyboard: false,
                         joined: store::now_secs(),
-                        guest: crate::account::guest(&c.peer_key).is_some(),
-                        friend: crate::account::guest(&c.peer_key).is_some_and(|g| g.friend_name().is_some()),
-                        ident: crate::account::guest(&c.peer_key).map(|g| g.device_id).unwrap_or_default(),
-                        pcs: crate::account::guest(&c.peer_key).map(|g| g.pcs).or(crate::account::owner(&c.peer_key).map(|o| o.2)).unwrap_or(1),
-                        spectator: crate::account::guest(&c.peer_key).is_some_and(|g| g.spectator),
+                        guest: guest.is_some(),
+                        friend: guest.as_ref().is_some_and(|g| g.friend_name().is_some()),
+                        ident: guest.as_ref().map(|g| g.device_id.clone()).unwrap_or_default(),
+                        pcs: guest.as_ref().map(|g| g.pcs).or(crate::account::owner(&c.peer_key).map(|o| o.2)).unwrap_or(1),
+                        spectator: guest.as_ref().is_some_and(|g| g.spectator),
                         muted: false,
                         relay: relay_tx,
                         stop: stop.clone(),
@@ -457,7 +479,9 @@ crate::registro::begin(crate::registro::Side::Host);
                     if let Some(r) = rec.filter(|r| !win::desktop::is_agent() && r.end > r.start) {
                         crate::profile::add_room_history(r);
                     }
-                    crate::account::forget_guest(&key);
+                    if let Some(n) = admission {
+                        crate::account::end_guest(&key, n);
+                    }
                     if empty {
                         crate::account::drop_codes(); // (los códigos de la partida dejan de valer)
                     }
@@ -474,9 +498,11 @@ crate::registro::begin(crate::registro::Side::Host);
                         }
                         if !bye {
                             let active2 = active.clone();
+                            let gen0 = SALA_GEN.load(Ordering::SeqCst);
                             std::thread::spawn(move || {
                                 std::thread::sleep(Duration::from_secs(60));
-                                if active2.lock().unwrap().is_empty() {
+                                // (si entretanto volvió alguien, este aviso ya no cuenta: el suyo será otro)
+                                if SALA_GEN.load(Ordering::SeqCst) == gen0 && active2.lock().unwrap().is_empty() {
                                     win::library::close_remote();
                                 }
                             });
@@ -554,15 +580,14 @@ crate::registro::end(crate::registro::Side::Host);
                     if room.is_empty() && guest.is_some() {
                         return Some("ahora no hay ninguna sala abierta en ese PC".into());
                     }
+                    if guest.as_ref().is_some_and(|g| room.banned.contains(&g.device_id)) || room.banned.contains(key) {
+                        return Some("te han bloqueado en esta sala".into());
+                    }
                     if room.is_empty() || room.by_key(key).is_some() {
                         return None;
                     }
                     if win::desktop::is_agent() || !c.multi {
                         return Some(format!("el PC2 ya está en uso por «{}»", room.labels()));
-                    }
-                    if guest.as_ref().is_some_and(|g| room.banned.contains(&g.device_id)) {
-                        info!("«{}» no puede unirse: bloqueado en esta partida", c.shown_name());
-                        return Some("te han bloqueado en esta sala".into());
                     }
                     if let Err(why) = room.can_join_as(key, prof.room_max, guest.as_ref().is_some_and(|g| g.spectator), prof.room_spectators) {
                         info!("«{}» no puede unirse: {why}", c.shown_name());
@@ -983,7 +1008,7 @@ fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
         }
         if let Some(limit) = day.limit {
             let day_start = (local - local.rem_euclid(86_400) - off).max(0) as u64;
-            let used: u64 = crate::profile::history().iter().filter(|r| r.key == c.noise_public && r.end > day_start).map(|r| r.end - r.start.max(day_start)).sum::<u64>() + session_secs;
+            let used: u64 = crate::profile::history().iter().filter(|r| r.key == c.noise_public && r.end > day_start).map(|r| r.end - r.start.max(day_start)).sum::<u64>() + session_secs.min(now.saturating_sub(day_start));
             if used >= limit as u64 * 60 {
                 return Some(format!("ya has jugado tus {limit} min de hoy"));
             }
@@ -1008,7 +1033,7 @@ fn access_denied(c: &store::PairedClient, session_secs: u64) -> Option<String> {
             .filter(|r| r.key == c.noise_public && r.end > day_start)
             .map(|r| r.end - r.start.max(day_start))
             .sum::<u64>()
-            + session_secs;
+            + session_secs.min(now.saturating_sub(day_start));
         if used >= limit as u64 * 60 {
             return Some(format!("ya has jugado tus {limit} min de hoy"));
         }
@@ -1452,6 +1477,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     if kb != s.kb_ok {
                         info!("«{}» {} (el teclado lo tiene: {})", s.who, if kb { "tiene ahora el teclado y el ratón de verdad" } else { "ya no tiene el teclado: lo suyo va a un mando virtual" }, room.keyboard_label());
                     }
+                    if kb && !s.kb_ok && !win::desktop::is_agent() {
+                        win::kbd::set_wanted(&s.kbd); // (la distribución de quien escribe, no la del último en entrar)
+                    }
                     s.kb_ok = kb;
                     let locked = room.pads_locked_for(link.id);
                     if locked != s.pads_locked {
@@ -1465,6 +1493,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     // (con el teclado de verdad, el mando del teclado se queda quieto pero
                     // enchufado: quitarlo y volverlo a crear sería un jugador nuevo en el juego)
                     if spec {
+                        // (y los de verdad: si no, se quedaban enchufados y con lo último pulsado)
+                        if !s.spectator {
+                            for slot in 0..4u8 {
+                                s.pads.update(&net::PadState { slot, connected: false, ..Default::default() });
+                            }
+                            (s.pad_live, s.real_pad) = ([false; 4], false);
+                        }
                         if let Some(st) = s.keypad.release() {
                             info!("«{}» es espectador: fuera su mando del teclado", s.who);
                             s.pads.update(&st);
@@ -1495,10 +1530,14 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     send(&transport, &s.tx, kind::ROOM_ASK, j.as_bytes());
                     s.asks.insert(ask.id, (j, ask.reply, Instant::now()));
                 }
+                let voted;
                 {
                     let mut room = link.room.lock().unwrap();
-                    room.tick(); // (votaciones caducadas)
+                    voted = room.tick(); // (votaciones caducadas)
                     s.spectator = room.is_spectator(link.id);
+                }
+                if let crate::room::Applied::VotePassed(crate::room::VoteKind::Game { id, name }) = voted {
+                    launch_voted(&c_key, id, &name);
                 }
                 if resend {
                     s.room_resent = Instant::now();
@@ -1629,6 +1668,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
 
         // ¿Un HELLO de una sesión de streaming nueva (el cliente reinició el vídeo)?
         if let Some(random) = net::peek_hello_random(pkt) {
+            // (una sesión de vídeo nueva por segundo como mucho, y con los permisos y el tiempo jugado
+            // de la anterior: si no, repitiéndolo se saltaban el horario y el límite)
+            if session.as_ref().is_some_and(|s| s.random != random && s.made_at.elapsed() < Duration::from_secs(1)) {
+                continue;
+            }
             if session.as_ref().is_none_or(|s| s.random != random) {
                 let keys = net::session_keys(&base_key, &random);
                 let mut rx = Crypto::new(&keys.c2h, Dir::HostToClient);
@@ -1655,6 +1699,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
                 transport.set_path(path);
                 last_any = Instant::now();
+                let (perm_at, started) = session.as_ref().map_or((Instant::now(), Instant::now()), |s| (s.perm_at, s.started));
                 if let Some(mut old) = session.take() {
                     old.stop();
                 }
@@ -1663,10 +1708,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     warn!("el PC1 tiene una versión más nueva: este PC se actualizará al terminar la sesión");
                     crate::update::CHECK_NOW.store(true, Ordering::Relaxed);
                 }
-                win::library::set_display_hint(hello.width, hello.height, hello.fps);
-                if !win::desktop::is_agent() {
-                    win::kbd::set_wanted(&hello.kbd);
+                let (has_kb, first) = {
+                    let room = link.room.lock().unwrap();
+                    (room.has_keyboard(link.id), room.members.len() <= 1)
+                };
+                // (la pantalla del que entra a una partida ya empezada no cambia la del siguiente juego)
+                if first || has_kb {
+                    win::library::set_display_hint(hello.width, hello.height, hello.fps);
                 }
+                let kbd = hello.kbd.clone();
                 let tx = Arc::new(Mutex::new(Crypto::new(&keys.h2c, Dir::HostToClient)));
                 let shared = Arc::new(Shared {
                     stop: AtomicBool::new(false),
@@ -1681,8 +1731,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     view_stretch: AtomicU8::new(0),
                     view_virtual: AtomicU8::new(0),
                     game_only: AtomicBool::new(!win::desktop::is_agent()),
-                    input_ok: AtomicBool::new(true),
-                    has_keyboard: AtomicBool::new(true),
+                    // (hasta que la captura vea el juego, o que puede ver el escritorio, nada: sus teclas
+                    // irían a cualquier ventana)
+                    input_ok: AtomicBool::new(win::desktop::is_agent()),
+                    has_keyboard: AtomicBool::new(has_kb),
                     config: Mutex::new(None),
                     feedback: Mutex::new(Vec::new()),
                     quality: Mutex::new(None),
@@ -1714,6 +1766,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 for j in link.room.lock().unwrap().chat.iter() {
                     send(&transport, &tx, kind::CHAT, j.as_bytes());
                 }
+                let covers_shared = shared.clone();
                 session = Some(Session {
                     mouse: None,
                     room_at: Instant::now() - Duration::from_secs(1),
@@ -1758,8 +1811,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     lib_busy: Default::default(),
                     profile_asm: crate::library::BlobAssembler::limited(2),
                     profile_sent: (0, Instant::now()),
-                    perm_at: Instant::now(),
-                    started: Instant::now(),
+                    perm_at,
+                    started,
+                    made_at: Instant::now(),
+                    kbd,
+                    notes: (Instant::now(), 0),
                     power_done: false,
                     clip_ok: false,
                     files_ok: false,
@@ -1769,9 +1825,12 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     desk_at: Instant::now() - Duration::from_secs(1),
                     covers: {
                         let (ctx, crx) = mpsc::sync_channel::<String>(64);
-                        let (t, tx) = (transport.clone(), tx.clone());
+                        let (t, tx, sh) = (transport.clone(), tx.clone(), covers_shared);
                         std::thread::Builder::new().name("caratulas".into()).spawn(move || {
                             while let Ok(id) = crx.recv() {
+                                if sh.stop.load(Ordering::Relaxed) {
+                                    break;
+                                }
                                 let data = win::library::cover(&id).unwrap_or_default();
                                 for part in crate::library::split_blob(&id, &data) {
                                     send(&t, &tx, kind::COVER, &part);
@@ -1848,6 +1907,11 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         (Some(l), net::InputEvent::Key { scancode, down }) => net::InputEvent::Key { scancode: l.map_key(scancode), down },
                         (_, e) => e,
                     };
+                    if let net::InputEvent::Key { scancode, .. } = &e
+                        && scancode & !crate::library::SCANCODE_MASK != 0
+                    {
+                        return;
+                    }
                     if let (true, net::InputEvent::Key { scancode, down }) = (game_only, &e) {
                         // (soltar una que ya estaba pulsada, siempre)
                         if !keys.allow_key(*scancode, *down) && (*down || !held.has_key(*scancode)) {
@@ -1899,8 +1963,15 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                 }
             }
             kind::CLIENT_STATS if payload.len() < 600 => {
+                if s.notes.0.elapsed() > Duration::from_secs(10) {
+                    s.notes = (Instant::now(), 0);
+                }
+                s.notes.1 += 1;
+                if s.notes.1 > 30 {
+                    continue;
+                }
                 let who = link.room.lock().unwrap().get(link.id).map(|m| m.label()).unwrap_or_else(|| format!("jugador {}", link.id));
-                info!("lo que ve «{who}»: {}", String::from_utf8_lossy(payload));
+                info!("lo que ve «{who}»: {}", String::from_utf8_lossy(payload).replace(|c: char| c.is_control(), " "));
             }
             kind::FEEDBACK => {
                 if let Some(fb) = net::Feedback::decode(payload) {
@@ -2044,6 +2115,13 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     let chunks_ok = meta.chunks as u64 == meta.size.div_ceil(crate::library::FILE_CHUNK as u64).max(1);
                     if fresh && chunks_ok && meta.size <= 2_000_000_000 {
                         let name: String = std::path::Path::new(&meta.name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "archivo".into());
+                        // (Windows quita los puntos y espacios del final al crear el archivo, y la marca de
+                        // «descargado de internet» iba a otro nombre; «:» abriría un flujo aparte)
+                        let name: String = name.chars().filter(|c| !c.is_control() && !matches!(c, ':' | '"' | '<' | '>' | '|' | '?' | '*' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(180).collect();
+                        let name = match name.trim().trim_end_matches(['.', ' ']) {
+                            "" => "archivo".to_string(),
+                            n => n.to_string(),
+                        };
                         let dir = downloads_dir();
                         let _ = std::fs::create_dir_all(&dir);
                         // (con su número: dos PCs pueden mandar a la vez archivos con el mismo nombre)
@@ -2100,7 +2178,9 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                     {
                         let mut ads = fin.clone().into_os_string();
                         ads.push(":Zone.Identifier");
-                        let _ = std::fs::write(&ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+                        if let Err(e) = std::fs::write(&ads, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+                            warn!("no se pudo marcar «{}» como descargado de internet: {e}", fin.display()); // (p. ej. un disco FAT)
+                        }
                     }
                     info!("archivo recibido: {}", fin.display());
                     if !crate::profile::profile_cached().notif_off.iter().any(|k| k == "archivo") {
@@ -2123,7 +2203,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
             },
             kind::COVER_REQ if !payload.is_empty() => {
                 // (buscarla puede tardar: lo hace el hilo de carátulas)
-                let _ = s.covers.try_send(String::from_utf8_lossy(payload).into_owned());
+                let id = String::from_utf8_lossy(payload).into_owned();
+                if !peer_cfg(&c_key).is_some_and(|p| p.denied_games.contains(&id)) {
+                    let _ = s.covers.try_send(id);
+                }
             }
             kind::GAME if payload.len() >= 5 => {
                 let req = u32::from_le_bytes(payload[0..4].try_into().unwrap());
@@ -2146,9 +2229,10 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         crate::library::action::LAUNCH if !win::library::list_for(&denied).1.iter().any(|g| g.id == id) => {
                             warn!("el PC1 pidió un juego al que no tiene acceso: {id}");
                         }
-                        crate::library::action::LAUNCH => win::library::launch_from(&id, true),
+                        crate::library::action::LAUNCH => launch_apart(id),
                         crate::library::action::CLOSE => win::library::close(),
-                        crate::library::action::HIDE if may => win::library::hide(&id),
+                        // (ocultarlo se queda guardado: solo desde un PC de la cuenta)
+                        crate::library::action::HIDE if may && crate::account::owner(&c_key).is_some() => win::library::hide(&id),
                         _ => {}
                     }
                 }
@@ -2193,17 +2277,7 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
                         Err(e) => send(&transport, &s.tx, kind::NOTICE, format!("{e:#}").as_bytes()),
                     },
                     Ok(crate::room::Applied::VotePassed(crate::room::VoteKind::Game { id, name })) => {
-                        // (con los mismos filtros que abrirlo a mano: juegos denegados y, con el PC
-                        // bloqueado, por el agente; nunca como SYSTEM)
-                        let denied = peer_cfg(&c_key).map(|p| p.denied_games).unwrap_or_default();
-                        if win::desktop::is_agent() {
-                            agent_launch(&c_key, &id, &denied);
-                        } else if win::library::list_for(&denied).1.iter().any(|g| g.id == id) {
-                            info!("la partida ha votado cambiar a «{name}»");
-                            win::library::launch_from(&id, true);
-                        } else {
-                            warn!("votación para un juego al que no hay acceso: {id}");
-                        }
+                        launch_voted(&c_key, id, &name);
                     }
                     Ok(a) => apply_room_effect(a),
                     Err(e) => send(&transport, &s.tx, kind::NOTICE, e.as_bytes()),
@@ -2221,7 +2295,47 @@ fn serve(c: Connected, monitor: usize, stop_all: Arc<AtomicBool>, link: RoomLink
     }
 }
 
+/// Sube cada vez que entra alguien en la sala.
+static SALA_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Abre un juego en su propio hilo: con permiso de administrador o pantalla virtual puede tardar
+/// más que lo que se espera a un PC callado, y la sesión se cortaba. De uno en uno.
+fn launch_apart(id: String) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        info!("ya se está abriendo un juego: se ignora la otra orden");
+        return;
+    }
+    let run = move || {
+        win::library::launch_from(&id, true);
+        BUSY.store(false, Ordering::SeqCst);
+    };
+    if std::thread::Builder::new().name("abrir-juego".into()).spawn(run).is_err() {
+        BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+/// La partida ha votado cambiar de juego: con los mismos filtros que abrirlo a mano (juegos
+/// denegados y, con el PC bloqueado, por el agente; nunca como SYSTEM).
+fn launch_voted(key: &str, id: String, name: &str) {
+    let denied = peer_cfg(key).map(|p| p.denied_games).unwrap_or_default();
+    if win::desktop::is_agent() {
+        agent_launch(key, &id, &denied);
+    } else if win::library::list_for(&denied).1.iter().any(|g| g.id == id) {
+        info!("la partida ha votado cambiar a «{name}»");
+        launch_apart(id);
+    } else {
+        warn!("votación para un juego al que no hay acceso: {id}");
+    }
+}
+
 struct Session {
+    /// Cuándo empezó este vídeo (`started` es cuándo entró la persona).
+    made_at: Instant,
+    /// Distribución de teclado de este PC1 (se usa mientras tenga el teclado).
+    kbd: String,
+    /// Líneas del registro que ha mandado en estos 10 s (con tope).
+    notes: (Instant, u32),
     /// Número del último paquete del mando aplicado: uno más viejo que llega tarde (la Wi-Fi los
     /// reordena) traería un estado pasado y pulsaría botones a destiempo. Y cuántos se han tirado.
     pad_seq: u64,
@@ -2321,7 +2435,8 @@ impl Drop for IncomingFile {
     }
 }
 
-fn downloads_dir() -> std::path::PathBuf {
+/// Carpeta de los archivos recibidos.
+pub fn downloads_dir() -> std::path::PathBuf {
     std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_else(|| ".".into()).join("Downloads").join("Bridge;Gate")
 }
 
@@ -3283,6 +3398,8 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
     // última petición atendida (monitor, estirar, pantalla virtual)
     let mut view = (net::VIEW_DEFAULT, 0u8, vdisp.is_some() as u8);
     let mut picture = RECT::default(); // dónde va la imagen dentro del vídeo
+    // Adónde apunta el ratón del PC1 con esta captura, y si es la que está puesta.
+    let (mut mouse_map, mut map_set): (Option<(inject::AbsMap, f32)>, bool) = (None, false);
     let mut painter = match CursorPainter::new(&device, &ctx) {
         Ok(p) => Some(p),
         Err(e) => {
@@ -3875,8 +3992,8 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             // ruta CPU: estirado a todo el vídeo, sin procesador de vídeo de la GPU
             if picture.right == 0 {
                 picture = RECT { left: 0, top: 0, right: out.0 as i32, bottom: out.1 as i32 };
-                *inject::ABS_MAP.lock().unwrap() = Some(inject::AbsMap { desktop: cap.desktop, out, picture });
-                inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / out.0.max(1) as f32 } else { 1.0 });
+                mouse_map = Some((inject::AbsMap { desktop: cap.desktop, out, picture }, if cap.is_window().is_some() { cap_size.0 as f32 / out.0.max(1) as f32 } else { 1.0 }));
+                map_set = false;
             }
             let t0 = win::now_us();
             last_encode = t0;
@@ -3888,6 +4005,7 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             first = false;
             cpu_packets = Some((packets, enc_us, capture_us));
         } else if vp.as_ref().is_none_or(|v| v.in_size != cap_size) {
+            cap.follow_resolution();
             let stretch = match view.1 {
                 1 => true,
                 2 => false,
@@ -3901,7 +4019,8 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             }
             // ventana pequeña ampliada (solo el juego): el ratón, en la misma proporción
             let pw = (picture.right - picture.left).max(1) as f32;
-            inject::set_move_scale(if cap.is_window().is_some() { cap_size.0 as f32 / pw } else { 1.0 });
+            mouse_map = Some((inject::AbsMap { desktop: cap.desktop, out, picture }, if cap.is_window().is_some() { cap_size.0 as f32 / pw } else { 1.0 }));
+            map_set = false;
             if cap_size.0 * out.1 != cap_size.1 * out.0 {
                 info!("imagen {}x{} en vídeo {}x{}: {}", cap_size.0, cap_size.1, out.0, out.1, if stretch { "estirada" } else { "con bandas" });
             }
@@ -3915,9 +4034,21 @@ fn produce(group: &Arc<Group>, sinks: &mut Vec<Sink>, monitor: usize) -> Result<
             )?);
             in_views.clear();
             out_views.clear();
-            *inject::ABS_MAP.lock().unwrap() =
-                Some(inject::AbsMap { desktop: cap.desktop, out, picture });
         }
+        // (con varias capturas a la vez, el ratón va con la de quien tiene el teclado)
+        let kb_here = sinks.iter().any(|s| s.shared.has_keyboard.load(Ordering::Relaxed));
+        // (un monitor que se ha movido de sitio sin cambiar de tamaño)
+        if let Some((m, _)) = &mut mouse_map
+            && m.desktop != cap.desktop
+        {
+            m.desktop = cap.desktop;
+            map_set = false;
+        }
+        if kb_here && !map_set && let Some((m, k)) = mouse_map {
+            *inject::ABS_MAP.lock().unwrap() = Some(m);
+            inject::set_move_scale(k);
+        }
+        map_set = kb_here;
         let enc_vbv = vbv_frames(sinks, skel.is_some(), decision.kbps);
         let (packets, enc_us, capture_us) = if let Some(x) = cpu_packets.take() {
             x

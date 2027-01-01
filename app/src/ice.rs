@@ -33,11 +33,40 @@ pub enum Path {
     Relay(SocketAddr),
 }
 
+/// Una dirección para el registro: las públicas, sin el final (el registro se manda para pedir
+/// ayuda, y lleva también las de los amigos).
+pub fn shown(a: &SocketAddr) -> String {
+    let p = a.port();
+    match crate::turn::canonical(*a).ip() {
+        IpAddr::V4(v) if v.is_private() || v.is_loopback() || v.is_link_local() => format!("{v}:{p}"),
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            format!("{}.{}.{}.x:{p}", o[0], o[1], o[2])
+        }
+        IpAddr::V6(v) if v.is_loopback() => format!("[{v}]:{p}"),
+        IpAddr::V6(v) => {
+            let s = v.segments();
+            format!("[{:x}:{:x}:{:x}:…]:{p}", s[0], s[1], s[2])
+        }
+    }
+}
+
+/// Candidatos para el registro (ver [`shown`]).
+pub fn shown_all(list: &[Candidate]) -> String {
+    list.iter().map(|c| format!("{} {}", c.encode().split(' ').next().unwrap_or(""), shown(&c.addr))).collect::<Vec<_>>().join(", ")
+}
+
+/// ¿Puede el relay mandar a esta dirección? Solo a públicas: coturn prohíbe las privadas y las de
+/// operador o Tailscale (100.64/10), y por una sola prohibida rechaza la petición entera.
+fn relay_ok(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v) if !v.is_private() && !v.is_loopback() && !v.is_link_local() && v.octets()[0] != 0 && !(v.octets()[0] == 100 && v.octets()[1] & 0xC0 == 64))
+}
+
 impl std::fmt::Display for Path {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Path::Direct(a) => write!(f, "directa a {a}"),
-            Path::Relay(a) => write!(f, "por el relay hacia {a}"),
+            Path::Direct(a) => write!(f, "directa a {}", shown(a)),
+            Path::Relay(a) => write!(f, "por el relay hacia {}", shown(a)),
         }
     }
 }
@@ -165,7 +194,7 @@ impl Transport {
         let turn = match turn {
             Some((server, user, pass)) => match TurnClient::allocate(&sock, server, user, pass, Duration::from_secs(4)) {
                 Ok(t) => {
-                    info!("relay TURN reservado: {} (IP pública {})", t.relayed, t.mapped);
+                    info!("relay TURN reservado: {} (IP pública {})", t.relayed, shown(&t.mapped));
                     Some(Mutex::new(t))
                 }
                 Err(e) => {
@@ -179,7 +208,7 @@ impl Transport {
         let mapped = match (&turn, turn_cfg) {
             (None, Some(server)) => match stun_binding(&sock, server, Duration::from_secs(2)) {
                 Ok(m) => {
-                    info!("sin relay, pero la IP pública es {m} (STUN): se intenta la ruta directa");
+                    info!("sin relay, pero la IP pública es {} (STUN): se intenta la ruta directa", shown(&m));
                     Some(m)
                 }
                 Err(e) => {
@@ -386,7 +415,11 @@ impl Transport {
                 }
             }
             PROBE_RESP => {
-                self.probe_ok.lock().unwrap().insert(nonce, (path, Instant::now()));
+                // (con tope: fuera de la conexión nadie las recoge)
+                let mut ok = self.probe_ok.lock().unwrap();
+                if ok.len() < 1024 {
+                    ok.insert(nonce, (path, Instant::now()));
+                }
             }
             _ => {}
         }
@@ -412,8 +445,7 @@ impl Transport {
             }
             // Nuestro relay → candidatos públicos del otro (no al relay del otro: coturn no lo permite).
             if self.turn.is_some() && a.is_ipv4() && c.kind != CandKind::Relay {
-                let host_private = matches!(a.ip(), IpAddr::V4(v4) if v4.is_private());
-                if !host_private {
+                if relay_ok(a.ip()) {
                     out.push((Path::Relay(a), 40));
                 }
             }
@@ -431,7 +463,7 @@ impl Transport {
             let ips: Vec<SocketAddr> = remote
                 .iter()
                 .filter(|c| c.kind != CandKind::Relay && c.addr.ip() != server_ip)
-                .filter(|c| matches!(c.addr.ip(), IpAddr::V4(v4) if !v4.is_private() && !v4.is_loopback() && !v4.is_link_local()))
+                .filter(|c| relay_ok(c.addr.ip()))
                 .map(|c| c.addr)
                 .collect();
             t.permit(&self.sock, &ips);
@@ -530,6 +562,17 @@ pub fn turn_server(urls: &[String]) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direcciones_del_registro_y_del_relay() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert_eq!(shown(&a("203.0.113.77:5000")), "203.0.113.x:5000");
+        assert_eq!(shown(&a("192.168.1.20:47990")), "192.168.1.20:47990");
+        assert!(!shown(&a("[2001:db8:1:2::9]:1")).contains("::9"));
+        for (ip, ok) in [("203.0.113.7:1", true), ("100.64.0.5:1", false), ("100.128.0.1:1", true), ("10.0.0.1:1", false), ("0.0.0.0:1", false)] {
+            assert_eq!(relay_ok(a(ip).ip()), ok, "{ip}");
+        }
+    }
 
     #[test]
     fn candidatos_texto() {

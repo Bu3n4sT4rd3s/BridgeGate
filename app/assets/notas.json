@@ -1,6 +1,20 @@
 [
   {
     "fecha": "31.12",
+    "build": 576,
+    "items": [
+      [
+        "arreglo",
+        "Al compartir el escritorio completo, algunos juegos a pantalla completa ya no llenan la memoria del PC hasta dejar la imagen a tirones. Para evitarlo, la ventana del juego crece un píxel mientras se comparte y después vuelve a su tamaño"
+      ],
+      [
+        "rendimiento",
+        "Si queda muy poca memoria en el PC, la captura baja el ritmo en vez de seguir gastándola"
+      ]
+    ]
+  },
+  {
+    "fecha": "31.12",
     "build": 569,
     "items": [
       [

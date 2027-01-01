@@ -129,7 +129,13 @@ impl Relay {
     /// Enlaces que han terminado de prepararse.
     pub fn poll(&mut self) {
         while let Ok((id, serve, t)) = self.done_rx.try_recv() {
+            // (el host ya lo había dejado por imposible mientras se conectaba)
+            let n = self.pending.len();
             self.pending.retain(|(i, _)| *i != id);
+            if self.pending.len() == n {
+                info!("reenvío: el enlace {id} ha llegado tarde: no se usa");
+                continue;
+            }
             if serve {
                 // (hay que seguir leyendo: el otro puede estar aún sondeando y espera respuesta)
                 let w = Arc::downgrade(&t);
@@ -173,6 +179,11 @@ impl Relay {
         self.from.as_ref().and_then(|(_, r, _)| r.try_recv().ok())
     }
 
+    /// ¿Hay alguien a quien reenviar?
+    pub fn serving(&self) -> bool {
+        !self.serve.is_empty()
+    }
+
     /// Vídeo del grupo que llega del host: se reenvía tal cual a mis seguidores.
     pub fn forward(&self, pkt: &[u8]) {
         for (_, t) in &self.serve {
@@ -200,6 +211,7 @@ mod tests {
         let stop = serde_json::to_vec(&RelayMsg::Stop { id: 7 }).unwrap();
         let mut r = Relay::default();
         let link = |r: &mut Relay| {
+            r.pending.push((7, mpsc::channel().0));
             r.done_tx.send((7, false, Arc::new(Transport::new_p2p(None, &[3; 32]).unwrap()))).unwrap();
             r.poll();
         };

@@ -17,7 +17,8 @@ pub fn start_echo() {
     let _ = std::thread::Builder::new().name("eco-ping".into()).spawn(move || {
         let mut buf = [0u8; 64];
         while let Ok((n, from)) = sock.recv_from(&mut buf) {
-            if n >= MAGIC.len() && buf.starts_with(MAGIC) {
+            // (nunca a otro eco: se contestarían el uno al otro sin parar)
+            if from.port() != ECHO_PORT && n >= MAGIC.len() && buf.starts_with(MAGIC) {
                 let _ = sock.send_to(&buf[..n], from);
             }
         }

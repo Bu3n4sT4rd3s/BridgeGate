@@ -53,10 +53,12 @@ pub struct SkelEnc {
 
 impl SkelEnc {
     pub fn open(hw: &HwDevice, out: (u32, u32), fps: u32, kbps: u32) -> Result<Self> {
+        // (los números siguen siempre hacia delante aunque se vuelva a abrir: el PC1 tira los que
+        // no superan el último que vio)
         let size = size_for(out);
         let enc = Encoder::open_ffmpeg(hw, "h264", size, fps, kbps)?;
         info!("esqueleto: {} {}x{} {fps} fps {kbps} kbps", enc.name, size.0, size.1);
-        Ok(Self { enc, size, fps, kbps, asked: kbps, real_fps: fps as f64, last_cap: 0, tuned_us: 0, vp: None, in_views: HashMap::new(), out_views: HashMap::new(), id: 0, prev: None, bytes: 0, enc_us: 0, frames: 0 })
+        Ok(Self { enc, size, fps, kbps, asked: kbps, real_fps: fps as f64, last_cap: 0, tuned_us: 0, vp: None, in_views: HashMap::new(), out_views: HashMap::new(), id: (super::now_us() / 1000) as u32, prev: None, bytes: 0, enc_us: 0, frames: 0 })
     }
 
     pub fn set_kbps(&mut self, kbps: u32) {

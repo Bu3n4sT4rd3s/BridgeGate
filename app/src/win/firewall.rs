@@ -17,6 +17,8 @@ use windows::{
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RULE_NAME: &str = "Bridge;Gate";
+/// La de la copia del servicio (otro .exe): con el mismo nombre, cada uno borraba la del otro.
+const SERVICE_RULE: &str = "Bridge;Gate (servicio)";
 /// Nombre antiguo de la regla (antes de llamarse Bridge;Gate).
 const OLD_RULE: &str = "Puente";
 
@@ -51,14 +53,20 @@ pub fn fix() -> bool {
         Command::new("netsh").args(args).creation_flags(CREATE_NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false)
     };
     let program = format!("program={exe}");
-    // Fuera las reglas anteriores de ESTE .exe (incluidas las de bloqueo) y las nuestras viejas.
+    let name = if super::service::in_secure_dir() { SERVICE_RULE } else { RULE_NAME };
+    // Fuera las reglas anteriores de ESTE .exe (incluidas las de bloqueo). Las de otros, ni tocarlas.
     netsh(&["advfirewall", "firewall", "delete", "rule", "name=all", &program]);
-    netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={RULE_NAME}")]);
-    netsh(&["advfirewall", "firewall", "delete", "rule", &format!("name={OLD_RULE}")]);
     netsh(&[
-        "advfirewall", "firewall", "add", "rule", &format!("name={RULE_NAME}"), "dir=in", "action=allow",
+        "advfirewall", "firewall", "add", "rule", &format!("name={name}"), "dir=in", "action=allow",
         &program, "protocol=udp", "profile=any", "enable=yes",
     ])
+}
+
+/// Quita las reglas de Puente (al desinstalar; necesita administrador).
+pub fn remove() {
+    for n in [RULE_NAME, SERVICE_RULE, OLD_RULE] {
+        let _ = Command::new("netsh").args(["advfirewall", "firewall", "delete", "rule", &format!("name={n}")]).creation_flags(CREATE_NO_WINDOW).output();
+    }
 }
 
 /// Cambia el nombre de la regla vieja «Puente» a «Bridge;Gate» (necesita administrador: lo hace el servicio).

@@ -252,7 +252,8 @@ fn supervise(stop: &AtomicBool) {
     let started_stamp = exe_stamp();
     while !stop.load(Ordering::SeqCst) {
         // Puente se ha actualizado: salir «con error» para que Windows abra el servicio nuevo (5 s)
-        if exe_stamp().is_some_and(|t| Some(t) != started_stamp) {
+        // (a mitad de poner los archivos nuevos, no: se quedarían mezclados con los de antes)
+        if !INSTALLING.load(Ordering::SeqCst) && exe_stamp().is_some_and(|t| Some(t) != started_stamp) {
             info!("Puente actualizado: el servicio se reinicia con la versión nueva");
             if let Some(a) = agent.take() {
                 stop_agent(a, quit);
@@ -362,7 +363,7 @@ pub fn secure_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into())).join("BridgeGate")
 }
 
-fn in_secure_dir() -> bool {
+pub fn in_secure_dir() -> bool {
     let norm = |p: &std::path::Path| p.to_string_lossy().to_lowercase().replace('/', "\\");
     std::env::current_exe().ok().and_then(|e| e.parent().map(norm)).is_some_and(|d| d == norm(&secure_dir()))
 }
@@ -448,6 +449,7 @@ pub fn set_installed(on: bool, owner: Option<&str>) -> bool {
         let target = secure_dir();
         if let Err(e) = copy_program(&target) {
             warn!("no se pudo copiar Bridge;Gate a {}: {e}", target.display());
+            sc(&["start", NAME]); // (el que hubiera, que siga)
             return false;
         }
         // (el programa no va firmado: sin exclusión, Defender a veces lo pone en cuarentena; esta
@@ -456,7 +458,20 @@ pub fn set_installed(on: bool, owner: Option<&str>) -> bool {
         let bin = format!("\"{}\" --servicio", target.join("puente.exe").display());
         sc(&["delete", NAME]);
         std::thread::sleep(Duration::from_millis(500));
-        let ok = sc(&["create", NAME, "binPath=", &bin, "start=", "auto", "DisplayName=", "Bridge;Gate"]);
+        // (Windows tarda en borrar el de antes si algo lo tiene abierto, p. ej. la ventana de Servicios)
+        let mut ok = false;
+        for _ in 0..10 {
+            ok = sc(&["create", NAME, "binPath=", &bin, "start=", "auto", "DisplayName=", "Bridge;Gate"]);
+            if ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if !ok {
+            warn!("Windows no deja crear el servicio");
+            let _ = std::fs::remove_file(dir.join("activo"));
+            return false;
+        }
         sc(&["description", NAME, "Permite jugar con Bridge;Gate aunque el PC esté bloqueado o sin sesión iniciada."]);
         sc(&["failure", NAME, "reset=", "86400", "actions=", "restart/5000"]);
         let _ = std::fs::write(dir.join("activo"), b"1");
@@ -506,6 +521,9 @@ fn migrate() -> bool {
     ok
 }
 
+/// Poniendo los archivos de una versión nueva.
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
 /// (Servicio) Se actualiza solo, con el mismo paquete firmado que el Puente del usuario (nunca copia
 /// el exe del usuario). Al cambiar el exe, `supervise` reinicia el servicio.
 fn self_update(agent_busy: Arc<AtomicBool>) {
@@ -517,7 +535,10 @@ fn self_update(agent_busy: Arc<AtomicBool>) {
             }
             if in_secure_dir() && !agent_busy.load(Ordering::SeqCst) {
                 if let Some(m) = crate::update::available() {
-                    match crate::update::install(&m) {
+                    INSTALLING.store(true, Ordering::SeqCst);
+                    let r = crate::update::install(&m);
+                    INSTALLING.store(false, Ordering::SeqCst);
+                    match r {
                         Ok(()) => info!("servicio actualizado a la compilación {}", m.build),
                         Err(e) => warn!("el servicio no se pudo actualizar: {e:#}"),
                     }

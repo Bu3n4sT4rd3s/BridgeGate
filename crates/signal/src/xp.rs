@@ -289,7 +289,13 @@ pub fn forget(user: &str) {
 }
 
 pub fn load(user: &str) -> Prog {
-    std::fs::read(path(user)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    let Ok(d) = std::fs::read(path(user)) else { return Prog::default() };
+    serde_json::from_slice(&d).unwrap_or_else(|e| {
+        // (dañado: se aparta en vez de escribir encima)
+        tracing::error!("xp de «{user}» dañada: {e}");
+        let _ = std::fs::rename(path(user), path(user).with_extension("danado"));
+        Prog::default()
+    })
 }
 
 fn save(user: &str, p: &Prog) {

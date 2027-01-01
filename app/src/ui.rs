@@ -4489,6 +4489,10 @@ mod backend {
         }
         crate::client::mic()
     }
+    pub fn forget_session() {
+        crate::portatil::set_mic(false);
+        crate::client::forget_session();
+    }
     pub fn set_mic(on: bool) {
         if crate::portatil::enabled() {
             return crate::portatil::set_mic(on);
@@ -5238,6 +5242,9 @@ mod backend {
     pub fn set_stream_muted(_on: bool) {}
     pub fn mic() -> bool {
         crate::portatil::mic()
+    }
+    pub fn forget_session() {
+        crate::portatil::set_mic(false);
     }
     pub fn set_mic(on: bool) {
         crate::portatil::set_mic(on)
@@ -6168,6 +6175,7 @@ impl App {
 
     /// Olvida lo de la sala de la sesión anterior (juego elegido, pantalla, tiempos).
     fn forget_session_state(&mut self) {
+        backend::forget_session();
         self.p5_salon = None;
         self.p5_salon_game = None;
         self.p5_salon_since = None;

@@ -510,6 +510,9 @@ struct CodeRule {
 /// Un invitado admitido (mientras dure la partida).
 #[derive(Clone, Debug)]
 pub struct Guest {
+    /// Número de esta admisión: al acabar una conexión solo se olvida la suya, no la de otra
+    /// posterior del mismo PC.
+    pub admission: u64,
     /// ID de su PC, demostrado con su firma (lo único de lo que fiarse).
     pub device_id: String,
     /// El nombre que dice tener (ver `friend_name`).
@@ -603,7 +606,8 @@ pub fn admit(noise_key: &str, device_id: &str, user: &str, device_label: &str, p
     } else {
         return Err("hace falta una invitación o un código".into());
     };
-    let guest = Guest { device_id: device_id.to_string(), user, device, pcs: pcs.clamp(1, 8), invited, spectator };
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let guest = Guest { admission: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), device_id: device_id.to_string(), user, device, pcs: pcs.clamp(1, 8), invited, spectator };
     GUESTS.lock().unwrap().get_or_insert_with(HashMap::new).insert(noise_key.to_string(), guest.clone());
     Ok(guest)
 }
@@ -664,6 +668,15 @@ mod tests_invitados {
 /// (PC2) Datos del invitado con esta clave (si lo es).
 pub fn guest(noise_key: &str) -> Option<Guest> {
     GUESTS.lock().unwrap().as_ref()?.get(noise_key).cloned()
+}
+
+/// Ha terminado la conexión que entró con la admisión `admission`.
+pub fn end_guest(noise_key: &str, admission: u64) {
+    if let Some(m) = GUESTS.lock().unwrap().as_mut()
+        && m.get(noise_key).is_some_and(|g| g.admission == admission)
+    {
+        m.remove(noise_key);
+    }
 }
 
 pub fn forget_guest(noise_key: &str) {

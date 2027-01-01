@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const MAX_BOXES: usize = 3;
+const MAX_BOXES: usize = 2;
 const MAX_FILE: usize = 6_000_000;
 const MAX_BOX: usize = 24_000_000;
 const LIFETIME: Duration = Duration::from_secs(2 * 3600);
@@ -46,12 +46,26 @@ pub fn valid_path(p: &str) -> bool {
         && p.split('/').all(|c| !c.is_empty() && c != "." && c != ".." && c.chars().all(|ch| ch.is_alphanumeric() || "-_.".contains(ch)))
 }
 
-pub fn handle(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> (StatusCode, Vec<u8>) {
-    let Some(secret) = secret.filter(|s| s.len() >= 24) else { return (StatusCode::NOT_FOUND, vec![]) };
-    let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
-    if !same(h("x-cruzada-clave").as_bytes(), secret.as_bytes()) {
-        return (StatusCode::UNAUTHORIZED, vec![]);
+/// ¿Trae la clave? (se mira antes de leer el cuerpo)
+pub fn check(secret: Option<&str>, headers: &HeaderMap) -> Result<(), StatusCode> {
+    let secret = secret.filter(|s| s.len() >= 24).ok_or(StatusCode::NOT_FOUND)?;
+    let got = headers.get("x-cruzada-clave").map(|v| v.as_bytes()).unwrap_or_default();
+    if same(got, secret.as_bytes()) { Ok(()) } else { Err(StatusCode::UNAUTHORIZED) }
+}
+
+/// Suelta los buzones caducados (lo llama la limpieza del servidor: sin más peticiones, su memoria
+/// se quedaba ocupada).
+pub fn sweep() {
+    if let Some(c) = CAJAS.lock().unwrap().as_mut() {
+        c.retain(|_, c| c.at.elapsed() < LIFETIME);
     }
+}
+
+pub fn handle(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> (StatusCode, Vec<u8>) {
+    if let Err(code) = check(secret, headers) {
+        return (code, vec![]);
+    }
+    let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
     let (caja, op, ruta) = (h("x-cruzada-caja"), h("x-cruzada-op"), h("x-cruzada-ruta"));
     if !valid_box(caja) {
         return (StatusCode::BAD_REQUEST, vec![]);
@@ -84,7 +98,7 @@ pub fn handle(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> (Status
             if !valid_path(ruta) || body.len() > MAX_FILE {
                 return (StatusCode::BAD_REQUEST, vec![]);
             }
-            // (lleno: la prueba nueva sustituye a la más vieja; si no, tras 3 pruebas seguidas
+            // (lleno: la prueba nueva sustituye a la más vieja; si no, tras 2 pruebas seguidas
             // las siguientes no podían ni empezar hasta que caducaran, 2 h después)
             if !cajas.contains_key(caja) && cajas.len() >= MAX_BOXES {
                 if let Some(old) = cajas.iter().min_by_key(|(_, c)| c.at).map(|(k, _)| k.clone()) {

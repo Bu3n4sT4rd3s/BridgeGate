@@ -812,21 +812,29 @@ pub struct UiLink {
 /// Ctrl+Alt+Supr) no llegan al PC2.
 #[derive(Default)]
 pub struct GameOnlyFilter {
-    alt: bool,
-    ctrl: bool,
+    /// (izquierda, derecha): soltar una no suelta la otra.
+    alt: [bool; 2],
+    ctrl: [bool; 2],
 }
+
+/// Lo único que Windows mira de un código de tecla: con otros bits puestos pasaría por delante
+/// del filtro siendo la misma tecla.
+pub const SCANCODE_MASK: u16 = 0x1FF;
 
 impl GameOnlyFilter {
     pub fn allow_key(&mut self, scancode: u16, down: bool) -> bool {
         match scancode {
-            0x38 | 0x138 => self.alt = down,
-            0x1D | 0x11D => self.ctrl = down,
+            0x38 | 0x138 => self.alt[(scancode >> 8) as usize] = down,
+            0x1D | 0x11D => self.ctrl[(scancode >> 8) as usize] = down,
             _ => {}
         }
-        let blocked = matches!(scancode, 0x15B | 0x15C)
-            || (scancode == 0x0F && self.alt)
-            || (scancode == 0x01 && (self.alt || self.ctrl))
-            || (scancode == 0x153 && self.alt && self.ctrl);
+        let (alt, ctrl) = (self.alt != [false; 2], self.ctrl != [false; 2]);
+        // (Windows, las que abren programas —calculadora, navegador, Mi PC, correo, música— y las de energía)
+        let blocked = scancode & !SCANCODE_MASK != 0
+            || matches!(scancode, 0x15B | 0x15C | 0x121 | 0x132 | 0x16B | 0x16C | 0x16D | 0x15E | 0x15F | 0x163)
+            || (scancode == 0x0F && alt)
+            || (scancode == 0x01 && (alt || ctrl))
+            || (scancode == 0x153 && alt && ctrl);
         !blocked
     }
 }
@@ -1326,6 +1334,17 @@ mod tests {
         assert_eq!(got.unwrap(), ("steam:730".to_string(), data));
         let p = split_blob("epic:x", &[]);
         assert!(matches!(a.push(&p[0]), Some(Blob::Missing(id)) if id == "epic:x"));
+    }
+
+    /// La misma tecla con otros bits, o con el otro Alt soltado, tampoco pasa.
+    #[test]
+    fn filtro_de_teclas_sin_atajos() {
+        let mut f = GameOnlyFilter::default();
+        assert!(!f.allow_key(0x15B, true) && !f.allow_key(0x35B, true) && !f.allow_key(0x132, true));
+        assert!(f.allow_key(0x38, true) && f.allow_key(0x138, true) && f.allow_key(0x138, false));
+        assert!(!f.allow_key(0x0F, true), "el Alt izquierdo sigue pulsado");
+        assert!(!f.allow_key(0x20F, true));
+        assert!(f.allow_key(0x38, false) && f.allow_key(0x0F, true));
     }
 
     #[test]

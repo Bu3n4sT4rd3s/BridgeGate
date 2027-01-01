@@ -322,3 +322,54 @@ async fn xp_niveles_medallas_tareas_y_ranking() {
         }
     }
 }
+
+/// Un cliente que no lee y repite una orden rechazada no puede parar a los demás.
+#[tokio::test]
+async fn quien_no_lee_no_para_el_servidor() {
+    let srv = server().await;
+    let (mut h, host_id) = host(&srv.url, &key()).await;
+    let (mut malo, _) = connect(&srv.url).await;
+    send(&mut malo, &PeerMsg::Connect { host_id: host_id.clone() }).await;
+    let ServerMsg::Waiting { session } = recv(&mut malo).await else { panic!() };
+    recv(&mut h).await;
+    let txt = serde_json::to_string(&PeerMsg::Accept { session }).unwrap();
+    // (hasta llenar la red: a partir de ahí el servidor ya no puede contestarle)
+    let _ = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            if malo.send(Message::Text(txt.clone().into())).await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+    let (mut c, _) = connect(&srv.url).await;
+    send(&mut c, &PeerMsg::Connect { host_id }).await;
+    assert!(matches!(recv(&mut c).await, ServerMsg::Waiting { .. }));
+    send(&mut h, &PeerMsg::Accept { session }).await;
+    loop {
+        if matches!(recv(&mut h).await, ServerMsg::Accepted { .. }) {
+            break;
+        }
+    }
+}
+
+/// Las plazas de una red vuelven al cerrar, y nombres ya cogidos no gastan las altas del día.
+#[tokio::test]
+async fn plazas_y_altas() {
+    let srv = server().await;
+    for _ in 0..3 {
+        let mut v = Vec::new();
+        for _ in 0..8 {
+            v.push(connect(&srv.url).await.0);
+        }
+        drop(v);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    let (mut a, _) = host(&srv.url, &key()).await;
+    assert!(matches!(acc(&mut a, AccReq::Register { name: "ana".into(), label: "".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
+    let (mut b, _) = host(&srv.url, &key()).await;
+    for _ in 0..6 {
+        assert!(matches!(acc(&mut b, AccReq::Register { name: "ana".into(), label: "".into(), password: "clave".into() }).await, AccResp::Err { .. }));
+    }
+    assert!(matches!(acc(&mut b, AccReq::Register { name: "bea".into(), label: "".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
+}

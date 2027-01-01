@@ -97,6 +97,17 @@ impl Screens {
         Ok(s)
     }
 
+    /// El monitor ha cambiado de resolución: dónde está ahora (si no, el ratón apuntaba con la de antes).
+    pub fn follow_resolution(&mut self) {
+        if let [(c, _, _)] = &self.caps[..]
+            && self.window.is_none()
+            && self.crop.is_none()
+            && let Some(r) = c.place()
+        {
+            self.desktop = r;
+        }
+    }
+
     /// Captura solo una ventana (la del juego).
     pub fn window(device: &ID3D11Device, ctx: &ID3D11DeviceContext, hwnd: windows::Win32::Foundation::HWND, draw_cursor: bool) -> Result<Self> {
         let w = super::wgc::WindowCapture::new(device, ctx, hwnd, draw_cursor)?;

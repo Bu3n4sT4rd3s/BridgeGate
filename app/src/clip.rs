@@ -62,6 +62,11 @@ pub fn configure(codec: &str, size: (u32, u32)) {
     }
 }
 
+/// Se ha dejado ese PC: fuera lo guardado (hasta 160 MB), que el clip siguiente no lo mezcle.
+pub fn forget() {
+    *BUF.lock().unwrap() = None;
+}
+
 /// Guarda un fotograma. Devuelve true si conviene pedirle al PC2 uno completo: las pérdidas se
 /// arreglan sin ellos, así que en una red buena pueden pasar minutos sin ninguno, y un clip solo
 /// puede empezar ahí.
@@ -148,6 +153,10 @@ pub fn push_audio(packet: &[u8]) {
     }
     let t = now_us(b);
     b.audio.push_back((t, opus.to_vec()));
+    // (sin imagen nueva no se poda con ella)
+    while b.audio.len() > 20_000 {
+        b.audio.pop_front();
+    }
 }
 
 /// Carpeta de vídeos o imágenes del usuario (\Bridge;Gate dentro).

@@ -391,7 +391,7 @@ fn finish_connect(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: Stri
             _ => continue,
         }
     };
-    info!("candidatos del PC1: {}", ice::encode_all(&remote).join(", "));
+    info!("candidatos del PC1: {}", ice::shown_all(&remote));
     transport.permit_remote(&remote);
     // Sondear hacia el cliente (abre nuestro NAT) hasta que llegue su primer paquete del streaming.
     let start = Instant::now();
@@ -649,8 +649,8 @@ fn connect_with(store: &Store, server: &ServerInfo, host_id: &str, host_noise: &
             _ => continue,
         }
     };
-    info!("candidatos de este PC: {}", ice::encode_all(&transport.candidates()).join(", "));
-    info!("candidatos del PC2: {}", ice::encode_all(&remote).join(", "));
+    info!("candidatos de este PC: {}", ice::shown_all(&transport.candidates()));
+    info!("candidatos del PC2: {}", ice::shown_all(&remote));
     let path = transport.connect(&remote, Duration::from_secs(10))?;
     info!("conectado con «{host_name}»: ruta {path}");
     cs.close();

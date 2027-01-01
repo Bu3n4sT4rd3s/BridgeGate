@@ -78,6 +78,10 @@ pub fn create(user: &str, device: &str, category: &str, text: &str, diag: &str) 
         return Err("ponle un asunto".into());
     }
     let mine = all();
+    // (tope de todo el servidor: cada lista los lee del disco)
+    if mine.len() >= 2000 || mine.iter().filter(|t| t.status == "abierto").count() >= 300 {
+        return Err("ahora mismo hay demasiados tickets; prueba más tarde".into());
+    }
     if mine.iter().filter(|t| t.user == user && t.status != "cerrado").count() >= 5 {
         return Err("ya tienes 5 tickets abiertos: responde o cierra alguno".into());
     }
@@ -123,6 +127,16 @@ pub fn close(user: &str, id: &str) -> Result<(), String> {
     let mut t = load(id).filter(|t| t.user == user).ok_or("ese ticket no existe")?;
     t.status = "cerrado".into();
     save(&t)
+}
+
+/// Se ha borrado la cuenta: sus tickets se cierran y dejan de ser de ese nombre (otra persona puede
+/// cogerlo después).
+pub fn forget(user: &str) {
+    for mut t in all().into_iter().filter(|t| t.user == user) {
+        t.user = format!("{user} (cuenta borrada)");
+        t.status = "cerrado".into();
+        let _ = save(&t);
+    }
 }
 
 /// Panel de soporte (solo el admin): todos los tickets, abiertos primero (los 100 últimos).

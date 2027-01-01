@@ -78,6 +78,12 @@ pub struct PublicProfile {
 /// Tamaño máximo de cada imagen del perfil (base64): cabe holgada en un mensaje.
 /// (los GIF animados del perfil pueden llegar a ~250 KB → ~340 KB en base64)
 pub const PROFILE_IMAGE_MAX: usize = 1_450_000;
+/// Todas las imágenes de perfil juntas (viven en memoria, y el servidor tiene 128 MB).
+const PROFILE_TOTAL_MAX: usize = 40_000_000;
+/// Las de una cuenta de la autoprueba.
+const PROFILE_TEST_MAX: usize = 100_000;
+const MAX_BLOCKED: usize = 500;
+const MAX_REQUESTS_IN: usize = 200;
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 pub struct WakeEntry {
@@ -137,7 +143,13 @@ fn clean_label(l: &str) -> String {
 
 impl Accounts {
     pub fn load(path: Option<PathBuf>) -> Self {
-        let store: Store = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        // (si el archivo existe pero no se puede leer, no se arranca: empezar de cero lo sobrescribía)
+        let store: Store = match path.as_ref().map(|p| (p, std::fs::read(p))) {
+            None => Store::default(),
+            Some((_, Err(e))) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
+            Some((p, Err(e))) => panic!("no se puede leer {}: {e}", p.display()),
+            Some((p, Ok(d))) => serde_json::from_slice(&d).unwrap_or_else(|e| panic!("{} está dañado: {e} (hay una copia en cuentas.dia.json)", p.display())),
+        };
         let mut a = Self { store, path, ..Default::default() };
         a.reindex();
         a
@@ -152,13 +164,28 @@ impl Accounts {
         if !self.dirty {
             return;
         }
-        self.dirty = false;
-        let Some(p) = &self.path else { return };
+        let Some(p) = &self.path else {
+            self.dirty = false;
+            return;
+        };
+        // una copia al día, de antes de este cambio
+        let copy = p.with_extension("dia.json");
+        let old = std::fs::metadata(&copy).and_then(|m| m.modified()).map_or(true, |t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(86_400)));
+        if old && p.exists() {
+            let _ = std::fs::copy(p, &copy);
+        }
         let tmp = p.with_extension("tmp");
-        if let Ok(d) = serde_json::to_vec(&self.store) {
-            if std::fs::write(&tmp, d).is_ok() {
-                let _ = std::fs::rename(&tmp, p);
-            }
+        let r = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&serde_json::to_vec(&self.store)?)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, p)
+        })();
+        match r {
+            Ok(()) => self.dirty = false,
+            // (se vuelve a intentar en la próxima vuelta)
+            Err(e) => tracing::error!("no se pudieron guardar las cuentas: {e}"),
         }
     }
 
@@ -214,6 +241,10 @@ impl Accounts {
         if self.store.accounts.contains_key(&key) {
             return Err("ese nombre de usuario ya existe".into());
         }
+        // (el panel de soporte se abre por el nombre: que nadie lo herede si esa cuenta se borra)
+        if std::env::var("PUENTE_ADMIN").is_ok_and(|a| a == key) {
+            return Err("ese nombre está reservado".into());
+        }
         let password = hash_password(password)?;
         self.drop_link_requests_from(device);
         let acc = Account { name: name.trim().to_string(), devices: vec![Device { id: device.into(), label: clean_label(label) }], created: now(), password, ..Default::default() };
@@ -238,7 +269,8 @@ impl Accounts {
         self.drop_link_requests_from(device);
         let a = self.store.accounts.get_mut(&key).ok_or("no existe ninguna cuenta con ese nombre")?;
         if a.link_requests.len() >= 10 {
-            return Err("esa cuenta tiene demasiadas peticiones pendientes".into());
+            // (la más vieja deja sitio: si no, 10 peticiones falsas la dejaban sin poder añadir PCs)
+            a.link_requests.remove(0);
         }
         a.link_requests.push(Device { id: device.into(), label: clean_label(label) });
         self.dirty = true;
@@ -321,6 +353,12 @@ impl Accounts {
         if !b64.is_empty() && base64::engine::general_purpose::STANDARD.decode(b64).is_err() {
             return Err("imagen no válida".into());
         }
+        let size = |p: &PublicProfile| p.avatar.len() + p.banner.len() + p.frame.len();
+        let test = acc.starts_with(TEST_PREFIX);
+        let now: usize = if test { self.store.profiles.get(&acc).map_or(0, size) } else { self.store.profiles.values().map(size).sum() };
+        if !b64.is_empty() && now + b64.len() > if test { PROFILE_TEST_MAX } else { PROFILE_TOTAL_MAX } {
+            return Err("ahora mismo no caben más imágenes de perfil".into());
+        }
         let p = self.store.profiles.entry(acc).or_default();
         match kind {
             "avatar" => p.avatar = b64.to_string(),
@@ -396,6 +434,7 @@ impl Accounts {
         a.devices.retain(|d| d.id != device);
         self.by_device.remove(device);
         self.store.configs.remove(device);
+        self.store.wake.remove(device);
         if a.devices.is_empty() {
             self.delete_account(&acc);
         }
@@ -409,7 +448,11 @@ impl Accounts {
             for d in a.devices {
                 self.by_device.remove(&d.id);
                 self.store.configs.remove(&d.id);
+                self.store.wake.remove(&d.id);
             }
+            // (que no los herede quien coja después este nombre)
+            self.store.profiles.remove(acc);
+            crate::tickets::forget(acc);
         }
         for a in self.store.accounts.values_mut() {
             a.friends.remove(acc);
@@ -523,6 +566,9 @@ impl Accounts {
             m.blocked.remove(&other);
             self.store.accounts.get_mut(&other).unwrap().friends.insert(me);
         } else {
+            if o.requests_in.len() >= MAX_REQUESTS_IN {
+                return Err("ese usuario tiene demasiadas peticiones pendientes".into());
+            }
             self.store.accounts.get_mut(&me).unwrap().blocked.remove(&other);
             self.store.accounts.get_mut(&other).unwrap().requests_in.insert(me);
         }
@@ -550,7 +596,11 @@ impl Accounts {
         let other = normalize_name(name)?;
         if on {
             self.friend_remove(device, name)?;
-            self.store.accounts.get_mut(&me).unwrap().blocked.insert(other.clone());
+            let b = &mut self.store.accounts.get_mut(&me).unwrap().blocked;
+            if b.len() >= MAX_BLOCKED {
+                return Err("tienes demasiados usuarios bloqueados".into());
+            }
+            b.insert(other.clone());
         } else {
             self.store.accounts.get_mut(&me).unwrap().blocked.remove(&other);
         }
@@ -633,6 +683,10 @@ impl Accounts {
         for k in old {
             self.delete_account(&k);
         }
+        // (datos de encendido de PCs que ya no están en ninguna cuenta)
+        let n = self.store.wake.len();
+        self.store.wake.retain(|d, _| self.by_device.contains_key(d));
+        self.dirty |= self.store.wake.len() != n;
     }
 }
 
@@ -652,6 +706,29 @@ mod tests {
         assert!(a.set_profile_image("PC1", "fondo", "aGVsbG8=").is_err());
         let p = a.profile("NOVA").unwrap();
         assert!(p.json.contains("hola") && p.avatar == "aGVsbG8=" && p.banner.is_empty());
+    }
+
+    #[test]
+    fn imagenes_con_tope_y_cuenta_borrada() {
+        let mut a = Accounts::default();
+        a.register("PC1", "Nova", "", "clave").unwrap();
+        a.register("PZ", "zzprueba1", "", "clave").unwrap();
+        assert!(a.set_profile_image("PZ", "avatar", &"A".repeat(PROFILE_TEST_MAX + 4)).is_err());
+        a.set_profile_image("PC1", "avatar", "aGVsbG8=").unwrap();
+        a.set_wake("PC1", "{}", "203.0.113.9").unwrap();
+        a.unlink("PC1", "PC1").unwrap();
+        assert!(a.profile("nova").is_none() && a.store.wake.is_empty());
+        // otra persona con el mismo nombre empieza de cero
+        a.register("PC2", "Nova", "", "clave").unwrap();
+        assert!(a.profile("nova").is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "está dañado")]
+    fn un_archivo_danado_no_se_sobrescribe() {
+        let p = std::env::temp_dir().join(format!("puente-cuentas-mal-{}.json", std::process::id()));
+        std::fs::write(&p, "{").unwrap();
+        Accounts::load(Some(p));
     }
 
     #[test]
