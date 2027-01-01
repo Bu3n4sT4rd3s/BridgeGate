@@ -1,6 +1,20 @@
 [
   {
     "fecha": "01.01",
+    "build": 593,
+    "items": [
+      [
+        "seguridad",
+        "Fuera el emparejamiento antiguo con contraseña, que ya no se usaba: a tus PCs se entra solo con la cuenta o con una invitación"
+      ],
+      [
+        "arreglo",
+        "Si Bridge;Gate se abre con una opción que no conoce, sale la ventana normal"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
     "build": 592,
     "items": [
       [

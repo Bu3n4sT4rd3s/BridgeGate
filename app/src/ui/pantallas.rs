@@ -194,9 +194,8 @@ impl App {
         }
         let remote = match self.host.as_ref().and_then(|h| h.playing()) {
             Some((key, n)) if key != crate::room::LOCAL_KEY => {
-                let who = self.clients.iter().find(|c| c.noise_public == key).map(|c| c.shown_name().to_string()).unwrap_or(n);
                 let st = backend::game_status();
-                Some((who, if matches!(st.state.as_str(), "abriendo" | "jugando") { t(&format!("está jugando a «{}»", st.name), &format!("is playing «{}»", st.name)) } else { t("está conectado", "is connected") }))
+                Some((n, if matches!(st.state.as_str(), "abriendo" | "jugando") { t(&format!("está jugando a «{}»", st.name), &format!("is playing «{}»", st.name)) } else { t("está conectado", "is connected") }))
             }
             _ => None,
         };

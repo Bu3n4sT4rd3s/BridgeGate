@@ -490,13 +490,6 @@ impl Room {
         }
     }
 
-    /// Corta a un PC1 concreto (p. ej. se le ha quitado el acceso).
-    pub fn stop_key(&self, key: &str) {
-        for m in self.members.iter().filter(|m| m.peer_key == key) {
-            m.stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
     /// Jugadores con plaza (sin espectadores).
     pub fn player_count(&self) -> usize {
         self.slots.len()

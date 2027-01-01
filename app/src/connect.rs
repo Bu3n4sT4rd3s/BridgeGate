@@ -1,14 +1,14 @@
 //! Establecimiento de la conexión por internet (multiplataforma, con test contra el servidor real):
-//! host registrado en la señalización ⇄ cliente; emparejamiento, autenticación y NAT traversal.
+//! host registrado en la señalización ⇄ cliente; autenticación y NAT traversal.
 
 use crate::auth::Secure;
 use crate::{
-    auth::{self, Ctrl, Guard, Hello, IkInitiator, IkResponder, PairInitiator, PairResponder, frame},
+    auth::{self, Ctrl, Guard, Hello, IkInitiator, IkResponder, frame},
     ice::{self, Transport},
     signal_client::SignalConn,
-    store::{self, Identity, PairedClient, PairedHost, Store},
+    store::{Identity, Store},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use ed25519_dalek::Signer;
 use puente_proto::{ErrorCode, PeerMsg, ServerMsg, TurnCreds};
@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 pub const PROTO_VERSION: u32 = 1;
 
@@ -50,22 +50,13 @@ impl Default for ServerInfo {
 
 // =================================================================== host
 
-pub struct PairingCode {
-    pub code: String,
-    pub expires: Instant,
-    pub fails: u32,
-}
-
-pub const PAIRING_TTL: Duration = Duration::from_secs(5 * 60);
+/// Respuesta a los PCs que aún intentan el emparejamiento antiguo.
+const NO_PAIRING: &str = "el emparejamiento con contraseña ya no se usa: entra con tu cuenta, con una invitación o con un código";
 
 pub struct HostCtx {
-    pub store: Store,
     pub identity: Identity,
     pub server: ServerInfo,
     pub guard: Mutex<Guard>,
-    pub pairing: Mutex<Option<PairingCode>>,
-    /// Pregunta al usuario de PC2 si acepta el emparejamiento (nombre, huella). Bloqueante.
-    pub approver: Box<dyn Fn(&str, &str) -> bool + Send + Sync>,
     /// Se llama con cada PC1 ya conectado y autenticado.
     pub on_connected: Box<dyn Fn(Connected) + Send + Sync>,
     /// ¿Se puede conectar este PC1 ahora? (una sola sesión a la vez). Devuelve el motivo si no.
@@ -76,22 +67,12 @@ pub struct HostCtx {
     pub force_relay: bool,
 }
 
-impl HostCtx {
-    pub fn new_pairing_code(&self) -> String {
-        let code = auth::new_pairing_code();
-        *self.pairing.lock().unwrap() = Some(PairingCode { code: code.clone(), expires: Instant::now() + PAIRING_TTL, fails: 0 });
-        code
-    }
-}
-
 enum Event {
     Data(Vec<u8>),
     Turn(TurnCreds),
     Closed,
 }
 
-/// Mantiene el host registrado en la señalización (reconecta solo) y atiende a los clientes.
-/// No vuelve nunca.
 /// Pide al servidor que encienda un PC2 desde fuera de su red (Wake-on-LAN por su IP pública).
 pub fn wake_remote(server: &ServerInfo, host_id: &str, macs: &[String]) -> Result<()> {
     let mut sig = SignalConn::connect(&server.addr, &server.cert_sha256)?;
@@ -104,6 +85,8 @@ pub fn wake_remote(server: &ServerInfo, host_id: &str, macs: &[String]) -> Resul
     }
 }
 
+/// Mantiene el host registrado en la señalización (reconecta solo) y atiende a los clientes.
+/// No vuelve nunca.
 pub fn run_host(ctx: Arc<HostCtx>) -> ! {
     let mut backoff = Duration::from_secs(2);
     loop {
@@ -256,7 +239,12 @@ fn host_handle(ctx: &HostCtx, session: u64, rx: mpsc::Receiver<Event>, out: &mps
     let private = ctx.identity.noise_private()?;
     match first.first() {
         Some(&frame::IK1) => host_connect(ctx, &mut s, &private, &first),
-        Some(&frame::SPAKE_C) => host_pair(ctx, &mut s, &private, &first),
+        // (un PC muy antiguo que intenta emparejarse: enseña este texto tal cual)
+        Some(&frame::SPAKE_C) => {
+            info!("conexión rechazada: emparejamiento antiguo por contraseña");
+            s.reject(NO_PAIRING);
+            Ok(())
+        }
         _ => {
             s.reject("mensaje inicial desconocido");
             Ok(())
@@ -268,42 +256,6 @@ fn host_connect(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]
     let resp = IkResponder::read(private, first)?;
     let key = B64.encode(&resp.client_public);
     info!("conexión de «{}» (v{})", resp.hello.name, resp.hello.version);
-    let Some(client) = ctx.store.clients()?.into_iter().find(|c| c.noise_public == key) else {
-        return host_guest(ctx, s, resp, key);
-    };
-    if let Err(secs) = ctx.guard.lock().unwrap().check(&key) {
-        s.reject(&format!("demasiados intentos fallidos; espera {secs} s"));
-        return Ok(());
-    }
-    let (mut sec, m2) = resp.accept()?;
-    s.send(&m2);
-    s.accept();
-
-    let pw = match sec.open(&s.next(Duration::from_secs(60))?)? {
-        Ctrl::Password { password } => password,
-        // un PC emparejado del sistema antiguo que ahora entra por la cuenta (o como invitado)
-        other => return account_ctrl(ctx, s, sec, key, other),
-    };
-    // Argon2id tarda unos 50 ms: es intencionado (encarece la fuerza bruta).
-    if !auth::verify_password(&pw, &client.password_hash) {
-        ctx.guard.lock().unwrap().fail(&key);
-        warn!("contraseña incorrecta de «{}»", client.name);
-        s.send(&sec.seal(&Ctrl::AuthFail { reason: "contraseña incorrecta".into() })?);
-        std::thread::sleep(Duration::from_millis(300));
-        return Ok(());
-    }
-    ctx.guard.lock().unwrap().success(&key);
-    if let Some(why) = (ctx.can_connect)(&key) {
-        s.send(&sec.seal(&Ctrl::AuthFail { reason: why })?);
-        std::thread::sleep(Duration::from_millis(300));
-        return Ok(());
-    }
-    info!("«{}» autenticado", client.name);
-    finish_connect(ctx, s, sec, key, client.name.clone())
-}
-
-/// Un invitado (sin emparejar) quiere unirse a la partida en curso con una invitación o un código.
-fn host_guest(ctx: &HostCtx, s: &mut HostSession, resp: IkResponder, key: String) -> Result<()> {
     if let Err(secs) = ctx.guard.lock().unwrap().check(&key) {
         s.reject(&format!("demasiados intentos fallidos; espera {secs} s"));
         return Ok(());
@@ -342,6 +294,7 @@ fn account_ctrl(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String
             info!("«{user}-{label}» (mi cuenta) conectado");
             return finish_connect(ctx, s, sec, key, label);
         }
+        Ctrl::Password { .. } => return fail(s, &mut sec, NO_PAIRING),
         _ => return fail(s, &mut sec, "este PC no es de tu cuenta ni tiene invitación"),
     };
     let Ok(id) = crate::account::verify_guest_proof(&key, &ed, &sig) else {
@@ -372,7 +325,7 @@ fn account_ctrl(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String
     finish_connect(ctx, s, sec, key, guest.device.clone())
 }
 
-/// Tras autenticar (emparejado o invitado): secreto del streaming, candidatos y primera ruta.
+/// Tras autenticar (mi cuenta o invitado): secreto del streaming, candidatos y primera ruta.
 fn finish_connect(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: String, peer_name: String) -> Result<()> {
     let secret: [u8; 32] = rand::random();
     s.send(&sec.seal(&Ctrl::AuthOk { host_name: ctx.identity.name.clone(), stream_secret: B64.encode(secret) })?);
@@ -415,88 +368,6 @@ fn finish_connect(ctx: &HostCtx, s: &mut HostSession, mut sec: Secure, key: Stri
         }
     }
     bail!("no se pudo establecer la ruta con «{peer_name}»")
-}
-
-fn host_pair(ctx: &HostCtx, s: &mut HostSession, private: &[u8], first: &[u8]) -> Result<()> {
-    let code = {
-        let p = ctx.pairing.lock().unwrap();
-        match &*p {
-            Some(pc) if pc.expires > Instant::now() => pc.code.clone(),
-            _ => {
-                drop(p);
-                s.reject("no hay ningún código de emparejamiento activo en el PC2 (genera uno nuevo)");
-                return Ok(());
-            }
-        }
-    };
-    let (mut resp, spake_h) = PairResponder::start(&code, private, first)?;
-    s.send(&spake_h);
-    let xx2 = resp.on_xx1(&s.next(Duration::from_secs(20))?)?;
-    s.send(&xx2);
-    let (mut sec, hello) = match resp.on_xx3(&s.next(Duration::from_secs(20))?) {
-        Ok(x) => x,
-        Err(_) => {
-            let mut p = ctx.pairing.lock().unwrap();
-            if let Some(pc) = p.as_mut() {
-                pc.fails += 1;
-                if pc.fails >= 3 {
-                    *p = None;
-                    warn!("código de emparejamiento anulado tras 3 intentos fallidos");
-                }
-            }
-            drop(p);
-            s.reject("código de emparejamiento incorrecto");
-            return Ok(());
-        }
-    };
-    // Código correcto: queda gastado (un solo uso).
-    *ctx.pairing.lock().unwrap() = None;
-    s.accept(); // alarga la vida de la sesión en el servidor mientras se aprueba
-    let key = B64.encode(sec.remote_static().context("sin clave del cliente")?);
-    let huella = store::huella(&key);
-    info!("solicitud de emparejamiento de «{}» (huella {huella})", hello.name);
-    if !(ctx.approver)(&hello.name, &huella) {
-        s.send(&sec.seal(&Ctrl::Rejected { reason: "el PC2 rechazó el emparejamiento".into() })?);
-        return Ok(());
-    }
-    s.send(&sec.seal(&Ctrl::Approved { host_name: ctx.identity.name.clone() })?);
-    let pw = match sec.open(&s.next(Duration::from_secs(120))?)? {
-        Ctrl::SetPassword { password } => password,
-        _ => bail!("se esperaba la contraseña"),
-    };
-    if pw.chars().count() < auth::MIN_PASSWORD {
-        s.send(&sec.seal(&Ctrl::Rejected { reason: format!("la contraseña debe tener al menos {} caracteres", auth::MIN_PASSWORD) })?);
-        return Ok(());
-    }
-    let mut clients = ctx.store.clients()?;
-    clients.retain(|c| c.noise_public != key);
-    clients.push(PairedClient {
-        name: hello.name.clone(),
-        noise_public: key,
-        password_hash: auth::hash_password(&pw)?,
-        paired_at: store::now_secs(),
-        alias: None,
-        profile_name: None,
-        denied_games: Vec::new(),
-        desktop: false,
-        locked: false,
-        multi: true,
-        multi_max: 8,
-        schedule: None,
-        days: Vec::new(),
-        daily_limit_min: None,
-        expires_at: store::NEXT_PAIR_EXPIRES.lock().unwrap().take(),
-        ask_each_time: false,
-        power: false,
-        clipboard: false,
-        files: false,
-        week: None,
-    });
-    ctx.store.save_clients(&clients)?;
-    s.send(&sec.seal(&Ctrl::Paired)?);
-    info!("«{}» emparejado", hello.name);
-    std::thread::sleep(Duration::from_millis(300));
-    Ok(())
 }
 
 // =================================================================== cliente
@@ -545,49 +416,7 @@ impl ClientSig {
     }
 }
 
-/// PC1: empareja con un PC2 usando el código que muestra. Devuelve el PC2 ya guardado.
-pub fn pair(store: &Store, server: &ServerInfo, host_id: &str, code: &str, password: &str) -> Result<PairedHost> {
-    let host_id = puente_proto::normalize_host_id(host_id).context("ID del PC2 inválido (son 16 caracteres, p. ej. ABCD-EFGH-IJKL-MNOP)")?;
-    let id = store.identity()?;
-    let mut cs = ClientSig::open(server, &host_id)?;
-    let (mut ini, spake_c) = PairInitiator::start(code, &id.noise_private()?);
-    cs.send(&spake_c)?;
-    let xx1 = ini.on_spake(&cs.next(Duration::from_secs(15))?)?;
-    cs.send(&xx1)?;
-    let (xx3, mut sec) = ini.on_xx2(&cs.next(Duration::from_secs(15))?, &Hello { name: id.name.clone(), version: PROTO_VERSION })?;
-    cs.send(&xx3)?;
-    info!("esperando a que se acepte en el PC2…");
-    let host_name = match cs.next(Duration::from_secs(150)).and_then(|d| sec.open(&d)) {
-        Ok(Ctrl::Approved { host_name }) => host_name,
-        Ok(Ctrl::Rejected { reason }) => bail!("{reason}"),
-        Ok(_) => bail!("respuesta inesperada"),
-        Err(e) => {
-            // Si el código era incorrecto, el PC2 contesta con un error en claro.
-            bail!("{e:#}")
-        }
-    };
-    cs.send(&sec.seal(&Ctrl::SetPassword { password: password.to_string() })?)?;
-    match sec.open(&cs.next(Duration::from_secs(15))?)? {
-        Ctrl::Paired => {}
-        Ctrl::Rejected { reason } => bail!("{reason}"),
-        _ => bail!("respuesta inesperada"),
-    }
-    cs.close();
-    let host_key = B64.encode(sec.remote_static().context("sin clave del PC2")?);
-    let ph = PairedHost { name: host_name, host_id: host_id.clone(), noise_public: host_key, paired_at: store::now_secs(), alias: None, profile_name: None, fps: None, mbps: None, codec: None, res: None, macs: Vec::new(), sens: None };
-    let mut hosts = store.hosts()?;
-    hosts.retain(|h| h.host_id != host_id);
-    hosts.push(ph.clone());
-    store.save_hosts(&hosts)?;
-    Ok(ph)
-}
-
-/// PC1: conecta con un PC2 emparejado.
-pub fn connect(store: &Store, server: &ServerInfo, host: &PairedHost, password: &str, force_relay: bool) -> Result<Connected> {
-    connect_with(store, server, &host.host_id, &host.noise_public, &host.name, Ctrl::Password { password: password.to_string() }, force_relay)
-}
-
-/// PC1 invitado: entra a la partida de un PC2 no emparejado (invitación o código).
+/// PC1 invitado: entra a la partida de un PC2 (invitación o código).
 pub fn connect_guest(store: &Store, server: &ServerInfo, join: &crate::account::JoinInfo, via: &crate::account::GuestVia) -> Result<Connected> {
     join.verify()?;
     let id = store.identity()?;
@@ -602,7 +431,7 @@ pub fn connect_guest(store: &Store, server: &ServerInfo, join: &crate::account::
     connect_with(store, server, &join.host, &join.noise, &label, Ctrl::Guest { ed, sig, user, device: crate::account::my_label(), invite, code, password, pcs }, false)
 }
 
-/// Conecta con otro PC de mi cuenta (sin emparejar ni contraseña: lo prueba la cuenta).
+/// Conecta con otro PC de mi cuenta (sin contraseña: lo prueba la cuenta).
 pub fn connect_owner(store: &Store, server: &ServerInfo, join: &crate::account::JoinInfo) -> Result<Connected> {
     join.verify()?;
     let id = store.identity()?;
@@ -657,11 +486,6 @@ fn connect_with(store: &Store, server: &ServerInfo, host_id: &str, host_noise: &
     Ok(Connected { transport: Arc::new(transport), stream_secret: secret, first_packet: None, peer_name: host_name.to_string(), peer_key: host_noise.to_string() })
 }
 
-#[allow(dead_code)]
-fn log_err<T>(r: Result<T>) -> Option<T> {
-    r.map_err(|e| error!("{e:#}")).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,29 +497,31 @@ mod tests {
         d
     }
 
-    /// Prueba completa contra el servidor real (señalización + TURN): emparejar, contraseña mala,
-    /// conectar, mandar datos por la ruta elegida. `PUENTE_TEST_RELAY=1` fuerza el relay.
+    /// Entra como invitado, igual que `connect_guest` pero pudiendo forzar el relay.
+    fn guest(store: &Store, join: &crate::account::JoinInfo, invite: Option<&str>, code: Option<&str>, relay: bool) -> Result<Connected> {
+        join.verify()?;
+        let (ed, sig) = crate::account::guest_proof(&store.identity()?)?;
+        let auth = Ctrl::Guest { ed, sig, user: "prueba".into(), device: "PC-PRUEBA".into(), invite: invite.map(Into::into), code: code.map(Into::into), password: None, pcs: 1 };
+        connect_with(store, &ServerInfo::default(), &join.host, &join.noise, &join.pc, auth, relay)
+    }
+
+    /// Prueba completa contra el servidor real (señalización + TURN): código malo, código bueno,
+    /// datos por la ruta elegida, código gastado, invitación y el emparejamiento antiguo, que se
+    /// rechaza. `PUENTE_TEST_RELAY=1` fuerza el relay.
     #[test]
     #[ignore]
     fn extremo_a_extremo_servidor_real() {
         let _ = tracing_subscriber::fmt().with_test_writer().try_init();
         let force_relay = std::env::var("PUENTE_TEST_RELAY").is_ok();
-        let host_store = Store::open_at(tmp("host")).unwrap();
-        let identity = host_store.identity().unwrap();
-        let host_id = identity.host_id().unwrap();
+        let identity = Store::open_at(tmp("host")).unwrap().identity().unwrap();
+        let join = crate::account::JoinInfo::new(&identity, "PC-HOST", "").unwrap();
         let (got_tx, got_rx) = mpsc::channel::<(Vec<u8>, Arc<Transport>, String)>();
         let busy = Arc::new(AtomicBool::new(false));
         let busy2 = busy.clone();
         let ctx = Arc::new(HostCtx {
-            store: host_store,
             identity,
             server: ServerInfo::default(),
             guard: Mutex::new(Guard::default()),
-            pairing: Mutex::new(None),
-            approver: Box::new(|name, huella| {
-                println!("aprobación automática de {name} ({huella})");
-                true
-            }),
             on_connected: Box::new(move |c| {
                 let (pkt, _) = c.first_packet.clone().unwrap();
                 let _ = got_tx.send((pkt, c.transport.clone(), c.peer_name.clone()));
@@ -704,26 +530,19 @@ mod tests {
             should_serve: Box::new(|| true),
             force_relay,
         });
-        let code = ctx.new_pairing_code();
-        let ctx2 = ctx.clone();
-        std::thread::spawn(move || run_host(ctx2));
+        std::thread::spawn(move || run_host(ctx));
         std::thread::sleep(Duration::from_secs(2));
 
-        let cli_store = Store::open_at(tmp("cli")).unwrap();
-        let server = ServerInfo::default();
+        let cli = Store::open_at(tmp("cli")).unwrap();
+        let fails = |r: Result<Connected>, why: &str| {
+            let e = format!("{:#}", r.err().expect("debía fallar"));
+            assert!(e.contains(why), "«{e}» no dice «{why}»");
+        };
+        let code = crate::account::new_code(5, 1, None, &join, false).unwrap();
         // código incorrecto
-        let e = pair(&cli_store, &server, &host_id, "ZZZZ-ZZZZ", "contraseña-buena").unwrap_err();
-        println!("código malo → {e:#}");
+        fails(guest(&cli, &join, None, Some("ZZZZZZ"), force_relay), "código incorrecto");
         // código correcto
-        let ph = pair(&cli_store, &server, &host_id, &code, "contraseña-buena").unwrap();
-        assert_eq!(ph.host_id, host_id);
-        // el código ya está gastado
-        assert!(pair(&cli_store, &server, &host_id, &code, "contraseña-buena").is_err());
-        // contraseña mala
-        let e = connect(&cli_store, &server, &ph, "mala-mala-mala", force_relay).err().expect("debía fallar");
-        println!("contraseña mala → {e:#}");
-        // buena
-        let c = connect(&cli_store, &server, &ph, "contraseña-buena", force_relay).unwrap();
+        let c = guest(&cli, &join, None, Some(&code), force_relay).unwrap();
         println!("ruta del cliente: {:?}", c.transport.path());
         if force_relay {
             assert!(matches!(c.transport.path(), Some(ice::Path::Relay(_))));
@@ -752,8 +571,21 @@ mod tests {
             }
         }
         assert!(ok, "el cliente no recibió la respuesta del host");
-        // un PC no emparejado es rechazado
+        // otro PC: el código ya está gastado y sin invitación no entra
         let otro = Store::open_at(tmp("otro")).unwrap();
-        assert!(connect(&otro, &server, &ph, "contraseña-buena", false).is_err());
+        fails(guest(&otro, &join, None, Some(&code), false), "código incorrecto");
+        fails(guest(&otro, &join, Some("inventada"), None, false), "invitación");
+        // con una invitación de verdad llega hasta el final (aquí el host dice que está ocupado)
+        busy.store(true, Ordering::SeqCst);
+        let invite = crate::account::new_invite("prueba", false);
+        fails(guest(&otro, &join, Some(&invite), None, false), "ocupado");
+        // un PC muy antiguo que intenta emparejarse o entrar con contraseña recibe una respuesta clara
+        let old = Ctrl::Password { password: "contraseña-buena".into() };
+        fails(connect_with(&otro, &ServerInfo::default(), &join.host, &join.noise, "", old, false), "ya no se usa");
+        let mut cs = ClientSig::open(&ServerInfo::default(), &join.host).unwrap();
+        cs.send(&[frame::SPAKE_C, 1, 2, 3]).unwrap();
+        let r = cs.next(Duration::from_secs(15)).unwrap();
+        assert_eq!(r[0], frame::ERROR);
+        assert!(String::from_utf8_lossy(&r[1..]).contains("ya no se usa"));
     }
 }

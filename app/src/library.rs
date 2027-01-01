@@ -945,16 +945,12 @@ pub fn parse_ack(p: &[u8], id: u32) -> Option<(bool, Vec<u32>)> {
     Some((false, missing))
 }
 
-/// Orden escrita en la consola del PC1.
+/// Orden de la ventana de Puente a la sesión.
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
-    Launch(usize),
     Close,
-    List,
-    Hide(usize),
-    /// Desde la UI: por id (no depende del orden de la lista).
+    /// Abrir un juego, por su id.
     LaunchId(String),
-    HideId(String),
     /// Apagar (1), reiniciar (2) o suspender (3) el PC2.
     Power(u8),
     /// Enviar un archivo al PC2.
@@ -965,17 +961,7 @@ pub enum Cmd {
     Chat(String),
 }
 
-pub fn parse_cmd(line: &str) -> Option<Cmd> {
-    let l = line.trim().to_lowercase();
-    match l.as_str() {
-        "c" | "cerrar" => Some(Cmd::Close),
-        "l" | "lista" | "" => Some(Cmd::List),
-        o if o.starts_with("o ") => o[2..].trim().parse::<usize>().ok().filter(|&n| n > 0).map(Cmd::Hide),
-        n => n.parse::<usize>().ok().filter(|&n| n > 0).map(Cmd::Launch),
-    }
-}
-
-/// Lado del PC1: pide la biblioteca, envía órdenes (con reintentos) y muestra el estado.
+/// Lado del PC1: pide la biblioteca, envía órdenes (con reintentos) y guarda el estado.
 pub struct LibClient {
     asm: Assembler,
     pub games: Vec<Game>,
@@ -1007,29 +993,12 @@ impl LibClient {
     pub fn on_library(&mut self, payload: &[u8]) {
         if let Some(games) = self.asm.push(payload) {
             self.games = games;
-            self.print_list();
         }
     }
 
-    pub fn print_list(&self) {
-        println!();
-        if self.games.is_empty() {
-            println!("  Biblioteca del PC2: vacía (en el PC2: «a <ruta del .exe>» para añadir juegos).");
-            return;
-        }
-        println!("  BIBLIOTECA DEL PC2 — escribe aquí el número y Enter para abrirlo · c = cerrar el juego · l = lista · o N = ocultar el N");
-        for (i, g) in self.games.iter().enumerate() {
-            println!("  {:>3}) {}  ({})", i + 1, g.name, g.source);
-        }
-    }
-
-    /// Procesa una orden de la consola.
+    /// Procesa una orden de la ventana.
     pub fn command(&mut self, cmd: Cmd, now: std::time::Instant) {
         let (action, id) = match cmd {
-            Cmd::List => {
-                self.print_list();
-                return;
-            }
             Cmd::Close => (action::CLOSE, String::new()),
             Cmd::LaunchId(id) => (action::LAUNCH, id),
             Cmd::Power(a) => {
@@ -1037,32 +1006,7 @@ impl LibClient {
                 return;
             }
             Cmd::SendFile(_) | Cmd::Room(_) | Cmd::Chat(_) => return, // (lo atiende la sesión)
-            Cmd::HideId(id) => (action::HIDE, id),
-            Cmd::Hide(n) => match self.games.get(n - 1) {
-                Some(g) => {
-                    println!("  Ocultando «{}» (en el PC2, «v» para ver los ocultos).", g.name);
-                    (action::HIDE, g.id.clone())
-                }
-                None => {
-                    println!("  No hay ningún juego con el número {n}.");
-                    return;
-                }
-            },
-            Cmd::Launch(n) => match self.games.get(n - 1) {
-                Some(g) => {
-                    println!("  Abriendo «{}» en el PC2…", g.name);
-                    (action::LAUNCH, g.id.clone())
-                }
-                None => {
-                    println!("  No hay ningún juego con el número {n}.");
-                    return;
-                }
-            },
         };
-        if action == action::HIDE {
-            self.asm = Assembler::default(); // volver a pedir la lista (ya sin el oculto)
-            self.last_req = None;
-        }
         let req = self.next_req;
         self.next_req += 1;
         self.pending = Some((req, action, id, now, now - std::time::Duration::from_secs(1)));
@@ -1073,7 +1017,6 @@ impl LibClient {
         let (req, action, id, first, last) = self.pending.as_mut()?;
         if now - *first > std::time::Duration::from_secs(5) {
             self.pending = None;
-            println!("  El PC2 no respondió a la orden.");
             return None;
         }
         if now - *last < std::time::Duration::from_millis(400) {
@@ -1095,18 +1038,7 @@ impl LibClient {
             self.pending = None;
         }
         let Ok(st) = serde_json::from_slice::<GameStatus>(&payload[4..]) else { return };
-        if st != self.status {
-            match st.state.as_str() {
-                "abriendo" => println!("  Abriendo «{}»…", st.name),
-                "jugando" => println!("  «{}» está abierto.", st.name),
-                "cerrando" => println!("  Cerrando «{}»…", st.name),
-                "cerrado" => println!("  «{}» se ha cerrado.", st.name),
-                "bloqueado" => println!("  «{}»: {}.", st.name, st.msg),
-                "error" => println!("  No se pudo abrir «{}»: {}.", st.name, st.msg),
-                _ => {}
-            }
-            self.status = st;
-        }
+        self.status = st;
     }
 }
 
@@ -1274,11 +1206,7 @@ mod tests {
         let mut c = LibClient::default();
         c.on_library(&split(&[g(1), g(2)], 3)[0]);
         assert_eq!(c.games.len(), 2);
-        assert_eq!(parse_cmd(" 2 "), Some(Cmd::Launch(2)));
-        assert_eq!(parse_cmd("C"), Some(Cmd::Close));
-        assert_eq!(parse_cmd("0"), None);
-        assert_eq!(parse_cmd("o 3"), Some(Cmd::Hide(3)));
-        c.command(Cmd::Launch(2), t0);
+        c.command(Cmd::LaunchId("steam:2".into()), t0);
         let p = c.pending_packet(t0).unwrap();
         assert_eq!(&p[0..4], &1u32.to_le_bytes());
         assert_eq!(p[4], action::LAUNCH);

@@ -647,7 +647,7 @@ impl InputState {
     }
 }
 
-pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>) -> Result<()> {
+pub fn run(args: ClientArgs, conn: Connected, ui: crate::library::UiLink) -> Result<()> {
     win::high_res_timer();
     let res = args.res.unwrap_or_else(|| unsafe {
         (GetSystemMetrics(SM_CXSCREEN) as u32, GetSystemMetrics(SM_CYSCREEN) as u32)
@@ -685,10 +685,8 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
     let _wifi = crate::win::wlan::StreamingMode::enable();
     let hwnd = create_window(res)?;
     // Con la ventana de Puente, el vídeo solo se enseña mientras hay un juego abierto.
-    if ui.is_some() {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
     }
     STREAM_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
     // ventana nueva: no está a pantalla completa (lo de la anterior no vale)
@@ -794,15 +792,8 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
                 running.clone(),
             );
         }
-        // Biblioteca: órdenes desde la ventana de Puente (UI) o escritas en esta consola.
-        let (cmd_rx, shared) = match ui {
-            Some(link) => (link.cmds, Some(link.shared)),
-            None => {
-                let (cmd_tx, cmd_rx) = mpsc::channel::<crate::library::Cmd>();
-                spawn_console(cmd_tx)?;
-                (cmd_rx, None)
-            }
-        };
+        // Biblioteca: órdenes desde la ventana de Puente (UI).
+        let (cmd_rx, shared) = (ui.cmds, Some(ui.shared));
         std::thread::Builder::new().name("red".into()).spawn(move || {
             let sh = shared.clone();
             if let Some(s) = &sh {
@@ -870,28 +861,6 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
 }
 
 #[allow(clippy::too_many_arguments)]
-/// Lee órdenes de la biblioteca escritas en la consola (número = abrir, c = cerrar, l = lista).
-fn spawn_console(cmd_tx: mpsc::Sender<crate::library::Cmd>) -> Result<()> {
-    std::thread::Builder::new().name("consola".into()).spawn(move || {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
-                break;
-            }
-            match crate::library::parse_cmd(&line) {
-                Some(c) => {
-                    if cmd_tx.send(c).is_err() {
-                        break;
-                    }
-                }
-                None => println!("  Escribe el número de un juego, c (cerrar el juego), o N (ocultar) o l (lista)."),
-            }
-        }
-    })?;
-    Ok(())
-}
-
 fn net_loop(
     sock: Arc<Transport>,
     tx: Arc<Mutex<Crypto>>,
@@ -1570,14 +1539,6 @@ fn net_loop(
                         g.vigia = v["vigia"].as_bool() == Some(true);
                         g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     }
-                    let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
-                    if let Ok(st) = crate::store::Store::open() {
-                        let mut hs = st.hosts().unwrap_or_default();
-                        if let Some(h) = hs.iter_mut().find(|h| h.noise_public == peer_key && h.macs != macs) {
-                            h.macs = macs;
-                            let _ = st.save_hosts(&hs);
-                        }
-                    }
                 }
             }
             kind::CLIPBOARD if shared.as_ref().is_some_and(|sh| sh.lock().unwrap().clipboard) => {
@@ -1590,8 +1551,8 @@ fn net_loop(
                 files.ack(payload);
             }
             kind::PROFILE => match profile_asm.push(payload) {
-                Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),
-                Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&peer_key, &name, None, true),
+                Some(crate::library::Blob::Done(_, png)) => crate::profile::store_peer_profile(&peer_key, Some(&png)),
+                Some(crate::library::Blob::Missing(_)) => crate::profile::store_peer_profile(&peer_key, None),
                 None => {}
             },
             kind::COVER => {

@@ -1,9 +1,7 @@
-//! Puente — juego remoto PC1 → PC2. Un único ejecutable con modo host y modo cliente.
+//! Puente — juego remoto entre PCs. Un único ejecutable: sin opciones abre la ventana.
 //!
-//! Uso (F2, por internet a través del servidor propio):
-//!   PC2:  puente --host [--monitor N]          (muestra su ID; orden «e» = código de emparejamiento)
-//!   PC1:  puente --emparejar <ID_PC2> <CÓDIGO>  (solo la primera vez)
-//!   PC1:  puente --cliente [ID_PC2] [--res 1920x1080] [--fps 60] [--mbps 15] [--codec auto|h264|hevc] [--relay]
+//! Las opciones que hay son para el propio Puente (servicio, instalador, arranque con Windows,
+//! firewall) y para las pruebas; cualquier otra abre la ventana igual.
 
 // Programa de ventanas: así Windows no abre una consola cada vez que se arranca Puente (al abrirlo,
 // al reiniciarse tras una actualización, los ayudantes…). Los modos de texto se enganchan a la
@@ -64,21 +62,15 @@ mod autoprueba;
 mod prueba_overlay;
 mod pruebatotal;
 
-use anyhow::{Context, Result, bail};
-
-const USO: &str = "\
-uso:
-  puente --host [--monitor N]
-  puente --emparejar <ID_PC2> <CÓDIGO>
-  puente --cliente [ID_PC2] [--res ANCHOxALTO] [--fps N] [--mbps N] [--codec auto|h264|hevc] [--relay]
-  (o sin opciones, para ver el menú)";
+/// Este proceso es la ventana (ninguna de las órdenes de `main`, que salen antes).
+#[cfg(windows)]
+static WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Hay otra ventana de Bridge;Gate abierta y esta es un doble clic más (no una que la sustituye al actualizar).
 #[cfg(windows)]
 fn already_open() -> bool {
     use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    let plain = std::env::args().skip(1).all(|a| matches!(a.as_str(), "--sin-actualizar" | "--segundo-plano" | "--host"));
-    if !plain || std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() || std::env::var_os("PUENTE_REABIERTA").is_some() {
+    if !WINDOW.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("PUENTE_RECIEN_ACTUALIZADO").is_some() || std::env::var_os("PUENTE_REABIERTA").is_some() {
         return false;
     }
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Local\\PuenteVentana")) } {
@@ -208,26 +200,11 @@ fn init_logging() {
     }));
 }
 
-fn opt<T: std::str::FromStr>(args: &[String], name: &str) -> Result<Option<T>> {
-    match args.iter().position(|a| a == name) {
-        None => Ok(None),
-        Some(i) => {
-            let v = args.get(i + 1).with_context(|| format!("falta el valor de {name}"))?;
-            v.parse().map(Some).map_err(|_| anyhow::anyhow!("valor inválido para {name}: {v}"))
-        }
-    }
-}
-
-/// Modos de texto (no la ventana): escribir en la consola desde la que se lanzó Puente, o en una
-/// nueva si se pide el menú de texto (`--consola`).
+/// Órdenes de texto (no la ventana): escribir en la consola desde la que se lanzó Puente.
 #[cfg(windows)]
-fn attach_console(new_if_none: bool) {
-    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
-    unsafe {
-        if AttachConsole(ATTACH_PARENT_PROCESS).is_err() && new_if_none {
-            let _ = AllocConsole();
-        }
-    }
+fn attach_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
 fn main() {
@@ -237,7 +214,7 @@ fn main() {
         let gui = matches!(a1.as_deref(), None | Some("--segundo-plano") | Some("--sin-actualizar")) || std::env::args().any(|a| a == "--segundo-plano");
         let silent = matches!(a1.as_deref(), Some("--servicio") | Some("--agente") | Some("--firewall") | Some("--autoarranque"));
         if !gui && !silent {
-            attach_console(a1.as_deref() == Some("--consola"));
+            attach_console();
         }
     }
     // Antes de crear nada: coordenadas en píxeles reales (lo exige la captura moderna de DXGI y
@@ -449,171 +426,23 @@ fn main() {
         }
         _ => {}
     }
+    #[cfg(windows)]
+    WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
     init_logging();
     #[cfg(windows)]
     win::init_ffmpeg_log();
     tracing::info!("Puente {} (protocolo {})", update::version_text(), net::PROTO_VERSION);
     // ¿Versión nueva? Se instala y se vuelve a abrir sola con las mismas opciones.
     update::at_startup();
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // Abierto con doble clic (sin opciones): la ventana de Puente. «--consola» = el menú de texto.
-    args.retain(|a| a != "--sin-actualizar");
-    // (`--host --segundo-plano` = arranque con Windows de versiones anteriores: ahora es la ventana)
-    let hidden = args == ["--segundo-plano"] || args == ["--host", "--segundo-plano"];
-    if args.is_empty() || hidden {
-        #[cfg(windows)]
-        unsafe {
-            // la consola no hace falta con la ventana (el log va a puente.log)
-            let _ = windows::Win32::System::Console::FreeConsole();
-        }
-        if let Err(e) = ui::run(hidden) {
-            tracing::error!("{e:#}");
-        }
-        return;
+    // Siempre la ventana: una opción que no se conoce (o de versiones antiguas) no cambia nada.
+    // (`--host --segundo-plano` = arranque con Windows de versiones anteriores: la ventana, escondida)
+    let hidden = std::env::args().any(|a| a == "--segundo-plano");
+    #[cfg(windows)]
+    unsafe {
+        // la consola no hace falta con la ventana (el log va a puente.log)
+        let _ = windows::Win32::System::Console::FreeConsole();
     }
-    if args.first().map(String::as_str) == Some("--consola") {
-        args.clear();
-    }
-    let interactive = args.is_empty();
-    if interactive {
-        match menu() {
-            Some(a) => args = a,
-            None => return,
-        }
-    }
-    let result = real_main(args);
-    if let Err(e) = &result {
+    if let Err(e) = ui::run(hidden) {
         tracing::error!("{e:#}");
-        eprintln!("\n{USO}");
     }
-    if interactive {
-        println!("\nPulsa Enter para cerrar…");
-        let _ = std::io::stdin().read_line(&mut String::new());
-    }
-    if result.is_err() {
-        std::process::exit(1);
-    }
-}
-
-fn ask(question: &str) -> String {
-    use std::io::Write;
-    print!("{question}");
-    let _ = std::io::stdout().flush();
-    let mut s = String::new();
-    let _ = std::io::stdin().read_line(&mut s);
-    s.trim().to_string()
-}
-
-fn menu() -> Option<Vec<String>> {
-    println!();
-    println!("  BRIDGE;GATE — ¿qué quieres hacer en este PC?");
-    println!("    1) Compartir mis juegos (este es PC2, el host)");
-    println!("    2) Jugar en un PC2 ya emparejado (este es PC1)");
-    println!("    3) Emparejar este PC con un PC2 nuevo (solo la primera vez)");
-    loop {
-        match ask("  Elige 1, 2 o 3: ").as_str() {
-            "1" => return Some(vec!["--host".into()]),
-            "2" => {
-                let mut a = vec!["--cliente".into()];
-                let mbps = ask("  Mbps máximos (Enter = 15; con Wi-Fi floja prueba 8): ");
-                if !mbps.is_empty() {
-                    a.extend(["--mbps".into(), mbps]);
-                }
-                return Some(a);
-            }
-            "3" => {
-                println!("  En el PC2 escribe «e» en su ventana de Bridge;Gate para ver el código.");
-                let id = ask("  ID del PC2 (p. ej. ABCD-EFGH-IJKL-MNOP): ");
-                let code = ask("  Código de emparejamiento: ");
-                return Some(vec!["--emparejar".into(), id, code]);
-            }
-            "" => return None,
-            _ => println!("  Escribe 1, 2 o 3 (o Enter para salir)."),
-        }
-    }
-}
-
-/// Pide una contraseña sin mostrarla en pantalla.
-fn ask_password(prompt: &str) -> Result<String> {
-    rpassword::prompt_password(prompt).context("no se pudo leer la contraseña")
-}
-
-#[cfg(windows)]
-fn real_main(args: Vec<String>) -> Result<()> {
-    let server = connect::ServerInfo::default();
-    match args.first().map(String::as_str) {
-        Some("--host") => host::run(host::HostArgs { monitor: opt(&args, "--monitor")?.unwrap_or(0), background: args.iter().any(|a| a == "--segundo-plano") }),
-        Some("--emparejar") => {
-            let id = args.get(1).context("falta el ID del PC2")?;
-            let code = args.get(2).context("falta el código de emparejamiento")?;
-            let st = store::Store::open()?;
-            let me = st.identity()?;
-            println!("  Este PC se presentará como «{}» (huella {}).", me.name, store::huella(&me.noise_public));
-            println!("  Elige la contraseña con la que este PC entrará en el PC2 (mínimo {} caracteres).", auth::MIN_PASSWORD);
-            let pw = loop {
-                let p1 = ask_password("  Contraseña: ")?;
-                if p1.chars().count() < auth::MIN_PASSWORD {
-                    println!("  Demasiado corta.");
-                    continue;
-                }
-                if ask_password("  Repítela: ")? != p1 {
-                    println!("  No coinciden.");
-                    continue;
-                }
-                break p1;
-            };
-            println!("  Conectando… acepta la petición en el PC2 cuando aparezca.");
-            let h = connect::pair(&st, &server, id, code, &pw)?;
-            println!("  ¡Emparejado con «{}»! Ya puedes jugar (opción 2 del menú).", h.name);
-            Ok(())
-        }
-        Some("--cliente" | "--client") => {
-            let st = store::Store::open()?;
-            let hosts = st.hosts()?;
-            anyhow::ensure!(!hosts.is_empty(), "este PC no está emparejado con ningún PC2 (usa la opción 3 del menú o --emparejar)");
-            let wanted = args.get(1).filter(|a| !a.starts_with("--")).cloned();
-            let host = match wanted {
-                Some(w) => {
-                    let norm = puente_proto::normalize_host_id(&w);
-                    hosts.iter().find(|h| Some(&h.host_id) == norm.as_ref() || h.name.eq_ignore_ascii_case(&w)).cloned().with_context(|| format!("no hay ningún PC2 emparejado «{w}»"))?
-                }
-                None if hosts.len() == 1 => hosts[0].clone(),
-                None => {
-                    for (i, h) in hosts.iter().enumerate() {
-                        println!("    {}) {} ({})", i + 1, h.name, h.host_id);
-                    }
-                    let n: usize = ask("  ¿A cuál? ").parse().unwrap_or(0);
-                    hosts.get(n.wrapping_sub(1)).cloned().context("opción no válida")?
-                }
-            };
-            let res = match opt::<String>(&args, "--res")? {
-                None => None,
-                Some(r) => {
-                    let (w, h) = r.split_once(['x', 'X']).context("--res debe ser ANCHOxALTO")?;
-                    Some((w.parse()?, h.parse()?))
-                }
-            };
-            let codec: String = opt(&args, "--codec")?.unwrap_or_else(|| "auto".into());
-            if !matches!(codec.as_str(), "auto" | "h264" | "hevc" | "av1") {
-                bail!("códec no soportado: {codec}");
-            }
-            win::firewall::ensure_in_background();
-            let pw = ask_password(&format!("  Contraseña para «{}»: ", host.name))?;
-            println!("  Conectando con «{}»…", host.name);
-            let conn = connect::connect(&st, &server, &host, &pw, args.iter().any(|a| a == "--relay"))?;
-            println!("  Conectado. Abriendo la ventana del juego…");
-            client::run(
-                client::ClientArgs { res, fps: opt(&args, "--fps")?.unwrap_or(60), mbps: opt(&args, "--mbps")?.unwrap_or(15), codec },
-                conn,
-                None,
-            )
-        }
-        _ => bail!("modo no indicado (usa --host, --emparejar o --cliente, o ábrelo sin opciones para ver el menú)"),
-    }
-}
-
-/// Mac y Linux: solo la ventana de Puente para jugar a otros PCs (cliente portátil).
-#[cfg(not(windows))]
-fn real_main(args: Vec<String>) -> Result<()> {
-    bail!("opción no disponible en este sistema: {} (abre Bridge;Gate sin opciones)", args.join(" "))
 }

@@ -2,8 +2,7 @@
 //! EA, Battle.net, Amazon, Riot, Rockstar, itch.io, juegos sueltos reconocidos por su motor y los
 //! añadidos a mano), los abre, sabe si siguen abiertos (procesos dentro de su carpeta) y los cierra.
 //!
-//! Juegos personalizados: %APPDATA%\Puente\juegos.json (se añaden desde la consola del host con
-//! `a <ruta del exe> [nombre]`).
+//! Juegos personalizados: %APPDATA%\Puente\juegos.json (se añaden desde la ventana).
 
 use crate::library::{GAME_EXTS, GAME_MARKERS, Game, clean_folder_name, generic_folder, is_games_folder, is_not_a_game, GameStatus, arg_value, battlenet_code, choose_exe, is_blocked, publisher_id, steam_is_tool, vdf_pairs, xml_attr};
 use serde::{Deserialize, Serialize};
@@ -714,21 +713,6 @@ pub fn hide(id: &str) {
     if crate::profile::set_game_cfg(id, c).is_ok() {
         info!("biblioteca: ocultado {id}");
     }
-}
-
-/// Juegos ocultos: (id, nombre).
-pub fn hidden() -> Vec<(String, String)> {
-    let cfg = crate::profile::games_cfg();
-    entries().1.into_iter().filter(|e| cfg.get(&e.game.id).is_some_and(|c| c.hidden)).map(|e| (e.game.id, e.game.name)).collect()
-}
-
-/// Vuelve a mostrar el oculto número `n` (1..).
-pub fn unhide(n: usize) -> Option<String> {
-    let (id, name) = hidden().into_iter().nth(n.checked_sub(1)?)?;
-    let mut c = crate::profile::games_cfg().remove(&id).unwrap_or_default();
-    c.hidden = false;
-    crate::profile::set_game_cfg(&id, c).ok()?;
-    Some(name)
 }
 
 pub fn customs() -> Vec<Custom> {

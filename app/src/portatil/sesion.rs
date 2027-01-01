@@ -476,19 +476,11 @@ pub fn run(c: Ctx) -> Result<()> {
                         g.vigia = v["vigia"].as_bool() == Some(true);
                         g.monitors = v["monitors"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
                     }
-                    let macs: Vec<String> = v["macs"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
-                    if let Ok(st) = crate::store::Store::open() {
-                        let mut hs = st.hosts().unwrap_or_default();
-                        if let Some(h) = hs.iter_mut().find(|h| h.noise_public == peer_key && h.macs != macs) {
-                            h.macs = macs;
-                            let _ = st.save_hosts(&hs);
-                        }
-                    }
                 }
             }
             kind::PROFILE => match profile_asm.push(payload) {
-                Some(crate::library::Blob::Done(name, png)) => crate::profile::store_peer_profile(&peer_key, &name, Some(&png), true),
-                Some(crate::library::Blob::Missing(name)) => crate::profile::store_peer_profile(&peer_key, &name, None, true),
+                Some(crate::library::Blob::Done(_, png)) => crate::profile::store_peer_profile(&peer_key, Some(&png)),
+                Some(crate::library::Blob::Missing(_)) => crate::profile::store_peer_profile(&peer_key, None),
                 None => {}
             },
             kind::COVER => {

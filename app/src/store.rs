@@ -1,7 +1,7 @@
 //! Datos locales de Puente, solo en este PC (no hay servidor de cuentas):
 //! - identidad del dispositivo (clave Ed25519 para registrarse en la señalización + clave X25519 de Noise)
-//! - en PC2: los PC1 emparejados con el hash Argon2id de su contraseña
-//! - en PC1: los PC2 emparejados (ID + clave pública Noise fijada al emparejar)
+//! - conexiones del sistema antiguo (pc1_autorizados.bin): solo se leen para pasar sus permisos a las
+//!   personas de la cuenta. (pc2_emparejados.bin, de versiones antiguas, ya no se usa ni se toca.)
 //!
 //! En Windows todo se cifra con DPAPI (ligado al usuario de Windows). Carpeta: %APPDATA%\Puente.
 
@@ -156,44 +156,7 @@ pub fn in_schedule(hour: u8, (from, to): (u8, u8)) -> bool {
     }
 }
 
-/// Acceso de invitado para el próximo emparejamiento (lo elige quien genera el código).
-pub static NEXT_PAIR_EXPIRES: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
-
 impl PairedClient {
-    pub fn shown_name(&self) -> &str {
-        self.alias.as_deref().or(self.profile_name.as_deref()).unwrap_or(&self.name)
-    }
-}
-
-/// Un PC2 al que este PC1 puede conectarse.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct PairedHost {
-    pub name: String,
-    pub host_id: String,
-    pub noise_public: String,
-    pub paired_at: u64,
-    #[serde(default)]
-    pub alias: Option<String>,
-    #[serde(default)]
-    pub profile_name: Option<String>,
-    /// Calidad elegida para este PC: FPS, Mbps máximos, códec ("auto"…), resolución (None = la de esta pantalla).
-    #[serde(default)]
-    pub fps: Option<u32>,
-    #[serde(default)]
-    pub mbps: Option<u32>,
-    #[serde(default)]
-    pub codec: Option<String>,
-    #[serde(default)]
-    pub res: Option<(u32, u32)>,
-    /// Direcciones MAC del PC2 (para encenderlo con Wake-on-LAN).
-    #[serde(default)]
-    pub macs: Vec<String>,
-    /// Sensibilidad del ratón con este PC2 (multiplicador; None = 1).
-    #[serde(default)]
-    pub sens: Option<f32>,
-}
-
-impl PairedHost {
     pub fn shown_name(&self) -> &str {
         self.alias.as_deref().or(self.profile_name.as_deref()).unwrap_or(&self.name)
     }
@@ -205,14 +168,6 @@ pub fn now_secs() -> u64 {
 
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "PC".into())
-}
-
-pub fn huella(noise_public_b64: &str) -> String {
-    // Huella corta para comparar a ojo en la aprobación (8 caracteres del SHA-256).
-    use sha2::{Digest, Sha256};
-    let d = Sha256::digest(noise_public_b64.as_bytes());
-    let s = data_encoding::BASE32_NOPAD.encode(&d[..5]);
-    format!("{}-{}", &s[..4], &s[4..8])
 }
 
 pub struct Store {
@@ -325,14 +280,6 @@ impl Store {
         if let Err(e) = r {
             tracing::warn!("no se pudo copiar los datos para el servicio: {e:#}");
         }
-    }
-
-    pub fn hosts(&self) -> Result<Vec<PairedHost>> {
-        Ok(self.read("pc2_emparejados.bin")?.unwrap_or_default())
-    }
-
-    pub fn save_hosts(&self, h: &[PairedHost]) -> Result<()> {
-        self.write("pc2_emparejados.bin", &h)
     }
 
     pub fn dir(&self) -> &std::path::Path {
