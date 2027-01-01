@@ -266,7 +266,8 @@ impl App {
                 self.send(Cmd::Room(c));
             }
             Some(Action::Profile(u)) => {
-                self.ov_tab = 4;
+                // (el perfil solo se pinta en la ventana)
+                self.overlay_to_window(ctx);
                 self.open_profile(u);
             }
             Some(Action::Chat(m)) => self.send(Cmd::Chat(m)),
@@ -522,6 +523,7 @@ impl App {
         let screen = ctx.content_rect();
         let input = !self.p5_sala_disc && self.ctl.is_none();
         let reserved_tex = room.as_ref().map(|r| self.reserved_tex(ctx, r)).unwrap_or_default();
+        let code_here = self.room_code_here();
         let scr = self.p5_sala.get_or_insert_with(|| Box::new(p5::sala::Sala::new(ctx)));
         scr.tab = tab;
         let data = p5::sala::Data {
@@ -532,7 +534,7 @@ impl App {
             time: String::new(),
             role: t("TÚ TIENES EL TECLADO · ERES EL DUEÑO", "YOU HAVE THE KEYBOARD · YOU'RE THE OWNER"),
             stats: Vec::new(),
-            code: self.my_code.clone(),
+            code: code_here,
             status: room.as_ref().map(|r| r.status.clone()).unwrap_or_default(),
             closed: room.as_ref().is_some_and(|r| r.closed),
             max: room.as_ref().map(|r| r.max).unwrap_or(4),
@@ -615,7 +617,8 @@ impl App {
                 }
             }
             Some(Action::Profile(u)) => {
-                self.ov_tab = 4;
+                // (el perfil solo se pinta en la ventana)
+                self.overlay_to_window(ctx);
                 self.open_profile(u);
             }
             Some(Action::Chat(m)) => {

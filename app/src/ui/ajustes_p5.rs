@@ -324,16 +324,16 @@ impl App {
         if let Some((i, e)) = ev {
             let key = keys[i].clone();
             match (&rows[i], key.as_str()) {
-                (Row::Password { value, .. }, "pw") => self.f_pw = value.clone(),
-                (Row::Password { value, .. }, "pw2") => self.f_pw2 = value.clone(),
-                (_, "pw_ok") | (Row::Password { .. }, _) if e == Ev::Pressed => {
+                (Row::Password { value, .. }, "pw") if e != Ev::Pressed => self.f_pw = value.clone(),
+                (Row::Password { value, .. }, "pw2") if e != Ev::Pressed => self.f_pw2 = value.clone(),
+                (_, "pw_ok" | "pw" | "pw2") if e == Ev::Pressed => {
                     if self.f_pw.chars().count() >= 4 && self.f_pw == self.f_pw2 {
                         crate::account::send(AccReq::ChangePassword { password: self.f_pw.clone() });
                         self.f_pw.clear();
                         self.f_pw2.clear();
                         p5::sfx::play("confirmar");
                     } else if key == "pw_ok" {
-                        self.msg = t("Las contraseñas no coinciden o son cortas.", "Passwords don't match or are too short.");
+                        crate::account::set_message(&t("Las contraseñas no coinciden o son cortas.", "Passwords don't match or are too short."), true);
                     }
                 }
                 (Row::Switch { on, .. }, "lock") => {
@@ -822,8 +822,11 @@ impl App {
                     ("apagado", _) => backend::wake_cancel_shutdown(),
                     ("inv", b) => {
                         if let Some(inv) = crate::account::invites().into_iter().find(|i| i.token == rest) {
-                            crate::account::dismiss_invite(&inv.token);
-                            if b == "join" && !matches!(self.conn, Conn::Connecting(_)) {
+                            let busy = matches!(self.conn, Conn::Connecting(_));
+                            if b != "join" || !busy {
+                                crate::account::dismiss_invite(&inv.token);
+                            }
+                            if b == "join" && !busy {
                                 close(self);
                                 self.join_guest(inv.join.clone(), crate::account::GuestVia::Invite(inv.token.clone()));
                             }

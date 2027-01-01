@@ -94,10 +94,6 @@ pub fn name(action: &str, en: bool) -> String {
     ACTIONS.iter().find(|a| a.0 == action).map(|a| if en { a.3 } else { a.2 }.to_string()).unwrap_or_else(|| action.into())
 }
 
-pub fn default_of(action: &str) -> Option<Combo> {
-    ACTIONS.iter().find(|a| a.0 == action).and_then(|a| a.4)
-}
-
 /// Combinación de cada acción: la del usuario («» = sin tecla) o la de por defecto.
 pub fn effective(user: &HashMap<String, String>) -> Vec<(&'static str, Option<Combo>)> {
     ACTIONS

@@ -45,6 +45,15 @@ const MAX_CONNS_PER_IP: u32 = 8;
 const CONNECT_PER_MIN_PER_IP: usize = 10;
 const AUTH_FAILS_PER_10MIN_PER_IP: usize = 5;
 const MAX_PENDING_PER_HOST: usize = 4;
+/// (de una misma red, menos: si no, una sola persona podía tener un PC siempre «ocupado»)
+const MAX_PENDING_PER_IP: usize = 3;
+/// Negociación de la conexión entre dos PCs. Va cifrada con Noise, que no admite mensajes de más de
+/// 65 535 bytes: en base64, 87 380.
+const MAX_SIGNAL_BYTES: usize = 88 * 1024;
+/// Lo que puede haber esperando a salir, entre todas las conexiones (el servidor tiene 128 MB).
+const MAX_QUEUED: usize = 24_000_000;
+/// Lo que se espera a que un cliente lea lo que se le manda, o mande lo que dice que va a mandar.
+const SLOW_CLIENT: Duration = Duration::from_secs(45);
 const MAX_SIGNALS_PER_SESSION: u32 = 500;
 const PENDING_TIMEOUT: Duration = Duration::from_secs(60);
 const ACCEPTED_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -57,10 +66,37 @@ struct Config {
 }
 
 struct Conn {
-    tx: mpsc::Sender<ServerMsg>,
+    tx: mpsc::Sender<Out>,
+}
+
+/// Un mensaje en la cola de una conexión y lo que pesa (se descuenta al salir o al tirarlo).
+type Out = (ServerMsg, Weight);
+
+struct Weight(usize);
+
+static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Drop for Weight {
+    fn drop(&mut self) {
+        QUEUED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// Listo para la cola, o nada si no cabe entre lo que ya espera (solo cuentan los mensajes grandes).
+fn weigh(m: ServerMsg) -> Option<Out> {
+    let n = match &m {
+        ServerMsg::Signal { data, .. } => data.len(),
+        ServerMsg::Acc { resp: AccResp::ProfileImage { b64, .. } } => b64.len(),
+        ServerMsg::Acc { resp: AccResp::Xp { json, .. } | AccResp::Tickets { json } | AccResp::TicketsAdmin { json } } => json.len(),
+        _ => 0,
+    };
+    let w = Weight(n);
+    (QUEUED.fetch_add(n, Ordering::Relaxed) + n <= MAX_QUEUED || n == 0).then_some((m, w))
 }
 
 struct Session {
+    /// Red desde la que se pidió.
+    ip: IpAddr,
     host: ConnId,
     client: ConnId,
     host_id: String,
@@ -133,6 +169,7 @@ async fn main() {
         acc_rate: DashMap::new(),
     });
     // Guardar los usuarios (si cambiaron) y borrar los de la autoprueba antiguos.
+    state.acc.lock().unwrap().cleanup_tests();
     {
         let st = state.clone();
         tokio::spawn(async move {
@@ -143,7 +180,7 @@ async fn main() {
                 let mut a = st.acc.lock().unwrap();
                 if n % 360 == 0 {
                     a.cleanup_tests();
-                    st.acc_rate.retain(|_, q| !q.is_empty());
+                    st.acc_rate.retain(|_, q| q.back().is_some_and(|t| t.elapsed() < Duration::from_secs(86_400)));
                 }
                 a.save();
             }
@@ -174,6 +211,9 @@ async fn main() {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(300)).await;
+                cruzada::sweep();
+                st.wakes.retain(|_, q| q.back().is_some_and(|t| t.elapsed() < Duration::from_secs(60)));
+                st.woken.retain(|_, t| t.elapsed() < Duration::from_secs(900));
                 st.ips.retain(|_, s| {
                     prune(&mut s.connects, Duration::from_secs(60));
                     prune(&mut s.auth_fails, Duration::from_secs(600));
@@ -185,8 +225,8 @@ async fn main() {
 
     let app = Router::new()
         .route("/v1/ws", get(ws_handler))
-        .route("/v1/registro/{name}", axum::routing::post(log_upload).layer(axum::extract::DefaultBodyLimit::max(1_100_000)))
-        .route("/v1/cruzada", axum::routing::post(cruzada_req).layer(axum::extract::DefaultBodyLimit::max(6_100_000)))
+        .route("/v1/registro/{name}", axum::routing::post(log_upload))
+        .route("/v1/cruzada", axum::routing::post(cruzada_req))
         .route("/health", get(|| async { "ok" }))
         .with_state(state);
     // Actualizaciones de Puente (paquetes firmados por GitHub; el servidor solo los sirve).
@@ -232,6 +272,26 @@ fn prune(q: &mut VecDeque<Instant>, window: Duration) {
     }
 }
 
+/// Una plaza de las que tiene cada red. Se devuelve al soltarla, también si la conexión se corta
+/// antes de empezar (si no, esa red se quedaba sin plazas hasta reiniciar el servidor).
+struct Seat(Shared, IpAddr);
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        if let Some(mut s) = self.0.ips.get_mut(&self.1) {
+            s.conns = s.conns.saturating_sub(1);
+        }
+    }
+}
+
+/// Para los límites: en IPv6 cuenta la red (/64), que cada casa tiene millones de direcciones.
+fn limit_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !(u64::MAX as u128)).into()),
+        v4 => v4,
+    }
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -239,15 +299,19 @@ async fn ws_handler(
 ) -> impl IntoResponse {
     let ip = canonical_ip(addr.ip());
     {
-        let mut s = st.ips.entry(ip).or_default();
+        let mut s = st.ips.entry(limit_ip(ip)).or_default();
         if s.conns >= MAX_CONNS_PER_IP {
             return axum::http::StatusCode::TOO_MANY_REQUESTS.into_response();
         }
         s.conns += 1;
     }
+    let seat = Seat(st.clone(), limit_ip(ip));
     ws.max_message_size(MAX_MSG_BYTES)
         .max_frame_size(MAX_MSG_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, ip, st))
+        .on_upgrade(move |socket| async move {
+            let _seat = seat;
+            handle_socket(socket, ip, st).await
+        })
 }
 
 fn canonical_ip(ip: IpAddr) -> IpAddr {
@@ -259,15 +323,16 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 
 async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
     let id = st.next_conn.fetch_add(1, Ordering::Relaxed);
-    let (tx, mut rx) = mpsc::channel::<ServerMsg>(64);
+    let (tx, mut rx) = mpsc::channel::<Out>(64);
     st.conns.insert(id, Conn { tx: tx.clone() });
     let (mut sink, mut stream) = socket.split();
 
     // Escritor: todo lo que va a este peer pasa por su canal.
-    let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
+    let mut writer = tokio::spawn(async move {
+        while let Some((msg, _weight)) = rx.recv().await {
             let txt = serde_json::to_string(&msg).expect("serializar");
-            if sink.send(Message::Text(txt.into())).await.is_err() {
+            // (quien no lee no se queda con la memoria del servidor)
+            if !matches!(tokio::time::timeout(SLOW_CLIENT, sink.send(Message::Text(txt.into()))).await, Ok(Ok(()))) {
                 break;
             }
         }
@@ -276,7 +341,7 @@ async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
 
     let nonce: [u8; 32] = rand::random();
     let _ = tx
-        .send(ServerMsg::Challenge { nonce: B64.encode(nonce), version: SIGNAL_VERSION })
+        .send((ServerMsg::Challenge { nonce: B64.encode(nonce), version: SIGNAL_VERSION }, Weight(0)))
         .await;
 
     let mut my_host_id: Option<String> = None;
@@ -291,7 +356,7 @@ async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
             _ => continue, // ping/pong los gestiona axum; binarios no se usan
         };
         let Ok(pm) = serde_json::from_str::<PeerMsg>(&text) else {
-            let _ = tx.send(ServerMsg::Error { code: ErrorCode::BadMessage }).await;
+            let _ = tx.send((ServerMsg::Error { code: ErrorCode::BadMessage }, Weight(0))).await;
             continue;
         };
         if !handle_msg(&st, id, ip, &nonce, &mut my_host_id, pm, &tx).await {
@@ -299,9 +364,10 @@ async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
         }
     }
 
-    disconnect(&st, id, ip, my_host_id.as_deref());
+    disconnect(&st, id, my_host_id.as_deref());
     drop(tx); // con la conn fuera del mapa, este era el último emisor → el escritor vacía y cierra
-    if tokio::time::timeout(Duration::from_secs(2), writer).await.is_err() {
+    if tokio::time::timeout(Duration::from_secs(2), &mut writer).await.is_err() {
+        writer.abort();
         warn!("conn {id}: el escritor no terminó a tiempo");
     }
 }
@@ -314,21 +380,25 @@ async fn handle_msg(
     nonce: &[u8; 32],
     my_host_id: &mut Option<String>,
     msg: PeerMsg,
-    tx: &mpsc::Sender<ServerMsg>,
+    tx: &mpsc::Sender<Out>,
 ) -> bool {
     let reply = |m: ServerMsg| {
         let tx = tx.clone();
         async move {
-            let _ = tx.send(m).await;
+            if let Some(m) = weigh(m) {
+                let _ = tx.send(m).await;
+            }
         }
     };
+    // (para los límites; `ip` es la dirección exacta)
+    let net = limit_ip(ip);
     match msg {
         PeerMsg::Ping => reply(ServerMsg::Pong).await,
 
         PeerMsg::Wake { host_id, macs } => {
             // como mucho 6 por minuto desde una IP, y solo para hosts que se han registrado
             let allowed = {
-                let mut q = st.wakes.entry(ip).or_default();
+                let mut q = st.wakes.entry(net).or_default();
                 prune(&mut q, Duration::from_secs(60));
                 q.push_back(Instant::now());
                 q.len() <= 6
@@ -360,7 +430,7 @@ async fn handle_msg(
                 return true;
             }
             {
-                let mut s = st.ips.entry(ip).or_default();
+                let mut s = st.ips.entry(net).or_default();
                 prune(&mut s.auth_fails, Duration::from_secs(600));
                 if s.auth_fails.len() >= AUTH_FAILS_PER_10MIN_PER_IP {
                     drop(s);
@@ -375,7 +445,7 @@ async fn handle_msg(
                     if let Some(old) = st.hosts.insert(host_id.clone(), id) {
                         if old != id {
                             if let Some(c) = st.conns.get(&old) {
-                                let _ = c.tx.try_send(ServerMsg::Error { code: ErrorCode::NotAllowed });
+                                let _ = c.tx.try_send((ServerMsg::Error { code: ErrorCode::NotAllowed }, Weight(0)));
                             }
                         }
                     }
@@ -398,7 +468,7 @@ async fn handle_msg(
                     notify(st, &audience, &host_id);
                 }
                 None => {
-                    st.ips.entry(ip).or_default().auth_fails.push_back(Instant::now());
+                    st.ips.entry(net).or_default().auth_fails.push_back(Instant::now());
                     warn!("firma de host inválida (conn {id})");
                     reply(ServerMsg::Error { code: ErrorCode::BadAuth }).await;
                     return false;
@@ -423,20 +493,48 @@ async fn handle_msg(
                 return true;
             }
             // cuentas nuevas: como mucho 5 al día por IP (cada clave de PC nueva podía crear una)
-            if matches!(&req, AccReq::Register { name, .. } if !name.trim().to_ascii_lowercase().starts_with(accounts::TEST_PREFIX)) {
-                let key = format!("reg:{ip}");
-                let n = {
-                    let mut q = st.acc_rate.entry(key.clone()).or_default();
-                    prune(&mut q, Duration::from_secs(86_400));
-                    q.len()
-                };
-                if n >= 5 {
+            // (los intentos que fallan —nombre cogido…— tienen su propio tope, mucho más alto)
+            let mut reg_key = None;
+            if let AccReq::Register { name, .. } = &req {
+                let test = name.trim().to_ascii_lowercase().starts_with(accounts::TEST_PREFIX);
+                let (key, max) = if test { (format!("regz:{net}"), 60) } else { (format!("reg:{net}"), 5) };
+                if over(st, &key, Duration::from_secs(86_400), max) || over(st, &format!("regx:{net}"), Duration::from_secs(3600), 30) {
                     reply(ServerMsg::Acc { resp: AccResp::Err { what: "register".into(), msg: "se han creado demasiadas cuentas desde esta red hoy; prueba mañana".into() } }).await;
                     return true;
                 }
-                st.acc_rate.entry(key).or_default().push_back(Instant::now());
+                reg_key = Some(key);
+            }
+            let code = matches!(&req, AccReq::ResolveCode { .. });
+            if code && over(st, &format!("code:{net}"), Duration::from_secs(600), 30) {
+                reply(ServerMsg::Error { code: ErrorCode::RateLimited }).await;
+                return true;
+            }
+            if matches!(&req, AccReq::TicketNew { .. }) && over(st, &format!("tk:{net}"), Duration::from_secs(86_400), 10) {
+                reply(ServerMsg::Acc { resp: AccResp::Err { what: "ticket".into(), msg: "se han abierto demasiados tickets desde esta red hoy".into() } }).await;
+                return true;
             }
             for (to, resp) in handle_acc(st, &me, req) {
+                match &resp {
+                    AccResp::Ok { what } if what == "register" => {
+                        if let Some(k) = &reg_key {
+                            hit(st, k);
+                        }
+                    }
+                    AccResp::Err { what, .. } if what == "register" => hit(st, &format!("regx:{net}")),
+                    AccResp::Code { host_id: None, .. } if code => hit(st, &format!("code:{net}")),
+                    AccResp::Ok { what } if what.starts_with("ticket:") => hit(st, &format!("tk:{net}")),
+                    _ => {}
+                }
+                // (imágenes de perfil, hasta 1,4 MB cada una: de una en una, cuando ha salido lo anterior)
+                if to.is_none() && matches!(resp, AccResp::ProfileImage { .. }) {
+                    let t0 = Instant::now();
+                    while tx.max_capacity() > tx.capacity() {
+                        if t0.elapsed() > SLOW_CLIENT {
+                            return false;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
                 match to {
                     None => reply(ServerMsg::Acc { resp }).await,
                     Some(dev) => send_to_device(st, &dev, ServerMsg::Acc { resp }),
@@ -446,7 +544,7 @@ async fn handle_msg(
 
         PeerMsg::Connect { host_id } => {
             {
-                let mut s = st.ips.entry(ip).or_default();
+                let mut s = st.ips.entry(net).or_default();
                 prune(&mut s.connects, Duration::from_secs(60));
                 if s.connects.len() >= CONNECT_PER_MIN_PER_IP {
                     drop(s);
@@ -468,14 +566,15 @@ async fn handle_msg(
                 .iter()
                 .filter(|s| s.host_id == host_id && !s.accepted)
                 .count();
-            if pending >= MAX_PENDING_PER_HOST {
+            let from_here = st.sessions.iter().filter(|s| s.host_id == host_id && !s.accepted && limit_ip(s.ip) == net).count();
+            if pending >= MAX_PENDING_PER_HOST || from_here >= MAX_PENDING_PER_IP {
                 reply(ServerMsg::Error { code: ErrorCode::HostBusy }).await;
                 return true;
             }
             let session: u64 = rand::random::<u64>() >> 11; // cabe exacto en un f64 de JSON
             st.sessions.insert(
                 session,
-                Session { host: host_conn, client: id, host_id: host_id.clone(), accepted: false, signals: 0 },
+                Session { ip, host: host_conn, client: id, host_id: host_id.clone(), accepted: false, signals: 0 },
             );
             send_to(st, host_conn, ServerMsg::Incoming { session });
             reply(ServerMsg::Waiting { session }).await;
@@ -496,6 +595,10 @@ async fn handle_msg(
         }
 
         PeerMsg::Signal { session, data } => {
+            if data.len() > MAX_SIGNAL_BYTES {
+                reply(ServerMsg::Error { code: ErrorCode::BadMessage }).await;
+                return true;
+            }
             let target = {
                 let Some(mut s) = st.sessions.get_mut(&session) else {
                     reply(ServerMsg::Error { code: ErrorCode::UnknownSession }).await;
@@ -519,15 +622,17 @@ async fn handle_msg(
         }
 
         PeerMsg::Accept { session } => {
-            let client = match st.sessions.get_mut(&session) {
-                Some(mut s) if s.host == id && !s.accepted => {
+            // (el cerrojo del mapa se suelta antes de contestar: esperar con él puesto a un cliente que
+            // no lee paraba el servidor entero)
+            let client = st.sessions.get_mut(&session).and_then(|mut s| {
+                (s.host == id && !s.accepted).then(|| {
                     s.accepted = true;
                     s.client
-                }
-                _ => {
-                    reply(ServerMsg::Error { code: ErrorCode::UnknownSession }).await;
-                    return true;
-                }
+                })
+            });
+            let Some(client) = client else {
+                reply(ServerMsg::Error { code: ErrorCode::UnknownSession }).await;
+                return true;
             };
             let turn = turn_creds(&st.cfg, session);
             send_to(st, client, ServerMsg::Accepted { session, turn: turn.clone() });
@@ -550,15 +655,40 @@ async fn handle_msg(
     true
 }
 
-/// Logs de diagnóstico: solo de los PCs listados en `PUENTE_LOGS/permitidos.txt` (un ID por
-/// línea); se guardan en `PUENTE_LOGS/<ID>/<nombre>`.
+/// ¿Ya hay `max` apuntes de `key` en la ventana? (el apunte lo pone [`hit`])
+fn over(st: &Shared, key: &str, window: Duration, max: usize) -> bool {
+    st.acc_rate.get_mut(key).is_some_and(|mut q| {
+        prune(&mut q, window);
+        q.len() >= max
+    })
+}
+
+fn hit(st: &Shared, key: &str) {
+    st.acc_rate.entry(key.to_string()).or_default().push_back(Instant::now());
+}
+
+/// El cuerpo de una petición, con tope de tamaño y de tiempo. Se lee después de saber quién
+/// pregunta: si no, cualquiera llenaba la memoria con peticiones a medias.
+async fn read_body(body: axum::body::Body, max: usize) -> Option<axum::body::Bytes> {
+    // (y pocos a la vez)
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _slot = tokio::time::timeout(Duration::from_secs(30), SLOTS.acquire()).await.ok()?.ok()?;
+    tokio::time::timeout(Duration::from_secs(120), axum::body::to_bytes(body, max)).await.ok()?.ok()
+}
+
 /// Buzón de la prueba cruzada por internet (ver cruzada.rs).
-async fn cruzada_req(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> (axum::http::StatusCode, Vec<u8>) {
+async fn cruzada_req(headers: axum::http::HeaderMap, body: axum::body::Body) -> (axum::http::StatusCode, Vec<u8>) {
     let secret = std::env::var("PUENTE_CRUZADA").ok();
+    if let Err(code) = cruzada::check(secret.as_deref(), &headers) {
+        return (code, vec![]);
+    }
+    let Some(body) = read_body(body, 6_100_000).await else { return (axum::http::StatusCode::PAYLOAD_TOO_LARGE, vec![]) };
     cruzada::handle(secret.as_deref(), &headers, &body)
 }
 
-async fn log_upload(axum::extract::Path(name): axum::extract::Path<String>, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::http::StatusCode {
+/// Logs de diagnóstico: solo de los PCs listados en `PUENTE_LOGS/permitidos.txt` (un ID por
+/// línea); se guardan en `PUENTE_LOGS/<ID>/<nombre>`.
+async fn log_upload(axum::extract::Path(name): axum::extract::Path<String>, headers: axum::http::HeaderMap, body: axum::body::Body) -> axum::http::StatusCode {
     use axum::http::StatusCode;
     let Ok(dir) = std::env::var("PUENTE_LOGS") else { return StatusCode::NOT_FOUND };
     if !LOG_NAMES.contains(&name.as_str()) {
@@ -571,20 +701,21 @@ async fn log_upload(axum::extract::Path(name): axum::extract::Path<String>, head
     if now.abs_diff(ts) > 600 {
         return StatusCode::UNAUTHORIZED;
     }
+    let Some(pk) = B64.decode(&pk).ok().and_then(|p| <[u8; 32]>::try_from(p).ok()) else { return StatusCode::UNAUTHORIZED };
+    let dir = std::path::PathBuf::from(dir);
+    let claimed = host_id_from_pubkey(&pk);
+    let allowed = std::fs::read_to_string(dir.join("permitidos.txt")).unwrap_or_default();
+    if !allowed.lines().any(|l| l.split('#').next().unwrap_or("").trim() == claimed) {
+        return StatusCode::FORBIDDEN;
+    }
+    let Some(body) = read_body(body, 1_100_000).await else { return StatusCode::PAYLOAD_TOO_LARGE };
     let id = (|| {
-        let pk: [u8; 32] = B64.decode(&pk).ok()?.try_into().ok()?;
         let sig: [u8; 64] = B64.decode(&sig).ok()?.try_into().ok()?;
         let vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).ok()?;
         vk.verify_strict(&log_upload_message(ts, &name, &body), &ed25519_dalek::Signature::from_bytes(&sig)).ok()?;
         Some(host_id_from_pubkey(&pk))
     })();
     let Some(id) = id else { return StatusCode::UNAUTHORIZED };
-    let dir = std::path::PathBuf::from(dir);
-    let allowed = std::fs::read_to_string(dir.join("permitidos.txt")).unwrap_or_default();
-    if !allowed.lines().any(|l| l.split('#').next().unwrap_or("").trim() == id) {
-        info!("logs de {id} rechazados (no está en permitidos.txt)");
-        return StatusCode::FORBIDDEN;
-    }
     // (cuerpo vacío = solo preguntar si este PC puede subir: el cliente no manda nada sin permiso)
     if body.is_empty() {
         return StatusCode::NO_CONTENT;
@@ -687,14 +818,26 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
             }
             Err(e) => err("link_answer", e),
         },
-        AccReq::ChangePassword { password } => match a.change_password(me, &password) {
-            Ok(()) => vec![(None, AccResp::Ok { what: "change_password".into() })],
-            Err(e) => err("change_password", e),
-        },
+        AccReq::ChangePassword { password } => {
+            // (calcularla cuesta: como mucho 5 cada 10 min por PC)
+            let key = format!("cp:{me}");
+            if over(st, &key, Duration::from_secs(600), 5) {
+                return err("change_password", "demasiados cambios seguidos; espera unos minutos".into());
+            }
+            hit(st, &key);
+            match a.change_password(me, &password) {
+                Ok(()) => vec![(None, AccResp::Ok { what: "change_password".into() })],
+                Err(e) => err("change_password", e),
+            }
+        }
         AccReq::CheckPassword { password } => {
             // (como mucho 5 fallos cada 10 min por PC)
             let fails = st.acc_rate.entry(format!("pw:{me}")).or_default().iter().filter(|t| t.elapsed() < Duration::from_secs(600)).count();
-            if fails >= 5 {
+            // (y 30 comprobaciones en total: cada una cuesta calcularla)
+            let key = format!("pwn:{me}");
+            let many = over(st, &key, Duration::from_secs(600), 30);
+            hit(st, &key);
+            if fails >= 5 || many {
                 return err("check_password", "demasiados intentos; espera unos minutos".into());
             }
             match a.check_password(me, &password) {
@@ -749,7 +892,7 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
         }
         AccReq::TicketAdmin { action: op, id, text } => {
             let user = a.account_of(me).cloned().unwrap_or_default();
-            let admin = std::env::var("PUENTE_ADMIN").unwrap_or_default();
+            let admin = std::env::var("PUENTE_ADMIN").unwrap_or_default().trim().to_ascii_lowercase();
             if admin.is_empty() || user != admin {
                 return vec![];
             }
@@ -916,6 +1059,12 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
             if online(&device) && delay_secs == 0 {
                 return err("wake", "ese PC ya está encendido".into());
             }
+            // (como mucho 10 por minuto y PC: cada una manda paquetes fuera)
+            let key = format!("wake:{me}");
+            if over(st, &key, Duration::from_secs(60), 10) {
+                return err("wake", "demasiadas peticiones seguidas; espera un minuto".into());
+            }
+            hit(st, &key);
             // relevos: PCs encendidos en la misma red (misma IP pública), del dueño o de sus amigos
             let accs = a.relay_accounts(&owner);
             let relays: Vec<String> = st
@@ -937,6 +1086,11 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
     }
 }
 
+/// IPv6 pública (2000::/3): ni de redes internas, ni una IPv4 disfrazada (mapeada, 6to4 o Teredo).
+fn global_v6(ip: &IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v) if v.segments()[0] & 0xe000 == 0x2000 && v.segments()[0] != 0x2002 && v.segments()[..2] != [0x2001, 0])
+}
+
 /// Manda encender un PC por todas las vías: paquete mágico a su IP pública (puertos 9, 7 y el que
 /// abrió en su router), a sus IPv6 y por los relevos de su red. Repite 3 veces (cada 15 s).
 async fn wake_now(st: Shared, device: String, w: accounts::WakeEntry, relays: Vec<String>, delay: u32) {
@@ -952,7 +1106,7 @@ async fn wake_now(st: Shared, device: String, w: accounts::WakeEntry, relays: Ve
     }
     let mut dsts: Vec<IpAddr> = w.ip.parse().ok().into_iter().collect();
     if let Some(a) = v["ipv6"].as_array() {
-        dsts.extend(a.iter().filter_map(|x| x.as_str()?.parse::<IpAddr>().ok()).filter(|ip| ip.is_ipv6()).take(4));
+        dsts.extend(a.iter().filter_map(|x| x.as_str()?.parse::<IpAddr>().ok()).filter(global_v6).take(4));
     }
     let s4 = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok();
     let s6 = tokio::net::UdpSocket::bind("[::]:0").await.ok();
@@ -1044,7 +1198,9 @@ fn send_to_device(st: &Shared, device: &str, msg: ServerMsg) {
 
 fn send_to(st: &Shared, conn: ConnId, msg: ServerMsg) {
     if let Some(c) = st.conns.get(&conn) {
-        let _ = c.tx.try_send(msg);
+        if let Some(m) = weigh(msg) {
+            let _ = c.tx.try_send(m);
+        }
     }
 }
 
@@ -1059,7 +1215,7 @@ fn end_session(st: &Shared, session: u64, reason: CloseReason, by: Option<ConnId
     }
 }
 
-fn disconnect(st: &Shared, id: ConnId, ip: IpAddr, host_id: Option<&str>) {
+fn disconnect(st: &Shared, id: ConnId, host_id: Option<&str>) {
     st.conns.remove(&id);
     if let Some(h) = host_id {
         if st.hosts.remove_if(h, |_, c| *c == id).is_some() {
@@ -1081,8 +1237,5 @@ fn disconnect(st: &Shared, id: ConnId, ip: IpAddr, host_id: Option<&str>) {
         .collect();
     for s in mine {
         end_session(st, s, CloseReason::PeerGone, Some(id));
-    }
-    if let Some(mut s) = st.ips.get_mut(&ip) {
-        s.conns = s.conns.saturating_sub(1);
     }
 }

@@ -25,6 +25,18 @@ enum Pending {
     Channel(u16, SocketAddr),
 }
 
+struct Waiting {
+    what: Pending,
+    msg: Vec<u8>,
+    at: Instant,
+    tries: u32,
+}
+
+/// Sin respuesta en este tiempo, la petición se repite (es UDP: con una sola perdida, el servidor
+/// dejaba de pasar los paquetes y la partida se cortaba).
+const RETRY: Duration = Duration::from_secs(1);
+const MAX_TRIES: u32 = 8;
+
 pub struct TurnClient {
     pub server: SocketAddr,
     pub relayed: SocketAddr,
@@ -37,7 +49,8 @@ pub struct TurnClient {
     by_channel: HashMap<u16, SocketAddr>,
     next_channel: u16,
     permissions: HashMap<IpAddr, Instant>,
-    pending: HashMap<[u8; 12], Pending>,
+    /// Peticiones sin respuesta: qué se pidió, el mensaje tal cual, cuándo salió y cuántas veces.
+    pending: HashMap<[u8; 12], Waiting>,
     last_alloc_refresh: Instant,
     last_keep: Instant,
     /// El servidor ya no conoce la reserva (437): no se sigue pidiendo nada.
@@ -77,12 +90,14 @@ impl TurnClient {
         let mut buf = [0u8; 2048];
         let old_timeout = sock.read_timeout()?;
         sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+        // (el mismo identificador mientras no cambien las credenciales: si solo se perdió la
+        // respuesta, el servidor la repite en vez de contestar que ya hay una reserva)
+        let mut id = txid();
         let result = (|| {
             loop {
                 if Instant::now() > deadline {
                     bail!("el servidor TURN no responde");
                 }
-                let id = txid();
                 let mut m = Msg::new(stun::ALLOCATE, stun::CLASS_REQUEST, id);
                 m.attr(stun::ATTR_REQUESTED_TRANSPORT, &[17, 0, 0, 0]);
                 if !nonce.is_empty() {
@@ -131,6 +146,7 @@ impl TurnClient {
                             realm = p.string(stun::ATTR_REALM).unwrap_or(realm.clone());
                             nonce = p.string(stun::ATTR_NONCE).context("sin nonce")?;
                             key = stun::long_term_key(user, &realm, pass);
+                            id = txid();
                             break; // reintentar ya con credenciales
                         }
                         Some(c) => bail!("el servidor TURN rechazó la reserva (error {c})"),
@@ -175,10 +191,10 @@ impl TurnClient {
         };
         m.integrity(&self.key);
         let _ = sock.send_to(m.bytes(), to_sock_addr(sock, self.server));
-        self.pending.insert(id, what);
-        if self.pending.len() > 64 {
+        if self.pending.len() >= 64 {
             self.pending.clear(); // respuestas que nunca llegaron
         }
+        self.pending.insert(id, Waiting { what, msg: m.bytes().to_vec(), at: Instant::now(), tries: 1 });
     }
 
     /// Permite que estos peers nos envíen datos por el relay (y que nosotros les enviemos).
@@ -231,7 +247,7 @@ impl TurnClient {
             let peer = p.xor_addr(stun::ATTR_XOR_PEER_ADDRESS)?;
             return Some((peer, p.get(stun::ATTR_DATA)?));
         }
-        let what = self.pending.remove(&p.txid)?;
+        let what = self.pending.remove(&p.txid)?.what;
         match p.class {
             stun::CLASS_SUCCESS => {
                 if let Pending::Channel(_, peer) = what {
@@ -266,6 +282,18 @@ impl TurnClient {
         if self.gone {
             return;
         }
+        let to = to_sock_addr(sock, self.server);
+        self.pending.retain(|_, w| {
+            if w.at.elapsed() < RETRY {
+                return true;
+            }
+            (w.at, w.tries) = (Instant::now(), w.tries + 1);
+            if w.tries > MAX_TRIES {
+                return false;
+            }
+            let _ = sock.send_to(&w.msg, to);
+            true
+        });
         if self.last_keep.elapsed() > KEEP {
             self.last_keep = Instant::now();
             let m = Msg::new(stun::BINDING, stun::CLASS_REQUEST, txid());
@@ -302,6 +330,46 @@ impl TurnClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Una petición perdida se repite con el mismo identificador, y al contestarla se olvida.
+    #[test]
+    fn peticion_perdida_se_repite() {
+        let srv = UdpSocket::bind("127.0.0.1:0").unwrap();
+        srv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = srv.local_addr().unwrap();
+        let mut t = TurnClient {
+            server,
+            relayed: "203.0.113.1:5000".parse().unwrap(),
+            mapped: a.local_addr().unwrap(),
+            user: "u".into(),
+            realm: "r".into(),
+            nonce: "n".into(),
+            key: [0; 16],
+            channels: HashMap::new(),
+            by_channel: HashMap::new(),
+            next_channel: 0x4000,
+            permissions: HashMap::new(),
+            pending: HashMap::new(),
+            last_alloc_refresh: Instant::now(),
+            last_keep: Instant::now(),
+            gone: false,
+        };
+        t.permit(&a, &["198.51.100.7:1000".parse().unwrap()]);
+        let (mut b1, mut b2) = ([0u8; 512], [0u8; 512]);
+        let (n1, _) = srv.recv_from(&mut b1).unwrap();
+        t.maintain(&a); // (aún es pronto)
+        std::thread::sleep(RETRY + Duration::from_millis(50));
+        t.maintain(&a);
+        let (n2, from) = srv.recv_from(&mut b2).unwrap();
+        assert_eq!(b1[..n1], b2[..n2]);
+        let id = Parsed::parse(&b2[..n2]).unwrap().txid;
+        let ok = Msg::new(stun::CREATE_PERMISSION, stun::CLASS_SUCCESS, id);
+        srv.send_to(ok.bytes(), from).unwrap();
+        let mut b = [0u8; 512];
+        let (n, _) = a.recv_from(&mut b).unwrap();
+        assert!(t.handle(&a, &b[..n]).is_none() && t.pending.is_empty());
+    }
     use base64::{Engine, engine::general_purpose::STANDARD as B64};
     use hmac::{KeyInit, Mac};
 

@@ -32,6 +32,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
+            // (se enciende la pantalla virtual u otro monitor, o cambia la resolución: que siga tapando
+            // todos; el temporizador, por si Windows la mueve después)
+            WM_DISPLAYCHANGE | WM_TIMER => {
+                let want = desktop_rect();
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                if (r.left, r.top, r.right - r.left, r.bottom - r.top) != want {
+                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), want.0, want.1, want.2, want.3, SWP_NOACTIVATE);
+                }
+                LRESULT(0)
+            }
             WM_DESTROY => {
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -39,6 +50,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
+}
+
+/// Todo el escritorio virtual (todos los monitores): x, y, ancho, alto.
+fn desktop_rect() -> (i32, i32, i32, i32) {
+    unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) }
 }
 
 /// Mientras exista, se ve la pantalla de privacidad.
@@ -64,9 +80,7 @@ pub fn show() -> Option<PrivacyScreen> {
             let class = w!("PuentePrivacidad");
             let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
             RegisterClassW(&wc);
-            // todo el escritorio virtual (todos los monitores)
-            let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-            let (cx, cy) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            let (x, y, cx, cy) = desktop_rect();
             let Ok(hwnd) = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
                 class,
@@ -90,6 +104,7 @@ pub fn show() -> Option<PrivacyScreen> {
                 return;
             }
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetTimer(Some(hwnd), 1, 1500, None);
             let _ = tx.send(tid);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {

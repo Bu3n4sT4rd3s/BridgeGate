@@ -184,6 +184,8 @@ struct App {
     /// (1 hora) y si ya ha habido partida (solo esta partida).
     share_mode: u8,
     share_until: Option<std::time::Instant>,
+    /// Sesión que se está cerrando para empezar otra.
+    leaving: Option<Shared>,
     share_played: bool,
     /// (muestra) la sala de mentira se ha terminado.
     p5_salon_closed: bool,
@@ -648,10 +650,19 @@ pub(crate) fn muestra_lista() -> bool {
 static MUESTRA_CTL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn p5_style() -> bool {
-    crate::account::info().is_some_and(|i| i.name.is_some()) || std::env::var_os("PUENTE_P5_FORZAR").is_some()
+    crate::account::has_name() || std::env::var_os("PUENTE_P5_FORZAR").is_some()
 }
 
 /// Espera la cuenta atrás de antes de conectar (Ajustes › Jugar en otro PC). true = conectar.
+/// Espera (10 s como mucho) a que la sesión anterior se cierre del todo.
+fn wait_closed(old: Option<Shared>) {
+    let Some(old) = old else { return };
+    let t = std::time::Instant::now();
+    while old.lock().unwrap().running && t.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn countdown(sh: &Shared) -> bool {
     let p = profile::profile_cached();
     let secs = p.connect_countdown as u64;
@@ -680,19 +691,6 @@ fn countdown(sh: &Shared) -> bool {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-fn add_button(ui: &mut egui::Ui, label: &str) -> bool {
-    let mut clicked = false;
-    ui.vertical(|ui| {
-        ui.set_width(120.0);
-        let (rect, r) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::click());
-        ui.painter().circle_stroke(rect.center(), 46.0, egui::Stroke::new(2.0, Color32::GRAY));
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(44.0), Color32::GRAY);
-        clicked = r.clicked();
-        ui.label(label);
-    });
-    clicked
 }
 
 fn load_tex(ctx: &egui::Context, key: &str, data: &[u8], w: u32, h: u32) -> Option<egui::TextureHandle> {
@@ -762,6 +760,7 @@ impl App {
             p5_salon_code: None,
             share_mode: 0,
             share_until: None,
+            leaving: None,
             share_played: false,
             p5_salon_closed: false,
             p5_sala_disc: false,
@@ -2541,16 +2540,6 @@ impl App {
         m
     }
 
-    fn peer_tex(&mut self, ctx: &egui::Context, key: &str) -> Option<egui::TextureHandle> {
-        let k = format!("p:{key}");
-        if let Some(t) = self.textures.get(&k) {
-            return t.clone();
-        }
-        let t = profile::peer_avatar(key).and_then(|d| load_tex(ctx, &k, &d, 128, 128));
-        self.textures.insert(k, t.clone());
-        t
-    }
-
     // ------------------------------------------------------------ cabecera
 
 
@@ -2785,6 +2774,12 @@ impl App {
         }
     }
 
+    /// Código de la sala de este PC que sigue valiendo (el de la sala o el del overlay).
+    fn room_code_here(&self) -> Option<String> {
+        let ok = |c: &String| crate::account::code_state(c.split_whitespace().next().unwrap_or(c)).is_some();
+        self.p5_salon_code.as_ref().map(|c| c.0.clone()).filter(ok).or_else(|| self.my_code.clone().filter(ok))
+    }
+
     /// «Encender y jugar»: paquete mágico local, relevo y, si está preparado, el servidor.
     pub(super) fn wake_pc(&mut self, pc: &crate::account::MyPc) {
         crate::library::wake(&pc.macs);
@@ -2806,6 +2801,19 @@ impl App {
     /// Encendiendo: en cuanto aparezca encendido (con datos para conectar), devuelve el PC.
     pub(super) fn wake_poll(&mut self, ctx: &egui::Context, pcs: &[crate::account::MyPc], busy: bool) -> Option<crate::account::MyPc> {
         let (id, t) = self.waking.clone()?;
+        // (el PC de un amigo se enciende, pero a él no se entra así: con su invitación)
+        if let Some(pc) = pcs.iter().find(|p| p.id == id && p.online && p.join.is_none())
+            && !crate::account::my_pcs().iter().any(|p| p.id == id)
+        {
+            self.waking = None;
+            self.msg = tx!("«{}» ya está encendido.", "«{}» is on.", pc.label);
+            return None;
+        }
+        // (se ha vuelto a esta pantalla mucho después: ya no se conecta solo)
+        if t.elapsed() > Duration::from_secs(600) {
+            self.waking = None;
+            return None;
+        }
         if let Some(pc) = pcs.iter().find(|p| p.id == id && p.online && p.join.is_some()) {
             self.waking = None;
             if !busy {
@@ -2898,7 +2906,32 @@ impl App {
         self.handover_until = None;
         self.reconnect_at = None;
         self.reconnects = 0;
+        self.p5_launch_after = None; // (un «jugar en» anterior que no llegó a conectar)
+        self.leave_current();
         self.connect_own(id);
+    }
+
+    /// Hay otra sesión (o se está conectando): se termina antes de empezar la nueva. Si no, quedaban
+    /// dos ventanas de vídeo y la primera ya no se podía cerrar.
+    fn leave_current(&mut self) {
+        self.leaving = None;
+        if matches!(self.conn, Conn::Playing | Conn::Connecting(_))
+            && let Some(s) = self.shared.take()
+        {
+            s.lock().unwrap().quit = true;
+            self.leaving = Some(s);
+            self.conn = Conn::Idle;
+        }
+    }
+
+    /// El otro PC ya no está para reconectar: fuera la sala que se quedó en pantalla.
+    fn reconnect_failed(&mut self) {
+        if std::mem::take(&mut self.reconnecting) && matches!(self.screen, Screen::Remote) {
+            self.p5_salon = None;
+            self.p5_sala = None;
+            self.screen = Screen::Hosts;
+            self.show_soon = 3;
+        }
     }
 
     fn connect_own(&mut self, id: String) {
@@ -2913,11 +2946,11 @@ impl App {
             return;
         }
         let Some(pc) = pc else {
-            self.reconnecting = false;
+            self.reconnect_failed();
             return;
         };
         let Some(join) = pc.join.clone() else {
-            self.reconnecting = false;
+            self.reconnect_failed();
             self.msg = tx!("«{}» no está disponible ahora", "«{}» isn't available now", pc.label);
             return;
         };
@@ -2949,12 +2982,14 @@ impl App {
         backend::set_pc_quality_own(pcq.preset != 0);
         let args = pcq.args();
         let (sh, wait) = (shared.clone(), !self.reconnecting);
+        let old = self.leaving.take();
         std::thread::Builder::new()
             .name("sesion".into())
             .spawn(move || {
                 if wait && !countdown(&sh) {
                     return;
                 }
+                wait_closed(old);
                 backend::play_owner(join, args, link, res_tx)
             })
             .ok();
@@ -3753,6 +3788,7 @@ impl App {
 
     fn ui_main(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        profile::adopt_changes(&mut self.prof);
         if self.capture.is_some() {
             self.tray_started = true; // (sin icono junto al reloj)
             self.capture_step(&ctx);
@@ -4032,7 +4068,7 @@ impl App {
         self.publish_profile_maybe();
         // Atajo «Copiar el código de la partida»
         if backend::take_copy_code() {
-            let code = self.my_code.clone().or_else(|| self.shared.as_ref().and_then(|s| s.lock().unwrap().room_code.clone()));
+            let code = self.room_code_here().or_else(|| self.shared.as_ref().and_then(|s| s.lock().unwrap().room_code.clone()));
             match code.and_then(|c| c.split_whitespace().next().map(str::to_string)) {
                 Some(c) => {
                     ctx.copy_text(c.clone());
@@ -4488,6 +4524,10 @@ mod backend {
             return crate::portatil::mic();
         }
         crate::client::mic()
+    }
+    pub fn forget_session() {
+        crate::portatil::set_mic(false);
+        crate::client::forget_session();
     }
     pub fn set_mic(on: bool) {
         if crate::portatil::enabled() {
@@ -4965,7 +5005,7 @@ mod backend {
                             _ => {}
                         }
                         // la ventana puede estar oculta: mostrarla para que procese la orden
-                        if id == 1 {
+                        if id != 2 {
                             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
                         } else {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -5004,11 +5044,13 @@ mod backend {
             }
         };
         // (cancelado mientras conectaba: no se abre el vídeo)
+        // (en marcha antes de avisar: si no, la ventana podía darla por acabada en ese instante)
+        shared.lock().unwrap().running = true;
         if res.send(Ok(())).is_err() || shared.lock().unwrap().quit {
             tracing::info!("conexión cancelada: no se abre la sesión");
+            shared.lock().unwrap().running = false;
             return;
         }
-        shared.lock().unwrap().running = true;
         let r = if crate::portatil::enabled() {
             crate::portatil::run(q.0, q.1, q.2, &q.3, conn, Some(link))
         } else {
@@ -5036,11 +5078,13 @@ mod backend {
             }
         };
         // (cancelado mientras conectaba: no se abre el vídeo)
+        // (en marcha antes de avisar: si no, la ventana podía darla por acabada en ese instante)
+        shared.lock().unwrap().running = true;
         if res.send(Ok(())).is_err() || shared.lock().unwrap().quit {
             tracing::info!("conexión cancelada: no se abre la sesión");
+            shared.lock().unwrap().running = false;
             return;
         }
-        shared.lock().unwrap().running = true;
         let r = if crate::portatil::enabled() {
             crate::portatil::run(None, 60, 15, "auto", conn, Some(link))
         } else {
@@ -5239,6 +5283,9 @@ mod backend {
     pub fn mic() -> bool {
         crate::portatil::mic()
     }
+    pub fn forget_session() {
+        crate::portatil::set_mic(false);
+    }
     pub fn set_mic(on: bool) {
         crate::portatil::set_mic(on)
     }
@@ -5434,11 +5481,13 @@ mod backend {
                 return;
             }
         };
+        // (en marcha antes de avisar: si no, la ventana podía darla por acabada en ese instante)
+        shared.lock().unwrap().running = true;
         if res.send(Ok(())).is_err() || shared.lock().unwrap().quit {
             tracing::info!("conexión cancelada: no se abre la sesión");
+            shared.lock().unwrap().running = false;
             return;
         }
-        shared.lock().unwrap().running = true;
         if let Err(e) = crate::portatil::run(q.0, q.1, q.2, &q.3, conn, Some(link)) {
             shared.lock().unwrap().error = Some(format!("{e:#}"));
         }
@@ -6168,6 +6217,7 @@ impl App {
 
     /// Olvida lo de la sala de la sesión anterior (juego elegido, pantalla, tiempos).
     fn forget_session_state(&mut self) {
+        backend::forget_session();
         self.p5_salon = None;
         self.p5_salon_game = None;
         self.p5_salon_since = None;
@@ -6178,6 +6228,7 @@ impl App {
     /// Entrar como invitado a la partida de otro PC.
     fn join_guest(&mut self, join: crate::account::JoinInfo, via: crate::account::GuestVia) {
         // (nada de la sesión anterior: si no, al volver se buscaba el juego que había antes)
+        self.leave_current();
         self.forget_session_state();
         self.p5_solo = None;
         self.p5_launch_after = None;
@@ -6194,12 +6245,14 @@ impl App {
         self.session_pw.clear(); // (sin reconexión automática como invitado)
         self.user_quit = false;
         let sh = shared.clone();
+        let old = self.leaving.take();
         std::thread::Builder::new()
             .name("sesion".into())
             .spawn(move || {
                 if !countdown(&sh) {
                     return;
                 }
+                wait_closed(old);
                 backend::play_guest(join, via, link, res_tx)
             })
             .ok();

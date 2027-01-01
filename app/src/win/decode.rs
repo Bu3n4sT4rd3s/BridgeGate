@@ -93,7 +93,7 @@ impl Decoder {
             let r = ff::avcodec_send_packet(self.ctx, self.pkt);
             ff::av_packet_unref(self.pkt);
             if r < 0 && r != AVERROR_EAGAIN {
-                warn!("avcodec_send_packet: {}", av_err(r));
+                bail!("avcodec_send_packet: {}", av_err(r));
             }
             ff::av_frame_unref(self.frame);
             let r = ff::avcodec_receive_frame(self.ctx, self.frame);

@@ -329,6 +329,31 @@ pub fn profile_cached() -> Profile {
     p
 }
 
+/// Cambios hechos fuera de la ventana (atajos de la partida, la sala, otro PC de la cuenta) que ella
+/// aún no ha recogido: trabaja con su copia del perfil y, si no, al guardar los deshacía.
+type Change = Box<dyn Fn(&mut Profile) + Send>;
+static CHANGES: std::sync::Mutex<Vec<Change>> = std::sync::Mutex::new(Vec::new());
+
+/// Cambia el perfil desde fuera de la ventana.
+pub fn change(f: impl Fn(&mut Profile) + Send + 'static) {
+    let mut q = CHANGES.lock().unwrap();
+    let mut p = profile();
+    f(&mut p);
+    let _ = save_profile(&p);
+    if q.len() < 1000 {
+        q.push(Box::new(f));
+    }
+}
+
+/// (ventana) Pone en su copia los cambios hechos fuera, y la guarda si había alguno.
+pub fn adopt_changes(p: &mut Profile) {
+    let q = std::mem::take(&mut *CHANGES.lock().unwrap());
+    if !q.is_empty() {
+        q.iter().for_each(|f| f(p));
+        let _ = save_profile(p);
+    }
+}
+
 pub fn save_profile(p: &Profile) -> anyhow::Result<()> {
     // (lo guardado se ve ya: con la copia de 1 s, cambiar las plazas de la sala tardaba y volvía atrás)
     *PROFILE_CACHE.lock().unwrap() = Some((std::time::Instant::now(), p.clone()));
@@ -502,16 +527,21 @@ pub fn store_peer_profile(peer_key: &str, name: &str, png: Option<&[u8]>, host: 
 
 /// (segundos jugados, última vez) de un juego.
 pub fn playtime(id: &str) -> (u64, u64) {
-    let m: HashMap<String, (u64, u64)> = read("tiempo_juego.json");
-    m.get(id).copied().unwrap_or_default()
+    // (se pregunta juego a juego, y alguna pantalla en cada fotograma: el archivo se lee una vez)
+    let mut g = PLAYTIME.lock().unwrap();
+    g.get_or_insert_with(|| read("tiempo_juego.json")).get(id).copied().unwrap_or_default()
 }
 
+static PLAYTIME: std::sync::Mutex<Option<HashMap<String, (u64, u64)>>> = std::sync::Mutex::new(None);
+
 pub fn add_playtime(id: &str, secs: u64) {
+    let mut g = PLAYTIME.lock().unwrap();
     let mut m: HashMap<String, (u64, u64)> = read("tiempo_juego.json");
     let e = m.entry(id.to_string()).or_default();
     e.0 += secs;
     e.1 = crate::store::now_secs();
     let _ = write("tiempo_juego.json", &m);
+    *g = Some(m);
 }
 
 pub fn mark_played(id: &str) {
@@ -536,6 +566,9 @@ pub fn history() -> Vec<SessionRec> {
 }
 
 pub fn add_history(r: SessionRec) {
+    // (dos sesiones que acaban a la vez: cada una lee, añade y escribe)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap();
     let mut h = history();
     h.push(r);
     let n = h.len();
@@ -1742,6 +1775,14 @@ pub fn unverified(p: &Profile, says: &str, by_invite: bool) -> Option<Perms> {
     e.clipboard &= o.clipboard;
     e.files &= o.files;
     e.ask |= o.ask;
+    // (horario y límite puestos a esa persona, si su nivel no tiene ya los suyos)
+    if e.week.is_none() && e.schedule.is_none() && e.days.is_empty() {
+        (e.week, e.schedule, e.days) = (o.week.clone(), o.schedule, o.days.clone());
+    }
+    e.daily_min = match (e.daily_min, o.daily_min) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     for d in o.denied {
         if !e.denied.contains(&d) {
             e.denied.push(d);

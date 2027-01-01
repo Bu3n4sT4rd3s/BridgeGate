@@ -1002,18 +1002,6 @@ fn ghost(ui: &egui::Ui, p: &Painter, l: &Lienzo, r: Rect, label: &str, px: f32, 
     resp
 }
 
-/// Texto con saltos de línea en `w` (x, y = esquina de arriba a la izquierda). Devuelve el alto.
-#[allow(clippy::too_many_arguments)]
-fn wrapped(p: &Painter, l: &Lienzo, x: f32, y: f32, w: f32, s: &str, fam: egui::FontFamily, px: f32, spacing: f32, lh: f32, color: Color32) -> f32 {
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = l.s(w);
-    job.append(s, 0.0, egui::text::TextFormat { font_id: l.font(fam, px), color, extra_letter_spacing: l.s(spacing), line_height: Some(l.s(lh)), ..Default::default() });
-    let g = p.layout_job(job);
-    let h = g.size().y / l.scale;
-    p.galley(l.p(x, y), g, color);
-    h
-}
-
 /// Encendido de la sala como una sala de control (se dibuja encima de la sala recién creada):
 /// todo en negro y cada pantalla se enciende como una tele (línea → alto → brillo → parpadeos),
 /// con líneas de barrido y su etiqueta «[ SALA · SEÑAL 01 ]».

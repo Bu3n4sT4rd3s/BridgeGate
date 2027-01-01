@@ -289,16 +289,21 @@ pub fn forget(user: &str) {
 }
 
 pub fn load(user: &str) -> Prog {
-    std::fs::read(path(user)).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+    let Ok(d) = std::fs::read(path(user)) else { return Prog::default() };
+    serde_json::from_slice(&d).unwrap_or_else(|e| {
+        // (dañado: se aparta en vez de escribir encima)
+        tracing::error!("xp de «{user}» dañada: {e}");
+        let _ = std::fs::rename(path(user), path(user).with_extension("danado"));
+        Prog::default()
+    })
 }
 
 fn save(user: &str, p: &Prog) {
     let _ = std::fs::create_dir_all(dir());
     let tmp = path(user).with_extension("tmp");
-    if let Ok(d) = serde_json::to_vec(p) {
-        if std::fs::write(&tmp, d).is_ok() {
-            let _ = std::fs::rename(tmp, path(user));
-        }
+    let r = serde_json::to_vec(p).map_err(std::io::Error::other).and_then(|d| crate::accounts::write_sync(&tmp, &path(user), &d));
+    if let Err(e) = r {
+        tracing::error!("no se pudo guardar la xp de «{user}»: {e}");
     }
     RANK.lock().unwrap().take();
 }
@@ -517,9 +522,12 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             let new = uncovered(&p.ivs, start, start + secs);
             p.ivs.push((start, start + secs));
             p.ivs.retain(|(_, e)| *e + 60 * 86400 > t);
+            // (60 días de sesiones: de sobra; lo que pase es de mala fe)
+            let extra = p.ivs.len().saturating_sub(3000);
+            p.ivs.drain(..extra);
             bump(p, "secs_sesion", new);
             bump(p, "secs_any", new);
-            let place = if ev.kind == "jugar" { format!("en {}", ev.pc) } else { "en este PC".into() };
+            let place = if ev.kind == "jugar" { format!("en {}", ev.pc.chars().take(60).collect::<String>()) } else { "en este PC".into() };
             add(p, new * XP_HORA / 3600, format!("{} min de partida {place}", new / 60));
             if !others.is_empty() && p.firsts.insert("sala".into()) {
                 bump(p, "sala", 1);
@@ -610,6 +618,9 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
                 if !id.bytes().all(|b| b.is_ascii_digit()) || id.len() > 12 {
                     continue;
                 }
+                if p.steam_local.len() >= 20_000 && !p.steam_local.contains_key(id) {
+                    continue;
+                }
                 let e = p.steam_local.entry(id.clone()).or_insert(0);
                 if *m > *e {
                     *e = (*m).min(10_000_000);
@@ -694,6 +705,9 @@ fn apply_inner(p: &mut Prog, user: &str, ev: &Event, account: &dyn Fn(&str) -> O
             for (id, name) in ev.games.iter().take(3000) {
                 let id: String = id.chars().take(120).collect();
                 let mins = ev.mins.get(&id).copied().unwrap_or(0).min(10_000_000);
+                if e.games.len() >= 10_000 && !e.games.contains_key(&id) {
+                    continue;
+                }
                 let g = e.games.entry(id.clone()).or_default();
                 g.name = name.chars().take(100).collect();
                 new_mins += mins.saturating_sub(g.mins);
@@ -1166,5 +1180,19 @@ mod tests {
         assert!(p.steam.as_ref().unwrap().verified);
         assert!(load("yo").steam.is_none());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Un nombre de PC enorme no acaba en el historial, ni las sesiones crecen sin fin.
+    #[test]
+    fn topes_de_la_xp() {
+        let mut p = Prog::default();
+        let mut out = After::default();
+        let t = now();
+        for i in 0..3100u64 {
+            let ev = Event { kind: "jugar".into(), start: t - 86_400 + i, secs: 60, pc: "x".repeat(5000), ..Default::default() };
+            apply_inner(&mut p, "ana", &ev, &|_| None, None, &mut out);
+        }
+        assert!(p.ivs.len() <= 3000);
+        assert!(p.ledger.iter().all(|e| e.text.chars().count() < 200));
     }
 }

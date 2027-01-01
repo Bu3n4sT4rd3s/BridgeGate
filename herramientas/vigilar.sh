@@ -15,12 +15,13 @@ cd "$RAIZ"
 # (primero, abrir los registros que hayan llegado comprimidos y archivar cada sesión)
 bash herramientas/archivar-registros.sh || true
 python3 - "$RAIZ" "$@" <<'PY'
-import sys, os, re, json, glob, subprocess, time, datetime
+import sys, os, re, json, glob, subprocess, time, datetime, io, stat, zipfile
 raiz = sys.argv[1]; opts = set(sys.argv[2:])
 todo, usar_qwen, guardar = "--todo" in opts, "--qwen" in opts, "--no-guardar" not in opts
-estado_p = os.path.join(raiz, "servidor/datos/vigilar.json")
+# (fuera de servidor/datos: ahí escribe el contenedor, y esto lo hace root)
+estado_p = os.path.join(raiz, "servidor/vigilar.json")
 try:
-    estado = json.load(open(estado_p))
+    estado = json.load(open(estado_p if os.path.exists(estado_p) else os.path.join(raiz, "servidor/datos/vigilar.json")))
 except Exception:
     estado = {}
 out = []
@@ -31,6 +32,24 @@ def sh(cmd):
         return subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120).stdout
     except Exception as e:
         return f"(no se pudo: {e})"
+
+def pregunta(texto):
+    try:
+        return subprocess.run(["/root/qwen/preguntar.sh", texto], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=120).stdout
+    except Exception as e:
+        return f"(no se pudo: {e})"
+
+def leer(ruta, tope=50_000_000):
+    """Un registro subido (en claro o en zip). Lo escribe el contenedor: ni enlaces ni zips sin fin."""
+    fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError("no es un archivo")
+        datos = f.read(tope)
+    if datos[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(datos)) as z, z.open(z.namelist()[0]) as g:
+            datos = g.read(tope)
+    return datos
 
 ahora = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 p(f"# Vigilancia de Puente · {ahora}")
@@ -68,9 +87,8 @@ for d in sorted(glob.glob(f"{raiz}/servidor/registros/*/")):
     dev = os.path.basename(d.rstrip("/"))
     v = None
     try:
-        with open(os.path.join(d, "puente.log"), "rb") as f:
-            m = re.search(rb"(?m)^\d{4}-\S+ +INFO Puente v[\d.]+\.(\d+)", f.read(20000))
-            v = int(m.group(1)) if m else None
+        m = re.search(rb"(?m)^\d{4}-\S+ +INFO Puente v[\d.]+\.(\d+)", leer(os.path.join(d, "puente.log"))[:20000])
+        v = int(m.group(1)) if m else None
     except Exception:
         pass
     edad = ""
@@ -108,7 +126,7 @@ for d in sorted(glob.glob(f"{raiz}/servidor/registros/*/")):
         desde = "" if todo else estado.get(clave, "")
         ultimo = desde
         try:
-            datos = open(f, "rb").read().replace(b"\x00", b"").decode("utf-8", "replace")
+            datos = leer(f).replace(b"\x00", b"").decode("utf-8", "replace")
         except Exception:
             continue
         for l in datos.splitlines():
@@ -139,8 +157,9 @@ orden = sorted(grupos.items(), key=lambda kv: (kv[0][0] != "ERROR" and kv[0][0] 
 for (nivel, _), g in orden[:40]:
     p(f"- **{nivel}** ×{g['n']} · {', '.join(sorted(g['pcs']))} · último {g['hora'][11:19]}\n  `{g['ej'][:220]}`")
     if usar_qwen:
-        r = sh("/root/qwen/preguntar.sh " + json.dumps(
-            "Eres un ingeniero de Windows. En 2 frases en español: qué significa este error de un programa de streaming de juegos (Rust, D3D11, FFmpeg, WinRT) y si es grave. No inventes código.\n\n" + g["ej"][:400]))
+        # (sin shell: el texto sale de un registro que sube otro PC)
+        r = pregunta(
+            "Eres un ingeniero de Windows. En 2 frases en español: qué significa este error de un programa de streaming de juegos (Rust, D3D11, FFmpeg, WinRT) y si es grave. No inventes código.\n\n" + g["ej"][:400])
         p("  > Qwen: " + " ".join(r.split())[:400])
 
 informe = "\n".join(out)

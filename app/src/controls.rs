@@ -381,11 +381,6 @@ pub fn outputs() -> Vec<(Out, &'static str, &'static str)> {
     ]
 }
 
-/// Botones remapeables del mando: (bit, nombre).
-pub fn pad_buttons() -> Vec<(u32, &'static str)> {
-    vec![(A, "A"), (B, "B"), (X, "X"), (Y, "Y"), (LB, "LB"), (RB, "RB"), (LT, "LT"), (RT, "RT"), (START, "Start"), (BACK, "Back"), (LS, "LS"), (RS, "RS"), (UP, "↑"), (DOWN, "↓"), (LEFT, "←"), (RIGHT, "→")]
-}
-
 /// Nombre de una tecla (scancode del teclado español/estándar) o botón del ratón.
 pub fn key_name(sc: u16) -> String {
     if sc >= MOUSE {

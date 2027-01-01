@@ -157,6 +157,7 @@ impl App {
                 ["cancelshutdown"] => backend::wake_cancel_shutdown(),
                 ["tickets"] => {
                     self.screen = Screen::Settings(6);
+                    self.p5_tickets_open = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }

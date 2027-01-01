@@ -352,7 +352,6 @@ impl App {
         use super::p5::accesos::{Action, Cell, MRow, Person};
         let ctx = ui.ctx().clone();
         let t = |es: &str, en: &str| if super::p5::en() { en.to_string() } else { es.to_string() };
-        const SCHED: [Option<(u8, u8)>; 5] = [None, Some((17, 21)), Some((16, 22)), Some((18, 23)), Some((10, 22))];
         const LIMIT: [Option<u32>; 7] = [None, Some(30), Some(60), Some(90), Some(120), Some(180), Some(240)];
         let keys = ["enter", "ask", "multi", "multi_max", "schedule", "limit", "games", "desktop", "locked", "power", "clipboard", "files"];
         let levels = [self.prof.access.mine.clone(), self.prof.access.friends.clone(), self.prof.access.guests.clone()];

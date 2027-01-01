@@ -402,11 +402,46 @@ fn quick_markers(dir: &Path) -> bool {
     false
 }
 
-const SKIP_DIRS: [&str; 26] = [
+const SKIP_DIRS: [&str; 27] = [
     "windows", "users", "programdata", "$recycle.bin", "system volume information", "recovery", "perflogs", "windowsapps", "modifiablewindowsapps", "steam",
     "steamlibrary", "xboxgames", "common files", "internet explorer", "windows defender", "windows nt", "msbuild", "reference assemblies", "nvidia corporation",
-    "amd", "intel", "microsoft", "dotnet", "puente", "node_modules", "appdata",
+    "amd", "intel", "microsoft", "dotnet", "puente", "bridge;gate", "node_modules", "appdata",
 ];
+
+/// ¿Está en la carpeta de los archivos recibidos? Nada de ahí es un juego de la biblioteca: quien
+/// puede mandar archivos podría abrirse así su propio programa (los añadidos a mano sí valen).
+fn is_received(p: &Path) -> bool {
+    let (p, d) = (p.to_string_lossy().to_lowercase(), crate::host::downloads_dir().to_string_lossy().to_lowercase());
+    p.starts_with(&d) || p.contains("\\downloads\\bridge;gate\\")
+}
+
+/// Carpetas de todo un poco (la raíz de un disco, Descargas, Escritorio…): un juego suelto ahí es
+/// solo su .exe, no lo demás que haya al lado.
+fn shared_folder(d: &Path) -> bool {
+    if d.file_name().is_none() {
+        return true;
+    }
+    let same = |a: &Path| a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(d.to_string_lossy().trim_end_matches('\\'));
+    for k in ["USERPROFILE", "OneDrive", "PUBLIC"] {
+        let Some(p) = std::env::var_os(k).map(PathBuf::from) else { continue };
+        if same(&p) || ["Desktop", "Escritorio", "Downloads", "Descargas", "Documents", "Documentos", "Games", "Juegos"].iter().any(|s| same(&p.join(s))) {
+            return true;
+        }
+    }
+    ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA"].iter().filter_map(|k| std::env::var_os(k).map(PathBuf::from)).any(|p| same(&p))
+}
+
+/// Lo que se sigue de un juego abierto con `exe`: su carpeta, o solo el .exe si está en una común.
+fn tracked(dir: PathBuf, exe: &Path) -> PathBuf {
+    if shared_folder(&dir) { exe.to_path_buf() } else { dir }
+}
+
+/// ¿Es `exe` (en minúsculas) de lo que se sigue: esa carpeta o ese mismo .exe?
+fn belongs(dir: &Path, exe: &str) -> bool {
+    let d = dir.to_string_lossy().to_lowercase();
+    let d = d.trim_end_matches('\\');
+    exe.strip_prefix(d).is_some_and(|r| r.is_empty() || r.starts_with('\\'))
+}
 
 /// Recorre un árbol buscando juegos: carpetas con marcadores de motor, o (dentro de una carpeta
 /// "Juegos"/"Games") cualquier carpeta con un .exe de juego.
@@ -545,7 +580,7 @@ fn in_system_dir(p: &Path) -> bool {
 }
 
 fn exe_entry(exe: PathBuf, name: Option<String>) -> Option<Entry> {
-    if !exe.is_file() || in_system_dir(&exe) {
+    if !exe.is_file() || in_system_dir(&exe) || is_received(&exe) {
         return None;
     }
     let dir = game_root(&exe)?;
@@ -557,8 +592,8 @@ fn exe_entry(exe: PathBuf, name: Option<String>) -> Option<Entry> {
     }
     Some(Entry {
         game: Game { id: format!("otros:{}", short_hash(&dir.to_string_lossy())), name, source: "Otros".into(), ..Default::default() },
+        dir: Some(tracked(dir, &exe)),
         launch: Launch::Exe { path: exe, args: String::new() },
-        dir: Some(dir),
     })
 }
 
@@ -723,7 +758,7 @@ fn custom() -> Vec<Entry> {
             let path = PathBuf::from(&c.exe);
             Entry {
                 game: Game { id: custom_id(&c.exe), name: c.name, source: "Personalizado".into(), ..Default::default() },
-                dir: path.parent().map(Path::to_path_buf),
+                dir: path.parent().map(|d| tracked(d.to_path_buf(), &path)),
                 launch: Launch::Exe { path, args: c.args },
             }
         })
@@ -739,7 +774,7 @@ fn emulators() -> Vec<Entry> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let mut exes: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
-        if emu::by_exe(&p).is_some() && p.exists() && !exes.iter().any(|x| x.eq(&p)) {
+        if emu::by_exe(&p).is_some() && p.exists() && !is_received(&p) && !exes.iter().any(|x| x.eq(&p)) {
             exes.push(p);
         }
     };
@@ -1002,7 +1037,7 @@ fn scan(old: Option<u32>) -> Cache {
     let mut all: Vec<Entry> = Vec::new();
     for (k, part) in [custom(), emulators(), steam(), epic(), gog(), ubisoft(), xbox(), uninstall(), shortcuts(), loose_folders(), game_config_store()].into_iter().enumerate() {
         // (los añadidos a mano —k == 0— se respetan aunque parezcan programas)
-        let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists()) && (k == 0 || !not_a_game(&e.game.name))).collect();
+        let part: Vec<Entry> = part.into_iter().filter(|e| e.dir.as_ref().is_none_or(|d| d.exists()) && (k == 0 || !not_a_game(&e.game.name) && !e.dir.as_deref().is_some_and(is_received))).collect();
         add_unique(&mut all, part);
     }
     tracing::debug!("biblioteca escaneada en {} ms", t.elapsed().as_millis());
@@ -1228,15 +1263,11 @@ pub fn running_games() -> Vec<Game> {
     let mut out: Vec<Game> = Vec::new();
     for e in entries().1 {
         let Some(dir) = e.dir.as_ref() else { continue };
-        let mut prefix = dir.to_string_lossy().to_lowercase();
         // (carpetas demasiado generales darían falsos positivos)
-        if prefix.matches('\\').count() < 2 {
+        if dir.to_string_lossy().matches('\\').count() < 2 && dir.extension().is_none() {
             continue;
         }
-        if !prefix.ends_with('\\') {
-            prefix.push('\\');
-        }
-        if procs.iter().any(|p| p.starts_with(&prefix)) && !out.iter().any(|g| g.id == e.game.id) {
+        if procs.iter().any(|p| belongs(dir, p)) && !out.iter().any(|g| g.id == e.game.id) {
             out.push(e.game);
         }
     }
@@ -1507,16 +1538,10 @@ fn exe_file(path: &str) -> String {
 
 /// Procesos del juego: los de su carpeta y los de fuera ya reconocidos como suyos.
 fn pids_of(dir: Option<&Path>, extra: &[(u32, String)]) -> Vec<u32> {
-    let prefix = dir.map(|d| {
-        let mut p = d.to_string_lossy().to_lowercase();
-        if !p.ends_with('\\') {
-            p.push('\\');
-        }
-        p
-    });
+    let me = std::process::id();
     processes()
         .into_iter()
-        .filter(|(pid, p)| extra.iter().any(|(e, ep)| e == pid && ep == p) || prefix.as_ref().is_some_and(|x| p.to_lowercase().starts_with(x.as_str())))
+        .filter(|(pid, p)| *pid != me && (extra.iter().any(|(e, ep)| e == pid && ep == p) || dir.is_some_and(|d| belongs(d, &p.to_lowercase()))))
         .map(|(pid, _)| pid)
         .collect()
 }
@@ -1793,6 +1818,11 @@ pub fn ensure_game_focus() {
         return;
     }
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // (lo normal: ya está delante. Buscarlo recorre todos los procesos, y esto corre en el hilo que
+    // atiende el teclado y los mandos)
+    if game_window_cached().0.is_some_and(|h| h == unsafe { GetForegroundWindow() }) {
+        return;
+    }
     let wins = {
         let st = STATE.lock().unwrap();
         let Some(r) = st.running.as_ref() else { return };
@@ -2041,13 +2071,7 @@ fn foreground_game() -> Option<Entry> {
         String::from_utf16_lossy(&buf[..n as usize]).to_lowercase()
     };
     let (_, all) = entries();
-    let inside = |d: &Path| {
-        let mut p = d.to_string_lossy().to_lowercase();
-        if !p.ends_with('\\') {
-            p.push('\\');
-        }
-        p.len() > 10 && exe.starts_with(&p)
-    };
+    let inside = |d: &Path| d.as_os_str().len() >= 10 && belongs(d, &exe);
     // (solo si es de un único juego: la carpeta de un emulador sirve para varios)
     let mut found = all.into_iter().filter(|e| e.dir.as_deref().is_some_and(inside));
     let (Some(e), None) = (found.next(), found.next()) else { return None };
@@ -2185,7 +2209,8 @@ pub fn game_window_cached() -> (Option<HWND>, bool) {
 }
 
 pub fn game_minimized() -> bool {
-    game_window().is_none() && minimized_game_window().is_some()
+    let (h, min) = game_window_cached();
+    h.is_none() && min
 }
 
 /// ¿Está el juego en marcha en primer plano? (para remapear las teclas del dueño solo en el juego)
@@ -2204,7 +2229,8 @@ pub fn overlay_rect() -> Option<(i32, i32, i32, i32)> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe {
-        if let Some(h) = game_window() {
+        // (se pregunta en cada fotograma: buscarla recorre todos los procesos)
+        if let Some(h) = game_window_cached().0 {
             // (la zona de dentro del juego: con GetWindowRect entraban la barra de título y los bordes
             // invisibles de Windows, y el overlay y su foto quedaban desplazados)
             let mut r = RECT::default();

@@ -21,9 +21,29 @@ pub struct StreamingMode {
 const WIFI_SUB: windows::core::GUID = windows::core::GUID::from_u128(0x19cbb8fa_5279_450e_9fac_8a3d5fedd0c1);
 const WIFI_SAVE: windows::core::GUID = windows::core::GUID::from_u128(0x12bbebe6_58d6_4636_95bb_3217ef867c1a);
 
+/// Lo que había, apuntado mientras está cambiado: si Puente muere a mitad, la próxima vez se
+/// devuelve (si no, quedaba quitado para siempre y el portátil gastaba más batería).
+fn saved_file() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Puente").join("wifi_energia.txt"))
+}
+
+fn restore_left() {
+    let Some(f) = saved_file() else { return };
+    let Ok(t) = std::fs::read_to_string(&f) else { return };
+    let v: Vec<&str> = t.split_whitespace().collect();
+    if let [g, ac, dc] = v[..]
+        && let (Ok(g), Ok(ac), Ok(dc)) = (u128::from_str_radix(g, 16), ac.parse(), dc.parse())
+    {
+        info!("Wi-Fi: se devuelve el ahorro de energía que quitó una sesión que no acabó bien (corriente {ac}, batería {dc})");
+        power_restore((windows::core::GUID::from_u128(g), ac, dc));
+    }
+    let _ = std::fs::remove_file(f);
+}
+
 /// Pone la Wi-Fi a máximo rendimiento en el plan activo; devuelve lo que había para dejarlo igual.
 fn power_max() -> Option<(windows::core::GUID, u32, u32)> {
     use windows::Win32::System::Power::*;
+    restore_left();
     unsafe {
         let mut p: *mut windows::core::GUID = std::ptr::null_mut();
         if PowerGetActiveScheme(None, &mut p).0 != 0 || p.is_null() {
@@ -42,6 +62,9 @@ fn power_max() -> Option<(windows::core::GUID, u32, u32)> {
             info!("Wi-Fi: el plan de energía ya la tiene a máximo rendimiento");
             return None;
         }
+        if let Some(f) = saved_file() {
+            let _ = std::fs::write(f, format!("{:032x} {ac} {dc}", scheme.to_u128()));
+        }
         let _ = PowerWriteACValueIndex(None, &scheme, Some(&WIFI_SUB), Some(&WIFI_SAVE), 0);
         let _ = PowerWriteDCValueIndex(None, &scheme, Some(&WIFI_SUB), Some(&WIFI_SAVE), 0);
         let r = PowerSetActiveScheme(None, Some(&scheme));
@@ -55,7 +78,18 @@ fn power_restore((scheme, ac, dc): (windows::core::GUID, u32, u32)) {
     unsafe {
         let _ = PowerWriteACValueIndex(None, &scheme, Some(&WIFI_SUB), Some(&WIFI_SAVE), ac);
         let _ = PowerWriteDCValueIndex(None, &scheme, Some(&WIFI_SUB), Some(&WIFI_SAVE), dc);
-        let _ = PowerSetActiveScheme(None, Some(&scheme));
+        // (volver a activarlo aplica el cambio; si entretanto se ha elegido otro plan, ese se queda)
+        let mut p: *mut windows::core::GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).0 == 0 && !p.is_null() {
+            let now = *p;
+            let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(p as _)));
+            if now == scheme {
+                let _ = PowerSetActiveScheme(None, Some(&scheme));
+            }
+        }
+    }
+    if let Some(f) = saved_file() {
+        let _ = std::fs::remove_file(f);
     }
 }
 

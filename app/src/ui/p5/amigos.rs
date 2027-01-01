@@ -159,7 +159,7 @@ impl Amigos {
             }
             text_rot_scaled(p, cc, g, -8.0, Color32::from_rgb(0x15, 0x15, 0x18), k);
         }
-        if !reduce_motion() {
+        if !reduce_motion() && ctx.input(|i| i.focused) {
             ctx.request_repaint();
         }
     }

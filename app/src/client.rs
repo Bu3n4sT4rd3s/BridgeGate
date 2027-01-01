@@ -287,9 +287,7 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
         "chat_toggle" => {
             let on = !CHAT_LAYER.load(Ordering::SeqCst);
             CHAT_LAYER.store(on, Ordering::SeqCst);
-            let mut p = crate::profile::profile();
-            p.chat_overlay = on;
-            let _ = crate::profile::save_profile(&p);
+            crate::profile::change(move |p| p.chat_overlay = on);
             flash(if on { "💬 Chat sobre el vídeo: sí" } else { "💬 Chat sobre el vídeo: no" });
         }
         "players" => *PLAYERS_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_secs(5)),
@@ -367,19 +365,21 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
             if game.is_empty() {
                 flash("No hay ningún juego abierto");
             } else {
-                let mut p = crate::profile::profile();
+                let p = crate::profile::profile();
                 let next = match p.game_quality.get(&game).copied().unwrap_or_default() {
                     Kind::Auto => Kind::Competitive,
                     Kind::Competitive => Kind::Normal,
                     Kind::Normal => Kind::Calm,
                     Kind::Calm => Kind::Auto,
                 };
-                if next == Kind::Auto {
-                    p.game_quality.remove(&game);
-                } else {
-                    p.game_quality.insert(game.clone(), next);
-                }
-                let _ = crate::profile::save_profile(&p);
+                let name = game.clone();
+                crate::profile::change(move |p| {
+                    if next == Kind::Auto {
+                        p.game_quality.remove(&name);
+                    } else {
+                        p.game_quality.insert(name.clone(), next);
+                    }
+                });
                 flash(format!("Calidad de «{game}»: {}", match next {
                     Kind::Auto => "automática",
                     Kind::Competitive => "competitivo",
@@ -389,10 +389,9 @@ fn run_action(hwnd: HWND, st: &mut InputState, action: &str) {
             }
         }
         "battery" => {
-            let mut p = crate::profile::profile();
-            p.battery_saver = !p.battery_saver;
-            let _ = crate::profile::save_profile(&p);
-            flash(if p.battery_saver { "🔋 Ahorro con batería: sí" } else { "🔋 Ahorro con batería: no" });
+            let on = !crate::profile::profile().battery_saver;
+            crate::profile::change(move |p| p.battery_saver = on);
+            flash(if on { "🔋 Ahorro con batería: sí" } else { "🔋 Ahorro con batería: no" });
         }
         "mic" => {
             let on = !MIC_ON.load(Ordering::SeqCst);
@@ -519,10 +518,8 @@ pub fn stats_overlay() -> bool {
 
 pub fn set_stats_overlay(on: bool) {
     STATS_ON.store(on, Ordering::SeqCst);
-    let mut p = crate::profile::profile();
-    if p.stats_overlay != on {
-        p.stats_overlay = on;
-        let _ = crate::profile::save_profile(&p);
+    if crate::profile::profile().stats_overlay != on {
+        crate::profile::change(move |p| p.stats_overlay = on);
     }
 }
 
@@ -662,6 +659,9 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         set_layers(p.chat_overlay, p.role_badge);
     }
     reload_shortcuts();
+    // (el rato entre dos conexiones no es un tirón)
+    LAST_PRESENT_US.store(0, Ordering::Relaxed);
+    ARR_LAST_US.store(0, Ordering::Relaxed);
     INPUT_PAUSED.store(false, Ordering::SeqCst);
     LOW_QUALITY.store(false, Ordering::SeqCst);
     crate::win::vproc::ZOOM.store(100, Ordering::SeqCst);
@@ -843,6 +843,7 @@ pub fn run(args: ClientArgs, conn: Connected, ui: Option<crate::library::UiLink>
         std::thread::Builder::new().name("render".into()).spawn(move || {
             if let Err(e) = render_loop(HWND(hwnd_raw as *mut _), rrx, stats, running) {
                 error!("render: {e:#}");
+                picture_lost();
             }
         })?
     };
@@ -926,6 +927,12 @@ fn net_loop(
     let mut files = crate::archivos::Envios::default();
     let mut covers = CoverFetcher::default();
     let mut video_shown = shared.is_none();
+    // (si el otro PC no llega a mandar nada, también es una conexión perdida: 20 s para lo primero)
+    stats.last_rx_us.store(win::now_us() + 10_000_000, Ordering::Relaxed);
+    // A quién he pedido invitar hace poco: solo esas invitaciones se mandan en mi nombre.
+    let mut inviting: Vec<(String, Instant)> = Vec::new();
+    let mut chores_at = Instant::now();
+    let mut error_lines = 0u32;
     let hello_json = serde_json::to_vec(&hello)?;
     let mut out = Vec::with_capacity(net::MAX_DATAGRAM);
     let mut buf = vec![0u8; 2048];
@@ -1034,8 +1041,10 @@ fn net_loop(
 
         // Biblioteca, órdenes de juego, perfil y «desconectar»: aunque el vídeo no haya arrancado
         // (p. ej. si el PC2 no puede capturar), para poder elegir juego o salir.
-        {
+        // (cada 2 ms, como cuando no llega nada: no con cada paquete)
+        if chores_at.elapsed() >= Duration::from_millis(2) {
             let now = Instant::now();
+            chores_at = now;
             if profile_sent.0 < 2 && now - profile_sent.1 > Duration::from_secs(if profile_sent.0 == 0 { 1 } else { 3 }) {
                 for p in crate::profile::my_profile_packets() {
                     tx.lock().unwrap().seal(kind::PROFILE, &p, &mut out);
@@ -1048,6 +1057,7 @@ fn net_loop(
                 let _ = sock.send(&out);
             }
             for rc in std::mem::take(&mut *ROOM_OUT.lock().unwrap()) {
+                note_invite(&rc, &mut inviting);
                 let p = serde_json::to_vec(&rc).unwrap_or_default();
                 if !orders.push(kind::ROOM_CMD, &p) {
                     tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
@@ -1079,6 +1089,7 @@ fn net_loop(
                     continue;
                 }
                 if let crate::library::Cmd::Room(rc) = &c {
+                    note_invite(rc, &mut inviting);
                     let p = serde_json::to_vec(rc).unwrap_or_default();
                     if !orders.push(kind::ROOM_CMD, &p) {
                         tx.lock().unwrap().seal(kind::ROOM_CMD, &p, &mut out);
@@ -1199,7 +1210,7 @@ fn net_loop(
                     g.quit = true;
                 }
                 // Sin noticias del otro PC en 10 s: conexión perdida (la ventana de Puente reconecta).
-                if win::now_us().saturating_sub(stats.last_rx_us.load(Ordering::Relaxed)) > 10_000_000 && stats.last_rx_us.load(Ordering::Relaxed) > 0 {
+                if win::now_us().saturating_sub(stats.last_rx_us.load(Ordering::Relaxed)) > 10_000_000 {
                     let mut g = sh.lock().unwrap();
                     if !g.quit {
                         warn!("sin noticias del otro PC en 10 s: conexión perdida");
@@ -1271,11 +1282,13 @@ fn net_loop(
             continue;
         }
         let (k, payload) = if group_pkt {
-            if !from_link {
-                relay.forward(&buf[..n]);
-            }
+            // (se reenvía tal cual llegó, pero solo si es auténtico; descifrarlo lo cambia en el sitio)
+            let copy = (!from_link && relay.serving()).then(|| buf[..n].to_vec());
             let max = relay.g_max_seq;
             let Some((seq, p)) = relay.open(&mut buf[..n]) else { continue };
+            if let Some(c) = copy {
+                relay.forward(&c);
+            }
             // (cambia de dónde llega el vídeo: se empieza de cero con un keyframe)
             if from_link && relay.arrived() {
                 info!("reenvío: el vídeo llega ahora por el otro invitado");
@@ -1289,6 +1302,10 @@ fn net_loop(
                     sec_lost += gap as u64;
                 }
                 relay.g_max_seq = seq;
+            } else {
+                // (llega tarde, no se había perdido)
+                fb_lost = fb_lost.saturating_sub(1);
+                sec_lost = sec_lost.saturating_sub(1);
             }
             (kind::VIDEO, p)
         } else {
@@ -1311,6 +1328,10 @@ fn net_loop(
                     sec_lost += gap as u64;
                 }
                 max_seq = seq;
+            } else {
+                // (llega tarde, no se había perdido)
+                fb_lost = fb_lost.saturating_sub(1);
+                sec_lost = sec_lost.saturating_sub(1);
             }
             // (con el vídeo llegando por otro invitado, el directo que aún quede se ignora)
             if k == kind::VIDEO && relay.via_link() {
@@ -1507,7 +1528,7 @@ fn net_loop(
                     *g.voice_rx.entry(from).or_default() += 1;
                     g.muted_local.contains(&from)
                 });
-                if !muted {
+                if !muted && (voices.len() < 16 || voices.contains_key(&from)) {
                     voices.entry(from).or_insert_with(|| crate::win::audio::Player::spawn(crate::win::audio::Target::Speakers)).push(&payload[4..]);
                 }
             }
@@ -1517,6 +1538,11 @@ fn net_loop(
                         // el PC2 dio la invitación: se la mando a mi amigo por mi usuario
                         Some("invite") => {
                             let to = v["to"].as_str().unwrap_or("").to_string();
+                            let join = v["join"].as_str().unwrap_or("");
+                            if !invite_ok(&inviting, &to, join, &peer_key) {
+                                warn!("el otro PC manda una invitación que no he pedido: no se envía");
+                                continue;
+                            }
                             crate::account::send(puente_proto::AccReq::Invite { to, token: v["token"].as_str().unwrap_or("").into(), json: v["join"].as_str().unwrap_or("").into() });
                         }
                         Some("code") => {
@@ -1609,9 +1635,10 @@ fn net_loop(
                 let _ = rumble_tx.send([payload[0], sc(payload[1]), sc(payload[2])]);
             }
             kind::ERROR => {
-                let msg = String::from_utf8_lossy(payload).into_owned();
+                let msg: String = String::from_utf8_lossy(payload).chars().filter(|c| !c.is_control()).take(600).collect();
                 let mut cur = stats.host_error.lock().unwrap();
-                if cur.as_deref() != Some(msg.as_str()) {
+                if cur.as_deref() != Some(msg.as_str()) && error_lines < 100 {
+                    error_lines += 1;
                     error!("error en el host: {msg}");
                     *cur = Some(msg);
                 }
@@ -1656,6 +1683,8 @@ struct CoverFetcher {
     /// (id, desde cuándo, intentos)
     current: Option<(String, Instant, u32)>,
     failed: HashSet<String>,
+    /// Pedidas alguna vez: las demás no se guardan.
+    asked: HashSet<String>,
 }
 
 fn cover_cache(id: &str) -> Option<std::path::PathBuf> {
@@ -1695,6 +1724,7 @@ impl CoverFetcher {
                 continue;
             }
             self.current = Some((game.id.clone(), now, 1));
+            self.asked.insert(game.id.clone());
             return Some(game.id.clone());
         }
         None
@@ -1705,6 +1735,9 @@ impl CoverFetcher {
             crate::library::Blob::Done(id, d) => (id, Some(d)),
             crate::library::Blob::Missing(id) => (id, None),
         };
+        if !self.asked.contains(&id) {
+            return;
+        }
         if let (Some(d), Some(p)) = (&data, cover_cache(&id)) {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -1716,6 +1749,35 @@ impl CoverFetcher {
         }
         sh.lock().unwrap().covers.insert(id, data);
     }
+}
+
+/// No se puede enseñar la imagen (sin decodificador, o la gráfica se ha reiniciado): volver a
+/// conectar lo crea todo de nuevo. Una vez por minuto, para no hacerlo en bucle.
+fn picture_lost() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut g = LAST.lock().unwrap();
+    if g.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+        *g = Some(Instant::now());
+        warn!("no se puede pintar la imagen: se vuelve a conectar");
+        RECONNECT_REQ.store(true, Ordering::SeqCst);
+    }
+}
+
+fn note_invite(rc: &crate::room::RoomCmd, inviting: &mut Vec<(String, Instant)>) {
+    if let crate::room::RoomCmd::Invite { to, .. } = rc {
+        inviting.retain(|(_, t)| t.elapsed() < INVITE_WAIT);
+        inviting.push((to.to_lowercase(), Instant::now()));
+    }
+}
+
+/// Lo que tarda como mucho el PC2 en contestar con la invitación pedida.
+const INVITE_WAIT: Duration = Duration::from_secs(30);
+
+/// ¿Se manda esta invitación a mi amigo? Solo si la acabo de pedir y es para entrar en el PC al que
+/// estoy conectado.
+fn invite_ok(inviting: &[(String, Instant)], to: &str, join: &str, peer_key: &str) -> bool {
+    let asked = inviting.iter().any(|(n, t)| *n == to.to_lowercase() && t.elapsed() < INVITE_WAIT);
+    asked && serde_json::from_str::<crate::account::JoinInfo>(join).is_ok_and(|j| j.noise == peer_key)
 }
 
 /// Tras perder vídeo: pide al host recuperar sin keyframe (RFI) o un keyframe, sin saturar.
@@ -1924,8 +1986,15 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
     let (mut iv_us, mut prev_cap) = (33_000u64, 0u64);
 
     let mut awake = Awake::default();
+    // Fallos seguidos al decodificar o pintar: el último aviso, y desde cuándo no sale ninguna.
+    let (mut bad_at, mut bad_since): (Option<Instant>, Option<Instant>) = (None, None);
     while running.load(Ordering::Relaxed) {
         awake.tick(hwnd, SHOWN_US.load(Ordering::Relaxed));
+        if bad_since.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
+            // (p. ej. Windows ha reiniciado la gráfica: lo de antes ya no sirve, hay que empezar de nuevo)
+            bad_since = None;
+            picture_lost();
+        }
         let now = win::now_us().max(0) as u64;
         let guess_on = GUESS.load(Ordering::Relaxed) && skel_dec.is_some() && !SKEL_OFF.load(Ordering::Relaxed) && real_detail && guesses < 3;
         let guess_at = guess_on.then(|| real_us + iv_us * (guesses as u64 + 1) + iv_us / 2);
@@ -2017,7 +2086,13 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
                     let out = match dec.decode(&f.data) {
                         Ok(o) => o,
                         Err(e) => {
-                            warn!("{e:#}");
+                            // (lo siguiente se apoya en esta: se pide una entera, como mucho cada segundo)
+                            if bad_at.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(1)) {
+                                bad_at = Some(Instant::now());
+                                warn!("{e:#}: se pide una imagen completa");
+                                FIX_IMAGE.store(true, Ordering::SeqCst);
+                            }
+                            bad_since.get_or_insert_with(Instant::now);
                             continue;
                         }
                     };
@@ -2069,7 +2144,7 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
         // ¿el detalle no ha llegado a tiempo? el esqueleto
         if let Some(cap) = presenter.due(win::now_us().max(0) as u64)
             && let Some((c, img)) = skel_img.as_ref()
-            && *c == cap
+            && *c >= cap
             && !OPENING.load(Ordering::SeqCst)
             && !SKEL_OFF.load(Ordering::Relaxed)
         {
@@ -2084,11 +2159,18 @@ fn render_loop(hwnd: HWND, rx: mpsc::Receiver<RenderMsg>, stats: Arc<Stats>, run
             match img {
                 Some(f) => match renderer.render_detail(f.get(), cap) {
                     Ok(()) => {
+                        bad_since = None;
                         painted_cap = painted_cap.max(cap);
                         (real_us, real_detail, guesses) = (win::now_us().max(0) as u64, true, 0);
                         presented(&stats, cap, tr)
                     }
-                    Err(e) => warn!("render: {e:#}"),
+                    Err(e) => {
+                        bad_since.get_or_insert_with(Instant::now);
+                        if bad_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                            bad_at = Some(Instant::now());
+                            warn!("render: {e:#}");
+                        }
+                    }
                 },
                 None => {
                     if let Some((c, img)) = skel_img.as_ref().filter(|(c, _)| *c >= cap) {
@@ -2295,24 +2377,6 @@ fn toggle_fullscreen(hwnd: HWND) {
     }
 }
 
-const SC_CTRL: [u16; 2] = [0x1d, 0x11d];
-const SC_ALT: [u16; 2] = [0x38, 0x138];
-const SC_SHIFT: [u16; 2] = [0x2a, 0x36];
-const SC_Z: u16 = 0x2c;
-const SC_F: u16 = 0x21;
-const SC_Q: u16 = 0x10;
-const SC_M: u16 = 0x32;
-const SC_S: u16 = 0x1f;
-const SC_A: u16 = 0x1e;
-const SC_V: u16 = 0x2f;
-const SC_N: u16 = 0x31;
-const SC_K: u16 = 0x25;
-const SC_O: u16 = 0x18;
-const SC_P: u16 = 0x19;
-const SC_G: u16 = 0x22;
-const SC_B: u16 = 0x30;
-const SC_I: u16 = 0x17;
-const SC_T: u16 = 0x14;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
@@ -2345,12 +2409,6 @@ static OPENING: AtomicBool = AtomicBool::new(false);
 static LOAD_T0: Mutex<Option<Instant>> = Mutex::new(None);
 /// La O del atajo está pulsada (para no contar la repetición).
 static O_DOWN: AtomicBool = AtomicBool::new(false);
-
-/// ¿Ctrl y Mayús pulsadas ahora mismo? (estado real del teclado, no el de esta ventana)
-fn mods_ctrl_shift() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
-    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 && (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
-}
 
 /// Avisa a la ventana de Puente (evento con nombre).
 pub fn signal_event(name: windows::core::PCWSTR) {
@@ -2400,22 +2458,6 @@ pub fn video_client_rect() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// Monitor donde está la ventana de vídeo: (x, y, ancho, alto) en píxeles.
-pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
-    let h = STREAM_HWND.load(Ordering::SeqCst);
-    if h == 0 {
-        return None;
-    }
-    unsafe {
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromWindow(HWND(h as *mut _), MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-            return None;
-        }
-        let r = mi.rcMonitor;
-        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
-    }
-}
-
 /// Volver al juego: la ventana de vídeo al frente y con el control.
 /// El vídeo delante ya (desde el hilo de la interfaz, antes de ocultar el overlay).
 pub fn focus_video_now() {
@@ -2435,13 +2477,6 @@ pub fn focus_video() {
             let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_FOCUS, WPARAM(0), LPARAM(0));
         }
     }
-}
-const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
-const SC_0: u16 = 0x0b;
-
-fn combo_held(st: &InputState) -> bool {
-    let any = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
-    any(SC_CTRL) && any(SC_ALT) && any(SC_SHIFT)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -3250,6 +3285,17 @@ pub fn set_stream_muted(on: bool) {
 /// Mandar el micrófono al otro PC.
 pub fn mic() -> bool {
     MIC_ON.load(Ordering::SeqCst)
+}
+
+/// Se empieza con otro PC: nada de lo que se hizo o quedó pendiente con el anterior (micrófono
+/// abierto, mensajes sin mandar, quién había en la sala).
+pub fn forget_session() {
+    MIC_ON.store(false, Ordering::SeqCst);
+    VOICE_ON.store(false, Ordering::SeqCst);
+    ROOM_OUT.lock().unwrap().clear();
+    CHAT_OUT.lock().unwrap().clear();
+    *ROOM_LAST.lock().unwrap() = None;
+    crate::clip::forget();
 }
 
 pub fn set_mic(on: bool) {

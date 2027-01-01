@@ -6,6 +6,8 @@
 //! Anota en el archivo del primer argumento:
 //!   K <vk>  tecla pulsada · C <botón>  clic · M <dx> <dy>  movimiento (raw input) · F  primer frame
 
+#![windows_subsystem = "windows"] // (con consola, su ventana negra tapaba la del juego)
+
 #[cfg(not(windows))]
 fn main() {}
 

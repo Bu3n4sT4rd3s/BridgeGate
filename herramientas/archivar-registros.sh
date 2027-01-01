@@ -5,7 +5,7 @@
 # («  | …»): todo eso se une aquí. Se borra lo de más de 14 días. Lo lanza cron cada minuto.
 RAIZ="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 python3 - "$RAIZ" <<'PY'
-import glob, io, os, re, sys, zipfile
+import glob, io, os, re, stat, sys, zipfile
 raiz = sys.argv[1]
 HORA = re.compile(rb"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)\.")
 
@@ -22,24 +22,37 @@ def une(destino, lineas):
             f.write(b"\n".join(resto) + b"\n")
     return True
 
-for f in glob.glob(os.path.join(raiz, "servidor/registros/*/*.log")):
+TOPE = 50_000_000  # (un zip de 1 MB puede abrirse en varios GB)
+
+def leer(f):
+    """(datos, mtime). Esas carpetas las escribe el contenedor y esto corre como root: no se sigue
+    ningún enlace (ni la carpeta ni el archivo) y no se escribe nada en ellas."""
+    d = os.open(os.path.dirname(f), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        datos = open(f, "rb").read()
-        if datos[:2] == b"PK":
-            with zipfile.ZipFile(io.BytesIO(datos)) as z:
-                datos = z.read(z.namelist()[0])
-            # (en el mismo archivo, para no cambiarle el dueño)
-            with open(f, "r+b") as g:
-                g.write(datos)
-                g.truncate()
-    except (OSError, zipfile.BadZipFile, IndexError):
-        continue  # (a medio subir: la próxima vez)
-    if os.path.basename(f) != "puente.log" or not datos:
+        fd = os.open(os.path.basename(f), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)
+    finally:
+        os.close(d)
+    with os.fdopen(fd, "rb") as g:
+        st = os.fstat(g.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("no es un archivo")
+        datos = g.read(TOPE)
+    if datos[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(datos)) as z, z.open(z.namelist()[0]) as g:
+            datos = g.read(TOPE)
+    return datos, st.st_mtime_ns
+
+for f in glob.glob(os.path.join(raiz, "servidor/registros/*/puente.log")):
+    try:
+        datos, mtime = leer(f)
+    except Exception:
+        continue  # (a medio subir, o malo: los demás siguen)
+    if not datos:
         continue
     dst = os.path.join(raiz, "servidor/registros-archivo", os.path.basename(os.path.dirname(f)))
     os.makedirs(dst, exist_ok=True)
     sello = os.path.join(dst, ".visto")
-    ahora = "%d %d" % (os.stat(f).st_mtime_ns, len(datos))
+    ahora = "%d %d" % (mtime, len(datos))
     try:
         if open(sello).read() == ahora:
             continue

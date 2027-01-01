@@ -123,6 +123,8 @@ pub struct Pads {
     install_tried: bool,
     /// Cuándo se pulsó cada botón (para que ninguna pulsación dure menos de `MIN_HOLD`).
     down_at: [[Option<std::time::Instant>; 16]; MAX_PADS],
+    /// Botones puestos ahora en cada mando de esta sesión.
+    want: [u16; MAX_PADS],
     /// Estado real que llegó mientras se alargaba una pulsación corta (se aplica en `retry`).
     later: [Option<PadState>; MAX_PADS],
     /// Cuándo llegó el último paquete de cada mando (registro).
@@ -139,7 +141,7 @@ pub struct Pads {
 
 impl Pads {
     pub fn new(rumble: impl Fn([u8; 3]) + Send + Sync + 'static) -> Self {
-        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], later: Default::default(), last_rx: [None; MAX_PADS], last_try: None, rumble: Arc::new(rumble), plaza: None, occupied: Vec::new(), counted: [None; MAX_PADS] }
+        Self { client: None, targets: Default::default(), fails: [0; MAX_PADS], pending: Default::default(), last_retry: None, retries: [0; MAX_PADS], created: 0, install_tried: false, down_at: [[None; 16]; MAX_PADS], want: [0; MAX_PADS], later: Default::default(), last_rx: [None; MAX_PADS], last_try: None, rumble: Arc::new(rumble), plaza: None, occupied: Vec::new(), counted: [None; MAX_PADS] }
     }
 
     fn client(&mut self) -> Option<Arc<Client>> {
@@ -276,6 +278,7 @@ impl Pads {
             return;
         }
         if !st.connected {
+            self.want[i] = 0;
             SENT.lock().unwrap()[i] = None;
             WANT.lock().unwrap()[i] = None;
             if let Some(mut t) = self.targets[i].take() {
@@ -328,7 +331,8 @@ impl Pads {
         // vería el botón: se mantiene pulsado al menos MIN_HOLD y la suelta se aplica después.
         let now = std::time::Instant::now();
         let gap = self.last_rx[i].replace(now).map(|t| (now - t).as_millis()).unwrap_or(0);
-        let prev = WANT.lock().unwrap()[i].unwrap_or(0);
+        // (lo último de ESTE jugador: dos invitados suelen usar el mismo hueco)
+        let prev = self.want[i];
         let mut buttons = st.buttons;
         for b in 0..16 {
             let bit = 1u16 << b;
@@ -345,6 +349,7 @@ impl Pads {
         } else {
             self.later[i] = None;
         }
+        self.want[i] = buttons;
         let st = &PadState { buttons, ..st.clone() };
         let g = XGamepad {
             buttons: XButtons(st.buttons),
@@ -581,12 +586,13 @@ impl Drop for Pads {
         for c in self.counted.iter_mut() {
             uncount(c);
         }
-        *VIRTUAL_XI.lock().unwrap() = [None; MAX_PADS];
+        let mut xi = VIRTUAL_XI.lock().unwrap();
         let (mut sent, mut want) = (SENT.lock().unwrap(), WANT.lock().unwrap());
         for (i, t) in self.targets.iter().enumerate() {
             if t.is_some() {
                 sent[i] = None;
                 want[i] = None;
+                xi[i] = None;
             }
         }
     }

@@ -1,5 +1,75 @@
 [
   {
+    "fecha": "01.01",
+    "build": 581,
+    "items": [
+      [
+        "seguridad",
+        "Un invitado con el programa modificado ya no puede hacerse pasar por un PC tuyo, ni mandar al PC teclas que lo saquen del juego"
+      ],
+      [
+        "seguridad",
+        "Los archivos recibidos no aparecen nunca como juegos en la biblioteca"
+      ],
+      [
+        "seguridad",
+        "El amigo que hace de admin mientras no estás ya no puede quitarse sus límites ni echar a tus PCs"
+      ],
+      [
+        "seguridad",
+        "El micrófono se apaga al cambiar de PC, y las direcciones públicas salen recortadas en el registro"
+      ],
+      [
+        "arreglo",
+        "Compartiendo un juego, a veces se oía todo el PC y no solo el juego"
+      ],
+      [
+        "arreglo",
+        "El PIN de Windows se guarda desde Ajustes al pulsar Enter"
+      ],
+      [
+        "arreglo",
+        "Aceptar una invitación durante otra partida cierra antes la que había"
+      ],
+      [
+        "arreglo",
+        "Si el otro PC se apaga a mitad, ya no se queda su sala en pantalla"
+      ],
+      [
+        "arreglo",
+        "Los ajustes cambiados con un atajo, en la sala o desde otro PC ya no se pierden"
+      ],
+      [
+        "arreglo",
+        "Abrir un juego que tarda mucho ya no corta la conexión"
+      ],
+      [
+        "arreglo",
+        "Al pasar a espectador, su mando se desenchufa en vez de quedarse con lo último pulsado"
+      ],
+      [
+        "arreglo",
+        "Con dos jugadores, el sonido y el ratón del PC vuelven a como estaban"
+      ],
+      [
+        "arreglo",
+        "El arranque con Windows también funciona con batería y no se cierra a los 3 días"
+      ],
+      [
+        "arreglo",
+        "Una actualización ya no se instala con una partida en marcha ni recién cortada, y si falla deja la versión que había"
+      ],
+      [
+        "rendimiento",
+        "Por el servidor de reserva, perder un paquete ya no puede cortar la partida"
+      ],
+      [
+        "rendimiento",
+        "Menos trabajo por cada paquete y cada fotograma al jugar y en los menús"
+      ]
+    ]
+  },
+  {
     "fecha": "31.12",
     "build": 576,
     "items": [

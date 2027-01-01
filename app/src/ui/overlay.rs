@@ -303,7 +303,7 @@ impl App {
                 add("c_pw", Row::Password { title: t("Contraseña", "Password"), help: t("Opcional.", "Optional."), value: self.c_pw.clone() });
                 add("c_new", Row::Button { title: t("Crear código", "Create code"), help: String::new(), label: t("CREAR", "CREATE") });
             }
-            let code = if host { self.my_code.clone() } else { sh.as_ref().and_then(|s| s.lock().unwrap().room_code.clone()) };
+            let code = if host { self.room_code_here() } else { sh.as_ref().and_then(|s| s.lock().unwrap().room_code.clone()) };
             if let Some(c) = code {
                 add("copy", Row::Button { title: c.to_uppercase(), help: t("Pásaselo a quien quieras invitar.", "Give it to whoever you want to invite."), label: t("COPIAR", "COPY") });
             }

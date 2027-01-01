@@ -24,24 +24,35 @@ pub fn set(v: [u8; 4]) {
     }
 }
 
+/// Los ajustes de verdad de este PC y cuántas sesiones tienen puestos los suyos: con dos jugadores,
+/// el segundo apuntaba como «originales» los del primero y se quedaban puestos.
+static ORIGINAL: std::sync::Mutex<Option<([u8; 4], u32)>> = std::sync::Mutex::new(None);
+
 /// Mientras exista, el ratón del PC2 va con los ajustes del PC1; al soltarlo, vuelven los suyos.
-pub struct Adopted {
-    original: [u8; 4],
-}
+pub struct Adopted(());
 
 impl Adopted {
     pub fn new(pc1: [u8; 4]) -> Option<Self> {
+        let mut g = ORIGINAL.lock().unwrap();
         let original = get()?;
+        g.get_or_insert((original, 0)).1 += 1;
         if original != pc1 {
             tracing::info!("ratón: uso los ajustes del PC1 (velocidad {} → {}, precisión {} → {})", original[0], pc1[0], original[3] > 0, pc1[3] > 0);
             set(pc1);
         }
-        Some(Self { original })
+        Some(Self(()))
     }
 }
 
 impl Drop for Adopted {
     fn drop(&mut self) {
-        set(self.original);
+        let mut g = ORIGINAL.lock().unwrap();
+        if let Some((v, n)) = g.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                set(*v);
+                *g = None;
+            }
+        }
     }
 }

@@ -8,6 +8,10 @@ services:
     restart: unless-stopped
     mem_limit: 128m
     cpus: 0.5
+    # (solo escribe en sus tres carpetas, y no necesita ningún permiso del sistema)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     env_file: .env              # TURN_SECRET
     environment:
       PUENTE_PUBLIC_IP: 195.201.27.175

@@ -20,18 +20,6 @@ const WM_BALLOON: u32 = WM_APP + 2;
 static TRAY_HWND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static BALLOON: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
 
-/// Aviso junto al reloj (si hay icono de Puente en la bandeja).
-pub fn balloon(title: &str, text: &str) {
-    let h = TRAY_HWND.load(std::sync::atomic::Ordering::SeqCst);
-    if h == 0 {
-        return;
-    }
-    *BALLOON.lock().unwrap() = Some((title.to_string(), text.to_string()));
-    unsafe {
-        let _ = PostMessageW(Some(HWND(h as *mut _)), WM_BALLOON, WPARAM(0), LPARAM(0));
-    }
-}
-
 fn copy_w(dst: &mut [u16], s: &str) {
     for (i, c) in s.encode_utf16().take(dst.len() - 1).enumerate() {
         dst[i] = c;

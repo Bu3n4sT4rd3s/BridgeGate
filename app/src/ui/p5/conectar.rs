@@ -148,11 +148,6 @@ impl Conectar {
         Self { enter: Anim::new(0.6), sel: 0, sel_id: None, code: None, logo, start: std::time::Instant::now(), sel_t: std::time::Instant::now(), sel_pos: None, noise: Vec::new(), seed: 12345, passed: Vec::new(), glow: None }
     }
 
-    pub fn reenter(&mut self) {
-        self.enter = Anim::new(0.6);
-        self.sel_t = std::time::Instant::now();
-    }
-
     fn select(&mut self, i: usize, n: usize) {
         if n > 0 && i.min(n - 1) != self.sel {
             self.sel = i.min(n - 1);
@@ -358,7 +353,12 @@ impl Conectar {
         // (lo elegido con el ratón en esta pasada manda en la siguiente)
         self.sel_id = d.pcs.get(self.sel).map(|p| p.id.clone());
         // (a cada fotograma, como el resto: a 30 fps el barrido se veía a saltos)
-        ctx.request_repaint();
+        // (sin el foco —detrás de un juego—, no: gastaba gráfica para nada)
+        if ctx.input(|i| i.focused) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         if !input {
             return None;
         }

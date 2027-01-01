@@ -74,6 +74,18 @@ fn tx(es: &str, en_: &str) -> String {
     if en() { en_.to_string() } else { es.to_string() }
 }
 
+/// Jugar a `g`: aquí, en otro de mis PCs, o instalarlo.
+fn play(g: &Item) -> Action {
+    if g.here {
+        Action::Play(g.id.clone())
+    } else if let (true, Some(u)) = (g.on.is_empty(), &g.install) {
+        Action::Install(u.clone())
+    } else {
+        let o = g.on.iter().find(|o| o.2).or(g.on.first());
+        Action::PlayOn(o.map(|o| o.1.clone()).unwrap_or_default(), g.name.clone())
+    }
+}
+
 impl Biblioteca {
     pub fn new(ctx: &egui::Context) -> Self {
         let logo = image::load_from_memory(include_bytes!("../../../assets/p5/logo.png")).ok().map(|i| {
@@ -81,10 +93,6 @@ impl Biblioteca {
             ctx.load_texture("p5_logo", egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), super::TEX)
         });
         Self { enter: Anim::new(0.5), tab: 0, sel: 0, sel_at: Anim::new(0.5), scroll: 0.0, list: false, menu: None, logo, last_id: None }
-    }
-
-    pub fn reenter(&mut self) {
-        self.enter = Anim::new(0.5);
     }
 
     fn select(&mut self, i: usize, n: usize) {
@@ -165,14 +173,7 @@ impl Biblioteca {
             }
             if let Some(g) = d.items.get(self.sel) {
                 if k(Key::Enter) > 0 {
-                    act = Some(if g.here {
-                        Action::Play(g.id.clone())
-                    } else if let (true, Some(u)) = (g.on.is_empty(), &g.install) {
-                        Action::Install(u.clone())
-                    } else {
-                        let o = g.on.iter().find(|o| o.2).or(g.on.first());
-                        Action::PlayOn(o.map(|o| o.1.clone()).unwrap_or_default(), g.name.clone())
-                    });
+                    act = Some(play(g));
                 }
                 if k(Key::A) > 0 && g.here {
                     act = Some(Action::Settings(g.id.clone()));
@@ -367,7 +368,7 @@ impl Biblioteca {
             let sorts = [tx("orden: favoritos", "sort: favorites"), tx("orden: recientes", "sort: recent"), tx("orden: más jugados", "sort: most played")];
             text(&app, &l, 106.0, ty - 8.0, Align2::LEFT_BOTTOM, &format!("// {:02} / {:02} · ← → · {} [O]", self.sel + 1, n, sorts[d.sort as usize % 3]), mono(), 15.0, 3.0, G4);
             if let Some(id) = self.strip(ui, &app, &l, &d.items, &ctx) {
-                act = Some(Action::Play(id));
+                act = d.items.iter().find(|g| g.id == id).map(play);
             }
         }
 

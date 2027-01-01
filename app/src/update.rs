@@ -228,12 +228,12 @@ pub fn install(m: &Manifest) -> Result<()> {
     #[cfg(target_os = "macos")]
     return install_mac(m);
     #[cfg(not(target_os = "macos"))]
-    install_windows(m)
+    install_windows(m, &|| true)
 }
 
 /// Windows: junto al exe; los archivos en uso se renombran a `.old`.
 #[cfg(not(target_os = "macos"))]
-fn install_windows(m: &Manifest) -> Result<()> {
+fn install_windows(m: &Manifest, ready: &dyn Fn() -> bool) -> Result<()> {
     let dir = exe_dir().context("carpeta del programa")?;
     let zip_bytes = download(m, &format!("puente-{}.zip", m.build))?;
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).context("paquete dañado")?;
@@ -255,9 +255,58 @@ fn install_windows(m: &Manifest) -> Result<()> {
         files.push(name);
     }
     anyhow::ensure!(files.iter().any(|n| n.eq_ignore_ascii_case("puente.exe")), "el paquete no trae puente.exe");
-    // Sustituir: lo que está en uso (el exe, las DLL) se puede renombrar aunque no borrar.
-    for name in &files {
+    // (bajar tarda: si mientras tanto ha empezado una partida, para otra vez)
+    anyhow::ensure!(ready(), "{BUSY_NOW}");
+    // Sustituir: lo que está en uso (el exe, las DLL) se puede renombrar aunque no borrar. Si algo
+    // falla a mitad, se deja todo como estaba (si no, podía quedarse sin puente.exe).
+    let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let r = swap_files(&dir, &staging, &files, &mut moved);
+    if let Err(e) = r {
+        undo_swap(&moved);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    info!("actualizado a la compilación {}", m.build);
+    Ok(())
+}
+
+/// Hay una partida: la versión nueva espera.
+const BUSY_NOW: &str = "hay una partida en marcha";
+
+/// (un antivirus puede tener cogido el archivo un momento)
+#[cfg(not(target_os = "macos"))]
+fn rename_retry(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<()> {
+    let mut r = std::fs::rename(a, b);
+    for _ in 0..10 {
+        if r.is_ok() || !a.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        r = std::fs::rename(a, b);
+    }
+    r
+}
+
+/// Deja cada archivo como estaba antes de [`swap_files`].
+#[cfg(not(target_os = "macos"))]
+fn undo_swap(moved: &[(PathBuf, Option<PathBuf>)]) {
+    for (dst, old) in moved.iter().rev() {
+        let _ = std::fs::remove_file(dst);
+        if let Some(old) = old
+            && let Err(e) = rename_retry(old, dst)
+        {
+            warn!("actualización: no se pudo devolver {} a su sitio: {e}", dst.display());
+        }
+    }
+}
+
+/// Pone cada archivo nuevo en su sitio; en `moved`, lo ya hecho: (sitio, adónde fue el anterior).
+#[cfg(not(target_os = "macos"))]
+fn swap_files(dir: &std::path::Path, staging: &std::path::Path, files: &[std::ffi::OsString], moved: &mut Vec<(PathBuf, Option<PathBuf>)>) -> Result<()> {
+    for name in files {
         let dst = dir.join(name);
+        let mut prev = None;
         if dst.exists() {
             // (si un .old anterior sigue en uso por otro Puente abierto, se usa otro nombre)
             let mut old = dir.join(format!("{}.old", name.to_string_lossy()));
@@ -268,12 +317,12 @@ fn install_windows(m: &Manifest) -> Result<()> {
                 let _ = std::fs::remove_file(&old);
                 k += 1;
             }
-            std::fs::rename(&dst, &old).with_context(|| format!("no se puede sustituir {}", name.to_string_lossy()))?;
+            rename_retry(&dst, &old).with_context(|| format!("no se puede sustituir {}", name.to_string_lossy()))?;
+            prev = Some(old);
         }
-        std::fs::rename(staging.join(name), &dst)?;
+        moved.push((dst.clone(), prev));
+        rename_retry(&staging.join(name), &dst).with_context(|| format!("no se puede poner {}", name.to_string_lossy()))?;
     }
-    let _ = std::fs::remove_dir_all(&staging);
-    info!("actualizado a la compilación {}", m.build);
     Ok(())
 }
 
@@ -450,15 +499,20 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
     BG_RUNNING.store(true, Ordering::SeqCst);
     let _ = std::thread::Builder::new().name("actualizaciones".into()).spawn(move || {
         let mut waited = Duration::ZERO;
+        // (tras una partida, un rato: si solo se ha cortado la red, el otro vuelve en segundos)
+        let mut busy_at: Option<Instant> = None;
         loop {
             std::thread::sleep(Duration::from_secs(5));
             waited += Duration::from_secs(5);
+            if !idle() {
+                busy_at = Some(Instant::now());
+            }
             let now = CHECK_NOW.swap(false, Ordering::Relaxed);
             if !now && waited < Duration::from_secs(3 * 60) {
                 continue;
             }
             waited = Duration::ZERO;
-            if !idle() {
+            if !idle() || busy_at.is_some_and(|t| t.elapsed() < Duration::from_secs(90)) {
                 if now {
                     CHECK_NOW.store(true, Ordering::Relaxed); // en cuanto acabe la sesión
                 }
@@ -475,7 +529,16 @@ pub fn host_background(idle: impl Fn() -> bool + Send + 'static, before_exit: im
                 continue;
             }
             println!("\n  Hay una versión nueva de Bridge;Gate (compilación {}). Actualizando…", m.build);
-            if let Err(e) = install(&m) {
+            #[cfg(target_os = "macos")]
+            let r = install(&m);
+            #[cfg(not(target_os = "macos"))]
+            let r = install_windows(&m, &idle);
+            if let Err(e) = r {
+                if e.to_string() == BUSY_NOW {
+                    info!("actualización: {BUSY_NOW}; se deja para después");
+                    CHECK_NOW.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 warn!("actualización fallida: {e:#}");
                 failed(&m, &e);
                 continue;
@@ -780,4 +843,40 @@ pub static BUSY_CLIENT: AtomicBool = AtomicBool::new(false);
 
 pub fn idle() -> bool {
     !BUSY_HOST.load(Ordering::SeqCst) && !BUSY_CLIENT.load(Ordering::SeqCst)
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests_sustituir {
+    use super::*;
+
+    #[test]
+    fn se_pone_entera_o_se_deja_como_estaba() {
+        let d = std::env::temp_dir().join(format!("puente-act-{}", std::process::id()));
+        let st = d.join(".actualizacion");
+        std::fs::create_dir_all(&st).unwrap();
+        let names: Vec<std::ffi::OsString> = ["puente.exe", "a.dll", "nueva.dll"].iter().map(|n| n.into()).collect();
+        let w = |p: PathBuf, t: &str| std::fs::write(p, t).unwrap();
+        let r = |n: &str| std::fs::read_to_string(d.join(n)).ok();
+        w(d.join("puente.exe"), "viejo");
+        w(d.join("a.dll"), "vieja");
+        // falta el último archivo nuevo: falla a mitad y vuelve todo a su sitio
+        w(st.join("puente.exe"), "nuevo");
+        w(st.join("a.dll"), "nueva");
+        let mut moved = Vec::new();
+        assert!(swap_files(&d, &st, &names, &mut moved).is_err());
+        assert_eq!(r("puente.exe").as_deref(), Some("nuevo"));
+        undo_swap(&moved);
+        assert_eq!((r("puente.exe").as_deref(), r("a.dll").as_deref(), r("nueva.dll")), (Some("viejo"), Some("vieja"), None));
+        // completa
+        for n in &names {
+            w(st.join(n), "2");
+        }
+        let mut moved = Vec::new();
+        swap_files(&d, &st, &names, &mut moved).unwrap();
+        for n in ["puente.exe", "a.dll", "nueva.dll"] {
+            assert_eq!(r(n).as_deref(), Some("2"));
+        }
+        assert_eq!(r("puente.exe.old").as_deref(), Some("viejo"));
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

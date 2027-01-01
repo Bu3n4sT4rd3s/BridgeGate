@@ -242,11 +242,13 @@ impl ReplayWindow {
                 self.bits = [0; 16];
             } else {
                 // desplazar el bitset `shift` posiciones (bit 0 = max)
+                // (palabra a palabra: se hace con cada paquete que llega)
                 let mut new = [0u64; 16];
-                for i in 0..Self::SIZE {
-                    let j = i + shift;
-                    if j < Self::SIZE && self.bits[(i / 64) as usize] & (1 << (i % 64)) != 0 {
-                        new[(j / 64) as usize] |= 1 << (j % 64);
+                let (w, b) = ((shift / 64) as usize, (shift % 64) as u32);
+                for j in w..16 {
+                    new[j] = self.bits[j - w] << b;
+                    if b > 0 && j > w {
+                        new[j] |= self.bits[j - w - 1] >> (64 - b);
                     }
                 }
                 self.bits = new;
@@ -1415,6 +1417,28 @@ mod tests {
         assert!(host_rx2.open(&mut bad).is_none());
         // otra sesión (otro valor aleatorio) da claves distintas
         assert_ne!(session_keys(&ck, &[1u8; 32]).c2h, k.c2h);
+    }
+
+    /// Comparada con apuntar uno a uno los números vistos.
+    #[test]
+    fn ventana_como_una_lista() {
+        let mut w = ReplayWindow::default();
+        let mut seen = std::collections::HashSet::new();
+        let (mut max, mut r) = (0u64, 0x1234_5678_9abc_def0u64);
+        for k in 0..40_000u64 {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            let step = [1, 1, 1, 2, 63, 64, 65, 127, 128, 1023, 1024, 1025][(r % 12) as usize];
+            let seq = if k % 3 == 0 { max.saturating_sub(r >> 8 & 1100).max(1) } else { max + step };
+            let want = seq > max || (max - seq < ReplayWindow::SIZE && !seen.contains(&seq));
+            assert_eq!(w.check(seq), want, "{seq} con máximo {max}");
+            if want {
+                w.mark(seq);
+                seen.insert(seq);
+                max = max.max(seq);
+            }
+        }
     }
 
     #[test]

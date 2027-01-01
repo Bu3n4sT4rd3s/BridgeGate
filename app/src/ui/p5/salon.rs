@@ -354,10 +354,6 @@ impl Salon {
         sfx::play("abrir");
     }
 
-    pub fn modal_open(&self) -> bool {
-        self.modal.is_some()
-    }
-
     /// Acciones de la ficha: (texto, nota, peligrosa, acción). `None` = separador.
     fn ficha_items(d: &Data, p: &Pl) -> Vec<Option<(String, String, bool, Action)>> {
         let mut v = Vec::new();
