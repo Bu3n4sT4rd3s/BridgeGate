@@ -17,6 +17,8 @@ mod atajos;
 mod auth;
 mod caidas;
 mod encuadre;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pantallas;
 mod calidad;
 mod cc;
 mod esqueleto;
@@ -411,6 +413,13 @@ fn main() {
             eprintln!("No se pudo instalar la pantalla virtual: {e:#}");
         }
         std::process::exit(if r.is_ok() { 0 } else { 1 });
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(1).as_deref() == Some("--prueba-pantalla") {
+        init_logging();
+        let a: Vec<String> = std::env::args().collect();
+        win::vdisplay::test(a.get(2).map_or("normal", |s| s), a.get(3).map_or("pantalla.txt", |s| s));
+        return;
     }
     // Herramientas de firma de actualizaciones (las usa GitHub al compilar).
     match std::env::args().nth(1).as_deref() {

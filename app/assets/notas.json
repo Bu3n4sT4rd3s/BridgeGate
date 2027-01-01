@@ -1,5 +1,23 @@
 [
   {
+    "fecha": "02.01",
+    "build": 596,
+    "items": [
+      [
+        "nuevo",
+        "Un PC sin monitor, o con el monitor apagado, usa una pantalla virtual mientras alguien se conecta"
+      ],
+      [
+        "arreglo",
+        "Si Bridge;Gate se cierra de golpe con la pantalla virtual puesta, al volver a abrirse la quita y recupera tu monitor"
+      ],
+      [
+        "arreglo",
+        "Si dos usan la pantalla virtual a la vez, el primero que acaba ya no se la apaga al otro"
+      ]
+    ]
+  },
+  {
     "fecha": "01.01",
     "build": 595,
     "items": [

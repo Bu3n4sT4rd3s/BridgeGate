@@ -107,6 +107,12 @@ pub fn run_agent() -> Result<()> {
         BYE_RECONNECT.store(true, Ordering::SeqCst);
         active.lock().unwrap().stop_all();
         std::thread::sleep(Duration::from_millis(300));
+        // (que las sesiones acaben y se quite la pantalla virtual: el servicio da 3 s antes de cerrarlo a la
+        // fuerza. Si no da tiempo, la quita el Puente del usuario)
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(2200) && (!active.lock().unwrap().members.is_empty() || vdisplay::busy()) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         std::process::exit(0);
     });
     loop {
