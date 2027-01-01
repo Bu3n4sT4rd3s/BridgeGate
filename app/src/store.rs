@@ -315,7 +315,9 @@ impl Store {
         let svc = Store { dir: service_dir() };
         // (para que el servicio abra el Puente del usuario, no su propia copia de Archivos de programa)
         #[cfg(windows)]
-        if let Ok(exe) = std::env::current_exe() {
+        // (la copia que arranca con Windows necesita administrador para actualizarse, y el servicio lo abre
+        // sin él: entonces, la instalada del usuario)
+        if let Some(exe) = if crate::win::service::in_secure_dir() { Some(crate::win::install::install_dir().join("puente.exe")).filter(|p| p.is_file()) } else { std::env::current_exe().ok() } {
             let _ = std::fs::write(service_dir().join("usuario_exe.txt"), exe.display().to_string());
         }
         let r = svc.write("identidad.bin", &id).and_then(|_| svc.write("pc1_autorizados.bin", &clients));

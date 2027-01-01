@@ -18,7 +18,7 @@ use windows::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RULE_NAME: &str = "Bridge;Gate";
 /// La de la copia del servicio (otro .exe): con el mismo nombre, cada uno borraba la del otro.
-const SERVICE_RULE: &str = "Bridge;Gate (servicio)";
+const SERVICE_RULE: &str = "Bridge;Gate (servicio)"; // (y la que arranca con Windows: mismo .exe)
 /// Nombre antiguo de la regla (antes de llamarse Bridge;Gate).
 const OLD_RULE: &str = "Puente";
 
@@ -48,12 +48,21 @@ fn allowed(exe: &str) -> Option<bool> {
 
 /// Crea la regla (necesita administrador). Devuelve si ha ido bien.
 pub fn fix() -> bool {
-    let Some(exe) = exe() else { return false };
+    exe().is_some_and(|e| fix_for(&e))
+}
+
+/// La regla de la copia de Archivos de programa (servicio y arranque con Windows).
+pub fn fix_secure() -> bool {
+    fix_for(&super::service::secure_dir().join("puente.exe").display().to_string())
+}
+
+fn fix_for(exe: &str) -> bool {
     let netsh = |args: &[&str]| {
         Command::new("netsh").args(args).creation_flags(CREATE_NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false)
     };
     let program = format!("program={exe}");
-    let name = if super::service::in_secure_dir() { SERVICE_RULE } else { RULE_NAME };
+    let secure = super::service::secure_dir().display().to_string().to_lowercase();
+    let name = if exe.to_lowercase().starts_with(&secure) { SERVICE_RULE } else { RULE_NAME };
     // Fuera las reglas anteriores de ESTE .exe (incluidas las de bloqueo). Las de otros, ni tocarlas.
     netsh(&["advfirewall", "firewall", "delete", "rule", "name=all", &program]);
     netsh(&[

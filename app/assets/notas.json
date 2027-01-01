@@ -1,6 +1,16 @@
 [
   {
     "fecha": "01.01",
+    "build": 586,
+    "items": [
+      [
+        "seguridad",
+        "El arranque con Windows abre ahora una copia en Archivos de programa, que solo puede cambiar un administrador. Se cambia solo la próxima vez que Bridge;Gate arranque con Windows"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
     "build": 583,
     "items": [
       [

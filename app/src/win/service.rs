@@ -253,7 +253,7 @@ fn supervise(stop: &AtomicBool) {
     while !stop.load(Ordering::SeqCst) {
         // Puente se ha actualizado: salir «con error» para que Windows abra el servicio nuevo (5 s)
         // (a mitad de poner los archivos nuevos, no: se quedarían mezclados con los de antes)
-        if !INSTALLING.load(Ordering::SeqCst) && exe_stamp().is_some_and(|t| Some(t) != started_stamp) {
+        if !crate::update::installing() && exe_stamp().is_some_and(|t| Some(t) != started_stamp) {
             info!("Puente actualizado: el servicio se reinicia con la versión nueva");
             if let Some(a) = agent.take() {
                 stop_agent(a, quit);
@@ -369,7 +369,7 @@ pub fn in_secure_dir() -> bool {
 }
 
 /// Copia puente.exe y sus DLL de la carpeta de este exe a `to` (lo que esté en uso se aparta a .old).
-fn copy_program(to: &std::path::Path) -> std::io::Result<()> {
+pub fn copy_program(to: &std::path::Path) -> std::io::Result<()> {
     let from = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).ok_or_else(|| std::io::Error::other("sin carpeta"))?;
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(&from)?.flatten() {
@@ -387,10 +387,12 @@ fn copy_program(to: &std::path::Path) -> std::io::Result<()> {
         }
         std::fs::rename(&tmp, &dst)?;
     }
+    // (qué versión es: la pone al día quien llegue después)
+    let _ = std::fs::write(to.join("compilacion.txt"), crate::update::BUILD.to_string());
     Ok(())
 }
 
-fn defender_exclude(dir: &std::path::Path) {
+pub fn defender_exclude(dir: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     let t = dir.display().to_string().replace('\'', "''");
     let _ = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &format!("Add-MpPreference -ExclusionPath '{t}'")]).creation_flags(0x0800_0000).output();
@@ -487,7 +489,10 @@ pub fn set_installed(on: bool, owner: Option<&str>) -> bool {
         let _ = std::fs::remove_file(dir.join("pc1_autorizados.bin"));
         let _ = std::fs::remove_file(dir.join("pin.bin"));
         std::thread::sleep(Duration::from_millis(800));
-        let _ = std::fs::remove_dir_all(secure_dir());
+        // (la usa también el arranque con Windows)
+        if !super::autostart::enabled() {
+            let _ = std::fs::remove_dir_all(secure_dir());
+        }
         info!("servicio quitado: {ok}");
         ok
     }
@@ -521,9 +526,6 @@ fn migrate() -> bool {
     ok
 }
 
-/// Poniendo los archivos de una versión nueva.
-static INSTALLING: AtomicBool = AtomicBool::new(false);
-
 /// (Servicio) Se actualiza solo, con el mismo paquete firmado que el Puente del usuario (nunca copia
 /// el exe del usuario). Al cambiar el exe, `supervise` reinicia el servicio.
 fn self_update(agent_busy: Arc<AtomicBool>) {
@@ -535,10 +537,7 @@ fn self_update(agent_busy: Arc<AtomicBool>) {
             }
             if in_secure_dir() && !agent_busy.load(Ordering::SeqCst) {
                 if let Some(m) = crate::update::available() {
-                    INSTALLING.store(true, Ordering::SeqCst);
-                    let r = crate::update::install(&m);
-                    INSTALLING.store(false, Ordering::SeqCst);
-                    match r {
+                    match crate::update::install(&m) {
                         Ok(()) => info!("servicio actualizado a la compilación {}", m.build),
                         Err(e) => warn!("el servicio no se pudo actualizar: {e:#}"),
                     }
