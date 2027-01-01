@@ -78,8 +78,8 @@ pub struct PublicProfile {
 /// Tamaño máximo de cada imagen del perfil (base64): cabe holgada en un mensaje.
 /// (los GIF animados del perfil pueden llegar a ~250 KB → ~340 KB en base64)
 pub const PROFILE_IMAGE_MAX: usize = 1_450_000;
-/// Todas las imágenes de perfil juntas (viven en memoria, y el servidor tiene 128 MB).
-const PROFILE_TOTAL_MAX: usize = 40_000_000;
+/// Todas las imágenes de perfil juntas (viven en memoria, guardar las copia otra vez, y el servidor tiene 128 MB).
+const PROFILE_TOTAL_MAX: usize = 20_000_000;
 /// Las de una cuenta de la autoprueba.
 const PROFILE_TEST_MAX: usize = 100_000;
 const MAX_BLOCKED: usize = 500;
@@ -245,7 +245,7 @@ impl Accounts {
             return Err("ese nombre de usuario ya existe".into());
         }
         // (el panel de soporte se abre por el nombre: que nadie lo herede si esa cuenta se borra)
-        if std::env::var("PUENTE_ADMIN").is_ok_and(|a| a == key) {
+        if std::env::var("PUENTE_ADMIN").is_ok_and(|a| a.trim().to_ascii_lowercase() == key) {
             return Err("ese nombre está reservado".into());
         }
         let password = hash_password(password)?;

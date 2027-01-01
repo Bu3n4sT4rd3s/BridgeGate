@@ -2377,24 +2377,6 @@ fn toggle_fullscreen(hwnd: HWND) {
     }
 }
 
-const SC_CTRL: [u16; 2] = [0x1d, 0x11d];
-const SC_ALT: [u16; 2] = [0x38, 0x138];
-const SC_SHIFT: [u16; 2] = [0x2a, 0x36];
-const SC_Z: u16 = 0x2c;
-const SC_F: u16 = 0x21;
-const SC_Q: u16 = 0x10;
-const SC_M: u16 = 0x32;
-const SC_S: u16 = 0x1f;
-const SC_A: u16 = 0x1e;
-const SC_V: u16 = 0x2f;
-const SC_N: u16 = 0x31;
-const SC_K: u16 = 0x25;
-const SC_O: u16 = 0x18;
-const SC_P: u16 = 0x19;
-const SC_G: u16 = 0x22;
-const SC_B: u16 = 0x30;
-const SC_I: u16 = 0x17;
-const SC_T: u16 = 0x14;
 const WM_APP_VIDEO: u32 = WM_APP + 10;
 const WM_APP_FOCUS: u32 = WM_APP + 12;
 const WM_APP_FULLSCREEN: u32 = WM_APP + 13;
@@ -2427,12 +2409,6 @@ static OPENING: AtomicBool = AtomicBool::new(false);
 static LOAD_T0: Mutex<Option<Instant>> = Mutex::new(None);
 /// La O del atajo está pulsada (para no contar la repetición).
 static O_DOWN: AtomicBool = AtomicBool::new(false);
-
-/// ¿Ctrl y Mayús pulsadas ahora mismo? (estado real del teclado, no el de esta ventana)
-fn mods_ctrl_shift() -> bool {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
-    unsafe { (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 && (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 }
-}
 
 /// Avisa a la ventana de Puente (evento con nombre).
 pub fn signal_event(name: windows::core::PCWSTR) {
@@ -2482,22 +2458,6 @@ pub fn video_client_rect() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-/// Monitor donde está la ventana de vídeo: (x, y, ancho, alto) en píxeles.
-pub fn video_monitor_rect() -> Option<(i32, i32, i32, i32)> {
-    let h = STREAM_HWND.load(Ordering::SeqCst);
-    if h == 0 {
-        return None;
-    }
-    unsafe {
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromWindow(HWND(h as *mut _), MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-            return None;
-        }
-        let r = mi.rcMonitor;
-        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
-    }
-}
-
 /// Volver al juego: la ventana de vídeo al frente y con el control.
 /// El vídeo delante ya (desde el hilo de la interfaz, antes de ocultar el overlay).
 pub fn focus_video_now() {
@@ -2517,13 +2477,6 @@ pub fn focus_video() {
             let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_FOCUS, WPARAM(0), LPARAM(0));
         }
     }
-}
-const SC_1: u16 = 0x02; // fila superior: 1..9 = 0x02..0x0A, 0 = 0x0B
-const SC_0: u16 = 0x0b;
-
-fn combo_held(st: &InputState) -> bool {
-    let any = |set: [u16; 2]| set.iter().any(|k| st.pressed.contains(k));
-    any(SC_CTRL) && any(SC_ALT) && any(SC_SHIFT)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

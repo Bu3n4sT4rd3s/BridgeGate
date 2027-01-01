@@ -63,11 +63,6 @@ pub fn running_installed() -> bool {
         .is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case(&install_dir().to_string_lossy()))
 }
 
-/// ¿Está instalado (aunque ahora se ejecute desde otra carpeta)?
-pub fn installed() -> bool {
-    install_dir().join("puente.exe").exists()
-}
-
 fn shortcut(link: &Path, target: &Path) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

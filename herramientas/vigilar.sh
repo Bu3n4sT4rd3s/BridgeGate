@@ -15,7 +15,7 @@ cd "$RAIZ"
 # (primero, abrir los registros que hayan llegado comprimidos y archivar cada sesión)
 bash herramientas/archivar-registros.sh || true
 python3 - "$RAIZ" "$@" <<'PY'
-import sys, os, re, json, glob, subprocess, time, datetime, io, zipfile
+import sys, os, re, json, glob, subprocess, time, datetime, io, stat, zipfile
 raiz = sys.argv[1]; opts = set(sys.argv[2:])
 todo, usar_qwen, guardar = "--todo" in opts, "--qwen" in opts, "--no-guardar" not in opts
 # (fuera de servidor/datos: ahí escribe el contenedor, y esto lo hace root)
@@ -41,8 +41,10 @@ def pregunta(texto):
 
 def leer(ruta, tope=50_000_000):
     """Un registro subido (en claro o en zip). Lo escribe el contenedor: ni enlaces ni zips sin fin."""
-    fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(ruta, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError("no es un archivo")
         datos = f.read(tope)
     if datos[:2] == b"PK":
         with zipfile.ZipFile(io.BytesIO(datos)) as z, z.open(z.namelist()[0]) as g:

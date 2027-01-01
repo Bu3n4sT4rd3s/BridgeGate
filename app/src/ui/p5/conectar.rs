@@ -148,11 +148,6 @@ impl Conectar {
         Self { enter: Anim::new(0.6), sel: 0, sel_id: None, code: None, logo, start: std::time::Instant::now(), sel_t: std::time::Instant::now(), sel_pos: None, noise: Vec::new(), seed: 12345, passed: Vec::new(), glow: None }
     }
 
-    pub fn reenter(&mut self) {
-        self.enter = Anim::new(0.6);
-        self.sel_t = std::time::Instant::now();
-    }
-
     fn select(&mut self, i: usize, n: usize) {
         if n > 0 && i.min(n - 1) != self.sel {
             self.sel = i.min(n - 1);

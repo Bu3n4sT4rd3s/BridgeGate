@@ -1181,4 +1181,18 @@ mod tests {
         assert!(load("yo").steam.is_none());
         let _ = std::fs::remove_dir_all(d);
     }
+
+    /// Un nombre de PC enorme no acaba en el historial, ni las sesiones crecen sin fin.
+    #[test]
+    fn topes_de_la_xp() {
+        let mut p = Prog::default();
+        let mut out = After::default();
+        let t = now();
+        for i in 0..3100u64 {
+            let ev = Event { kind: "jugar".into(), start: t - 86_400 + i, secs: 60, pc: "x".repeat(5000), ..Default::default() };
+            apply_inner(&mut p, "ana", &ev, &|_| None, None, &mut out);
+        }
+        assert!(p.ivs.len() <= 3000);
+        assert!(p.ledger.iter().all(|e| e.text.chars().count() < 200));
+    }
 }

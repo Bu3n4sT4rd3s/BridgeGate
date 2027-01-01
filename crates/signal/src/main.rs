@@ -47,8 +47,11 @@ const AUTH_FAILS_PER_10MIN_PER_IP: usize = 5;
 const MAX_PENDING_PER_HOST: usize = 4;
 /// (de una misma red, menos: si no, una sola persona podía tener un PC siempre «ocupado»)
 const MAX_PENDING_PER_IP: usize = 3;
-/// Negociación de la conexión entre dos PCs (claves y direcciones): de sobra.
-const MAX_SIGNAL_BYTES: usize = 64 * 1024;
+/// Negociación de la conexión entre dos PCs. Va cifrada con Noise, que no admite mensajes de más de
+/// 65 535 bytes: en base64, 87 380.
+const MAX_SIGNAL_BYTES: usize = 88 * 1024;
+/// Lo que puede haber esperando a salir, entre todas las conexiones (el servidor tiene 128 MB).
+const MAX_QUEUED: usize = 24_000_000;
 /// Lo que se espera a que un cliente lea lo que se le manda, o mande lo que dice que va a mandar.
 const SLOW_CLIENT: Duration = Duration::from_secs(45);
 const MAX_SIGNALS_PER_SESSION: u32 = 500;
@@ -63,7 +66,32 @@ struct Config {
 }
 
 struct Conn {
-    tx: mpsc::Sender<ServerMsg>,
+    tx: mpsc::Sender<Out>,
+}
+
+/// Un mensaje en la cola de una conexión y lo que pesa (se descuenta al salir o al tirarlo).
+type Out = (ServerMsg, Weight);
+
+struct Weight(usize);
+
+static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Drop for Weight {
+    fn drop(&mut self) {
+        QUEUED.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// Listo para la cola, o nada si no cabe entre lo que ya espera (solo cuentan los mensajes grandes).
+fn weigh(m: ServerMsg) -> Option<Out> {
+    let n = match &m {
+        ServerMsg::Signal { data, .. } => data.len(),
+        ServerMsg::Acc { resp: AccResp::ProfileImage { b64, .. } } => b64.len(),
+        ServerMsg::Acc { resp: AccResp::Xp { json, .. } | AccResp::Tickets { json } | AccResp::TicketsAdmin { json } } => json.len(),
+        _ => 0,
+    };
+    let w = Weight(n);
+    (QUEUED.fetch_add(n, Ordering::Relaxed) + n <= MAX_QUEUED || n == 0).then_some((m, w))
 }
 
 struct Session {
@@ -295,13 +323,13 @@ fn canonical_ip(ip: IpAddr) -> IpAddr {
 
 async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
     let id = st.next_conn.fetch_add(1, Ordering::Relaxed);
-    let (tx, mut rx) = mpsc::channel::<ServerMsg>(64);
+    let (tx, mut rx) = mpsc::channel::<Out>(64);
     st.conns.insert(id, Conn { tx: tx.clone() });
     let (mut sink, mut stream) = socket.split();
 
     // Escritor: todo lo que va a este peer pasa por su canal.
     let mut writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
+        while let Some((msg, _weight)) = rx.recv().await {
             let txt = serde_json::to_string(&msg).expect("serializar");
             // (quien no lee no se queda con la memoria del servidor)
             if !matches!(tokio::time::timeout(SLOW_CLIENT, sink.send(Message::Text(txt.into()))).await, Ok(Ok(()))) {
@@ -313,7 +341,7 @@ async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
 
     let nonce: [u8; 32] = rand::random();
     let _ = tx
-        .send(ServerMsg::Challenge { nonce: B64.encode(nonce), version: SIGNAL_VERSION })
+        .send((ServerMsg::Challenge { nonce: B64.encode(nonce), version: SIGNAL_VERSION }, Weight(0)))
         .await;
 
     let mut my_host_id: Option<String> = None;
@@ -328,7 +356,7 @@ async fn handle_socket(socket: WebSocket, ip: IpAddr, st: Shared) {
             _ => continue, // ping/pong los gestiona axum; binarios no se usan
         };
         let Ok(pm) = serde_json::from_str::<PeerMsg>(&text) else {
-            let _ = tx.send(ServerMsg::Error { code: ErrorCode::BadMessage }).await;
+            let _ = tx.send((ServerMsg::Error { code: ErrorCode::BadMessage }, Weight(0))).await;
             continue;
         };
         if !handle_msg(&st, id, ip, &nonce, &mut my_host_id, pm, &tx).await {
@@ -352,12 +380,14 @@ async fn handle_msg(
     nonce: &[u8; 32],
     my_host_id: &mut Option<String>,
     msg: PeerMsg,
-    tx: &mpsc::Sender<ServerMsg>,
+    tx: &mpsc::Sender<Out>,
 ) -> bool {
     let reply = |m: ServerMsg| {
         let tx = tx.clone();
         async move {
-            let _ = tx.send(m).await;
+            if let Some(m) = weigh(m) {
+                let _ = tx.send(m).await;
+            }
         }
     };
     // (para los límites; `ip` es la dirección exacta)
@@ -415,7 +445,7 @@ async fn handle_msg(
                     if let Some(old) = st.hosts.insert(host_id.clone(), id) {
                         if old != id {
                             if let Some(c) = st.conns.get(&old) {
-                                let _ = c.tx.try_send(ServerMsg::Error { code: ErrorCode::NotAllowed });
+                                let _ = c.tx.try_send((ServerMsg::Error { code: ErrorCode::NotAllowed }, Weight(0)));
                             }
                         }
                     }
@@ -495,10 +525,10 @@ async fn handle_msg(
                     AccResp::Ok { what } if what.starts_with("ticket:") => hit(st, &format!("tk:{net}")),
                     _ => {}
                 }
-                // (imágenes de perfil, hasta 1,4 MB cada una: como mucho unas pocas en la cola)
+                // (imágenes de perfil, hasta 1,4 MB cada una: de una en una, cuando ha salido lo anterior)
                 if to.is_none() && matches!(resp, AccResp::ProfileImage { .. }) {
                     let t0 = Instant::now();
-                    while tx.max_capacity() - tx.capacity() > 4 {
+                    while tx.max_capacity() > tx.capacity() {
                         if t0.elapsed() > SLOW_CLIENT {
                             return false;
                         }
@@ -862,7 +892,7 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
         }
         AccReq::TicketAdmin { action: op, id, text } => {
             let user = a.account_of(me).cloned().unwrap_or_default();
-            let admin = std::env::var("PUENTE_ADMIN").unwrap_or_default();
+            let admin = std::env::var("PUENTE_ADMIN").unwrap_or_default().trim().to_ascii_lowercase();
             if admin.is_empty() || user != admin {
                 return vec![];
             }
@@ -1056,9 +1086,9 @@ fn handle_acc(st: &Shared, me: &str, req: AccReq) -> Vec<(Option<String>, AccRes
     }
 }
 
-/// IPv6 pública de verdad (2000::/3): ni de este servidor, ni de redes internas, ni una IPv4 disfrazada.
+/// IPv6 pública (2000::/3): ni de redes internas, ni una IPv4 disfrazada (mapeada, 6to4 o Teredo).
 fn global_v6(ip: &IpAddr) -> bool {
-    matches!(ip, IpAddr::V6(v) if v.segments()[0] & 0xe000 == 0x2000)
+    matches!(ip, IpAddr::V6(v) if v.segments()[0] & 0xe000 == 0x2000 && v.segments()[0] != 0x2002 && v.segments()[..2] != [0x2001, 0])
 }
 
 /// Manda encender un PC por todas las vías: paquete mágico a su IP pública (puertos 9, 7 y el que
@@ -1168,7 +1198,9 @@ fn send_to_device(st: &Shared, device: &str, msg: ServerMsg) {
 
 fn send_to(st: &Shared, conn: ConnId, msg: ServerMsg) {
     if let Some(c) = st.conns.get(&conn) {
-        let _ = c.tx.try_send(msg);
+        if let Some(m) = weigh(msg) {
+            let _ = c.tx.try_send(m);
+        }
     }
 }
 

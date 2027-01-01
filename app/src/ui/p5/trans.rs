@@ -106,11 +106,6 @@ pub fn reveal_left() -> std::time::Duration {
     }
 }
 
-/// Progreso 0..1 (None si no hay ninguna).
-pub fn progress() -> Option<f32> {
-    CUR.lock().unwrap().as_ref().map(|s| (s.start.elapsed().as_secs_f32() / s.kind.secs()).min(1.0))
-}
-
 fn eio(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }

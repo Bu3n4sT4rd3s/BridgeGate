@@ -56,9 +56,6 @@ pub fn set_on_quiet(v: bool) {
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
 }
-pub fn set_volume(v: f32) {
-    *VOL.lock().unwrap() = v.clamp(0.0, 1.0);
-}
 
 /// Sonido de prueba de Ajustes (suena aunque la interfaz esté en silencio).
 pub fn test() {

@@ -118,9 +118,6 @@ pub struct DaySched {
 }
 
 impl DaySched {
-    pub fn all_day() -> Self {
-        Self { slots: vec![(0, 1440)], limit: None }
-    }
     pub fn open_at(&self, minute: u16) -> bool {
         self.slots.iter().any(|(a, b)| minute >= *a && minute < *b)
     }
@@ -336,24 +333,10 @@ impl Store {
         self.write("pc2_emparejados.bin", &h)
     }
 
-    /// Contraseña recordada para un PC2 (cifrada con DPAPI, solo este usuario de Windows).
-    pub fn saved_password(&self, host_id: &str) -> Option<String> {
-        let m: std::collections::HashMap<String, String> = self.read("contrasenas.bin").ok()??;
-        m.get(host_id).cloned()
-    }
-
     pub fn dir(&self) -> &std::path::Path {
         &self.dir
     }
 
-    pub fn save_password(&self, host_id: &str, pw: Option<&str>) -> Result<()> {
-        let mut m: std::collections::HashMap<String, String> = self.read("contrasenas.bin")?.unwrap_or_default();
-        match pw {
-            Some(p) => m.insert(host_id.to_string(), p.to_string()),
-            None => m.remove(host_id),
-        };
-        self.write("contrasenas.bin", &m)
-    }
 }
 
 #[cfg(test)]

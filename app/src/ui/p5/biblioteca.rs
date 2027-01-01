@@ -95,10 +95,6 @@ impl Biblioteca {
         Self { enter: Anim::new(0.5), tab: 0, sel: 0, sel_at: Anim::new(0.5), scroll: 0.0, list: false, menu: None, logo, last_id: None }
     }
 
-    pub fn reenter(&mut self) {
-        self.enter = Anim::new(0.5);
-    }
-
     fn select(&mut self, i: usize, n: usize) {
         if n == 0 {
             return;

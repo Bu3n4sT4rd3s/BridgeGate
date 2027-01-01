@@ -95,45 +95,6 @@ pub fn scroll_steps(ctx: &egui::Context, key: &str) -> i32 {
     steps
 }
 
-/// Barrido entre pantallas (k_inicio `#zz`): disco de cuñas blanco/negro que crece girando, tapa
-/// la pantalla y se recoge. `back` = al volver (gira al revés).
-pub fn sweep(p: &Painter, screen: Rect, a: &Anim, back: bool) {
-    let t = a.lin();
-    if t >= 1.0 {
-        return;
-    }
-    let ez = |u: f32| {
-        // cubic-bezier(.65,0,.35,1) ≈ ease-in-out
-        if u < 0.5 { 4.0 * u * u * u } else { 1.0 - (-2.0 * u + 2.0).powi(3) / 2.0 }
-    };
-    let (sc, rot) = if t < 0.4 {
-        let u = ez(t / 0.4);
-        (1.5 * u, 120.0 * u)
-    } else if t < 0.6 {
-        (1.5, 120.0 + 30.0 * (t - 0.4) / 0.2)
-    } else {
-        let u = ez((t - 0.6) / 0.4);
-        (1.5 * (1.0 - u), 150.0 + 150.0 * u)
-    };
-    let rot = if back { -rot } else { rot };
-    let c = screen.center();
-    let r = screen.size().length() * 0.5 * sc;
-    if r < 1.0 {
-        return;
-    }
-    for k in 0..24 {
-        let a0 = (rot + k as f32 * 15.0).to_radians();
-        let a1 = (rot + (k + 1) as f32 * 15.0).to_radians();
-        let col = if k % 2 == 0 { B } else { N };
-        let mut pts = vec![c];
-        for s in 0..=3 {
-            let a = a0 + (a1 - a0) * s as f32 / 3.0;
-            pts.push(c + vec2(a.cos(), a.sin()) * r);
-        }
-        p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
-    }
-}
-
 // ------------------------------------------------------------------ tokens (§2.1)
 pub const N: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
 pub const NEGRO: Color32 = Color32::from_rgb(0x05, 0x05, 0x05);
@@ -688,10 +649,6 @@ static HUD_PLACA_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 /// La caja de estado del HUD empieza como pronto en esta x del lienzo (0 = justo tras el logo); solo para la próxima llamada a `hud`.
 static HUD_MIN_X: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-pub fn set_hud_status_from(x: f32) {
-    HUD_MIN_X.store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
-}
 
 pub fn set_hud_placa(on: bool) {
     HUD_PLACA.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -1395,11 +1352,6 @@ pub fn dialog_box(p: &Painter, l: &Lienzo, screen: Rect, r: Rect, a: &Anim) {
     p.add(Shape::convex_polygon(pts(r), B, Stroke::NONE));
 }
 
-/// Línea quebrada (cintas rasgadas, picos).
-pub fn polyline(p: &Painter, pts: Vec<Pos2>, fill: Color32) {
-    p.add(Shape::Path(PathShape::convex_polygon(pts, fill, Stroke::NONE)));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1733,14 +1685,6 @@ pub fn chips_select_on(ui: &egui::Ui, p: &Painter, l: &Lienzo, right: f32, y: f3
         x += ws[i] + 6.0;
     }
     out
-}
-
-/// Fondo común de las secciones: marco, estrellas suaves a la derecha.
-pub fn section_bg(p: &Painter, l: &Lienzo, screen: Rect) {
-    frame(p, l, screen);
-    let app = app_rect(l);
-    // patrón de rayas diagonales muy tenue a la izquierda (como t_juego)
-    let _ = app;
 }
 
 /// Botón inclinado para fondos blancos (diálogos, fichas): `filled` = negro con texto blanco.

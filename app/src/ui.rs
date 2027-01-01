@@ -693,19 +693,6 @@ fn countdown(sh: &Shared) -> bool {
     }
 }
 
-fn add_button(ui: &mut egui::Ui, label: &str) -> bool {
-    let mut clicked = false;
-    ui.vertical(|ui| {
-        ui.set_width(120.0);
-        let (rect, r) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::click());
-        ui.painter().circle_stroke(rect.center(), 46.0, egui::Stroke::new(2.0, Color32::GRAY));
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "+", FontId::proportional(44.0), Color32::GRAY);
-        clicked = r.clicked();
-        ui.label(label);
-    });
-    clicked
-}
-
 fn load_tex(ctx: &egui::Context, key: &str, data: &[u8], w: u32, h: u32) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(data).ok()?.thumbnail(w, h).to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
@@ -2551,16 +2538,6 @@ impl App {
             }
         }
         m
-    }
-
-    fn peer_tex(&mut self, ctx: &egui::Context, key: &str) -> Option<egui::TextureHandle> {
-        let k = format!("p:{key}");
-        if let Some(t) = self.textures.get(&k) {
-            return t.clone();
-        }
-        let t = profile::peer_avatar(key).and_then(|d| load_tex(ctx, &k, &d, 128, 128));
-        self.textures.insert(k, t.clone());
-        t
     }
 
     // ------------------------------------------------------------ cabecera

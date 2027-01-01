@@ -12,19 +12,29 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 struct Server {
-    _child: Child,
+    _child: Option<Child>,
     url: String,
+    /// Carpeta de sus datos y registros.
+    dir: std::path::PathBuf,
 }
 
 async fn server() -> Server {
+    // (contra uno ya en marcha: así se prueba la imagen de Docker con sus límites)
+    if let (Ok(url), Ok(dir)) = (std::env::var("PUENTE_PRUEBA_URL"), std::env::var("PUENTE_PRUEBA_DIR")) {
+        return Server { _child: None, url, dir: dir.into() };
+    }
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
+    let dir = std::env::temp_dir().join(format!("puente-datos-{}-{port}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_puente-signal"))
         .env("PUENTE_BIND", format!("127.0.0.1:{port}"))
         .env("PUENTE_PUBLIC_IP", "203.0.113.1")
         .env("TURN_SECRET", "secreto-de-prueba")
+        .env("PUENTE_DATA", &dir)
+        .env("PUENTE_LOGS", &dir)
         .env("PUENTE_XP_DIR", std::env::temp_dir().join(format!("puente-xp-{port}")))
         .env_remove("PUENTE_CERT")
         .env_remove("PUENTE_KEY")
@@ -36,7 +46,7 @@ async fn server() -> Server {
     let url = format!("ws://127.0.0.1:{port}/v1/ws");
     for _ in 0..50 {
         if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-            return Server { _child: child, url };
+            return Server { _child: Some(child), url, dir };
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -45,7 +55,8 @@ async fn server() -> Server {
 
 async fn recv(ws: &mut Ws) -> ServerMsg {
     loop {
-        let m = tokio::time::timeout(Duration::from_secs(3), ws.next())
+        // (sin optimizar, calcular una contraseña tarda segundos)
+        let m = tokio::time::timeout(Duration::from_secs(15), ws.next())
             .await
             .expect("timeout esperando mensaje")
             .expect("conexión cerrada")
@@ -372,4 +383,62 @@ async fn plazas_y_altas() {
         assert!(matches!(acc(&mut b, AccReq::Register { name: "ana".into(), label: "".into(), password: "clave".into() }).await, AccResp::Err { .. }));
     }
     assert!(matches!(acc(&mut b, AccReq::Register { name: "bea".into(), label: "".into(), password: "clave".into() }).await, AccResp::Ok { .. }));
+}
+
+/// Una negociación normal pasa; una que Noise no podría haber cifrado, no.
+#[tokio::test]
+async fn tope_de_la_negociacion() {
+    let srv = server().await;
+    let (mut h, host_id) = host(&srv.url, &key()).await;
+    let (mut c, _) = connect(&srv.url).await;
+    send(&mut c, &PeerMsg::Connect { host_id }).await;
+    let ServerMsg::Waiting { session } = recv(&mut c).await else { panic!() };
+    recv(&mut h).await;
+    send(&mut c, &PeerMsg::Signal { session, data: "x".repeat(87_380) }).await;
+    assert!(matches!(recv(&mut h).await, ServerMsg::Signal { data, .. } if data.len() == 87_380));
+    send(&mut c, &PeerMsg::Signal { session, data: "x".repeat(90_200) }).await;
+    assert_eq!(recv(&mut c).await, ServerMsg::Error { code: ErrorCode::BadMessage });
+}
+
+/// Los tickets tienen tope por red aunque cada uno venga de un PC nuevo.
+#[tokio::test]
+async fn tope_de_tickets_por_red() {
+    let srv = server().await;
+    for i in 0..11 {
+        let (mut h, _) = host(&srv.url, &key()).await;
+        let r = acc(&mut h, AccReq::TicketNew { category: "prueba".into(), text: "hola".into(), diag: String::new() }).await;
+        assert_eq!(matches!(r, AccResp::Ok { .. }), i < 10, "ticket {i}: {r:?}");
+    }
+}
+
+/// Registros: solo de los PCs permitidos, y se contesta a los demás sin leer lo que mandan.
+#[tokio::test]
+async fn registros_con_permiso() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let srv = server().await;
+    let k = key();
+    let pk = k.verifying_key().to_bytes();
+    let id = host_id_from_pubkey(&pk);
+    let addr = srv.url.trim_start_matches("ws://").split('/').next().unwrap().to_string();
+    let post = |len: usize, body: Vec<u8>| {
+        let (addr, k) = (addr.clone(), k.clone());
+        async move {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let sig = k.sign(&log_upload_message(ts, "puente.log", &body));
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let head = format!("POST /v1/registro/puente.log HTTP/1.1\r\nhost: x\r\nconnection: close\r\nx-puente-clave: {}\r\nx-puente-firma: {}\r\nx-puente-hora: {ts}\r\ncontent-length: {len}\r\n\r\n", B64.encode(pk), B64.encode(sig.to_bytes()));
+            s.write_all(head.as_bytes()).await.unwrap();
+            s.write_all(&body).await.unwrap();
+            let mut b = [0u8; 64];
+            let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut b)).await.expect("sin respuesta").unwrap();
+            String::from_utf8_lossy(&b[..n]).split(' ').nth(1).unwrap_or("").to_string()
+        }
+    };
+    // dice que manda 1 MB y no manda nada: respuesta al momento
+    assert_eq!(post(1_000_000, vec![]).await, "403");
+    let list = srv.dir.join("permitidos.txt");
+    let old = std::fs::read_to_string(&list).unwrap_or_default();
+    std::fs::write(&list, format!("{old}{id}\n")).unwrap();
+    assert_eq!(post(5, b"hola\n".to_vec()).await, "204");
+    assert_eq!(std::fs::read(srv.dir.join(&id).join("puente.log")).unwrap(), b"hola\n");
 }
