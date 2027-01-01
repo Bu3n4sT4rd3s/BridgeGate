@@ -39,6 +39,10 @@ const UPDATE_PUBLIC_KEY: &str = "ec6be78cfbc206a71bfb676bc214e768eae318870943840
 const BASE: &str = "/v1/actualizacion";
 /// Puesto en el proceso relanzado tras actualizar: no volver a comprobar (evita bucles).
 const ENV_UPDATED: &str = "PUENTE_RECIEN_ACTUALIZADO";
+/// Este proceso lo ha abierto la versión anterior al actualizarse: puede que aún se esté cerrando. (La
+/// variable se quita al arrancar; mirándola después, la ventana nueva creía que ya había otra abierta,
+/// se cerraba, y el PC se quedaba sin Bridge;Gate.)
+pub static JUST_UPDATED: AtomicBool = AtomicBool::new(false);
 
 /// El host pide comprobar ya (p. ej. un PC1 llegó con una versión más nueva).
 pub static CHECK_NOW: AtomicBool = AtomicBool::new(false);
@@ -451,6 +455,7 @@ pub fn at_startup() {
     // siguen funcionando; antes este aviso las apagaba para siempre)
     if std::env::var_os(ENV_UPDATED).is_some() {
         unsafe { std::env::remove_var(ENV_UPDATED) };
+        JUST_UPDATED.store(true, Ordering::SeqCst);
         return;
     }
     let Some(m) = available() else { return };

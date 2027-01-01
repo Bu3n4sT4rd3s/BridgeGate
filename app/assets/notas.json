@@ -1,6 +1,16 @@
 [
   {
     "fecha": "01.01",
+    "build": 583,
+    "items": [
+      [
+        "arreglo",
+        "Al actualizarse en segundo plano, a veces Bridge;Gate se cerraba y no volvía a abrirse"
+      ]
+    ]
+  },
+  {
+    "fecha": "01.01",
     "build": 581,
     "items": [
       [
