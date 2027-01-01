@@ -124,13 +124,17 @@ impl Img {
     }
 }
 
+/// Lo que queda de la luz del juego debajo del overlay: el velo de su ventana (120 de 255, en
+/// `local_overlay_ui`) y el de la sala (110 de 255, en ui/p5/sala.rs).
+const VELO: f32 = (135.0 / 255.0) * (145.0 / 255.0);
+
 fn luma(p: [f32; 3]) -> f32 {
     p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11
 }
 
 /// Qué se ve en `f` comparado con el juego solo (`base`). Devuelve (letra, detalle).
 /// Para cada desplazamiento se cuenta qué parte de la foto coincide con el juego tal cual (k = 1) o
-/// oscurecido como lo pone el overlay (k = 135/255): los paneles no coinciden con nada y no estorban.
+/// oscurecido como lo pone el overlay ([`VELO`]): los paneles no coinciden con nada y no estorban.
 fn classify(base: &Img, f: &Img) -> (char, String) {
     if base.w != f.w || base.h != f.h {
         return ('?', "tamaño distinto".into());
@@ -159,17 +163,20 @@ fn classify(base: &Img, f: &Img) -> (char, String) {
     }
     let sub: Vec<_> = pts.iter().step_by(5).cloned().collect();
     let frac_in = |pts: &[(usize, usize, [f32; 3])], k: f32, dx: i32, dy: i32| -> f32 {
+        // (con el juego más oscuro los colores se parecen más entre sí: menos margen, o un
+        // desplazamiento pasaría por bueno)
+        let tol = 16.0 * (k / 0.53).min(1.0);
         let hit = pts
             .iter()
             .filter(|(x, y, p)| {
                 let b = base.px((*x as i32 + dx) as usize, (*y as i32 + dy) as usize);
-                (0..3).map(|c| (p[c] - b[c] * k).abs()).sum::<f32>() / 3.0 < 16.0
+                (0..3).map(|c| (p[c] - b[c] * k).abs()).sum::<f32>() / 3.0 < tol
             })
             .count();
         hit as f32 / pts.len().max(1) as f32
     };
     let frac = |k: f32, dx: i32, dy: i32| frac_in(&pts, k, dx, dy);
-    let ko = 135.0 / 255.0;
+    let ko = VELO;
     let (j0, o0) = (frac(1.0, 0, 0), frac(ko, 0, 0));
     let (j0s, o0s) = (frac_in(&sub, 1.0, 0, 0), frac_in(&sub, ko, 0, 0));
     // el mejor desplazamiento que no sea (0,0)
@@ -189,8 +196,9 @@ fn classify(base: &Img, f: &Img) -> (char, String) {
     }
     let det = format!("juego {:.0} % · overlay {:.0} % · desplazado ({},{}) px {:.0} %", j0 * 100.0, o0 * 100.0, best.1 * 2, best.2 * 2, best.0 * 100.0);
     // (a medio fundido: el juego en su sitio con un oscurecido intermedio)
-    let t0 = [0.6f32, 0.7, 0.8, 0.9].iter().map(|k| frac_in(&sub, *k, 0, 0)).fold(0.0, f32::max);
-    if best.0 > j0s.max(o0s).max(t0) + 0.15 && best.0 > 0.2 {
+    let t0 = [0.4f32, 0.5, 0.6, 0.7, 0.8, 0.9].iter().map(|k| frac_in(&sub, *k, 0, 0)).fold(0.0, f32::max);
+    // (el margen, en proporción a lo que se ve del juego: la sala tapa casi dos tercios)
+    if best.0 * 0.85 > j0s.max(o0s).max(t0) && best.0 > 0.2 {
         return ('D', det);
     }
     if j0 > 0.8 {
@@ -338,7 +346,7 @@ pub fn run(out: &Path, game_exe: &Path) -> Result<bool> {
     let game_log = out.join("juego.log");
     crate::win::library::save_customs(&[crate::win::library::Custom { name: GAME_NAME.into(), exe: game_exe.display().to_string(), args: format!("\"{}\"", game_log.display()) }])?;
     let exe = std::env::current_exe()?;
-    let mut child = Command::new(exe).env("PUENTE_PRUEBA_OVERLAY", &ui_dir).env("PUENTE_LOG_NAME", "puente-prueba-overlay.log").env("PUENTE_PRUEBA", "1").spawn().context("abrir Puente")?;
+    let mut child = Command::new(exe).env("PUENTE_PRUEBA_OVERLAY", &ui_dir).env("PUENTE_LOG_NAME", "puente-prueba-overlay.log").env("PUENTE_PRUEBA", "1").env("PUENTE_P5_FORZAR", "1").spawn().context("abrir Puente")?;
     let mut ui = Ui { dir: ui_dir, seq: 0 };
     let mut rep = Report { text: String::from("# Prueba del overlay\n\n"), ok: true };
     let res = (|| -> Result<()> {
