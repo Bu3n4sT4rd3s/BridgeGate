@@ -5,10 +5,6 @@
 use super::*;
 
 pub(super) fn relay_send(s: &Sink, m: &net::RelayMsg) {
-    if matches!(m, net::RelayMsg::Stop { .. }) {
-        info!("prueba: el aviso de volver a directo se pierde");
-        return;
-    }
     if let Ok(j) = serde_json::to_vec(m) {
         send(&s.transport, &s.tx, kind::RELAY, &j);
     }
@@ -192,7 +188,7 @@ impl Relaying {
             return;
         }
         // El que mejor lo recibe reenvía a los demás.
-        let Some(r) = sinks.iter().filter(|s| s.hello.relay).max_by_key(|s| s.id).map(|s| s.id) else { return };
+        let Some(r) = sinks.iter().filter(|s| s.hello.relay).max_by_key(|s| s.decision.kbps).map(|s| s.id) else { return };
         let others: Vec<u64> = sinks.iter().filter(|s| s.hello.relay && s.id != r).map(|s| s.id).collect();
         info!("reenvío: {} — un invitado reenviará el vídeo a los otros {}", if force { "forzado" } else { "la subida de este PC no da para todos" }, others.len());
         let key: [u8; 32] = rand::random();
