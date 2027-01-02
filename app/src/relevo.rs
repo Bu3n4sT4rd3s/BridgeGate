@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tracing::{info, warn};
 
@@ -29,6 +29,8 @@ pub struct Relay {
     /// Ya ha llegado vídeo por ese enlace. Hasta entonces sigue valiendo el directo: el host no deja de
     /// mandarlo hasta que los dos invitados le dicen que están conectados (y puede que uno no lo esté).
     flowing: bool,
+    /// Último paquete bueno por ese enlace.
+    last: Instant,
     /// Enlaces preparándose: (id, para pasarles los candidatos del otro).
     pending: Vec<(u32, mpsc::Sender<Vec<String>>)>,
     done_tx: mpsc::Sender<(u32, bool, Arc<Transport>)>,
@@ -38,7 +40,7 @@ pub struct Relay {
 impl Default for Relay {
     fn default() -> Self {
         let (done_tx, done_rx) = mpsc::channel();
-        Self { group: None, g_max_seq: 0, serve: Vec::new(), from: None, flowing: false, pending: Vec::new(), done_tx, done_rx }
+        Self { group: None, g_max_seq: 0, serve: Vec::new(), from: None, flowing: false, last: Instant::now(), pending: Vec::new(), done_tx, done_rx }
     }
 }
 
@@ -59,7 +61,23 @@ impl Relay {
     /// Ha llegado un paquete bueno por el enlace. Devuelve true si es el primero (desde aquí el vídeo
     /// llega por él: se empieza de cero).
     pub fn arrived(&mut self) -> bool {
+        self.last = Instant::now();
         !std::mem::replace(&mut self.flowing, true)
+    }
+
+    /// Llega vídeo directo del host mientras se recibe por el enlace: ¿hay que volver a él? El aviso del
+    /// host (`Stop`) puede perderse por el camino, y entonces la imagen se quedaba parada para siempre.
+    /// El host solo manda directo a quien ya no recibe por el enlace, así que basta con que este calle.
+    pub fn stop_was_lost(&mut self) -> bool {
+        if !self.via_link() || self.last.elapsed() < Duration::from_millis(500) {
+            return false;
+        }
+        if let Some((_, _, stop)) = self.from.take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        self.flowing = false;
+        info!("reenvío: el enlace ha callado y el vídeo llega directo del host: se vuelve a él");
+        true
     }
 
     /// Un mensaje del host. Devuelve true si cambia de dónde llega el vídeo.
@@ -222,5 +240,12 @@ mod tests {
         assert!(r.arrived() && r.via_link());
         assert!(!r.arrived(), "solo el primero");
         assert!(r.on_msg(&stop, &tx, &sock) && !r.via_link());
+        // el aviso se pierde: con el enlace callado, vale el directo
+        link(&mut r);
+        r.arrived();
+        assert!(!r.stop_was_lost(), "el enlace aún trae vídeo");
+        r.last = Instant::now() - Duration::from_millis(600);
+        assert!(r.stop_was_lost() && !r.via_link());
+        assert!(!r.stop_was_lost(), "solo una vez");
     }
 }

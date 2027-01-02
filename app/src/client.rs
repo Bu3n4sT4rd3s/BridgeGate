@@ -1015,7 +1015,10 @@ fn net_loop(
             count.seq(&mut max_seq, rx.last_seq);
             // (con el vídeo llegando por otro invitado, el directo que aún quede se ignora)
             if k == kind::VIDEO && relay.via_link() {
-                continue;
+                if !relay.stop_was_lost() {
+                    continue;
+                }
+                reasm.restart();
             }
             (k, payload)
         };
