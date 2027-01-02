@@ -233,8 +233,11 @@ impl Encoder {
             c.framerate = ff::AVRational { num: fps as i32, den: 1 };
             c.bit_rate = kbps as i64 * 1000;
             c.rc_max_rate = c.bit_rate;
+            if let Some(pct) = std::env::var("PRUEBA_TASA").ok().and_then(|v| v.parse::<i64>().ok()).filter(|_| name.ends_with("_qsv")) {
+                c.bit_rate = c.bit_rate * pct / 100;
+            }
             // VBV de ~1 frame: ningún frame puede "atascar" la red con un pico de tamaño.
-            c.rc_buffer_size = (c.bit_rate / fps as i64) as i32;
+            c.rc_buffer_size = (c.rc_max_rate / fps as i64) as i32;
             c.gop_size = (fps * 10) as i32;
             c.max_b_frames = 0;
             c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;
@@ -257,6 +260,9 @@ impl Encoder {
                 c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
             }
             for (k, v) in low_latency_opts(name) {
+                if *k == "low_delay_brc" && std::env::var_os("PRUEBA_SIN_LD").is_some() {
+                    continue;
+                }
                 let (k, v) = (CString::new(*k)?, CString::new(*v)?);
                 ff::av_opt_set(c.priv_data, k.as_ptr(), v.as_ptr(), 0);
             }

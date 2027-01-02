@@ -424,7 +424,7 @@ fn main() {
     #[cfg(windows)]
     if std::env::args().nth(1).as_deref() == Some("--prueba-video") {
         init_logging();
-        win::diag_video::trace(&std::env::args().nth(2).unwrap_or_else(|| "video.txt".into()));
+        win::diag_video::rate_test(&std::env::args().nth(2).unwrap_or_else(|| "video.txt".into()));
         return;
     }
     // Herramientas de firma de actualizaciones (las usa GitHub al compilar).
