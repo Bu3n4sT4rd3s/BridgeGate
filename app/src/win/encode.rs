@@ -238,6 +238,9 @@ impl Encoder {
             }
             // VBV de ~1 frame: ningún frame puede "atascar" la red con un pico de tamaño.
             c.rc_buffer_size = (c.rc_max_rate / fps as i64) as i32;
+            if let Some(v) = std::env::var("PRUEBA_VBV").ok().and_then(|v| v.parse::<i32>().ok()) {
+                c.rc_buffer_size *= v;
+            }
             c.gop_size = (fps * 10) as i32;
             c.max_b_frames = 0;
             c.flags |= ff::AV_CODEC_FLAG_LOW_DELAY as i32;

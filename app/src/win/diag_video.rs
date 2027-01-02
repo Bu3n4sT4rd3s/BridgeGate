@@ -135,13 +135,13 @@ pub fn rate_test(out: &str) {
     {
         o += &format!("{}\n", m.gpu);
         for codec in ["hevc", "h264"] {
-            for kbps in [8000, 2000] {
-                for (pct, ld) in [(100, true), (95, true), (95, false), (80, true), (80, false)] {
+            for kbps in [8000, 3000, 1500] {
+                for (pct, vbv) in [(100, 1), (100, 2), (100, 3), (100, 6), (95, 1), (95, 2), (95, 3), (95, 6)] {
                     unsafe {
                         if pct == 100 { std::env::remove_var("PRUEBA_TASA") } else { std::env::set_var("PRUEBA_TASA", pct.to_string()) }
-                        if ld { std::env::remove_var("PRUEBA_SIN_LD") } else { std::env::set_var("PRUEBA_SIN_LD", "1") }
+                        std::env::set_var("PRUEBA_VBV", vbv.to_string());
                     }
-                    o += &format!("== {codec} {kbps} kbps · media {pct} % · low_delay_brc {ld}\n");
+                    o += &format!("== {codec} {kbps} kbps · media {pct} % · reserva {vbv} imágenes\n");
                     if let Err(e) = rate_one(&dev, &ctx, &hw, codec, kbps, &mut o) {
                         o += &format!("  error: {e:#}\n");
                     }
@@ -216,11 +216,11 @@ fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec:
         for (name, scene) in [("quieta", 0u32), ("movimiento", 1), ("cortes", 2), ("quieta otra vez", 3)] {
             let (mut bytes, mut peak, mut sum, mut worst, mut last, mut ms, mut frames) = (0usize, 0usize, 0f64, 99f64, 0f64, 0f64, 0u32);
             let mut tail = 0usize;
-            for i in 0..120u32 {
+            for i in 0..60u32 {
                 match scene {
                     0 => picture(&mut px, 0, 1),
                     1 => picture(&mut px, i * 5, 1),
-                    2 => picture(&mut px, i * 2, 2 + (i / 20) % 3),
+                    2 => picture(&mut px, i * 2, 2 + (i / 15) % 3),
                     _ => picture(&mut px, 0, 3),
                 }
                 ctx.UpdateSubresource(&src, 0, None, px.as_ptr().cast(), SIZE.0 * 4, 0);
@@ -235,7 +235,7 @@ fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec:
                 let data: Vec<u8> = p.into_iter().flat_map(|p| p.data).collect();
                 bytes += data.len();
                 peak = peak.max(data.len());
-                if i >= 90 {
+                if i >= 30 {
                     tail += data.len();
                 }
                 if let Some(f) = dec.decode(&data)? {
@@ -248,7 +248,7 @@ fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec:
                     frames += 1;
                 }
             }
-            *o += &format!("  {name}: {:.0} kbps (último medio segundo {:.0}) · mayor {} B · calidad {:.1} dB (peor {worst:.1}, final {last:.1}) · {:.1} ms · {frames} imágenes\n", bytes as f64 * 8.0 * 60.0 / 120.0 / 1000.0, tail as f64 * 8.0 * 2.0 / 1000.0, peak, sum / frames.max(1) as f64, ms / 120.0);
+            *o += &format!("  {name}: {:.0} kbps (último medio segundo {:.0}) · mayor {} B · calidad {:.1} dB (peor {worst:.1}, final {last:.1}) · {:.1} ms · {frames} imágenes\n", bytes as f64 * 8.0 * 60.0 / 60.0 / 1000.0, tail as f64 * 8.0 * 2.0 / 1000.0, peak, sum / frames.max(1) as f64, ms / 60.0);
         }
         Ok(())
     }
