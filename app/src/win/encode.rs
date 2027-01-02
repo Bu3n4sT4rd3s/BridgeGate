@@ -235,11 +235,8 @@ impl Encoder {
             c.rc_max_rate = c.bit_rate;
             // VBV de ~1 frame: ningún frame puede "atascar" la red con un pico de tamaño.
             c.rc_buffer_size = (c.bit_rate / fps as i64) as i32;
-            // Intel, con tan poco margen, entra en un estado en el que se salta todas las imágenes
-            // (H.264 por debajo de unos 3 Mbps: la imagen se congela). Con 6 imágenes de reserva no,
-            // y los picos apenas crecen.
             if name.ends_with("_qsv") {
-                c.rc_buffer_size *= std::env::var("PRUEBA_VBV").ok().and_then(|v| v.parse().ok()).unwrap_or(QSV_VBV);
+                c.rc_buffer_size *= qsv_vbv(codec, size, fps, kbps);
             }
             c.gop_size = (fps * 10) as i32;
             c.max_b_frames = 0;
@@ -396,8 +393,13 @@ impl Encoder {
     }
 }
 
-/// Reserva de tamaño de Intel, en imágenes (ver `try_open`).
-const QSV_VBV: i32 = 6;
+/// Reserva de tamaño de Intel, en imágenes. Con una sola (como las demás gráficas) y poca velocidad,
+/// H.264 se salta todos los cambios (la imagen se congela) y HEVC da error en los cambios bruscos.
+/// Medido en una UHD 620: con 6 no pasa, salvo H.264 con muy pocos bits por punto, que pide 10.
+fn qsv_vbv(codec: &str, size: (u32, u32), fps: u32, kbps: u32) -> i32 {
+    let per_pixel = kbps as f32 * 1000.0 / (size.0 * size.1 * fps.max(1)) as f32;
+    if codec == "h264" && per_pixel < 0.045 { 10 } else { 6 }
+}
 
 /// Quita el relleno de un flujo Annex B (H.264 o HEVC). Intel rellena cada imagen hasta llegar a la
 /// tasa pedida, aunque la imagen esté quieta: unidades de relleno y ceros al final de la última. Los
@@ -610,7 +612,14 @@ impl Drop for CpuConv {
 
 #[cfg(test)]
 mod tests {
-    use super::strip_filler;
+    use super::{qsv_vbv, strip_filler};
+
+    #[test]
+    fn margin() {
+        assert_eq!(qsv_vbv("h264", (1280, 720), 60, 1500), 10);
+        assert_eq!(qsv_vbv("h264", (1280, 720), 60, 8000), 6);
+        assert_eq!(qsv_vbv("hevc", (1280, 720), 60, 1500), 6);
+    }
 
     #[test]
     fn filler() {
