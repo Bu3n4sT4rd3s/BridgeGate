@@ -135,14 +135,13 @@ pub fn rate_test(out: &str) {
     {
         o += &format!("{}\n", m.gpu);
         for codec in ["hevc", "h264"] {
-            for kbps in [8000, 3000, 1500] {
-                for (pct, vbv) in [(100, 1), (100, 2), (100, 3), (100, 6), (95, 1), (95, 2), (95, 3), (95, 6)] {
+            for (size, kbps) in [((1920u32, 1080u32), 15000), ((1920, 1080), 5000), ((1280, 720), 8000), ((1280, 720), 3000), ((1280, 720), 1500), ((640, 360), 600)] {
+                for vbv in [1, 6, 10] {
                     unsafe {
-                        if pct == 100 { std::env::remove_var("PRUEBA_TASA") } else { std::env::set_var("PRUEBA_TASA", pct.to_string()) }
                         std::env::set_var("PRUEBA_VBV", vbv.to_string());
                     }
-                    o += &format!("== {codec} {kbps} kbps · media {pct} % · reserva {vbv} imágenes\n");
-                    if let Err(e) = rate_one(&dev, &ctx, &hw, codec, kbps, &mut o) {
+                    o += &format!("== {codec} {kbps} kbps · {}x{} · reserva {vbv} imágenes\n", size.0, size.1);
+                    if let Err(e) = rate_one(&dev, &ctx, &hw, codec, size, kbps, &mut o) {
                         o += &format!("  error: {e:#}\n");
                     }
                     let _ = std::fs::write(out, &o);
@@ -154,8 +153,7 @@ pub fn rate_test(out: &str) {
 }
 
 /// Imagen con detalle (bordes, textura y algo de grano), desplazada `dx` y con otra forma según `seed`.
-fn picture(px: &mut [u32], dx: u32, seed: u32) {
-    let w = SIZE.0;
+fn picture(px: &mut [u32], w: u32, dx: u32, seed: u32) {
     for (i, p) in px.iter_mut().enumerate() {
         let (x, y) = (i as u32 % w + dx, i as u32 / w);
         let block = ((x / (24 + seed * 7)) ^ (y / (20 + seed * 5))).wrapping_mul(2_654_435_761) >> 25;
@@ -166,7 +164,7 @@ fn picture(px: &mut [u32], dx: u32, seed: u32) {
     }
 }
 
-unsafe fn luma(frame: &ff::AVFrame) -> Result<Vec<u8>> {
+unsafe fn luma(frame: &ff::AVFrame, size: (u32, u32)) -> Result<Vec<u8>> {
     unsafe {
         let mut sw = ff::av_frame_alloc();
         let src: *const ff::AVFrame = frame;
@@ -180,20 +178,20 @@ unsafe fn luma(frame: &ff::AVFrame) -> Result<Vec<u8>> {
         } else {
             src
         };
-        let mut v = Vec::with_capacity((SIZE.0 * SIZE.1) as usize);
-        for y in 0..SIZE.1 as isize {
-            v.extend_from_slice(std::slice::from_raw_parts((*f).data[0].offset(y * (*f).linesize[0] as isize), SIZE.0 as usize));
+        let mut v = Vec::with_capacity((size.0 * size.1) as usize);
+        for y in 0..size.1 as isize {
+            v.extend_from_slice(std::slice::from_raw_parts((*f).data[0].offset(y * (*f).linesize[0] as isize), size.0 as usize));
         }
         ff::av_frame_free(&mut sw);
         Ok(v)
     }
 }
 
-fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec: &str, kbps: u32, o: &mut String) -> Result<()> {
+fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec: &str, size: (u32, u32), kbps: u32, o: &mut String) -> Result<()> {
     unsafe {
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: SIZE.0,
-            Height: SIZE.1,
+            Width: size.0,
+            Height: size.1,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -206,28 +204,28 @@ fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec:
         let mut src = None;
         dev.CreateTexture2D(&desc, None, Some(&mut src))?;
         let src = src.context("textura")?;
-        let mut enc = Encoder::open(hw, codec, SIZE, 60, kbps)?;
-        let vp = VideoProc::new(dev, ctx, SIZE, SIZE, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709)?;
+        let mut enc = Encoder::open(hw, codec, size, 60, kbps)?;
+        let vp = VideoProc::new(dev, ctx, size, size, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709)?;
         let in_view = vp.input_view(&src, 0)?;
-        let full = RECT { left: 0, top: 0, right: SIZE.0 as i32, bottom: SIZE.1 as i32 };
+        let full = RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 };
         let mut dec = Decoder::new(None, codec)?;
-        let mut px = vec![0u32; (SIZE.0 * SIZE.1) as usize];
+        let mut px = vec![0u32; (size.0 * size.1) as usize];
         let mut first = true;
         for (name, scene) in [("quieta", 0u32), ("movimiento", 1), ("cortes", 2), ("quieta otra vez", 3)] {
             let (mut bytes, mut peak, mut sum, mut worst, mut last, mut ms, mut frames) = (0usize, 0usize, 0f64, 99f64, 0f64, 0f64, 0u32);
             let mut tail = 0usize;
             for i in 0..60u32 {
                 match scene {
-                    0 => picture(&mut px, 0, 1),
-                    1 => picture(&mut px, i * 5, 1),
-                    2 => picture(&mut px, i * 2, 2 + (i / 15) % 3),
-                    _ => picture(&mut px, 0, 3),
+                    0 => picture(&mut px, size.0, 0, 1),
+                    1 => picture(&mut px, size.0, i * 5, 1),
+                    2 => picture(&mut px, size.0, i * 2, 2 + (i / 15) % 3),
+                    _ => picture(&mut px, size.0, 0, 3),
                 }
-                ctx.UpdateSubresource(&src, 0, None, px.as_ptr().cast(), SIZE.0 * 4, 0);
+                ctx.UpdateSubresource(&src, 0, None, px.as_ptr().cast(), size.0 * 4, 0);
                 let s = enc.surface()?;
                 let ov = vp.output_view(&s.texture, s.slice)?;
                 vp.blt(&in_view, &ov, full, full)?;
-                let want = luma(&*s.frame)?;
+                let want = luma(&*s.frame, size)?;
                 let t = std::time::Instant::now();
                 let p = enc.encode(s, first)?;
                 ms += t.elapsed().as_secs_f64() * 1000.0;
@@ -239,7 +237,7 @@ fn rate_one(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hw: &HwDevice, codec:
                     tail += data.len();
                 }
                 if let Some(f) = dec.decode(&data)? {
-                    let got = luma(f)?;
+                    let got = luma(f, size)?;
                     let e: f64 = want.iter().zip(&got).map(|(a, b)| { let d = *a as f64 - *b as f64; d * d }).sum::<f64>() / want.len() as f64;
                     let q = if e < 0.0001 { 88.0 } else { 10.0 * (65025.0 / e).log10() };
                     sum += q;

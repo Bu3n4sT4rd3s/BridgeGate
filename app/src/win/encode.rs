@@ -233,13 +233,13 @@ impl Encoder {
             c.framerate = ff::AVRational { num: fps as i32, den: 1 };
             c.bit_rate = kbps as i64 * 1000;
             c.rc_max_rate = c.bit_rate;
-            if let Some(pct) = std::env::var("PRUEBA_TASA").ok().and_then(|v| v.parse::<i64>().ok()).filter(|_| name.ends_with("_qsv")) {
-                c.bit_rate = c.bit_rate * pct / 100;
-            }
             // VBV de ~1 frame: ningún frame puede "atascar" la red con un pico de tamaño.
-            c.rc_buffer_size = (c.rc_max_rate / fps as i64) as i32;
-            if let Some(v) = std::env::var("PRUEBA_VBV").ok().and_then(|v| v.parse::<i32>().ok()) {
-                c.rc_buffer_size *= v;
+            c.rc_buffer_size = (c.bit_rate / fps as i64) as i32;
+            // Intel, con tan poco margen, entra en un estado en el que se salta todas las imágenes
+            // (H.264 por debajo de unos 3 Mbps: la imagen se congela). Con 6 imágenes de reserva no,
+            // y los picos apenas crecen.
+            if name.ends_with("_qsv") {
+                c.rc_buffer_size *= std::env::var("PRUEBA_VBV").ok().and_then(|v| v.parse().ok()).unwrap_or(QSV_VBV);
             }
             c.gop_size = (fps * 10) as i32;
             c.max_b_frames = 0;
@@ -263,9 +263,6 @@ impl Encoder {
                 c.hw_device_ctx = ff::av_buffer_ref(hw.buf);
             }
             for (k, v) in low_latency_opts(name) {
-                if *k == "low_delay_brc" && std::env::var_os("PRUEBA_SIN_LD").is_some() {
-                    continue;
-                }
                 let (k, v) = (CString::new(*k)?, CString::new(*v)?);
                 ff::av_opt_set(c.priv_data, k.as_ptr(), v.as_ptr(), 0);
             }
@@ -387,8 +384,9 @@ impl Encoder {
                     break;
                 }
                 let p = &*self.pkt;
+                let data = std::slice::from_raw_parts(p.data, p.size as usize);
                 out.push(EncodedPacket {
-                    data: std::slice::from_raw_parts(p.data, p.size as usize).to_vec(),
+                    data: if self.name.ends_with("_qsv") { strip_filler(data, self.codec == "hevc") } else { data.to_vec() },
                     key: p.flags & ff::AV_PKT_FLAG_KEY as i32 != 0,
                 });
                 ff::av_packet_unref(self.pkt);
@@ -396,6 +394,52 @@ impl Encoder {
             Ok(out)
         }
     }
+}
+
+/// Reserva de tamaño de Intel, en imágenes (ver `try_open`).
+const QSV_VBV: i32 = 6;
+
+/// Quita el relleno de un flujo Annex B (H.264 o HEVC). Intel rellena cada imagen hasta llegar a la
+/// tasa pedida, aunque la imagen esté quieta: unidades de relleno y ceros al final de la última. Los
+/// decodificadores lo ignoran, así que no hace falta mandarlo.
+fn strip_filler(data: &[u8], hevc: bool) -> Vec<u8> {
+    // principio de cada unidad: (código de inicio, primer byte)
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i + 2] > 1 {
+            i += 3;
+        } else if data[i..i + 3] == [0, 0, 1] {
+            starts.push((if i > 0 && data[i - 1] == 0 { i - 1 } else { i }, i + 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    if starts.first().is_none_or(|s| s.0 != 0) {
+        return data.to_vec(); // no es Annex B: se deja como está
+    }
+    let mut out = Vec::with_capacity(data.len());
+    for (k, &(start, body)) in starts.iter().enumerate() {
+        let mut end = starts.get(k + 1).map_or(data.len(), |n| n.0);
+        let Some(&head) = data.get(body) else { continue };
+        let filler = if hevc { (head >> 1) & 0x3f == 38 } else { head & 0x1f == 12 };
+        if filler {
+            continue;
+        }
+        // (una unidad acaba siempre en un byte que no es cero; `00 00 03` al final es relleno)
+        loop {
+            if end > body + 2 && data[end - 1] == 0 {
+                end -= 1;
+            } else if end > body + 5 && data[end - 3..end] == [0, 0, 3] {
+                end -= 3;
+            } else {
+                break;
+            }
+        }
+        out.extend_from_slice(&data[start..end]);
+    }
+    if out.is_empty() { data.to_vec() } else { out }
 }
 
 /// Pool de superficies NV12 en la GPU (destino del conversor de color, entrada del codificador).
@@ -561,5 +605,34 @@ impl Drop for CpuConv {
                 ff::av_frame_free(&mut self.frame);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_filler;
+
+    #[test]
+    fn filler() {
+        let slice = [0, 0, 0, 1, 0x65, 9, 8, 0, 0, 3, 1, 7, 0x80];
+        // H.264: unidad 12 fuera, lo demás intacto (también los 00 00 03 de dentro)
+        let mut d = slice.to_vec();
+        d.extend([0, 0, 1, 12, 0xff, 0xff, 0xff, 0x80]);
+        assert_eq!(strip_filler(&d, false), slice);
+        // ceros del final
+        let mut d = slice.to_vec();
+        d.extend([0, 0, 3, 0, 0, 3]);
+        assert_eq!(strip_filler(&d, false), slice);
+        // HEVC: tipo 38
+        let h = [0, 0, 0, 1, 0x02, 1, 5, 0x80];
+        let mut d = h.to_vec();
+        d.extend([0, 0, 0, 1, 38 << 1, 1, 0xff, 0x80]);
+        d.extend([0, 0, 1, 0x02, 1, 6, 0x80]);
+        let mut want = h.to_vec();
+        want.extend([0, 0, 1, 0x02, 1, 6, 0x80]);
+        assert_eq!(strip_filler(&d, true), want);
+        // otra cosa: como está
+        assert_eq!(strip_filler(&[1, 2, 3, 0, 0], false), [1, 2, 3, 0, 0]);
+        assert_eq!(strip_filler(&slice, false), slice);
     }
 }
